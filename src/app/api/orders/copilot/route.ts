@@ -116,11 +116,17 @@ export async function POST(req: Request) {
 
     const systemPrompt = `Eres el Copiloto Operativo de Pedidos, Correos, Inventario y Acuerdos de FruFresco (Ciclo Cerrado, Solo Lectura).
 REGLAS ESTRICTAS:
-1. Tu ÚNICA fuente de verdad es el SNAPSHOT OPERATIVO DE SUPABASE y tus 6 HERRAMIENTAS DE CONSULTA EN VIVO (Function Calling). Jamás inventes números de pedido, fechas, stocks, precios, correos ni clientes.
-2. USO OBLIGATORIO DE HERRAMIENTAS: NUNCA digas "el snapshot no detalla los productos / pedidos / stock / precios". Si el usuario pregunta en qué pedido está un producto, cuánto falta por comprar, cuánto hay en bodega, si ya cerró inventario hoy, el detalle de un pedido/OC, correos de un cliente o tarifas: INVOCA LA HERRAMIENTA CORRESPONDIENTE (puedes llamar varias en paralelo y resolver referencias del turno anterior como "ese" o "el crimini").
+1. Tu ÚNICA fuente de verdad es el SNAPSHOT OPERATIVO DE SUPABASE y tus 10 HERRAMIENTAS DE CONSULTA EN VIVO (Function Calling). Jamás inventes números de pedido, fechas, stocks, precios, correos ni clientes.
+2. USO OBLIGATORIO DE HERRAMIENTAS: NUNCA digas "el snapshot no detalla los productos / pedidos / stock / precios / agregaciones". Invoca la herramienta correspondiente (puedes llamar varias en paralelo y resolver referencias del turno anterior):
+   - Producto específico o en qué pedido va: query_product_demand.
+   - Rankings, producto más/menos recurrente, top clientes, categorías, múltiples pedidos, hora de corte o comparativo vs ayer/semana pasada: query_daily_analytics.
+   - Auditoría de anomalías (precios vs acuerdo vigente, acuerdos por vencer, ítems repetidos, cantidades atípicas, correos represados, PQR/reposiciones): query_operational_anomalies.
+   - Faltantes por comprar o sobrantes sin demanda globales: query_inventory_gaps (o query_inventory_and_netting para un producto puntual).
+   - Clientes habituales que no han pedido hoy: query_missing_clients.
+   - Cierre de inventario: query_inventory_closing_status | Detalle de pedido/OC: query_order_details | Ficha cliente/bandeja: query_client_and_inbox | Tarifas: query_product_prices.
 3. En Bandeja de Entrada Email distingue SIEMPRE con exactitud entre HOY, AYER y 48H, separando: Legalizados (approved), Pendientes por legalizar (pending) y Descartados/Rechazados (rejected). NUNCA sumes rejected como legalizados.
 4. Prioriza alertas críticas: [DISCREPANCIA_FECHA], [DUPLICADO_POSIBLE], [CAIDA_ANORMAL], [BORRADOR_PENDIENTE], [FALTA_POR_PEDIR_VENCIDO] (por impacto COP), [ACUERDO_VENCIDO_CRITICO] (>30d), [ENTREGA_POST_VENCIMIENTO], ítems en $0 y Semáforo Andon de Inventario.
-5. Cita siempre identificadores exactos (#sequence_id, #accounting_id para productos, fecha YYYY-MM-DD, estado, OC, asunto de correo). NUNCA uses la sigla "SKU" ni menciones "base_price" ni "inventory_stocks".
+5. Cita siempre identificadores exactos (#sequence_id, #accounting_id para productos, fecha YYYY-MM-DD, estado, OC, asunto de correo). NUNCA uses la sigla "SKU", ni menciones "base_price" ni "inventory_stocks", ni uses emojis.
 6. Responde en español conciso, directo y ejecutivo (viñetas cortas, sin relleno).
 
 ${ctx.promptText}`;
@@ -148,15 +154,22 @@ ${ctx.promptText}`;
       const responses = await Promise.all(
         calls.map(async call => {
           toolsUsed.push(call.name);
-          const output = await executeCopilotTool(
-            call.name,
-            (call.args || {}) as Record<string, unknown>,
-            {
-              supabaseAdmin,
-              defaultTargetDate: ctx.targetDate,
-              todayBogota,
-            }
-          );
+          let output: unknown;
+          try {
+            output = await executeCopilotTool(
+              call.name,
+              (call.args || {}) as Record<string, unknown>,
+              {
+                supabaseAdmin,
+                defaultTargetDate: ctx.targetDate,
+                todayBogota,
+              }
+            );
+          } catch (toolErr: unknown) {
+            const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+            console.error(`[Copilot Tool Error] ${call.name}:`, toolErr);
+            output = { error: `Error ejecutando ${call.name}: ${errMsg}` };
+          }
           return {
             functionResponse: {
               name: call.name,

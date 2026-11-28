@@ -19000,6 +19000,23 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 517: Copiloto Operativo v5 — 4 Tools Analíticas Read-Only (10 Tools Totales, Cobertura 24/24 Preguntas Gemba)
+- **Estado del Contrato:** `🟢 EN IMPLEMENTACIÓN (Blindado por Goldfish Modo 1)`
+- **Archivos en Alcance:**
+  - `src/lib/orders/ordersCopilotAnalyticsTools.ts` (nuevo)
+  - `src/lib/orders/ordersCopilotTools.ts`
+  - `src/app/api/orders/copilot/route.ts`
+- **Alcance Contractual:**
+  1. **Paginación y Categorías en `getProductCatalog`:** paginación completa con `.range()` en lotes de 1.000 filas, incluyendo `category` mapeada con `CATEGORY_MAP` (`src/lib/constants.ts`, cero códigos abreviados `VE`/`FR`).
+  2. **4 Nuevas Tools Analíticas Read-Only:**
+     - `query_daily_analytics`: rankings de productos (`recurrence` / `quantity` / `value`), productos de 1 solo cliente, rankings de clientes, pedidos múltiples por cliente, desglose por categoría, distribución horaria + post-corte (`cutoff_hour_admin` desde `app_settings`, fallback `20`), y comparativo vs ayer (`-1d`) y semana pasada (`-7d`).
+     - `query_operational_anomalies`: auditoría de precios vs acuerdo vigente (herencia 3 niveles `SEDE -> MATRIZ -> MAESTRO` + `override_parent_off_agreement`, tolerancia `> $1`, excluyendo `is_off_agreement_split`, `is_gift_remission` y reposiciones vía `getOrderReplacementInfo`), acuerdos vencidos o por vencer (`<= 7d`), ítems repetidos por `(order_id, product_id, unit, variant_label)`, cantidades atípicas (`>= 3x` media 8 semanas con `n >= 3`), correos represados en `order_drafts` (48h) y devoluciones/PQR (`billing_returns` filtradas por `order_id`).
+     - `query_inventory_gaps`: 1 sola llamada a `resolveInitialInventory`, consolidación familiar con `convertStockToBaseUnit` + `normalizeDemandToKg` (separando `UN sin peso base`), Top faltantes (`demand > stock`) y Top sobrantes sin demanda (`stock >= minSurplusQty`).
+     - `query_missing_clients`: paridad exacta con `FrequencyRadarDrawer` reutilizando `computeFrequencyRadar` + `fetchOrdersWindowPaginated` y ventana `order_drafts` de 48h.
+  3. **Candados Anti-Truncamiento & Resiliencia:** chunking de `order_items` en lotes de `<= 30` `order_id`s, tope `topN` (`default 10`, `max 20`), `try/catch` individual por tool en `route.ts`, system prompt actualizado a `10 HERRAMIENTAS`, cero `SKU`, cero `base_price`, cero `inventory_stocks`, cero emojis y 100% `America/Bogota` vía `@/lib/dateUtils`.
+
+---
+
 ### Hoja de Ruta Fase 2 — Red de Nodos B2C Cross-Docking, Última Milla & Posicionamiento Agresivo (Sin Impacto en Código Fase 1)
 - **Fase 1 (Vigente — Operación Central B2B & Cimiento Único):**
   - Se conserva intacto el SEO base higiénico actual (`src/app/robots.ts`, `src/app/sitemap.ts` con 5 URLs estáticas, `src/app/layout.tsx`) y `$0` en pauta paga Hogar (Google Ads / SEM) para proteger la capacidad logística mientras se consolida la operación B2B.

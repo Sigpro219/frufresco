@@ -9,6 +9,12 @@ import {
   resolveInitialInventory,
 } from '@/lib/inventory/resolveInitialInventory';
 import { normalizeDemandToKg } from '@/lib/procurement/procurementNettingEngine';
+import {
+  runDailyAnalytics,
+  runInventoryGaps,
+  runMissingClients,
+  runOperationalAnomalies,
+} from '@/lib/orders/ordersCopilotAnalyticsTools';
 
 const GENERAL_INSTITUCIONAL_ID = 'd90a91e5-827c-473d-9d4f-3e28c7c91e15';
 const CLIENTES_HOGAR_ID = 'f7043ca1-94d5-4d25-bd10-fbf30ce120ee';
@@ -18,6 +24,7 @@ export interface CatalogProductRow {
   id: string;
   accounting_id: number | null;
   name: string;
+  category: string | null;
   parent_id: string | null;
   unit_of_measure: string | null;
   weight_kg: number | null;
@@ -27,17 +34,32 @@ export interface CatalogProductRow {
 
 let cachedCatalog: { rows: CatalogProductRow[]; fetchedAt: number } | null = null;
 
-async function getProductCatalog(supabaseAdmin: SupabaseClient): Promise<CatalogProductRow[]> {
+export async function getProductCatalog(supabaseAdmin: SupabaseClient): Promise<CatalogProductRow[]> {
   const nowMs = Date.now();
   if (cachedCatalog && nowMs - cachedCatalog.fetchedAt < CATALOG_CACHE_TTL_MS) {
     return cachedCatalog.rows;
   }
-  const { data, error } = await supabaseAdmin
-    .from('products')
-    .select('id, accounting_id, name, parent_id, unit_of_measure, weight_kg, min_inventory_level, is_active')
-    .eq('is_active', true);
-  if (error) throw error;
-  const rows = (data || []) as CatalogProductRow[];
+  const rows: CatalogProductRow[] = [];
+  const pageSize = 1000;
+  let page = 0;
+  let hasMore = true;
+  while (hasMore) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await supabaseAdmin
+      .from('products')
+      .select('id, accounting_id, name, category, parent_id, unit_of_measure, weight_kg, min_inventory_level, is_active')
+      .eq('is_active', true)
+      .range(from, to);
+    if (error) throw error;
+    if (data && data.length > 0) {
+      rows.push(...(data as CatalogProductRow[]));
+      hasMore = data.length === pageSize;
+      page++;
+    } else {
+      hasMore = false;
+    }
+  }
   cachedCatalog = { rows, fetchedAt: nowMs };
   return rows;
 }
@@ -127,7 +149,7 @@ function formatBogotaTs(iso: string | null | undefined): string {
   });
 }
 
-function convertStockToBaseUnit(rawStock: number, memberUom: string | null | undefined, targetBaseUnit: 'KG' | 'CJ' | 'DOC' | 'UN'): number {
+export function convertStockToBaseUnit(rawStock: number, memberUom: string | null | undefined, targetBaseUnit: 'KG' | 'CJ' | 'DOC' | 'UN'): number {
   const u = (memberUom || '').trim().toLowerCase();
   if (targetBaseUnit === 'KG') {
     if (u === 'lb' || u === 'libra' || u === 'libras') return rawStock * 0.5;
@@ -261,6 +283,98 @@ export const COPILOT_TOOL_DECLARATIONS: FunctionDeclaration[] = [
         },
       },
       required: ['productQueries'],
+    },
+  },
+  {
+    name: 'query_daily_analytics',
+    description:
+      'Analítica agregada de pedidos para una fecha o rango: producto más y menos recurrente, Top productos por kilos o valor, productos pedidos por 1 solo cliente, Top clientes, clientes con múltiples pedidos en el mismo día, desglose por categoría, distribución horaria/post-corte y comparativo contra ayer y la semana pasada.',
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        date: {
+          type: SchemaType.STRING,
+          description: 'Fecha de entrega YYYY-MM-DD (opcional; por defecto usa la fecha objetivo del tablero).',
+        },
+        dateTo: {
+          type: SchemaType.STRING,
+          description: 'Fecha final opcional YYYY-MM-DD para analizar un rango de días.',
+        },
+        metric: {
+          type: SchemaType.STRING,
+          description: 'Criterio de ranking de productos: "recurrence" (por defecto), "quantity" o "value".',
+        },
+        groupByFamily: {
+          type: SchemaType.BOOLEAN,
+          description: 'Si es true, agrupa hijos dentro de su producto Padre.',
+        },
+        topN: {
+          type: SchemaType.NUMBER,
+          description: 'Cantidad de resultados en Top/Bottom (default 10, máx 20).',
+        },
+      },
+    },
+  },
+  {
+    name: 'query_operational_anomalies',
+    description:
+      'Auditoría operativa del día: detecta pedidos con precios distintos al acuerdo vigente del cliente, acuerdos vencidos o próximos a vencer (<=7 días), ítems repetidos dentro del mismo pedido, cantidades atípicas (>=3x promedio 8 semanas), correos pendientes represados con antigüedad en horas, pedidos en pending_approval y PQR/devoluciones/reposiciones del día.',
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        date: {
+          type: SchemaType.STRING,
+          description: 'Fecha de entrega YYYY-MM-DD (opcional; por defecto usa la fecha objetivo del tablero).',
+        },
+        expiringWithinDays: {
+          type: SchemaType.NUMBER,
+          description: 'Días de antelación para alertar acuerdos por vencer (default 7).',
+        },
+        topN: {
+          type: SchemaType.NUMBER,
+          description: 'Tope por lista de hallazgos (default 10, máx 20).',
+        },
+      },
+    },
+  },
+  {
+    name: 'query_inventory_gaps',
+    description:
+      'Calcula el balance global Demanda vs Inventario Real (vía resolveInitialInventory y familias Padre-Hijo) para una fecha, devolviendo el Top de faltantes por comprar y el Top de productos con stock alto en bodega pero 0 demanda (riesgo de merma).',
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        targetDate: {
+          type: SchemaType.STRING,
+          description: 'Fecha de operación YYYY-MM-DD (opcional; por defecto fecha objetivo del tablero).',
+        },
+        topN: {
+          type: SchemaType.NUMBER,
+          description: 'Cantidad de resultados en faltantes y sobrantes (default 10, máx 20).',
+        },
+        minSurplusQty: {
+          type: SchemaType.NUMBER,
+          description: 'Stock mínimo para considerar sobrante sin demanda (default 5).',
+        },
+      },
+    },
+  },
+  {
+    name: 'query_missing_clients',
+    description:
+      'Consulta los clientes B2B habituales de este día de la semana (Radar de Frecuencias, últimas 8 semanas) que todavía NO han enviado pedido para la fecha objetivo, incluyendo si tienen borrador pendiente en bandeja de entrada.',
+    parameters: {
+      type: SchemaType.OBJECT,
+      properties: {
+        targetDate: {
+          type: SchemaType.STRING,
+          description: 'Fecha de entrega YYYY-MM-DD (opcional; por defecto fecha objetivo del tablero).',
+        },
+        topN: {
+          type: SchemaType.NUMBER,
+          description: 'Máximo de clientes faltantes a listar (default 15, máx 25).',
+        },
+      },
     },
   },
 ];
@@ -940,6 +1054,22 @@ export async function executeCopilotTool(
         agreementPrice: clientAgreement ? (agMap.has(p.id) ? agMap.get(p.id) : 'Fuera de acuerdo') : undefined,
       })),
     };
+  }
+
+  if (name === 'query_daily_analytics') {
+    return runDailyAnalytics(deps, args, getProductCatalog);
+  }
+
+  if (name === 'query_operational_anomalies') {
+    return runOperationalAnomalies(deps, args, getProductCatalog);
+  }
+
+  if (name === 'query_inventory_gaps') {
+    return runInventoryGaps(deps, args, getProductCatalog, convertStockToBaseUnit);
+  }
+
+  if (name === 'query_missing_clients') {
+    return runMissingClients(deps, args);
   }
 
   return { error: `Herramienta desconocida: ${name}` };
