@@ -352,7 +352,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
     const isChild = !!formData.parent_id && formData.parent_id !== product.id;
     const isSelfChild = formData.parent_id === product.id || localChildren.some(c => c.id === product.id);
     const hasOtherChildren = localChildren.some(c => c.id !== product.id);
-    const isParent = !isChild && (hasOtherChildren || product.parent_id === product.id || localChildren.length > 0);
+    const isParent = !isChild && (hasOtherChildren || formData.parent_id === product.id || localChildren.length > 0);
     const hasChildren = localChildren.length > 0;
 
     const [filterOnlyActiveChildren, setFilterOnlyActiveChildren] = useState(true);
@@ -2451,23 +2451,154 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                 </div>
                             )}
                         </div>
-                    ) : (
-                        /* SI ES HIJO O STANDALONE, NO HABRÍAN CAMBIOS */
+                    ) : (() => {
+                        const linkedParentObj = formData.parent_id && formData.parent_id !== product.id
+                            ? allProducts.find(i => i.id === formData.parent_id)
+                            : null;
+                        return (
+                        /* SI ES HIJO O STANDALONE */
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                            {/* Banner de Estado Explícito + Acción Directa */}
+                            <div style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '10px',
+                                padding: '10px 12px',
+                                borderRadius: '10px',
+                                border: isChild ? '1px solid #BFDBFE' : '1px solid #A7F3D0',
+                                backgroundColor: isChild ? '#EFF6FF' : '#ECFDF5',
+                                flexWrap: 'wrap'
+                            }}>
+                                <div style={{ fontSize: '0.78rem', fontWeight: '800', color: isChild ? '#1E40AF' : '#065F46' }}>
+                                    {isChild
+                                        ? `Hijo de: #${linkedParentObj?.accounting_id || linkedParentObj?.sku || '---'} - ${linkedParentObj?.name || 'Padre vinculado'}`
+                                        : 'Producto Independiente (sin padre — opera aparte en Compras e Inventario)'}
+                                </div>
+                                {!readOnly && (isChild ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setFormData({ ...formData, parent_id: null });
+                                            setParentSearch('');
+                                            setShowParentResults(false);
+                                        }}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            padding: '5px 10px',
+                                            borderRadius: '8px',
+                                            border: '1px solid #FECACA',
+                                            backgroundColor: '#FEF2F2',
+                                            color: '#DC2626',
+                                            fontSize: '0.75rem',
+                                            fontWeight: '800',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        <X size={13} strokeWidth={2.5} /> Desvincular Padre
+                                    </button>
+                                ) : (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setShowAddChildSearch(prev => !prev);
+                                            setAddChildQuery('');
+                                        }}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            padding: '5px 10px',
+                                            borderRadius: '8px',
+                                            border: '1px solid #6EE7B7',
+                                            backgroundColor: 'white',
+                                            color: '#047857',
+                                            fontSize: '0.75rem',
+                                            fontWeight: '800',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        <Plus size={13} strokeWidth={2.5} /> Vincular producto hijo
+                                    </button>
+                                ))}
+                            </div>
+
+                            {/* Buscador compacto para agregar hijos directamente a un independiente */}
+                            {!isChild && showAddChildSearch && !readOnly && (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', padding: '8px', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #CBD5E1' }}>
+                                    <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+                                        <div style={{ position: 'relative', flex: 1 }}>
+                                            <input
+                                                type="text"
+                                                autoFocus
+                                                placeholder="Buscar producto hijo por nombre o ID Contable..."
+                                                value={addChildQuery}
+                                                onChange={(e) => setAddChildQuery(e.target.value)}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '6px 8px 6px 28px',
+                                                    borderRadius: '6px',
+                                                    border: '1px solid #2563EB',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '600',
+                                                    outline: 'none'
+                                                }}
+                                            />
+                                            <Search size={13} style={{ position: 'absolute', left: '8px', top: '50%', transform: 'translateY(-50%)', color: '#6B7280' }} />
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setShowAddChildSearch(false); setAddChildQuery(''); }}
+                                            style={{ padding: '6px 10px', borderRadius: '6px', border: '1px solid #D1D5DB', backgroundColor: 'white', color: '#6B7280', fontSize: '0.75rem', fontWeight: '600', cursor: 'pointer' }}
+                                        >
+                                            Cancelar
+                                        </button>
+                                    </div>
+                                    {addChildQuery.trim() && (
+                                        <div style={{ backgroundColor: 'white', border: '1px solid #D1D5DB', borderRadius: '8px', maxHeight: '160px', overflowY: 'auto' }}>
+                                            {availableChildrenCandidates.length === 0 ? (
+                                                <div style={{ padding: '8px 12px', fontSize: '0.75rem', color: '#9CA3AF', textAlign: 'center' }}>
+                                                    No se encontraron productos disponibles para vincular como hijo.
+                                                </div>
+                                            ) : (
+                                                availableChildrenCandidates.map((candidate) => (
+                                                    <div
+                                                        key={candidate.id}
+                                                        onClick={() => handleLinkChild(candidate)}
+                                                        style={{ padding: '6px 10px', borderBottom: '1px solid #F1F5F9', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.75rem' }}
+                                                    >
+                                                        <div>
+                                                            <span style={{ fontWeight: '800', color: '#2563EB', marginRight: '6px' }}>#{candidate.accounting_id || candidate.sku}</span>
+                                                            <span style={{ fontWeight: '600', color: '#1E293B' }}>{candidate.name}</span>
+                                                        </div>
+                                                        <span style={{ fontSize: '0.7rem', color: '#059669', fontWeight: '700' }}>+ Vincular</span>
+                                                    </div>
+                                                ))
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+
                         <div style={{ position: 'relative' }}>
                             <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#6B7280', marginBottom: '4px' }}>Vincular a Producto Padre (Hijo de...)</label>
                             <input
                                 type="text"
                                 placeholder={hasChildren ? "Bloqueado: Este producto ya es PADRE" : "Buscar padre por nombre o ID Contable..."}
-                                value={parentSearch || (formData.parent_id ? (() => {
-                                    const p = allProducts.find(i => i.id === formData.parent_id);
-                                    return p ? `ID: #${p.accounting_id || p.sku} - ${p.name}` : '';
-                                })() : '')}
+                                value={showParentResults ? parentSearch : (parentSearch || (linkedParentObj ? `ID: #${linkedParentObj.accounting_id || linkedParentObj.sku} - ${linkedParentObj.name}` : ''))}
                                 onChange={(e) => {
                                     setParentSearch(e.target.value);
                                     setShowParentResults(true);
                                 }}
-                                onFocus={() => !hasChildren && setShowParentResults(true)}
-                                disabled={hasChildren}
+                                onFocus={() => {
+                                    if (!hasChildren && !readOnly) {
+                                        setParentSearch('');
+                                        setShowParentResults(true);
+                                    }
+                                }}
+                                disabled={hasChildren || readOnly}
                                 style={{ 
                                     width: '100%', 
                                     padding: '0.8rem', 
@@ -2476,8 +2607,8 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                     fontSize: '0.95rem', 
                                     fontWeight: 'bold', 
                                     color: formData.parent_id ? '#1E40AF' : 'inherit',
-                                    backgroundColor: hasChildren ? '#F3F4F6' : 'white',
-                                    cursor: hasChildren ? 'not-allowed' : 'text'
+                                    backgroundColor: (hasChildren || readOnly) ? '#F3F4F6' : 'white',
+                                    cursor: (hasChildren || readOnly) ? 'not-allowed' : 'text'
                                 }}
                             />
                             {hasChildren && (
@@ -2501,7 +2632,8 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         .filter(p => 
                                             p.id !== product.id && 
                                             p.parent_id !== product.id &&
-                                            (p.name.toLowerCase().includes(parentSearch.toLowerCase()) || (p.accounting_id?.toString() || '').includes(parentSearch) || p.sku.toLowerCase().includes(parentSearch.toLowerCase()))
+                                            !(p.parent_id && p.parent_id !== p.id) &&
+                                            ((p.name || '').toLowerCase().includes(parentSearch.toLowerCase()) || (p.accounting_id?.toString() || '').includes(parentSearch) || (p.sku || '').toLowerCase().includes(parentSearch.toLowerCase()))
                                         )
                                         .slice(0, 10)
                                         .map(p => (
@@ -2524,7 +2656,9 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                 </div>
                             )}
                         </div>
-                    )}
+                        </div>
+                        );
+                    })()}
 
                     {/* Lógica de Desviación de Utilidad (Solo si es Hijo y NO es Padre de otros) */}
                     {!isParent && formData.parent_id && formData.parent_id !== product.id && (

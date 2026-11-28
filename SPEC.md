@@ -18988,6 +18988,18 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 516: Claridad de Jerarquía Padre/Hijo/Independiente y Desvinculación Directa en `EditProductModal`
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO`
+- **Archivo en Alcance:** `src/components/EditProductModal.tsx`
+- **Alcance Contractual:**
+  1. `isParent` evalúa `formData.parent_id === product.id` (no el prop inmutable `product.parent_id`).
+  2. Tab `2. Jerarquía Padre/Hijos` muestra banner explícito de estado:
+     - **Hijo (`isChild`):** muestra `Hijo de: #ID - Nombre` y botón rojo visible directo **`Desvincular Padre`** (`parent_id: null`).
+     - **Independiente (`!isChild`):** muestra `Producto Independiente (sin padre — opera aparte en Compras e Inventario)` y botón **`+ Vincular producto hijo`** sin contaminar `parent_id = self` antes de tener hijos.
+  3. Blindajes defensivos: `value` editable con backspace al buscar padre, `disabled={hasChildren || readOnly}`, null-guard en `(p.name || '')` y `(p.sku || '')`, y bloqueo de jerarquías de 3 niveles (`!(p.parent_id && p.parent_id !== p.id)`). Cero emojis (solo Lucide) y `#ID` (`accounting_id`) prevalente.
+
+---
+
 ### Hoja de Ruta Fase 2 — Red de Nodos B2C Cross-Docking, Última Milla & Posicionamiento Agresivo (Sin Impacto en Código Fase 1)
 - **Fase 1 (Vigente — Operación Central B2B & Cimiento Único):**
   - Se conserva intacto el SEO base higiénico actual (`src/app/robots.ts`, `src/app/sitemap.ts` con 5 URLs estáticas, `src/app/layout.tsx`) y `$0` en pauta paga Hogar (Google Ads / SEM) para proteger la capacidad logística mientras se consolida la operación B2B.
