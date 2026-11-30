@@ -353,7 +353,8 @@ export function calculateProcurementNetting(params: {
         const pName = prodCatalog?.name || it.product_name || it.nickname || 'Producto Desconocido';
         const sublist = (prodCatalog?.purchase_sublist || 'GENERAL CORABASTOS').toUpperCase().trim();
         const parentId = prodCatalog?.parent_id || null;
-        const minInv = prodCatalog?.min_inventory_level ? parseFloat(String(prodCatalog.min_inventory_level)) : 0;
+        const isChildSku = Boolean(parentId) && parentId !== pId;
+        const minInv = isChildSku ? 0 : (prodCatalog?.min_inventory_level ? parseFloat(String(prodCatalog.min_inventory_level)) : 0);
 
         const norm = normalizeDemandToKg({
             quantity: Number(it.quantity) || 0,
@@ -452,8 +453,15 @@ export function calculateProcurementNetting(params: {
             const parentName = fi.parent_id ? (parentMap[fi.parent_id] || fi.product_name) : fi.product_name;
             const requested = Math.round(fi.raw_demand_kg * 100) / 100;
 
-            // Stock de seguridad: únicamente amortigua la primera línea (línea base estándar)
-            const safety = (idx === 0 && applySafetyStock) ? (fi.min_inventory_level || 0) : 0;
+            // Stock de seguridad: exclusivo del SKU Padre / Raíz (jamás de hijos)
+            const parentCatalogMeta = catalogProducts[familyKey];
+            const parentSafetyFromCatalog = parentCatalogMeta?.min_inventory_level !== undefined && parentCatalogMeta?.min_inventory_level !== null
+                ? parseFloat(String(parentCatalogMeta.min_inventory_level)) || 0
+                : null;
+            const resolvedFamilySafety = parentSafetyFromCatalog !== null
+                ? parentSafetyFromCatalog
+                : (familyKey === fi.product_id ? (fi.min_inventory_level || 0) : 0);
+            const safety = (idx === 0 && applySafetyStock) ? resolvedFamilySafety : 0;
             const grossReq = Math.round((requested + safety) * 100) / 100;
 
             // Deducir stock disponible

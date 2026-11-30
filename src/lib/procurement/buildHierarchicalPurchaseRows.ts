@@ -6,6 +6,7 @@ export interface CatalogFamilyMember {
     accounting_id?: number | string | null;
     unit_of_measure?: string | null;
     parent_id?: string | null;
+    min_inventory_level?: number | string | null;
     [key: string]: any;
 }
 
@@ -50,6 +51,7 @@ export type HierarchicalPurchaseRow<T extends PurchaseRowInput = PurchaseRowInpu
     is_stock_only: boolean;
     familyTotalStock?: number;
     familyTotalDemand?: number;
+    familySafetyStock?: number;
     netToBuy?: number;
 };
 
@@ -73,6 +75,14 @@ export function buildHierarchicalPurchaseRows<T extends PurchaseRowInput>(
     const bySublistMap: Record<string, T[]> = {};
 
     tasks.forEach((it) => {
+        const demandaVal = Number(it.demanda_neta ?? it.raw_order_qty ?? it.total_requested ?? 0);
+        const stockVal =
+            stockMap[it.product_id] !== undefined
+                ? Number(stockMap[it.product_id] || 0)
+                : Number(it.stock_bodega || 0);
+        // V4: Filtrar de raíz filas 0/0 (ni hijos ni standalones sin demanda ni stock)
+        if (demandaVal <= 0 && stockVal <= 0) return;
+
         const sublistKey = (it.sublist || it.category || 'GENERAL').toString();
         if (!bySublistMap[sublistKey]) bySublistMap[sublistKey] = [];
         bySublistMap[sublistKey].push(it);
@@ -167,13 +177,26 @@ export function buildHierarchicalPurchaseRows<T extends PurchaseRowInput>(
                             { name: b.product_name, familyKey: famName }
                         )
                     );
-                    normalizedDemandedRows.forEach((r) =>
+                    normalizedDemandedRows.forEach((r) => {
+                        const catProd = catalogById[r.product_id];
+                        const isChildSku = Boolean(catProd?.parent_id) && catProd.parent_id !== r.product_id;
+                        const safety = isChildSku ? 0 : Number(catProd?.min_inventory_level || 0);
+                        const standaloneNet = Math.max(
+                            0,
+                            Number((r.demanda_neta + safety - r.stock_bodega).toFixed(2))
+                        );
                         compiled.push({
                             ...r,
+                            familyTotalStock: r.stock_bodega,
+                            familyTotalDemand: r.demanda_neta,
+                            familySafetyStock: safety,
+                            netToBuy: standaloneNet,
+                            a_comprar: standaloneNet,
+                            con_merma: standaloneNet,
                             row_type: 'standalone',
                             is_stock_only: false,
-                        })
-                    );
+                        });
+                    });
                     return;
                 }
 
@@ -235,9 +258,10 @@ export function buildHierarchicalPurchaseRows<T extends PurchaseRowInput>(
 
                 const familyTotalStock = Number(familyTotalStockRaw.toFixed(2));
                 const familyTotalDemand = Number(familyTotalDemandRaw.toFixed(2));
+                const familySafetyStock = Number(famProd?.min_inventory_level || 0);
                 const netToBuy = Math.max(
                     0,
-                    Number((familyTotalDemand - familyTotalStock).toFixed(2))
+                    Number((familyTotalDemand + familySafetyStock - familyTotalStock).toFixed(2))
                 );
 
                 compiled.push({
@@ -258,6 +282,7 @@ export function buildHierarchicalPurchaseRows<T extends PurchaseRowInput>(
                     con_merma: netToBuy,
                     familyTotalStock,
                     familyTotalDemand,
+                    familySafetyStock,
                     netToBuy,
                     row_type: 'family',
                     is_stock_only: false,

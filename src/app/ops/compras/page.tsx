@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useAuth } from "../../../lib/authContext";
@@ -16,6 +16,11 @@ import {
   type CatalogFamilyMember,
   type HierarchicalPurchaseRow
 } from '@/lib/procurement/buildHierarchicalPurchaseRows';
+import {
+  buildBuyerCardGroups,
+  isChildCoveredByFamily,
+  type BuyerCardGroup as PureBuyerCardGroup,
+} from '@/lib/procurement/buyerCardGroups';
 import {
   computeBuyerRouteRanks,
   sortBuyerGroups,
@@ -163,6 +168,7 @@ export default function ProcurementPage() {
   );
   const [providers, setProviders] = useState<any[]>([]);
   const [filterCategory, setFilterCategory] = useState<string>("");
+  const [coverageFilter, setCoverageFilter] = useState<"to_buy" | "covered" | "all">("to_buy");
   const [showFilterGrid, setShowFilterGrid] = useState(false);
   const [conversions, setConversions] = useState<any[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
@@ -254,6 +260,7 @@ export default function ProcurementPage() {
   const [targetDateLabel, setTargetDateLabel] = useState("");
   const [purchaseSuccess, setPurchaseSuccess] = useState(false);
   const [quickPurchaseModalItem, setQuickPurchaseModalItem] = useState<ProcurementTask | null>(null);
+  const [quickPurchaseTargetQty, setQuickPurchaseTargetQty] = useState<number>(0);
   const [quickPurchasePriceStr, setQuickPurchasePriceStr] = useState("");
   const [isSubmittingQuickPurchase, setIsSubmittingQuickPurchase] = useState(false);
 
@@ -580,7 +587,7 @@ export default function ProcurementPage() {
           const prod = productMap[t.product_id];
           const pName = prod?.parent_id ? (parentMap[prod.parent_id] || prod.name) : (prod?.name || "");
           const baseName = prod?.name || `Producto #${t.product_id.split("-")[0]}`;
-          let name = prod?.accounting_id ? `#${prod.accounting_id} ${baseName}` : baseName;
+          let name = baseName;
           if (t.variant_label) {
             name = `${name} (${t.variant_label})`;
           }
@@ -644,10 +651,12 @@ export default function ProcurementPage() {
         const compiledNetting = calculateProcurementNetting({
           items: nettingInputs,
           stocks: stockMap,
+          catalogProducts: nextCatalogById,
           options: { mermaFactor: 0.0, applySafetyStock: true },
         });
 
         const nettingByKey = new Map(compiledNetting.map(c => [`${c.product_id}__${c.canonical_spec}`, c]));
+        const keyCountMap = new Map<string, number>();
         formatted.forEach(gt => {
           const prod = productMap[gt.product_id];
           const cSpec = getCanonicalProcurementSpec({
@@ -656,12 +665,27 @@ export default function ProcurementPage() {
             product: prod || { name: '' },
             purchase_unit: prod?.unit_of_measure || gt.unit,
           });
-          const match = nettingByKey.get(`${gt.product_id}__${cSpec}`) || compiledNetting.find(c => c.product_id === gt.product_id);
+          const key = `${gt.product_id}__${cSpec}`;
+          keyCountMap.set(key, (keyCountMap.get(key) || 0) + 1);
+        });
+        formatted.forEach(gt => {
+          const prod = productMap[gt.product_id];
+          const cSpec = getCanonicalProcurementSpec({
+            variant_label: gt.variant_label || '',
+            product_name: prod?.name || '',
+            product: prod || { name: '' },
+            purchase_unit: prod?.unit_of_measure || gt.unit,
+          });
+          const key = `${gt.product_id}__${cSpec}`;
+          const match = nettingByKey.get(key) || compiledNetting.find(c => c.product_id === gt.product_id);
           if (match) {
-            gt.raw_order_qty = match.raw_demand_kg;
+            const isMultiTaskSameKey = (keyCountMap.get(key) || 0) > 1;
+            gt.raw_order_qty = isMultiTaskSameKey ? Number(gt.total_requested || 0) : match.raw_demand_kg;
             gt.min_inventory_level = match.safety_stock;
             gt.applied_stock = match.applied_stock;
-            gt.meta_neteo = match.net_to_buy;
+            gt.meta_neteo = isMultiTaskSameKey
+              ? Math.max(0, Number(gt.total_requested || 0))
+              : match.net_to_buy;
           }
         });
 
@@ -1191,7 +1215,7 @@ export default function ProcurementPage() {
                 type: 'queja',
                 priority: 'urgent',
                 status: 'pending',
-                subject: `[ALERTA: Quiebre en Plaza - Requiere Acción Inmediata] ${selectedTask.product_name} (${ordItem.quantity} ${selectedTask.unit})`,
+                subject: `[ALERTA: Quiebre en Plaza - Requiere Acción Inmediata] ${selectedTask.accounting_id ? `#${selectedTask.accounting_id} ` : ""}${selectedTask.product_name} (${ordItem.quantity} ${selectedTask.unit})`,
                 description: `El comprador en Corabastos reportó quiebre de abastecimiento ("NO LO HAY") a las ${new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' })}.\nMotivo: ${shortageReason}.\n\nSe requiere contactar al cliente de inmediato para acordar: 1) Sustitución de SKU en bodega, 2) Retiro limpio de remisión (Col K), o 3) Anexión a próximo pedido (D+1).`,
                 defect_category_l1: 'comercial_cliente',
                 defect_subtype_l2: 'producto_agotado_plaza',
@@ -1284,9 +1308,12 @@ export default function ProcurementPage() {
       alert("Por favor selecciona un proveedor primero en el modal de compras.");
       return;
     }
-    const qtyToBuy = (quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased;
+    const qtyToBuy = quickPurchaseTargetQty > 0
+      ? quickPurchaseTargetQty
+      : Math.max(0, (quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased);
     if (qtyToBuy <= 0) {
       setQuickPurchaseModalItem(null);
+      setQuickPurchaseTargetQty(0);
       return;
     }
 
@@ -1320,10 +1347,11 @@ export default function ProcurementPage() {
       });
       if (pErr) throw pErr;
 
+      const nextTotalPurchased = Number(((quickPurchaseModalItem.total_purchased || 0) + qtyToBuy).toFixed(2));
       const { error: tErr } = await supabase
         .from("procurement_tasks")
         .update({
-          total_purchased: quickPurchaseModalItem.meta_neteo,
+          total_purchased: nextTotalPurchased,
           status: "completed"
         })
         .eq("id", quickPurchaseModalItem.id);
@@ -1332,6 +1360,7 @@ export default function ProcurementPage() {
       if (typeof navigator !== "undefined") navigator.vibrate?.(40);
       const nextBalance = receivedCash - (spentCash + (quickPayMethod === 'cash' ? cost : 0));
       setQuickPurchaseModalItem(null);
+      setQuickPurchaseTargetQty(0);
       setQuickPurchasePriceStr("");
       (window as any).showToast?.(
         `Compra registrada. Saldo en mano: ${formatMoney(nextBalance)}`,
@@ -1572,12 +1601,81 @@ export default function ProcurementPage() {
   // Helper Fecha
   const todayYMD = getBogotaDateString();
 
-  // Cálculos de Gamificación y Dashboard
-  const completedTasks = tasks.filter((t) => t.status === "completed").length;
-  const partialTasks = tasks.filter((t) => t.status === "partial").length;
-  const pendingTasks = tasks.filter((t) => t.status === "pending").length;
+  // Agrupación Jerárquica Canónica (Escenario 518: Espejo 1:1 Planilla ↔ /ops/compras + Cumplimiento Agregado)
+  type BuyerCardGroup = PureBuyerCardGroup<ProcurementTask & { sublist?: string; demanda_neta?: number; a_comprar?: number }>;
+
+  const buildGroupsForTasks = (sourceTasks: ProcurementTask[]): BuyerCardGroup[] => {
+    const providerBodegaMap: Record<string, number> = {};
+    sourceTasks.forEach((t) => {
+      const baseKey = t.parent_id || t.product_id;
+      if (providerBodegaMap[baseKey] !== undefined) return;
+      const gNorm = normalizeProviderText(t.parent_name || t.product_name);
+      const matchedProv = providers.find((p) => {
+        const pNorm = normalizeProviderText(p.product || "");
+        return pNorm && (gNorm.includes(pNorm) || pNorm.includes(gNorm));
+      });
+      if (matchedProv?.warehouse_location) {
+        const num = parseInt(String(matchedProv.warehouse_location).replace(/[^0-9]/g, ""), 10);
+        if (!Number.isNaN(num)) providerBodegaMap[baseKey] = num;
+      }
+    });
+
+    return buildBuyerCardGroups({
+      tasks: sourceTasks.map((t) => ({
+        ...t,
+        sublist: t.category,
+        demanda_neta: t.raw_order_qty ?? t.total_requested,
+        a_comprar: t.meta_neteo ?? t.total_requested,
+      })),
+      catalogMembersByFamily,
+      stockMap,
+      catalogById,
+      sortMode,
+      routeRankMap,
+      providerBodegaMap,
+    });
+  };
+
+  const visibleTasks = useMemo(
+    () =>
+      tasks.filter(
+        (t) => !filterCategory || filterCategory === "Ver Todo" || t.category === filterCategory
+      ),
+    [tasks, filterCategory]
+  );
+
+  const sortedGroups = useMemo(
+    () => buildGroupsForTasks(visibleTasks),
+    [visibleTasks, catalogMembersByFamily, stockMap, catalogById, providers, sortMode, routeRankMap]
+  );
+
+  const allSortedGroups = useMemo(
+    () => buildGroupsForTasks(tasks),
+    [tasks, catalogMembersByFamily, stockMap, catalogById, providers, sortMode, routeRankMap]
+  );
+
+  const activeToBuyGroups = useMemo(
+    () => sortedGroups.filter((g) => !g.isCoveredByStock),
+    [sortedGroups]
+  );
+
+  const coveredGroups = useMemo(
+    () => sortedGroups.filter((g) => g.isCoveredByStock),
+    [sortedGroups]
+  );
+
+  const displayedGroups = useMemo(() => {
+    if (coverageFilter === "to_buy") return activeToBuyGroups;
+    if (coverageFilter === "covered") return coveredGroups;
+    return sortedGroups;
+  }, [coverageFilter, activeToBuyGroups, coveredGroups, sortedGroups]);
+
+  // Cálculos de Gamificación y Dashboard (exclusivamente sobre grupos Por Comprar)
+  const completedTasks = activeToBuyGroups.filter((g) => g.status === "completed").length;
+  const partialTasks = activeToBuyGroups.filter((g) => g.status === "partial").length;
+  const pendingTasks = activeToBuyGroups.filter((g) => g.status === "pending").length;
   const totalProgress =
-    tasks.length > 0 ? (completedTasks / tasks.length) * 100 : 0;
+    activeToBuyGroups.length > 0 ? (completedTasks / activeToBuyGroups.length) * 100 : (tasks.length > 0 ? 100 : 0);
   const noveltyCount = novelties.length;
   const rejectionCount = novelties.filter(n => n.novelty_type === 'rejection').length;
 
@@ -1629,15 +1727,15 @@ export default function ProcurementPage() {
   }, [profile, filterCategory, selectedDate]);
 
   const categoryStats = allowedCategories.map((cat) => {
-    const catTasks = tasks.filter((t) => t.category === cat);
-    const completed = catTasks.filter((t) => t.status === "completed").length;
+    const catGroups = allSortedGroups.filter((g) => g.category === cat && !g.isCoveredByStock);
+    const completed = catGroups.filter((g) => g.status === "completed").length;
     const percentage =
-      catTasks.length > 0 ? Math.round((completed / catTasks.length) * 100) : 0;
-    return { name: cat as string, percentage, count: catTasks.length };
+      catGroups.length > 0 ? Math.round((completed / catGroups.length) * 100) : 0;
+    return { name: cat as string, percentage, count: catGroups.length };
   });
   const currentCategoryStat = filterCategory && filterCategory !== "Ver Todo"
     ? categoryStats.find(s => s.name === filterCategory)
-    : { percentage: totalProgress, count: tasks.length };
+    : { percentage: Math.round(totalProgress), count: activeToBuyGroups.length };
     
   const currentProgress = currentCategoryStat ? currentCategoryStat.percentage : 0;
   
@@ -2294,7 +2392,7 @@ export default function ProcurementPage() {
               .map((task) => (
                 <tr key={task.id}>
                   <td></td>
-                  <td>{task.product_name}</td>
+                  <td>{task.accounting_id ? `#${task.accounting_id} ` : ""}{task.product_name}</td>
                   <td>{task.variant_label || "-"}</td>
                   <td>{task.category}</td>
                   <td>
@@ -2308,131 +2406,12 @@ export default function ProcurementPage() {
       </div>
 
       {(() => {
-        const visibleTasks = tasks.filter(
-          (t) => !filterCategory || filterCategory === "Ver Todo" || t.category === filterCategory
-        );
-
-        const hierarchicalRows = buildHierarchicalPurchaseRows(
-          visibleTasks.map((t) => ({
-            ...t,
-            sublist: t.category,
-            demanda_neta: t.raw_order_qty ?? t.total_requested,
-            a_comprar: t.meta_neteo ?? t.total_requested,
-          })),
-          catalogMembersByFamily,
-          stockMap,
-          { catalogById }
-        );
-
-        type BuyerCardGroup = {
-          product_id: string;
-          product_name_base: string;
-          category: string;
-          delivery_date: string;
-          total_requested: number;
-          total_purchased: number;
-          unit: string;
-          status: "pending" | "partial" | "completed";
-          items: ProcurementTask[];
-          childRows: HierarchicalPurchaseRow<ProcurementTask & { sublist?: string; demanda_neta?: number; a_comprar?: number }>[];
-          familyRow?: HierarchicalPurchaseRow<ProcurementTask & { sublist?: string; demanda_neta?: number; a_comprar?: number }>;
-          familyTotalDemand: number;
-          familyTotalStock: number;
-          netToBuy: number;
-          hasRejection: boolean;
-          hasDeficit: boolean;
-          hasWarning: boolean;
-        };
-
-        const groupedMap: Record<string, BuyerCardGroup> = {};
-
-        hierarchicalRows.forEach((row) => {
-          const baseKey = row.family_id || row.parent_id || row.product_id;
-          if (!groupedMap[baseKey]) {
-            let baseName = row.parent_name || row.product_name;
-            const idx = baseName.lastIndexOf(" (");
-            if (idx !== -1 && baseName.endsWith(")")) {
-              baseName = baseName.slice(0, idx);
-            }
-            groupedMap[baseKey] = {
-              product_id: baseKey,
-              product_name_base: baseName,
-              category: row.sublist || row.category || "S/N",
-              delivery_date: row.delivery_date || "",
-              total_requested: 0,
-              total_purchased: 0,
-              unit: row.unit || "Kg",
-              status: "pending",
-              items: [],
-              childRows: [],
-              familyTotalDemand: 0,
-              familyTotalStock: 0,
-              netToBuy: 0,
-              hasRejection: false,
-              hasDeficit: false,
-              hasWarning: false,
-            };
-          }
-
-          const g = groupedMap[baseKey];
-          if (row.row_type === "family") {
-            g.familyRow = row;
-            g.familyTotalDemand = row.familyTotalDemand ?? row.demanda_neta ?? 0;
-            g.familyTotalStock = row.familyTotalStock ?? row.stock_bodega ?? 0;
-            g.netToBuy = row.netToBuy ?? row.a_comprar ?? 0;
-            return;
-          }
-
-          g.childRows.push(row);
-          if (!row.is_stock_only) {
-            g.items.push(row as unknown as ProcurementTask);
-            g.total_requested += Number(row.total_requested || 0);
-            g.total_purchased += Number(row.total_purchased || 0);
-            if (!g.delivery_date && row.delivery_date) g.delivery_date = row.delivery_date;
-            if (row.hasRejection) g.hasRejection = true;
-            if (row.hasDeficit) g.hasDeficit = true;
-            if (row.hasWarning) g.hasWarning = true;
-          }
-        });
-
-        Object.values(groupedMap).forEach((group) => {
-          if (group.items.length === 0) {
-            group.status = "completed";
-          } else {
-            const allCompleted = group.items.every((item) => item.status === "completed");
-            const anyPartial = group.items.some((item) => item.status === "partial" || item.total_purchased > 0);
-            group.status = allCompleted ? "completed" : anyPartial ? "partial" : "pending";
-          }
-          if (!group.familyRow) {
-            group.familyTotalDemand = group.items.reduce((acc, it) => acc + Number(it.raw_order_qty ?? it.total_requested ?? 0), 0);
-            group.familyTotalStock = group.items.reduce((acc, it) => acc + Number(it.applied_stock || 0), 0);
-            group.netToBuy = group.items.reduce((acc, it) => acc + Number(it.meta_neteo ?? it.total_requested ?? 0), 0);
-          }
-        });
-
-        const providerBodegaMap: Record<string, number> = {};
-        Object.values(groupedMap).forEach((g) => {
-          const gNorm = normalizeProviderText(g.product_name_base);
-          const matchedProv = providers.find((p) => {
-            const pNorm = normalizeProviderText(p.product || "");
-            return pNorm && (gNorm.includes(pNorm) || pNorm.includes(gNorm));
-          });
-          if (matchedProv?.warehouse_location) {
-            const num = parseInt(String(matchedProv.warehouse_location).replace(/[^0-9]/g, ""), 10);
-            if (!Number.isNaN(num)) providerBodegaMap[g.product_id] = num;
-          }
-        });
-
-        const sortedGroups = sortBuyerGroups(
-          Object.values(groupedMap),
-          sortMode,
-          routeRankMap,
-          providerBodegaMap
-        );
-
-        const openTaskForPurchase = (task: ProcurementTask) => {
+        const openTaskForPurchase = (task: ProcurementTask, familyRemaining?: number) => {
           setSelectedTask(task);
           setPickupTimeMinutes(0);
+          if (familyRemaining !== undefined) {
+            setQty(familyRemaining > 0 ? String(familyRemaining) : "");
+          }
           const u = (task.unit || "").toLowerCase();
           if (u === "unidad" || u === "und") setPurchaseUnit("Unidad");
           else if (u === "bulto") setPurchaseUnit("Bulto");
@@ -2441,7 +2420,7 @@ export default function ProcurementPage() {
           else setPurchaseUnit("Kg");
         };
 
-        const firstPendingGroup = sortedGroups.find((g) => g.status !== "completed" && g.items.some((it) => it.status !== "completed"));
+        const firstPendingGroup = activeToBuyGroups.find((g) => g.status !== "completed" && g.items.some((it) => it.status !== "completed"));
         const firstPendingItem = firstPendingGroup?.items.find((it) => it.status !== "completed") || null;
         const matchedNextProv = firstPendingItem
           ? providers.find((p) => getProviderMatchScore(p, firstPendingItem) > 0)
@@ -2452,8 +2431,8 @@ export default function ProcurementPage() {
               id: firstPendingItem.id,
               productName: firstPendingItem.product_name,
               accountingId: firstPendingItem.accounting_id ?? null,
-              pendingQty: Math.max(0, Number((firstPendingItem.meta_neteo ?? firstPendingItem.total_requested ?? 0) - (firstPendingItem.total_purchased || 0))),
-              unit: firstPendingItem.unit,
+              pendingQty: Math.max(0, Number((firstPendingGroup?.netToBuy ?? 0) - (firstPendingGroup?.total_purchased ?? 0))),
+              unit: firstPendingGroup?.unit || firstPendingItem.unit,
               warehouseLocation: matchedNextProv?.warehouse_location ?? null,
               puesto: matchedNextProv?.puesto ?? null,
               hasAlert: !!(firstPendingItem.hasRejection || firstPendingItem.hasDeficit || firstPendingItem.hasWarning),
@@ -2462,19 +2441,19 @@ export default function ProcurementPage() {
 
         return (
           <>
-            <div className="no-print" style={{ marginBottom: "1rem" }}>
+            <div className="no-print" style={{ marginBottom: "0.75rem" }}>
               <BuyerCashBar
                 receivedCash={receivedCash}
                 spentCash={spentCash}
                 creditTotal={creditTotal}
                 hasActiveBudget={matchingBudgets.length > 0}
                 budgetStatus={budgetStatus}
-                completedCount={visibleTasks.filter((t) => t.status === "completed").length}
-                totalCount={visibleTasks.length}
+                completedCount={completedTasks}
+                totalCount={activeToBuyGroups.length}
                 nextTask={nextTaskInfo}
                 onBuyNextTask={(taskId) => {
                   const found = visibleTasks.find((t) => t.id === taskId);
-                  if (found) openTaskForPurchase(found);
+                  if (found) openTaskForPurchase(found, firstPendingGroup?.familyRemaining);
                 }}
                 sortMode={sortMode}
                 onSortModeChange={setSortMode}
@@ -2482,6 +2461,44 @@ export default function ProcurementPage() {
                 buyerName={buyerName}
               />
             </div>
+
+            {/* Filtro rápido de cobertura: Por Comprar | Cubiertos Bodega | Todos */}
+            {!loading && tasks.length > 0 && (
+              <div className="no-print" style={{ display: "flex", gap: "0.5rem", marginBottom: "0.85rem", flexWrap: "wrap" }}>
+                {(
+                  [
+                    { id: "to_buy", label: "Por Comprar", count: activeToBuyGroups.length },
+                    { id: "covered", label: "Cubiertos Bodega", count: coveredGroups.length },
+                    { id: "all", label: "Todos", count: sortedGroups.length },
+                  ] as const
+                ).map((tab) => {
+                  const active = coverageFilter === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setCoverageFilter(tab.id)}
+                      style={{
+                        padding: "0.45rem 0.9rem",
+                        borderRadius: "9999px",
+                        border: active ? "1px solid var(--ops-primary)" : "1px solid var(--ops-border)",
+                        backgroundColor: active ? "rgba(16, 185, 129, 0.14)" : "var(--ops-surface)",
+                        color: active ? "var(--ops-primary)" : "var(--ops-text-muted)",
+                        fontSize: "0.78rem",
+                        fontWeight: "800",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "0.4rem",
+                      }}
+                    >
+                      <span>{tab.label}</span>
+                      <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.9 }}>({tab.count})</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
       {loading ? (
         <div style={{ textAlign: "center", padding: "4rem 2rem", animation: "pulse 2s infinite" }}>
@@ -2530,15 +2547,16 @@ export default function ProcurementPage() {
               </p>
             </div>
           )}
-          {sortedGroups.map((group) => {
+          {displayedGroups.map((group) => {
               const isHierarchical = !!group.familyRow || group.childRows.length > 1 || (group.items[0] && group.items[0].variant_label);
               const isDone = group.status === "completed";
+              const isCovered = group.isCoveredByStock;
 
               let groupBorderColor = "var(--ops-border)";
               if (group.hasRejection) groupBorderColor = "#EF4444";
               else if (group.hasDeficit) groupBorderColor = "#F59E0B";
               else if (group.hasWarning) groupBorderColor = "#FBBF24";
-              else if (isDone) groupBorderColor = "var(--ops-primary)";
+              else if (isCovered || isDone) groupBorderColor = "var(--ops-primary)";
               else if (group.status === "partial") groupBorderColor = "#F59E0B";
 
               return (
@@ -2548,11 +2566,11 @@ export default function ProcurementPage() {
                   style={{
                     display: "flex",
                     flexDirection: "column",
-                    gap: "0.85rem",
+                    gap: "0.75rem",
                     borderLeft: `6px solid ${groupBorderColor}`,
-                    opacity: isDone ? 0.75 : 1,
+                    opacity: isDone ? 0.8 : 1,
                     transition: "all 0.2s ease",
-                    padding: "1.2rem",
+                    padding: "1rem 1.15rem",
                     position: "relative",
                     backgroundColor: group.hasRejection ? "rgba(239, 68, 68, 0.07)" : undefined,
                     boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.15), inset 0 0 0 1px rgba(239, 68, 68, 0.18)" : undefined,
@@ -2560,23 +2578,41 @@ export default function ProcurementPage() {
                   }}
                   onClick={() => {
                     if (!isHierarchical && group.items[0]) {
-                      openTaskForPurchase(group.items[0]);
+                      openTaskForPurchase(group.items[0], group.familyRemaining);
                     }
                   }}
                 >
-                  {/* Card Header */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
-                    <div>
-                      <span style={{ fontSize: "0.68rem", color: "var(--ops-text-muted)", fontWeight: "900", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                        {group.category} • {formatDateFriendly(group.delivery_date)} {isDone && "(Listo)"}
-                      </span>
-                      <h2 style={{ margin: "0.2rem 0", fontSize: "1.15rem", fontWeight: "900", color: isDone ? "var(--ops-text-muted)" : "var(--ops-text)" }}>
-                        {group.product_name_base}
+                  {/* Card Header: Padre en MAYÚSCULA + #ID + UM + Estado */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "0.68rem", color: "var(--ops-text-muted)", fontWeight: "900", textTransform: "uppercase", letterSpacing: "0.05em" }}>
+                          {group.category} • {formatDateFriendly(group.delivery_date)}
+                        </span>
+                        <span style={{
+                          padding: "0.1rem 0.45rem",
+                          borderRadius: "6px",
+                          backgroundColor: "rgba(100, 116, 139, 0.14)",
+                          color: "var(--ops-text)",
+                          fontSize: "0.68rem",
+                          fontWeight: "900",
+                          letterSpacing: "0.04em"
+                        }}>
+                          {group.unit}
+                        </span>
+                      </div>
+                      <h2 style={{ margin: "0.25rem 0 0 0", fontSize: "1.1rem", fontWeight: "900", color: isDone ? "var(--ops-text-muted)" : "var(--ops-text)", display: "flex", alignItems: "baseline", gap: "0.45rem", flexWrap: "wrap" }}>
+                        <span>{group.product_name_base.toLocaleUpperCase("es-CO")}</span>
+                        {group.accounting_id !== undefined && group.accounting_id !== null && (
+                          <span style={{ fontSize: "0.75rem", fontWeight: "700", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                            #{group.accounting_id}
+                          </span>
+                        )}
                       </h2>
                     </div>
 
-                    {/* Novelty Badges */}
-                    <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem", alignItems: "flex-end" }}>
+                    {/* Novelty & Status Badges */}
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem", alignItems: "flex-end", flexShrink: 0 }}>
                       {group.hasRejection && (
                         <span className="badge-pulse-red" style={{
                           padding: "0.25rem 0.6rem", borderRadius: "20px", fontSize: "0.65rem", fontWeight: "900",
@@ -2605,96 +2641,84 @@ export default function ProcurementPage() {
                         </span>
                       )}
                       {!group.hasRejection && !group.hasDeficit && !group.hasWarning && (
-                        <span style={{ fontSize: "0.7rem", fontWeight: "800", color: isDone ? "var(--ops-primary)" : "var(--ops-text-muted)" }}>
-                          {isDone ? "COMPLETADO" : group.status === "partial" ? "EN PROCESO" : "PENDIENTE"}
-                        </span>
+                        isCovered ? (
+                          <span style={{
+                            display: "inline-flex", alignItems: "center", gap: "4px",
+                            padding: "0.2rem 0.55rem", borderRadius: "9999px",
+                            backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#10B981",
+                            border: "1px solid rgba(16, 185, 129, 0.35)",
+                            fontSize: "0.68rem", fontWeight: "900"
+                          }}>
+                            <CheckCircle2 size={12} /> CUBIERTO EN BODEGA
+                          </span>
+                        ) : (
+                          <span style={{ fontSize: "0.7rem", fontWeight: "800", color: isDone ? "var(--ops-primary)" : "var(--ops-text-muted)" }}>
+                            {isDone ? "LISTO" : group.status === "partial" ? "EN PROCESO" : "PENDIENTE"}
+                          </span>
+                        )
                       )}
                     </div>
                   </div>
 
-                  {/* Overall progress bar + Family Netting Summary (Escenario 495 parity) */}
-                  {(() => {
-                    const groupNetTarget = group.familyRow
-                      ? group.netToBuy
-                      : group.items.reduce((acc, it) => acc + Number(it.meta_neteo ?? it.total_requested ?? 0), 0);
-                    const groupAppliedStock = group.familyRow
-                      ? group.familyTotalStock
-                      : group.items.reduce((acc, it) => acc + Number(it.applied_stock || 0), 0);
-                    const netProgressPct = groupNetTarget > 0 ? Math.min(100, (group.total_purchased / groupNetTarget) * 100) : 100;
-                    return (
-                      <>
-                        <div style={{ width: "100%", height: "6px", backgroundColor: "var(--ops-border)", borderRadius: "3px", overflow: "hidden" }}>
-                          <div style={{
-                            width: `${netProgressPct}%`,
-                            height: "100%",
-                            backgroundColor: isDone ? "var(--ops-primary)" : "#F59E0B",
-                            transition: "width 0.4s ease"
-                          }} />
-                        </div>
+                  {/* Espejo 1:1 Minimalista: Solo STOCK INV vs DEMANDA (+Seg si > 0, Comprado si > 0) */}
+                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.6rem" }}>
+                    <div style={{
+                      padding: "0.55rem 0.75rem",
+                      borderRadius: "10px",
+                      backgroundColor: "rgba(13, 148, 136, 0.08)",
+                      border: "1px solid rgba(13, 148, 136, 0.22)"
+                    }}>
+                      <div style={{ fontSize: "0.65rem", fontWeight: "800", color: "#0D9488", letterSpacing: "0.05em" }}>STOCK INV</div>
+                      <div style={{ fontSize: "1.15rem", fontWeight: "900", color: "var(--ops-text)", fontVariantNumeric: "tabular-nums" }}>
+                        {formatNumber(group.familyTotalStock)} <span style={{ fontSize: "0.78rem", fontWeight: "700", color: "var(--ops-text-muted)" }}>{group.unit}</span>
+                      </div>
+                    </div>
+                    <div style={{
+                      padding: "0.55rem 0.75rem",
+                      borderRadius: "10px",
+                      backgroundColor: "rgba(59, 130, 246, 0.08)",
+                      border: "1px solid rgba(59, 130, 246, 0.22)"
+                    }}>
+                      <div style={{ fontSize: "0.65rem", fontWeight: "800", color: "#3B82F6", letterSpacing: "0.05em" }}>DEMANDA</div>
+                      <div style={{ fontSize: "1.15rem", fontWeight: "900", color: "var(--ops-text)", fontVariantNumeric: "tabular-nums" }}>
+                        {formatNumber(group.familyTotalDemand)} <span style={{ fontSize: "0.78rem", fontWeight: "700", color: "var(--ops-text-muted)" }}>{group.unit}</span>
+                      </div>
+                    </div>
+                  </div>
 
-                        {group.familyRow && (
-                          <div style={{
-                            fontSize: "0.74rem",
-                            fontWeight: "800",
-                            color: "#0D9488",
-                            backgroundColor: "rgba(13, 148, 136, 0.08)",
-                            border: "1px solid rgba(13, 148, 136, 0.25)",
-                            borderRadius: "8px",
-                            padding: "0.4rem 0.65rem",
-                            display: "flex",
-                            justifyContent: "space-between",
-                            flexWrap: "wrap",
-                            gap: "0.4rem"
-                          }}>
-                            <span>
-                              Demanda Familia: <strong>{formatNumber(group.familyTotalDemand)} {group.unit}</strong> − Stock Total Familia: <strong>{formatNumber(group.familyTotalStock)} {group.unit}</strong>
-                            </span>
-                            <span>
-                              Neto a Comprar: <strong>{formatNumber(group.netToBuy)} {group.unit}</strong>
-                            </span>
-                          </div>
-                        )}
-
-                        {/* Summary of quantities */}
-                        <div style={{ display: "flex", justifyContent: "flex-start", gap: "0.75rem", alignItems: "center", fontSize: "0.8rem", color: "var(--ops-text-muted)", flexWrap: "wrap" }}>
-                          <span>
-                            Meta: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(groupNetTarget)} {group.unit}</strong>{groupAppliedStock > 0 ? <> | Stock: <strong style={{ color: "#0D9488" }}>{formatNumber(groupAppliedStock)} {group.unit}</strong></> : null} | Comprado: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(group.total_purchased)} {group.unit}</strong> | Faltante: <strong style={{ color: isDone ? "#10B981" : "#F59E0B" }}>{formatNumber(Math.max(0, groupNetTarget - group.total_purchased))} {group.unit}</strong>
-                          </span>
-                          {group.total_purchased > groupNetTarget && (
-                            <span style={{
-                              color: "#3B82F6", fontWeight: "800", backgroundColor: "rgba(59, 130, 246, 0.15)",
-                              padding: "0.2rem 0.5rem", borderRadius: "4px", fontSize: "0.65rem", border: "1px solid rgba(59, 130, 246, 0.3)"
-                            }}>
-                              +{formatNumber(group.total_purchased - groupNetTarget)} {group.unit} EXCEDENTE
-                            </span>
-                          )}
-                          {group.hasRejection && (
-                            <span style={{
-                              color: "#EF4444", fontWeight: "800", backgroundColor: "rgba(239, 68, 68, 0.15)",
-                              padding: "0.2rem 0.5rem", borderRadius: "4px", fontSize: "0.65rem", border: "1px solid rgba(239, 68, 68, 0.3)"
-                            }}>
-                              {(() => {
-                                const rejQty = group.items.reduce((acc, item) => {
-                                  const itemNovs = novelties.filter(n => n.task_id === item.id && n.novelty_type === 'rejection');
-                                  return acc + itemNovs.reduce((nAcc, n) => nAcc + (n.quantity || 0), 0);
-                                }, 0);
-                                return `${rejQty.toFixed(0)} ${group.unit} EN DEVOLUCIÓN`;
-                              })()}
-                            </span>
-                          )}
-                        </div>
-                      </>
-                    );
-                  })()}
+                  {(group.safetyStock > 0 || group.total_purchased > 0) && (
+                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
+                      {group.safetyStock > 0 && (
+                        <span style={{
+                          padding: "0.18rem 0.5rem", borderRadius: "6px",
+                          backgroundColor: "rgba(245, 158, 11, 0.12)", color: "#F59E0B",
+                          border: "1px solid rgba(245, 158, 11, 0.3)",
+                          fontSize: "0.7rem", fontWeight: "800", fontVariantNumeric: "tabular-nums"
+                        }}>
+                          +Seg: {formatNumber(group.safetyStock)} {group.unit}
+                        </span>
+                      )}
+                      {group.total_purchased > 0 && (
+                        <span style={{
+                          padding: "0.18rem 0.5rem", borderRadius: "6px",
+                          backgroundColor: "rgba(16, 185, 129, 0.12)", color: "#10B981",
+                          border: "1px solid rgba(16, 185, 129, 0.3)",
+                          fontSize: "0.7rem", fontWeight: "800", fontVariantNumeric: "tabular-nums"
+                        }}>
+                          Comprado: {formatNumber(group.total_purchased)} {group.unit}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   {/* Children / Variants List Section */}
                   {isHierarchical && (
                     <div style={{
-                      marginTop: "0.5rem",
+                      marginTop: "0.25rem",
                       display: "grid",
-                      gap: "0.6rem",
+                      gap: "0.5rem",
                       borderTop: "1px solid var(--ops-border)",
-                      paddingTop: "0.75rem"
+                      paddingTop: "0.65rem"
                     }}>
                       {group.childRows.map((childRow) => {
                         if (childRow.is_stock_only) {
@@ -2706,21 +2730,31 @@ export default function ProcurementPage() {
                                 display: "grid",
                                 gridTemplateColumns: "1fr auto",
                                 alignItems: "center",
-                                padding: "0.6rem 0.8rem",
-                                borderRadius: "12px",
+                                padding: "0.55rem 0.75rem",
+                                borderRadius: "10px",
                                 backgroundColor: "rgba(100, 116, 139, 0.08)",
                                 border: "1px dashed var(--ops-border)",
                                 cursor: "not-allowed",
-                                opacity: 0.72,
+                                opacity: 0.78,
                               }}
                             >
-                              <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                                <span style={{ fontWeight: "700", fontSize: "0.85rem", color: "var(--ops-text-muted)" }}>
-                                  {childRow.accounting_id ? `#${childRow.accounting_id} ` : ""}{childRow.product_name}
-                                </span>
-                                <span style={{ fontSize: "0.75rem", color: "#0D9488", fontWeight: "700" }}>
-                                  Stock en Bodega: {formatNumber(childRow.stock_bodega)} {childRow.unit} (Solo Stock · Sin Demanda)
-                                </span>
+                              <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                                <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                                  <span style={{ fontWeight: "700", fontSize: "0.84rem", color: "var(--ops-text-muted)" }}>
+                                    ↳ {childRow.product_name}
+                                  </span>
+                                  {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
+                                    <span style={{ fontSize: "0.7rem", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                                      #{childRow.accounting_id}
+                                    </span>
+                                  )}
+                                  <span style={{ padding: "0.05rem 0.35rem", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "0.65rem", fontWeight: "800", color: "var(--ops-text-muted)" }}>
+                                    {childRow.unit}
+                                  </span>
+                                </div>
+                                <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                                  STOCK INV: <strong style={{ color: "#0D9488" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · DEMANDA: <strong>—</strong>
+                                </div>
                               </div>
                               <span
                                 title="Bloqueado: miembro solo-stock"
@@ -2728,15 +2762,15 @@ export default function ProcurementPage() {
                                   display: "inline-flex",
                                   alignItems: "center",
                                   gap: "4px",
-                                  padding: "0.25rem 0.55rem",
+                                  padding: "0.2rem 0.5rem",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(100, 116, 139, 0.18)",
                                   color: "var(--ops-text-muted)",
-                                  fontSize: "0.72rem",
+                                  fontSize: "0.68rem",
                                   fontWeight: "900",
                                 }}
                               >
-                                <X size={13} /> BLOQUEADO
+                                <X size={12} /> SOLO STOCK
                               </span>
                             </div>
                           );
@@ -2744,12 +2778,18 @@ export default function ProcurementPage() {
 
                         const item = childRow as unknown as ProcurementTask;
                         const itemDone = item.status === "completed";
+                        const coveredByFamily = isChildCoveredByFamily({
+                          groupDone: isDone,
+                          groupCoveredByStock: isCovered,
+                          itemDone,
+                          itemTotalPurchased: item.total_purchased,
+                        });
 
                         let itemStatusColor = "var(--ops-text-muted)";
                         if (item.hasRejection) itemStatusColor = "#EF4444";
                         else if (item.hasDeficit) itemStatusColor = "#F59E0B";
                         else if (item.hasWarning) itemStatusColor = "#EAB308";
-                        else if (itemDone) itemStatusColor = "var(--ops-primary)";
+                        else if (itemDone || coveredByFamily) itemStatusColor = "var(--ops-primary)";
 
                         return (
                           <div
@@ -2758,8 +2798,8 @@ export default function ProcurementPage() {
                               display: "grid",
                               gridTemplateColumns: "1fr auto",
                               alignItems: "center",
-                              padding: "0.6rem 0.8rem",
-                              borderRadius: "12px",
+                              padding: "0.55rem 0.75rem",
+                              borderRadius: "10px",
                               backgroundColor: "var(--ops-bg)",
                               border: `1px solid ${item.hasRejection || item.hasDeficit || item.hasWarning ? itemStatusColor : "var(--ops-border)"}`,
                               cursor: "pointer",
@@ -2767,11 +2807,11 @@ export default function ProcurementPage() {
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
-                              openTaskForPurchase(item);
+                              openTaskForPurchase(item, group.familyRemaining);
                             }}
                           >
-                            <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem" }}>
+                            <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
                                 {(item.hasRejection || item.hasDeficit || item.hasWarning) && (
                                   <span style={{
                                     width: "8px", height: "8px", borderRadius: "50%",
@@ -2779,20 +2819,28 @@ export default function ProcurementPage() {
                                     boxShadow: `0 0 6px ${itemStatusColor}`
                                   }} />
                                 )}
-                                <span style={{ fontWeight: "700", fontSize: "0.85rem", color: "var(--ops-text)" }}>
-                                  {item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")}
+                                <span style={{ fontWeight: "700", fontSize: "0.84rem", color: "var(--ops-text)" }}>
+                                  ↳ {item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")}
+                                </span>
+                                {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
+                                  <span style={{ fontSize: "0.7rem", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                                    #{childRow.accounting_id}
+                                  </span>
+                                )}
+                                <span style={{ padding: "0.05rem 0.35rem", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "0.65rem", fontWeight: "800", color: "var(--ops-text)" }}>
+                                  {childRow.unit}
                                 </span>
                               </div>
-                              <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", marginTop: "2px" }}>
-                                Meta: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(item.meta_neteo || 0)} {item.unit}</strong> | Comprado: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(item.total_purchased || 0)} {item.unit}</strong> | Faltante: <strong style={{ color: item.status === "completed" ? "#10B981" : "#F59E0B" }}>{formatNumber(Math.max(0, (item.meta_neteo || 0) - (item.total_purchased || 0)))} {item.unit}</strong>
-                              </div>
-                              <div style={{ fontSize: "0.7rem", color: "#64748B", marginTop: "2px", fontFamily: "monospace" }}>
-                                Fórmula: Ped {formatNumber(item.raw_order_qty || 0)} - Stock {formatNumber(item.applied_stock || 0)} + Seg {formatNumber(item.min_inventory_level || 0)}
+                              <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", fontVariantNumeric: "tabular-nums" }}>
+                                STOCK INV: <strong style={{ color: "#0D9488" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · DEMANDA: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong>
+                                {item.total_purchased > 0 && (
+                                  <> · Comprado: <strong style={{ color: "#10B981" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
+                                )}
                               </div>
                             </div>
 
                             {/* Variant Actions & Status Badge */}
-                            <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
+                            <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                               {itemDone && (
                                 <span style={{
                                   padding: "0.2rem 0.5rem",
@@ -2806,7 +2854,20 @@ export default function ProcurementPage() {
                                   COMPRADO
                                 </span>
                               )}
-                              {item.status === "partial" && (
+                              {coveredByFamily && (
+                                <span style={{
+                                  padding: "0.2rem 0.5rem",
+                                  borderRadius: "6px",
+                                  backgroundColor: "rgba(16, 185, 129, 0.12)",
+                                  color: "#10B981",
+                                  fontSize: "0.68rem",
+                                  fontWeight: "800",
+                                  border: "1px solid rgba(16, 185, 129, 0.25)"
+                                }}>
+                                  Cubierto por familia
+                                </span>
+                              )}
+                              {item.status === "partial" && !isDone && (
                                 <button
                                   onClick={() => handleCloseShortfall(item)}
                                   title="Cerrar faltante"
@@ -2819,7 +2880,7 @@ export default function ProcurementPage() {
                                   <Flag size={14} />
                                 </button>
                               )}
-                              {!itemDone && (
+                              {!itemDone && !isDone && (
                                 <button
                                   onClick={() => {
                                     let provId = selectedProvider || localStorage.getItem('last_provider_id');
@@ -2830,8 +2891,9 @@ export default function ProcurementPage() {
                                       alert("Por favor selecciona un proveedor primero en el modal de compras.");
                                       return;
                                     }
-                                    const qtyToBuy = (item.meta_neteo || 0) - item.total_purchased;
+                                    const qtyToBuy = group.familyRemaining;
                                     if (qtyToBuy <= 0) return;
+                                    setQuickPurchaseTargetQty(qtyToBuy);
                                     setQuickPurchaseModalItem(item);
                                     setQuickPurchasePriceStr("");
                                   }}
@@ -2896,7 +2958,7 @@ export default function ProcurementPage() {
             >
               <div>
                 <h3 style={{ margin: 0, fontSize: "1.25rem" }}>
-                  {selectedTask.product_name}
+                  {selectedTask.accounting_id ? `#${selectedTask.accounting_id} ` : ""}{selectedTask.product_name}
                 </h3>
                 <div
                   style={{ display: "flex", gap: "1rem", marginTop: "0.2rem" }}
@@ -4425,7 +4487,9 @@ export default function ProcurementPage() {
 
             <div style={{ marginBottom: "1rem", backgroundColor: "rgba(0,0,0,0.03)", padding: "0.8rem", borderRadius: "8px" }}>
               <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", fontWeight: "bold" }}>PRODUCTO</div>
-              <div style={{ fontSize: "0.95rem", fontWeight: "800", marginTop: "2px" }}>{selectedTask.product_name}</div>
+              <div style={{ fontSize: "0.95rem", fontWeight: "800", marginTop: "2px" }}>
+                {selectedTask.accounting_id ? `#${selectedTask.accounting_id} ` : ""}{selectedTask.product_name}
+              </div>
             </div>
 
             <div style={{ marginBottom: "1rem" }}>
@@ -4561,9 +4625,11 @@ export default function ProcurementPage() {
             </div>
 
             <div style={{ fontSize: "0.85rem", color: "var(--ops-text-muted)", marginBottom: "1rem" }}>
-              <strong style={{ color: "var(--ops-text)" }}>{quickPurchaseModalItem.product_name}</strong>
+              <strong style={{ color: "var(--ops-text)" }}>
+                {quickPurchaseModalItem.accounting_id ? `#${quickPurchaseModalItem.accounting_id} ` : ""}{quickPurchaseModalItem.product_name}
+              </strong>
               <div style={{ marginTop: "4px" }}>
-                Cantidad a comprar: <strong style={{ color: "var(--ops-primary)" }}>{((quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased).toFixed(1)} {quickPurchaseModalItem.unit}</strong>
+                Cantidad a comprar: <strong style={{ color: "var(--ops-primary)" }}>{(quickPurchaseTargetQty > 0 ? quickPurchaseTargetQty : Math.max(0, (quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased)).toFixed(1)} {quickPurchaseModalItem.unit}</strong>
               </div>
             </div>
 

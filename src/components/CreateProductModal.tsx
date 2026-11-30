@@ -8,6 +8,7 @@ import { CATEGORY_MAP, REVERSE_CATEGORY_MAP } from '@/lib/constants';
 import { Wand2, Sparkles, Loader2 } from 'lucide-react';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
+import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
 
 interface CreateProductModalProps {
     onClose: () => void;
@@ -371,6 +372,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                 .from('products')
                 .insert([{
                     ...formData,
+                    min_inventory_level: resolveSafeMinInventoryLevel(Boolean(formData.parent_id), formData.min_inventory_level),
                     image_url: uploadedImageUrl,
                     options_config: options.map(opt => {
                         const attr: any = masterAttributes.find((a: any) => a.name === opt.name);
@@ -573,17 +575,36 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
 
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.8rem', backgroundColor: '#F8FAFC', padding: '0.8rem', borderRadius: '12px', border: '1px solid #E2E8F0', alignItems: 'center' }}>
                                 <div>
-                                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: '#475569', marginBottom: '4px' }}>Control de Stock Mínimo</label>
+                                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: Boolean(formData.parent_id) ? '#64748B' : '#475569', marginBottom: '4px' }}>Control de Stock Mínimo</label>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         <input 
                                             type="number"
-                                            value={formData.min_inventory_level}
-                                            onChange={(e) => setFormData({ ...formData, min_inventory_level: parseInt(e.target.value) || 0 })}
-                                            style={{ width: '100%', padding: '0.6rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.95rem', fontWeight: '800', color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                                            disabled={Boolean(formData.parent_id)}
+                                            value={Boolean(formData.parent_id) ? 0 : formData.min_inventory_level}
+                                            onChange={(e) => {
+                                                if (Boolean(formData.parent_id)) return;
+                                                setFormData({ ...formData, min_inventory_level: parseInt(e.target.value) || 0 });
+                                            }}
+                                            style={{
+                                                width: '100%',
+                                                padding: '0.6rem',
+                                                borderRadius: '8px',
+                                                border: '1px solid #CBD5E1',
+                                                fontSize: '0.95rem',
+                                                fontWeight: '800',
+                                                color: Boolean(formData.parent_id) ? '#94A3B8' : '#0F172A',
+                                                backgroundColor: Boolean(formData.parent_id) ? '#F1F5F9' : '#FFFFFF',
+                                                cursor: Boolean(formData.parent_id) ? 'not-allowed' : 'text'
+                                            }}
                                             placeholder="0"
                                         />
                                         <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: '700' }}>{formData.unit_of_measure}</span>
                                     </div>
+                                    {Boolean(formData.parent_id) && (
+                                        <span style={{ display: 'block', fontSize: '0.68rem', color: '#64748B', fontWeight: '600', marginTop: '4px' }}>
+                                            Se gestiona exclusivamente en el SKU Padre
+                                        </span>
+                                    )}
                                 </div>
                                 <div style={{ backgroundColor: '#F1F5F9', padding: '0.5rem 0.8rem', borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '0.70rem', color: '#64748B', lineHeight: 1.25 }}>
                                     <span style={{ fontWeight: 800, color: '#334155', display: 'block', marginBottom: '2px' }}>🔒 Sincronización Contable:</span>
@@ -751,7 +772,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                                                     <div 
                                                         key={p.id}
                                                         onClick={() => {
-                                                            setFormData({ ...formData, parent_id: p.id });
+                                                            setFormData({ ...formData, parent_id: p.id, min_inventory_level: 0 });
                                                             setParentSearch('');
                                                             setShowParentResults(false);
                                                         }}

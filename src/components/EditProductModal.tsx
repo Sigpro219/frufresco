@@ -4,6 +4,7 @@ import { useState, useEffect, useMemo } from 'react';
 import Image from 'next/image';
 import { supabase, Product } from '@/lib/supabase';
 import { diagnoseStorageError, diagnoseDatabaseError } from '@/lib/errorUtils';
+import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
 import { 
     Lock, Unlock, Wand2, Sparkles, Loader2, ShieldAlert, ShieldCheck, Tag, Leaf, Flame, Zap, Check, Plus, 
     HelpCircle, Info, Scale, Package, Truck, X, BookOpen, ChefHat, Soup, 
@@ -377,7 +378,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
             setLinkingChild(true);
             const { error } = await supabase
                 .from('products')
-                .update({ parent_id: product.id })
+                .update({ parent_id: product.id, min_inventory_level: 0 })
                 .eq('id', childToLink.id);
 
             if (error) throw error;
@@ -392,7 +393,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
 
             setLocalChildren(prev => {
                 if (prev.some(c => c.id === childToLink.id)) return prev;
-                return [...prev, { ...childToLink, parent_id: product.id }];
+                return [...prev, { ...childToLink, parent_id: product.id, min_inventory_level: 0 }];
             });
             setShowAddChildSearch(false);
             setAddChildQuery('');
@@ -1119,7 +1120,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 category: formData.category,
                 unit_of_measure: formData.unit_of_measure?.toLowerCase() === 'unidad' ? 'Unidad' : 'Kg',
                 description: formData.description,
-                min_inventory_level: formData.min_inventory_level,
+                min_inventory_level: resolveSafeMinInventoryLevel(isChild, formData.min_inventory_level),
                 is_active: formData.is_active,
                 image_url: uploadedImageUrl,
                 parent_id: formData.parent_id,
@@ -1713,15 +1714,17 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         </div>
 
                                         <div>
-                                            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#B91C1C', marginBottom: '4px' }}>
+                                            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: isChild ? '#64748B' : '#B91C1C', marginBottom: '4px' }}>
                                                 Mín. Inventario ({formData.unit_of_measure || 'Kg'})
                                             </label>
                                             <input
                                                 type="number"
                                                 min="0"
                                                 step="1"
-                                                value={formData.min_inventory_level !== undefined && formData.min_inventory_level !== null ? formData.min_inventory_level : 0}
+                                                disabled={isChild || readOnly}
+                                                value={isChild ? 0 : (formData.min_inventory_level !== undefined && formData.min_inventory_level !== null ? formData.min_inventory_level : 0)}
                                                 onChange={(e) => {
+                                                    if (isChild) return;
                                                     const val = e.target.value === '' ? 0 : parseInt(e.target.value, 10);
                                                     setFormData({ ...formData, min_inventory_level: isNaN(val) ? 0 : val });
                                                 }}
@@ -1731,13 +1734,19 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                     width: '100%', 
                                                     padding: '0.8rem', 
                                                     borderRadius: '8px', 
-                                                    border: formData.min_inventory_level && formData.min_inventory_level > 0 ? '1.5px solid #FCA5A5' : '1px solid #D1D5DB', 
-                                                    backgroundColor: formData.min_inventory_level && formData.min_inventory_level > 0 ? '#FEF2F2' : '#FFFFFF', 
+                                                    border: isChild ? '1px solid #E2E8F0' : (formData.min_inventory_level && formData.min_inventory_level > 0 ? '1.5px solid #FCA5A5' : '1px solid #D1D5DB'), 
+                                                    backgroundColor: isChild ? '#F1F5F9' : (formData.min_inventory_level && formData.min_inventory_level > 0 ? '#FEF2F2' : '#FFFFFF'), 
                                                     fontSize: '1rem', 
                                                     fontWeight: '800', 
-                                                    color: formData.min_inventory_level && formData.min_inventory_level > 0 ? '#991B1B' : '#374151' 
+                                                    color: isChild ? '#94A3B8' : (formData.min_inventory_level && formData.min_inventory_level > 0 ? '#991B1B' : '#374151'),
+                                                    cursor: isChild || readOnly ? 'not-allowed' : 'text'
                                                 }}
                                             />
+                                            {isChild && (
+                                                <span style={{ display: 'block', fontSize: '0.7rem', color: '#64748B', fontWeight: '600', marginTop: '4px' }}>
+                                                    Se gestiona exclusivamente en el SKU Padre
+                                                </span>
+                                            )}
                                         </div>
 
                                         <div>
@@ -2479,7 +2488,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                     <button
                                         type="button"
                                         onClick={() => {
-                                            setFormData({ ...formData, parent_id: null });
+                                            setFormData({ ...formData, parent_id: null, min_inventory_level: 0 });
                                             setParentSearch('');
                                             setShowParentResults(false);
                                         }}
@@ -2620,7 +2629,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                 <div style={{ position: 'absolute', top: '100%', left: 0, right: 0, backgroundColor: 'white', border: '1px solid #D1D5DB', borderRadius: '8px', marginTop: '4px', boxShadow: '0 4px 12px rgba(0,0,0,0.1)', zIndex: 10, maxHeight: '200px', overflowY: 'auto' }}>
                                     <div 
                                         onClick={() => {
-                                            setFormData({ ...formData, parent_id: null });
+                                            setFormData({ ...formData, parent_id: null, min_inventory_level: 0 });
                                             setParentSearch('');
                                             setShowParentResults(false);
                                         }}
@@ -2640,7 +2649,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             <div 
                                                 key={p.id}
                                                 onClick={() => {
-                                                    setFormData({ ...formData, parent_id: p.id });
+                                                    setFormData({ ...formData, parent_id: p.id, min_inventory_level: 0 });
                                                     setParentSearch(`ID: #${p.accounting_id || p.sku} - ${p.name}`);
                                                     setShowParentResults(false);
                                                 }}

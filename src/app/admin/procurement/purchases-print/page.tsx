@@ -115,7 +115,7 @@ export default function PurchasesPrintPage() {
                     .eq('delivery_date', selectedDate),
                 supabase
                     .from('products')
-                    .select('id, name, unit_of_measure, purchase_sublist, parent_id, accounting_id')
+                    .select('id, name, unit_of_measure, purchase_sublist, parent_id, min_inventory_level, accounting_id')
                     .eq('is_active', true)
                     .range(0, 2999)
             ]);
@@ -169,13 +169,6 @@ export default function PurchasesPrintPage() {
                 }
             }
 
-            // 2. Ejecutar Motor Canónico de Neteo (Sin merma plana; Meta Neta de Neteo exacta)
-            const compiledNetting = calculateProcurementNetting({
-                items: itemsForNetting,
-                stocks: stockMap,
-                options: { mermaFactor: 0.0, applySafetyStock: true }
-            });
-
             const catalogList = catalogRes.data || [];
             const catalogById: Record<string, any> = {};
             const childrenByFamilyId: Record<string, any[]> = {};
@@ -184,6 +177,14 @@ export default function PurchasesPrintPage() {
                 const famId = p.parent_id || p.id;
                 if (!childrenByFamilyId[famId]) childrenByFamilyId[famId] = [];
                 childrenByFamilyId[famId].push(p);
+            });
+
+            // 2. Ejecutar Motor Canónico de Neteo (Sin merma plana; Meta Neta de Neteo exacta)
+            const compiledNetting = calculateProcurementNetting({
+                items: itemsForNetting,
+                stocks: stockMap,
+                catalogProducts: catalogById,
+                options: { mermaFactor: 0.0, applySafetyStock: true }
             });
 
             const baseCompiled: PurchaseItem[] = compiledNetting.map(row => {
@@ -296,6 +297,8 @@ export default function PurchasesPrintPage() {
                         return sum + (r.stock_bodega || 0);
                     }, 0);
                     const familyTotalDemand = childRows.reduce((sum, r) => sum + (r.demanda_neta || 0), 0);
+                    const familySafetyStock = Number(famProd?.min_inventory_level || 0);
+                    const familyNetToBuy = Math.max(0, Number((familyTotalDemand + familySafetyStock - familyTotalStock).toFixed(2)));
 
                     compiled.push({
                         id: `family-${sublistKey}-${famId}`,
@@ -309,8 +312,8 @@ export default function PurchasesPrintPage() {
                         unit: (famProd?.unit_of_measure || childRows[0]?.unit || 'KG').toUpperCase(),
                         demanda_neta: Number(familyTotalDemand.toFixed(2)),
                         stock_bodega: Number(familyTotalStock.toFixed(2)),
-                        a_comprar: Math.max(0, Number((familyTotalDemand - familyTotalStock).toFixed(2))),
-                        con_merma: Math.max(0, Number((familyTotalDemand - familyTotalStock).toFixed(2))),
+                        a_comprar: familyNetToBuy,
+                        con_merma: familyNetToBuy,
                         row_type: 'family'
                     });
                     childRows.forEach(c => compiled.push(c));
@@ -791,7 +794,7 @@ export default function PurchasesPrintPage() {
                                                                         fontSize: isFamilyRow ? '8.5pt' : (isChildRow ? '8pt' : '8.3pt'),
                                                                         lineHeight: 1.25
                                                                     }}>
-                                                                        {it.product_name}
+                                                                        {isFamilyRow ? (it.product_name || '').toLocaleUpperCase('es-CO') : it.product_name}
                                                                     </span>
                                                                     {it.accounting_id !== undefined && it.accounting_id !== null && (
                                                                         <span style={{ 
