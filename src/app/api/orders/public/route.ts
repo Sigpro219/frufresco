@@ -413,7 +413,13 @@ export async function POST(request: Request) {
             console.error('Exception during B2C profile sync in checkout:', profileSyncErr.message);
         }
 
-        // 1. Crear la cabecera del pedido (con fallback si logistics_data no existe en esquema legado)
+        // 1. Crear la cabecera del pedido (blindaje server-side anti-spoofing de pago)
+        order.payment_status = order.payment_method === 'payroll_deduction' ? 'payroll_authorized' : 'Pendiente';
+        delete order.wompi_transaction_id;
+        if (order.status !== 'pending_payment') {
+            order.status = 'pending_approval';
+        }
+
         let { data: orderData, error: orderError } = await supabase
             .from('orders')
             .insert(order)

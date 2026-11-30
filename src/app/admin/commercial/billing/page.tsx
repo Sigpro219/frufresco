@@ -210,6 +210,9 @@ export interface CutPreviewOrder {
     logistics_data?: any;
     order_items?: Array<{ id?: string; unit_price?: number | null }>;
     origin_source?: string;
+    payment_method?: string | null;
+    payment_status?: string | null;
+    wompi_transaction_id?: string | null;
     profile: {
         company_name: string;
         razon_social?: string;
@@ -380,7 +383,8 @@ export function resolveOrderBillingInfo(order: any, parentsMap: Map<string, any>
         // B2C
         const method = (order?.payment_method || prof.preferred_payment_method || '').toLowerCase();
         const status = (order?.payment_status || '').toLowerCase();
-        const isPaidOnline = method.includes('wompi') || method.includes('bold') || method.includes('pasarela') || status === 'paid' || status === 'pagado' || status === 'approved';
+        const isPaidOnline = status === 'paid' || status === 'pagado' || status === 'approved' || Boolean(order?.wompi_transaction_id);
+        const isWompiPending = !isPaidOnline && (method.includes('wompi') || method.includes('bold') || method.includes('pasarela'));
 
         if (isPaidOnline) {
             paymentInfo = {
@@ -392,6 +396,18 @@ export function resolveOrderBillingInfo(order: any, parentsMap: Map<string, any>
                 bg: '#EFF6FF',
                 color: '#1E40AF',
                 border: '#BFDBFE',
+                icon: CreditCard
+            };
+        } else if (isWompiPending) {
+            paymentInfo = {
+                label: 'Pasarela (Wompi)',
+                sublabel: 'Pago Pendiente',
+                type: 'online_pending',
+                days: 0,
+                isCredit: false,
+                bg: '#FEF3C7',
+                color: '#92400E',
+                border: '#FCD34D',
                 icon: CreditCard
             };
         } else {
@@ -2812,6 +2828,9 @@ export default function BillingDashboard() {
                     logistics_data: o.logistics_data,
                     order_items: o.order_items || [],
                     origin_source: o.origin_source,
+                    payment_method: o.payment_method ?? null,
+                    payment_status: o.payment_status ?? null,
+                    wompi_transaction_id: o.wompi_transaction_id ?? null,
                     profile: prof ? {
                         company_name: prof.company_name || 'Cliente sin nombre',
                         razon_social: prof.razon_social,
@@ -2985,6 +3004,12 @@ export default function BillingDashboard() {
                 const formattedInvNum = `${prefix}-${numRaw}`;
                 const primaryFv = isNcSlot ? pickPrimaryFvInvoice(o.billing_invoices || []) : null;
 
+                const ordMethod = String(o.payment_method || '').toLowerCase();
+                const ordPayStatus = String(o.payment_status || '').toLowerCase();
+                const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
+                    && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
+                    && !o.wompi_transaction_id;
+
                 return {
                     order_id: o.id,
                     cut_id: newCut.id,
@@ -2997,7 +3022,7 @@ export default function BillingDashboard() {
                     total_tax: totalTax,
                     total_final: total,
                     status: 'pending',
-                    payment_status: isB2B ? 'pending' : 'paid',
+                    payment_status: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
                     due_date: getBogotaDateString(dueDate)
                 };
             });

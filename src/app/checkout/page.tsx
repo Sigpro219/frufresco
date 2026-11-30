@@ -70,10 +70,11 @@ import GooglePlacesAddressInput from '@/components/checkout/GooglePlacesAddressI
 const QuickViewModal = dynamic(() => import('../../components/QuickViewModal'), { ssr: false });
 
 export default function CheckoutPage() {
+    const isWompiEnabled = Boolean((process.env.NEXT_PUBLIC_WOMPI_PUBLIC_KEY || '').trim()) || isSandboxMode();
     const { items, totalPrice, removeItem, clearCart, updateItemQuantity, addItem } = useCart();
     const [isMounted, setIsMounted] = useState(false);
     const [loadingLastOrder, setLoadingLastOrder] = useState(false);
-    const [paymentMethod, setPaymentMethod] = useState<'wompi' | 'contra_entrega' | 'payroll_deduction'>('wompi');
+    const [paymentMethod, setPaymentMethod] = useState<'wompi' | 'contra_entrega' | 'payroll_deduction'>(isWompiEnabled ? 'wompi' : 'contra_entrega');
     const [isCollaborator, setIsCollaborator] = useState(false);
     const [collaboratorInfo, setCollaboratorInfo] = useState<{ id?: string; contact_name?: string; document_id?: string; role?: string } | null>(null);
     const [name, setName] = useState('');
@@ -468,7 +469,7 @@ export default function CheckoutPage() {
                     }
                 }
             }
-            if (savedPayment === 'wompi' || savedPayment === 'contra_entrega') {
+            if ((savedPayment === 'wompi' && isWompiEnabled) || savedPayment === 'contra_entrega') {
                 setPaymentMethod(savedPayment);
             }
             if (savedIsGift === 'true') {
@@ -646,6 +647,14 @@ export default function CheckoutPage() {
     };
 
     const handlePaymentMethodChange = (val: 'wompi' | 'contra_entrega' | 'payroll_deduction') => {
+        if (val === 'wompi' && !isWompiEnabled) {
+            notify(locale === 'es'
+                ? 'La pasarela Wompi está en activación. Por favor usa Pago Contra Entrega.'
+                : 'Wompi gateway is being activated. Please use Cash on Delivery.',
+                'warning'
+            );
+            return;
+        }
         if (val === 'contra_entrega' && !isB2B && totalPrice > maxOrderHogarCod) {
             notify(locale === 'es' 
                 ? `Por políticas de seguridad, los pedidos para Hogar con pago contra entrega tienen un límite máximo de $${maxOrderHogarCod.toLocaleString('es-CO')}. Para pedidos superiores, por favor selecciona pago en línea con Wompi (PSE, Tarjeta o Nequi).`
@@ -659,11 +668,11 @@ export default function CheckoutPage() {
     };
 
     useEffect(() => {
-        if (!isB2B && totalPrice > maxOrderHogarCod && paymentMethod === 'contra_entrega') {
+        if (isWompiEnabled && !isB2B && totalPrice > maxOrderHogarCod && paymentMethod === 'contra_entrega') {
             setPaymentMethod('wompi');
             localStorage.setItem('checkout_payment_method', 'wompi');
         }
-    }, [isB2B, totalPrice, maxOrderHogarCod, paymentMethod]);
+    }, [isWompiEnabled, isB2B, totalPrice, maxOrderHogarCod, paymentMethod]);
 
     const handleNotesChange = (val: string) => {
         setSpecialNotes(val);
@@ -2844,7 +2853,8 @@ export default function CheckoutPage() {
                                     borderRadius: '12px',
                                     border: `2px solid ${paymentMethod === 'wompi' ? 'var(--primary)' : '#E2E8F0'}`,
                                     backgroundColor: paymentMethod === 'wompi' ? 'rgba(5, 150, 105, 0.04)' : '#FFFFFF',
-                                    cursor: 'pointer',
+                                    cursor: isWompiEnabled ? 'pointer' : 'not-allowed',
+                                    opacity: isWompiEnabled ? 1 : 0.6,
                                     display: 'flex',
                                     flexDirection: 'column',
                                     gap: '4px',
@@ -2867,6 +2877,11 @@ export default function CheckoutPage() {
                                         <span style={{ fontWeight: '900', fontSize: '0.86rem', color: '#0F172A', fontFamily: 'var(--font-outfit), sans-serif' }}>
                                             {locale === 'es' ? 'Pago Seguro Online' : 'Secure Online Payment'}
                                         </span>
+                                        {!isWompiEnabled && (
+                                            <span style={{ fontSize: '0.62rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', border: '1px solid #FCD34D', padding: '1px 6px', borderRadius: '999px' }}>
+                                                {locale === 'es' ? 'En activación' : 'Activating'}
+                                            </span>
+                                        )}
                                     </div>
                                     <ShieldCheck size={16} color={paymentMethod === 'wompi' ? 'var(--primary)' : '#94A3B8'} />
                                 </div>
