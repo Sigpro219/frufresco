@@ -4,9 +4,9 @@ import React, { useState, useEffect, Suspense } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import {
     ShieldCheck, AlertTriangle, Camera, CheckCircle2, Loader2,
-    Package, ArrowLeft, Send, UploadCloud, MessageCircle, FileText,
-    Clock, Check, Store, Truck, Phone, User, Calendar, ExternalLink,
-    Sparkles, RefreshCw, Scale, Info, ChevronRight, X
+    Package, ArrowLeft, Send, MessageCircle, FileText,
+    Clock, Truck, Phone, User, Calendar,
+    Sparkles, RefreshCw, Scale, Info, X
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -30,27 +30,60 @@ interface OrderDto {
 }
 
 const NOVELTY_TYPES = [
-    { id: 'averia', label: 'Avería / Producto magullado o golpeado', short: 'Avería Física', icon: AlertTriangle, color: '#DC2626' },
+    { id: 'averia', label: 'Avería / Producto magullado o golpeado', short: 'Golpeado / Magullado', icon: AlertTriangle, color: '#DC2626' },
     { id: 'fisiologia', label: 'Fisiología / Sobremaduro o pasado', short: 'Sobremaduro', icon: Sparkles, color: '#D97706' },
     { id: 'fitopatologia', label: 'Fitopatología / Pudrición o moho', short: 'Pudrición / Moho', icon: AlertTriangle, color: '#B91C1C' },
-    { id: 'faltante', label: 'Faltante de kilos en pesaje / báscula', short: 'Faltante en Báscula', icon: Scale, color: '#0284C7' },
-    { id: 'calibre', label: 'Calibre o especificación no conforme', short: 'Calibre Incorrecto', icon: Package, color: '#7C3AED' },
-    { id: 'cadena_frio', label: 'Cadena de frío / Daño térmico o deshidratación', short: 'Daño Térmico', icon: Info, color: '#0891B2' },
-    { id: 'otro', label: 'Otro motivo no especificado', short: 'Otro Motivo', icon: FileText, color: '#64748B' }
+    { id: 'faltante', label: 'Faltante de kilos en pesaje / báscula', short: 'Faltante de peso', icon: Scale, color: '#0284C7' },
+    { id: 'calibre', label: 'Calibre o especificación no conforme', short: 'Calibre incorrecto', icon: Package, color: '#7C3AED' },
+    { id: 'cadena_frio', label: 'Cadena de frío / Daño térmico o deshidratación', short: 'Daño térmico', icon: Info, color: '#0891B2' },
+    { id: 'otro', label: 'Otro motivo no especificado', short: 'Otro motivo', icon: FileText, color: '#64748B' }
 ];
+
+const CARD_SHELL_STYLE: React.CSSProperties = {
+    width: '100%',
+    maxWidth: '560px',
+    backgroundColor: '#FFFFFF',
+    borderRadius: '24px',
+    border: '1px solid #E5EBE6',
+    boxShadow: '0 18px 40px -16px rgba(11, 79, 58, 0.12)',
+    overflow: 'hidden',
+    boxSizing: 'border-box',
+};
+
+const CLOSE_BTN_STYLE: React.CSSProperties = {
+    width: '36px',
+    height: '36px',
+    borderRadius: '9999px',
+    backgroundColor: '#F3F6F4',
+    border: '1px solid #E2E8E4',
+    color: '#334155',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    flexShrink: 0,
+    transition: 'background-color 0.15s ease, color 0.15s ease',
+};
+
+const SECTION_LABEL_STYLE: React.CSSProperties = {
+    display: 'block',
+    fontSize: '0.72rem',
+    fontWeight: 700,
+    color: '#334155',
+    textTransform: 'uppercase',
+    letterSpacing: '0.06em',
+};
 
 function PqrsContent() {
     const searchParams = useSearchParams();
     const router = useRouter();
     const orderIdParam = searchParams.get('id') || searchParams.get('order_id');
 
-    // Estado de datos
     const [order, setOrder] = useState<OrderDto | null>(null);
     const [orderItems, setOrderItems] = useState<OrderItemDto[]>([]);
     const [loading, setLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-    // Formulario de novedad
     const [reportType, setReportType] = useState<'product' | 'general'>('product');
     const [selectedItemId, setSelectedItemId] = useState<string>('');
     const [reasonId, setReasonId] = useState<string>(NOVELTY_TYPES[0].id);
@@ -60,15 +93,12 @@ function PqrsContent() {
     const [contactPhone, setContactPhone] = useState<string>('');
     const [resolutionPref, setResolutionPref] = useState<'reposicion' | 'nota_credito'>('reposicion');
 
-    // Fotografía
     const [photoBase64, setPhotoBase64] = useState<string | null>(null);
     const [photoPreview, setPhotoPreview] = useState<string | null>(null);
 
-    // Búsqueda manual si no hay order_id
     const [lookupQuery, setLookupQuery] = useState('');
     const [isSearching, setIsSearching] = useState(false);
 
-    // Envío y ticket
     const [submitting, setSubmitting] = useState(false);
     const [formError, setFormError] = useState<string | null>(null);
     const [ticketResult, setTicketResult] = useState<{
@@ -80,7 +110,29 @@ function PqrsContent() {
         reason: string;
     } | null>(null);
 
-    // Cargar orden vía API Route Agnóstica (Bypass de RLS seguro con Service Role)
+    const handleClose = () => {
+        router.push('/');
+    };
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const savedName = localStorage.getItem('checkout_name') || '';
+        const savedPhone = localStorage.getItem('checkout_phone') || '';
+        if (savedName) setContactName((prev) => prev || savedName);
+        if (savedPhone) setContactPhone((prev) => prev || savedPhone);
+    }, []);
+
+    useEffect(() => {
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key !== 'Escape') return;
+            const activeTag = document.activeElement?.tagName;
+            if (activeTag === 'INPUT' || activeTag === 'TEXTAREA' || activeTag === 'SELECT') return;
+            router.push('/');
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [router]);
+
     useEffect(() => {
         const fetchOrderData = async (targetId: string) => {
             setLoading(true);
@@ -101,9 +153,9 @@ function PqrsContent() {
                 if (json.items && json.items.length > 0) {
                     setSelectedItemId(json.items[0].id);
                 }
-            } catch (err: any) {
+            } catch (err) {
                 console.error('Error fetching order for PQRS:', err);
-                setErrorMsg('Error de conexión al cargar la remisión. Intente de nuevo.');
+                setErrorMsg('Error de conexión al cargar el pedido. Intente de nuevo.');
             } finally {
                 setLoading(false);
             }
@@ -116,7 +168,6 @@ function PqrsContent() {
         }
     }, [orderIdParam]);
 
-    // Manejo de captura / subida de foto
     const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         if (e.target.files && e.target.files[0]) {
             const file = e.target.files[0];
@@ -135,10 +186,9 @@ function PqrsContent() {
         setPhotoPreview(null);
     };
 
-    const selectedProduct = orderItems.find(i => i.id === selectedItemId);
-    const selectedReasonObj = NOVELTY_TYPES.find(r => r.id === reasonId) || NOVELTY_TYPES[0];
+    const selectedProduct = orderItems.find((i) => i.id === selectedItemId);
+    const selectedReasonObj = NOVELTY_TYPES.find((r) => r.id === reasonId) || NOVELTY_TYPES[0];
 
-    // Enviar reclamo a la API segura
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (!order?.id) return;
@@ -159,13 +209,13 @@ function PqrsContent() {
                 return;
             }
             if (!photoBase64) {
-                setFormError('Por protocolo de calidad es obligatorio adjuntar una fotografía clara de la novedad.');
+                setFormError('Por favor adjunta una fotografía clara de la novedad para tramitar tu garantía.');
                 return;
             }
         }
 
         if (!description.trim()) {
-            setFormError('Por favor ingresa una breve descripción de lo ocurrido para la auditoría técnica.');
+            setFormError('Por favor ingresa una breve descripción de lo ocurrido.');
             return;
         }
 
@@ -205,16 +255,15 @@ function PqrsContent() {
                 resolutionPref: result.resolution_preference,
                 reason: selectedReasonObj.short
             });
-
-        } catch (err: any) {
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Error al enviar el reporte. Verifica tu conexión.';
             console.error('Error submitting PQRS:', err);
-            setFormError(err.message || 'Error al enviar la radicación. Verifique su conexión.');
+            setFormError(msg);
         } finally {
             setSubmitting(false);
         }
     };
 
-    // Búsqueda manual de pedido si se entra sin QR
     const handleSearchOrder = async (e: React.FormEvent) => {
         e.preventDefault();
         const clean = lookupQuery.trim();
@@ -230,27 +279,26 @@ function PqrsContent() {
                 setOrderItems(json.items || []);
                 if (json.items?.length > 0) setSelectedItemId(json.items[0].id);
             } else {
-                setErrorMsg(json.error || 'No se encontró ninguna remisión con ese código.');
+                setErrorMsg(json.error || 'No se encontró ningún pedido con ese código.');
             }
-        } catch (err) {
+        } catch {
             setErrorMsg('Error al buscar el pedido.');
         } finally {
             setIsSearching(false);
         }
     };
 
-    // Pantalla de Carga
     if (loading) {
         return (
-            <div style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1.5rem', textAlign: 'center' }}>
-                <div style={{ width: '64px', height: '64px', borderRadius: '16px', backgroundColor: '#FFFFFF', border: '1px solid rgba(226, 232, 240, 0.8)', boxShadow: '0 4px 12px rgba(0,0,0,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
-                    <Loader2 size={32} color="#0D7A57" className="pqrs-spin" />
+            <div style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '1.5rem', textAlign: 'center' }}>
+                <div style={{ width: '56px', height: '56px', borderRadius: '16px', backgroundColor: '#FFFFFF', border: '1px solid #E5EBE6', boxShadow: '0 8px 20px rgba(11, 79, 58, 0.08)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
+                    <Loader2 size={28} color="#0B4F3A" className="pqrs-spin" />
                 </div>
-                <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#1E293B', margin: 0, fontFamily: 'var(--font-outfit), sans-serif' }}>
-                    Verificando Protocolo de Calidad FruFresco
+                <h3 style={{ fontSize: '1rem', fontWeight: 700, color: '#0F172A', margin: 0, fontFamily: 'var(--font-outfit), sans-serif' }}>
+                    Cargando tu pedido
                 </h3>
-                <p style={{ fontSize: '0.8rem', color: '#64748B', marginTop: '0.35rem', maxWidth: '300px', lineHeight: 1.45 }}>
-                    Cargando la información oficial del despacho y los productos amparados...
+                <p style={{ fontSize: '0.82rem', color: '#64748B', marginTop: '0.35rem', maxWidth: '280px', lineHeight: 1.45 }}>
+                    Consultando los productos de tu entrega para tu garantía de frescura...
                 </p>
                 <style jsx global>{`
                     .pqrs-spin { animation: pqrsSpin 1s linear infinite; }
@@ -260,141 +308,160 @@ function PqrsContent() {
         );
     }
 
-    // Pantalla de Éxito / Certificado Digital
     if (ticketResult) {
-        const friendlyNum = order?.sequence_id ? `#REM-${order.sequence_id}` : `#${order?.id?.slice(0, 8)}`;
+        const friendlyNum = order?.sequence_id ? `#PED-${order.sequence_id}` : `#${order?.id?.slice(0, 8)}`;
         const waMessage = encodeURIComponent(
-            `Hola FruFresco Calidad, acabo de radicar la garantía *${ticketResult.ticketCode}* sobre el pedido *${friendlyNum}*.\n` +
-            `• Producto: ${ticketResult.productName || 'Novedad general'}\n` +
+            `Hola FruFresco, acabo de reportar la garantía *${ticketResult.ticketCode}* sobre mi pedido *${friendlyNum}*.\n` +
+            `• Producto: ${ticketResult.productName || 'Novedad de entrega'}\n` +
             `• Cantidad: ${ticketResult.affectedQty || ''} ${ticketResult.unit || ''}\n` +
             `• Motivo: ${ticketResult.reason}\n` +
-            `• Compensación deseada: ${ticketResult.resolutionPref}\n` +
-            `¿Me confirman la recepción y el trámite de reposición/ajuste?`
+            `• Preferencia: ${ticketResult.resolutionPref}\n` +
+            `¿Me confirman la recepción?`
         );
 
         return (
-            <main style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: 'clamp(1rem, 4vw, 2rem) 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflowX: 'hidden', boxSizing: 'border-box' }}>
-                <div style={{ width: '100%', maxWidth: '448px', backgroundColor: '#FFFFFF', borderRadius: '24px', border: '1px solid #E2E8F0', boxShadow: '0 20px 35px -10px rgba(15, 23, 42, 0.12)', overflow: 'hidden', animation: 'pqrsFadeIn 0.3s ease-out' }}>
-                    {/* Header Verde Esmeralda */}
-                    <div style={{ background: 'linear-gradient(135deg, #0D7A57 0%, #095C41 55%, #043E2C 100%)', color: '#FFFFFF', padding: '1.5rem', textAlign: 'center', position: 'relative' }}>
-                        <div style={{ width: '56px', height: '56px', margin: '0 auto 0.75rem', backgroundColor: 'rgba(255,255,255,0.12)', border: '1px solid rgba(255,255,255,0.22)', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                            <CheckCircle2 size={32} color="#6EE7B7" strokeWidth={2.4} />
+            <main style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', padding: 'clamp(1rem, 4vw, 2.25rem) 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflowX: 'hidden', boxSizing: 'border-box' }}>
+                <div style={{ ...CARD_SHELL_STYLE, maxWidth: '460px', animation: 'pqrsFadeIn 0.25s ease-out' }}>
+                    <div style={{ background: 'linear-gradient(135deg, #0B4F3A 0%, #0D7A57 100%)', color: '#FFFFFF', padding: '1.5rem 1.5rem 1.35rem', textAlign: 'center', position: 'relative' }}>
+                        <button
+                            type="button"
+                            onClick={handleClose}
+                            aria-label="Cerrar y volver a la tienda"
+                            style={{
+                                position: 'absolute',
+                                top: '14px',
+                                right: '14px',
+                                width: '34px',
+                                height: '34px',
+                                borderRadius: '9999px',
+                                backgroundColor: 'rgba(255,255,255,0.16)',
+                                border: '1px solid rgba(255,255,255,0.28)',
+                                color: '#FFFFFF',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            <X size={18} />
+                        </button>
+
+                        <div style={{ width: '52px', height: '52px', margin: '0 auto 0.7rem', backgroundColor: 'rgba(255,255,255,0.14)', border: '1px solid rgba(255,255,255,0.24)', borderRadius: '16px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                            <CheckCircle2 size={28} color="#A7F3D0" strokeWidth={2.3} />
                         </div>
-                        <span style={{ display: 'inline-block', padding: '0.25rem 0.75rem', backgroundColor: 'rgba(255,255,255,0.15)', border: '1px solid rgba(255,255,255,0.25)', borderRadius: '9999px', fontSize: '10px', fontFamily: 'monospace', letterSpacing: '0.08em', textTransform: 'uppercase', fontWeight: 700, color: '#D1FAE5' }}>
-                            Protocolo Agro-Logístico Certificado
-                        </span>
-                        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, fontFamily: 'var(--font-outfit), sans-serif', margin: '0.5rem 0 0', color: '#FFFFFF' }}>
-                            Garantía Radicada Exitosamente
+                        <h2 style={{ fontSize: '1.25rem', fontWeight: 700, fontFamily: 'var(--font-outfit), sans-serif', margin: 0, color: '#FFFFFF' }}>
+                            Garantía Recibida
                         </h2>
-                        <p style={{ fontSize: '0.78rem', color: 'rgba(209, 250, 229, 0.9)', margin: '0.25rem 0 0' }}>
-                            El reclamo ha sido vinculado en tiempo real a la Torre de Control
+                        <p style={{ fontSize: '0.8rem', color: 'rgba(220, 252, 231, 0.92)', margin: '0.3rem 0 0' }}>
+                            Nuestro equipo de calidad ya está revisando tu caso
                         </p>
                     </div>
 
-                    {/* Ficha del Ticket Oficial */}
-                    <div style={{ padding: 'clamp(1rem, 4vw, 1.5rem)', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                        <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '16px', padding: '1rem', textAlign: 'center' }}>
-                            <span style={{ fontSize: '11px', fontWeight: 700, color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block' }}>
-                                Radicado Oficial de Calidad
+                    <div style={{ padding: '1.35rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                        <div style={{ backgroundColor: '#F6F8F5', border: '1px solid #E5EBE6', borderRadius: '16px', padding: '0.95rem', textAlign: 'center' }}>
+                            <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.06em', display: 'block' }}>
+                                Código de seguimiento
                             </span>
-                            <div style={{ fontSize: '1.5rem', fontWeight: 900, fontFamily: 'monospace', letterSpacing: '0.06em', color: '#0D7A57', marginTop: '4px', userSelect: 'all' }}>
+                            <div style={{ fontSize: '1.45rem', fontWeight: 900, fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', letterSpacing: '0.05em', color: '#0B4F3A', marginTop: '4px', userSelect: 'all' }}>
                                 {ticketResult.ticketCode}
                             </div>
                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 10px', marginTop: '8px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '9999px', fontSize: '11px', fontWeight: 600, color: '#92400E' }}>
                                 <Clock size={12} color="#D97706" />
-                                Auditoría técnica en curso
+                                En revisión prioritaria
                             </div>
                         </div>
 
-                        {/* Resumen */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', fontSize: '0.8rem', color: '#475569', borderTop: '1px solid #F1F5F9', borderBottom: '1px solid #F1F5F9', padding: '0.85rem 0' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', fontSize: '0.82rem', color: '#475569', borderTop: '1px solid #EEF2EF', borderBottom: '1px solid #EEF2EF', padding: '0.85rem 0' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                                <span style={{ color: '#94A3B8', fontWeight: 500 }}>Remisión amparada:</span>
-                                <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#1E293B' }}>{friendlyNum}</span>
+                                <span style={{ color: '#64748B' }}>Pedido:</span>
+                                <span style={{ fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0F172A' }}>{friendlyNum}</span>
                             </div>
                             {ticketResult.productName && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ color: '#94A3B8', fontWeight: 500 }}>Ítem auditado:</span>
-                                    <span style={{ fontWeight: 700, color: '#1E293B', textAlign: 'right' }}>{ticketResult.productName}</span>
+                                    <span style={{ color: '#64748B' }}>Producto:</span>
+                                    <span style={{ fontWeight: 700, color: '#0F172A', textAlign: 'right' }}>{ticketResult.productName}</span>
                                 </div>
                             )}
-                            {ticketResult.affectedQty && (
+                            {Boolean(ticketResult.affectedQty) && (
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                                    <span style={{ color: '#94A3B8', fontWeight: 500 }}>Volumen afectado:</span>
-                                    <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#1E293B' }}>{ticketResult.affectedQty} {ticketResult.unit}</span>
+                                    <span style={{ color: '#64748B' }}>Cantidad:</span>
+                                    <span style={{ fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0F172A' }}>{ticketResult.affectedQty} {ticketResult.unit}</span>
                                 </div>
                             )}
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                                <span style={{ color: '#94A3B8', fontWeight: 500 }}>Preferencia:</span>
-                                <span style={{ fontWeight: 600, color: '#065F46', backgroundColor: '#ECFDF5', padding: '2px 8px', borderRadius: '6px', border: '1px solid #D1FAE5' }}>
+                                <span style={{ color: '#64748B' }}>Solución elegida:</span>
+                                <span style={{ fontWeight: 700, color: '#0B4F3A', backgroundColor: '#ECFDF5', padding: '2px 8px', borderRadius: '6px', border: '1px solid #D1FAE5' }}>
                                     {ticketResult.resolutionPref}
                                 </span>
                             </div>
                         </div>
 
-                        {/* Aviso Poka-Yoke de facturación */}
-                        <div style={{ backgroundColor: 'rgba(255, 251, 235, 0.85)', border: '1px solid #FDE68A', borderRadius: '12px', padding: '0.75rem', display: 'flex', gap: '10px', fontSize: '12px', color: '#78350F', lineHeight: 1.5 }}>
-                            <AlertTriangle size={16} color="#D97706" style={{ flexShrink: 0, marginTop: '2px' }} />
-                            <div>
-                                <strong>Salvaguarda Contable:</strong> La línea de facturación de este ítem entra en pausa preventiva hasta que el equipo de Calidad formalice la reposición física o la Nota Crédito.
-                            </div>
-                        </div>
-
-                        {/* Acciones */}
-                        <div style={{ paddingTop: '0.25rem', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                             <a
                                 href={`https://wa.me/573167022898?text=${waMessage}`}
                                 target="_blank"
                                 rel="noopener noreferrer"
-                                style={{ width: '100%', minHeight: '46px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '0.75rem 1rem', backgroundColor: '#25D366', color: '#FFFFFF', borderRadius: '12px', fontWeight: 700, fontSize: '0.9rem', textDecoration: 'none', boxSizing: 'border-box', boxShadow: '0 4px 12px rgba(37, 211, 102, 0.2)' }}
+                                style={{ width: '100%', minHeight: '46px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '0.75rem 1rem', backgroundColor: '#25D366', color: '#FFFFFF', borderRadius: '12px', fontWeight: 700, fontSize: '0.9rem', textDecoration: 'none', boxSizing: 'border-box', boxShadow: '0 4px 12px rgba(37, 211, 102, 0.22)' }}
                             >
                                 <MessageCircle size={18} />
-                                Confirmar Trámite por WhatsApp
+                                Confirmar por WhatsApp
                             </a>
 
                             <Link
                                 href="/"
-                                style={{ width: '100%', minHeight: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '0.65rem 1rem', backgroundColor: '#F1F5F9', color: '#334155', borderRadius: '12px', fontWeight: 600, fontSize: '0.82rem', textDecoration: 'none', boxSizing: 'border-box' }}
+                                style={{ width: '100%', minHeight: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '0.65rem 1rem', backgroundColor: '#F3F6F4', color: '#334155', borderRadius: '12px', fontWeight: 600, fontSize: '0.84rem', textDecoration: 'none', boxSizing: 'border-box' }}
                             >
                                 <ArrowLeft size={15} />
-                                Finalizar y Salir
+                                Volver a la tienda
                             </Link>
                         </div>
                     </div>
                 </div>
                 <style jsx global>{`
-                    @keyframes pqrsFadeIn { from { opacity: 0; transform: scale(0.97); } to { opacity: 1; transform: scale(1); } }
+                    @keyframes pqrsFadeIn { from { opacity: 0; transform: scale(0.98); } to { opacity: 1; transform: scale(1); } }
                 `}</style>
             </main>
         );
     }
 
-    // Pantalla de Búsqueda si no hay pedido especificado en URL
     if (!order) {
         return (
-            <main style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: 'clamp(1rem, 4vw, 2rem) 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflowX: 'hidden', boxSizing: 'border-box' }}>
-                <div style={{ width: '100%', maxWidth: '448px', backgroundColor: '#FFFFFF', borderRadius: '24px', border: '1px solid #E2E8F0', boxShadow: '0 10px 30px -10px rgba(15, 23, 42, 0.1)', padding: 'clamp(1.25rem, 4vw, 1.5rem)', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxSizing: 'border-box' }}>
-                    <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        <div style={{ width: '48px', height: '48px', borderRadius: '16px', backgroundColor: '#ECFDF5', border: '1px solid #D1FAE5', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto', color: '#0D7A57' }}>
-                            <ShieldCheck size={24} />
+            <main style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', padding: 'clamp(1rem, 4vw, 2.25rem) 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflowX: 'hidden', boxSizing: 'border-box' }}>
+                <div style={{ ...CARD_SHELL_STYLE, maxWidth: '460px', padding: 'clamp(1.25rem, 4vw, 1.65rem)', display: 'flex', flexDirection: 'column', gap: '1.25rem', position: 'relative' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                            <div style={{ width: '44px', height: '44px', borderRadius: '14px', backgroundColor: '#ECFDF5', border: '1px solid #D1FAE5', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0B4F3A', flexShrink: 0 }}>
+                                <ShieldCheck size={22} />
+                            </div>
+                            <div>
+                                <h1 style={{ fontSize: '1.2rem', fontWeight: 800, fontFamily: 'var(--font-outfit), sans-serif', color: '#0F172A', margin: 0, lineHeight: 1.2 }}>
+                                    Garantía de Frescura
+                                </h1>
+                                <p style={{ fontSize: '0.8rem', color: '#64748B', margin: '3px 0 0', lineHeight: 1.4 }}>
+                                    Ingresa el número de tu pedido para reportar una novedad.
+                                </p>
+                            </div>
                         </div>
-                        <h1 style={{ fontSize: '1.25rem', fontWeight: 700, fontFamily: 'var(--font-outfit), sans-serif', color: '#0F172A', margin: 0 }}>
-                            Portal Oficial de Garantías
-                        </h1>
-                        <p style={{ fontSize: '0.82rem', color: '#64748B', lineHeight: 1.5, margin: 0 }}>
-                            Escanea el código QR de tu remisión física o ingresa el ID del pedido para radicar novedades de calidad.
-                        </p>
+
+                        <button
+                            type="button"
+                            onClick={handleClose}
+                            aria-label="Cerrar y volver a la tienda"
+                            style={CLOSE_BTN_STYLE}
+                        >
+                            <X size={18} />
+                        </button>
                     </div>
 
                     <form onSubmit={handleSearchOrder} style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                         <div style={{ position: 'relative' }}>
                             <input
                                 type="text"
-                                placeholder="Ej: 1573 o código de remisión"
+                                placeholder="Ej: 2595 o código de pedido"
                                 value={lookupQuery}
                                 onChange={(e) => setLookupQuery(e.target.value)}
                                 className="pqrs-input"
-                                style={{ width: '100%', padding: '0.75rem 2.5rem 0.75rem 1rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 600, color: '#1E293B', outline: 'none', fontFamily: 'monospace', boxSizing: 'border-box' }}
+                                style={{ width: '100%', padding: '0.8rem 2.6rem 0.8rem 1rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 600, color: '#0F172A', outline: 'none', fontFamily: 'monospace', boxSizing: 'border-box' }}
                             />
                             {lookupQuery && (
                                 <button
@@ -411,10 +478,10 @@ function PqrsContent() {
                         <button
                             type="submit"
                             disabled={isSearching || !lookupQuery.trim()}
-                            style={{ width: '100%', minHeight: '46px', padding: '0.75rem 1rem', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '12px', fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: (isSearching || !lookupQuery.trim()) ? 'not-allowed' : 'pointer', opacity: (isSearching || !lookupQuery.trim()) ? 0.55 : 1, boxSizing: 'border-box' }}
+                            style={{ width: '100%', minHeight: '46px', padding: '0.75rem 1rem', backgroundColor: '#0B4F3A', color: '#FFFFFF', border: 'none', borderRadius: '12px', fontWeight: 700, fontSize: '0.92rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: (isSearching || !lookupQuery.trim()) ? 'not-allowed' : 'pointer', opacity: (isSearching || !lookupQuery.trim()) ? 0.55 : 1, boxSizing: 'border-box' }}
                         >
                             {isSearching ? <Loader2 size={16} className="pqrs-spin" /> : <ShieldCheck size={16} />}
-                            Consultar Remisión
+                            Buscar pedido
                         </button>
                     </form>
 
@@ -425,13 +492,21 @@ function PqrsContent() {
                         </div>
                     )}
 
-                    <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: '0.85rem', textAlign: 'center' }}>
-                        <p style={{ fontSize: '0.75rem', color: '#94A3B8', margin: 0, lineHeight: 1.45 }}>
-                            ¿Tienes la hoja física impresa? Busca el código QR rotulado <strong>&quot;Garantía &amp; PQRS&quot;</strong> en la parte inferior para acceder directamente.
-                        </p>
+                    <div style={{ borderTop: '1px solid #EEF2EF', paddingTop: '0.85rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                            ¿Prefieres volver al mercado?
+                        </span>
+                        <button
+                            type="button"
+                            onClick={handleClose}
+                            style={{ background: 'none', border: 'none', color: '#0B4F3A', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                        >
+                            <ArrowLeft size={14} /> Volver a la tienda
+                        </button>
                     </div>
                 </div>
                 <style jsx global>{`
+                    .pqrs-input:focus { border-color: #0B4F3A !important; background-color: #FFFFFF !important; box-shadow: 0 0 0 3px rgba(11, 79, 58, 0.12); }
                     .pqrs-spin { animation: pqrsSpin 1s linear infinite; }
                     @keyframes pqrsSpin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
                 `}</style>
@@ -439,418 +514,423 @@ function PqrsContent() {
         );
     }
 
-    // =========================================================================
-    // Pantalla Principal: Formulario de Radicación de Alto Standing (FruFresco Luxury)
-    // =========================================================================
-    const friendlyNum = order.sequence_id ? `#REM-${order.sequence_id}` : `#${order.id.slice(0, 8)}`;
+    const friendlyNum = order.sequence_id ? `#PED-${order.sequence_id}` : `#${order.id.slice(0, 8)}`;
 
     return (
-        <main className="pqrs-main" style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: 'clamp(1rem, 3vw, 1.75rem) clamp(0.75rem, 3vw, 1.5rem)', overflowX: 'hidden', boxSizing: 'border-box' }}>
-            <div style={{ width: '100%', maxWidth: '520px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                
-                {/* 1. Header de Autoridad & Ficha Institucional */}
-                <header style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', padding: 'clamp(1rem, 3.5vw, 1.25rem)', position: 'relative', overflow: 'hidden' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '0.6rem' }}>
-                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '3px 10px', borderRadius: '9999px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', fontSize: '10px', fontWeight: 800, letterSpacing: '0.05em', textTransform: 'uppercase', color: '#0D7A57' }}>
-                            <ShieldCheck size={14} color="#0D7A57" />
-                            Garantía Agro-Logística Oficial
-                        </div>
-                        <span style={{ fontFamily: 'monospace', fontSize: '0.78rem', fontWeight: 700, color: '#334155', backgroundColor: '#F1F5F9', padding: '3px 8px', borderRadius: '6px', border: '1px solid #E2E8F0' }}>
-                            {friendlyNum}
-                        </span>
-                    </div>
+        <main style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', padding: 'clamp(1rem, 3vw, 2rem) clamp(0.75rem, 3vw, 1.5rem)', overflowX: 'hidden', boxSizing: 'border-box' }}>
+            <div style={{ width: '100%', maxWidth: '560px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                <div style={CARD_SHELL_STYLE}>
+                    {/* Cabecera Editorial Limpia con Salida Directa */}
+                    <header style={{ padding: 'clamp(1.15rem, 3.5vw, 1.5rem) clamp(1.15rem, 3.5vw, 1.5rem) 1.1rem', borderBottom: '1px solid #EEF2EF', backgroundColor: '#FFFFFF' }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+                            <div style={{ minWidth: 0 }}>
+                                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '0.45rem' }}>
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', fontWeight: 700, color: '#0B4F3A' }}>
+                                        <ShieldCheck size={15} color="#0D7A57" />
+                                        Garantía de Frescura
+                                    </span>
+                                    <span style={{ fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontSize: '0.75rem', fontWeight: 700, color: '#334155', backgroundColor: '#F3F6F4', padding: '2px 8px', borderRadius: '6px', border: '1px solid #E2E8E4' }}>
+                                        {friendlyNum}
+                                    </span>
+                                </div>
 
-                    <h1 style={{ fontSize: 'clamp(1.1rem, 4vw, 1.3rem)', fontWeight: 700, fontFamily: 'var(--font-outfit), sans-serif', color: '#0F172A', margin: 0, lineHeight: 1.25 }}>
-                        {order.client_name}
-                    </h1>
-                    
-                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.35rem 1rem', fontSize: '0.78rem', color: '#64748B', marginTop: '0.5rem', fontWeight: 500 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                            <Calendar size={14} color="#94A3B8" />
-                            <span>Entrega: {order.delivery_date || 'Hoy'}</span>
+                                <h1 style={{ fontSize: 'clamp(1.15rem, 4vw, 1.38rem)', fontWeight: 800, fontFamily: 'var(--font-outfit), sans-serif', color: '#0F172A', margin: 0, lineHeight: 1.2 }}>
+                                    Cuéntanos qué pasó con tu pedido
+                                </h1>
+                                <p style={{ fontSize: '0.82rem', color: '#64748B', margin: '4px 0 0', lineHeight: 1.4 }}>
+                                    Lo revisamos hoy mismo y te respondemos con reposición o nota crédito.
+                                </p>
+                            </div>
+
+                            <button
+                                type="button"
+                                onClick={handleClose}
+                                aria-label="Cerrar y volver a la tienda"
+                                title="Cerrar y volver a la tienda"
+                                style={CLOSE_BTN_STYLE}
+                            >
+                                <X size={18} />
+                            </button>
                         </div>
-                        {order.shipping_address && (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, maxWidth: '100%' }}>
-                                <Truck size={14} color="#94A3B8" style={{ flexShrink: 0 }} />
-                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{order.shipping_address}</span>
+
+                        {/* Tira compacta de contexto del pedido */}
+                        <div style={{ marginTop: '0.9rem', padding: '0.6rem 0.85rem', backgroundColor: '#F6F8F5', borderRadius: '12px', border: '1px solid #E8EDE9', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.4rem 1rem', fontSize: '0.78rem', color: '#475569' }}>
+                            <span style={{ fontWeight: 700, color: '#0F172A' }}>{order.client_name}</span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontVariantNumeric: 'tabular-nums' }}>
+                                <Calendar size={13} color="#64748B" />
+                                Entrega: {order.delivery_date || 'Hoy'}
+                            </span>
+                            {order.shipping_address && (
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0, maxWidth: '100%' }}>
+                                    <Truck size={13} color="#64748B" style={{ flexShrink: 0 }} />
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{order.shipping_address}</span>
+                                </span>
+                            )}
+                        </div>
+                    </header>
+
+                    {/* Formulario Unificado */}
+                    <form onSubmit={handleSubmit} style={{ padding: 'clamp(1.15rem, 3.5vw, 1.5rem)', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxSizing: 'border-box' }}>
+                        {/* 1. Tipo de Novedad */}
+                        <div>
+                            <label style={{ ...SECTION_LABEL_STYLE, marginBottom: '0.5rem' }}>
+                                ¿Qué quieres reportar?
+                            </label>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', backgroundColor: '#F3F6F4', padding: '4px', borderRadius: '12px', border: '1px solid #E5EBE6' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setReportType('product')}
+                                    style={{
+                                        minHeight: '44px',
+                                        padding: '0.5rem 0.75rem',
+                                        borderRadius: '9px',
+                                        border: 'none',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 700,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '6px',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.15s',
+                                        backgroundColor: reportType === 'product' ? '#FFFFFF' : 'transparent',
+                                        color: reportType === 'product' ? '#0B4F3A' : '#64748B',
+                                        boxShadow: reportType === 'product' ? '0 1px 3px rgba(15, 23, 42, 0.08)' : 'none'
+                                    }}
+                                >
+                                    <Package size={15} />
+                                    Un producto
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setReportType('general')}
+                                    style={{
+                                        minHeight: '44px',
+                                        padding: '0.5rem 0.75rem',
+                                        borderRadius: '9px',
+                                        border: 'none',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 700,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '6px',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.15s',
+                                        backgroundColor: reportType === 'general' ? '#FFFFFF' : 'transparent',
+                                        color: reportType === 'general' ? '#0B4F3A' : '#64748B',
+                                        boxShadow: reportType === 'general' ? '0 1px 3px rgba(15, 23, 42, 0.08)' : 'none'
+                                    }}
+                                >
+                                    <Truck size={15} />
+                                    La entrega
+                                </button>
+                            </div>
+                        </div>
+
+                        {/* 2. Selector de Producto (sin tarjeta redundante) */}
+                        {reportType === 'product' && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                    <label style={SECTION_LABEL_STYLE}>
+                                        Producto afectado
+                                    </label>
+                                    <span style={{ fontSize: '11px', fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', color: '#64748B' }}>
+                                        {orderItems.length} productos en tu pedido
+                                    </span>
+                                </div>
+
+                                <select
+                                    value={selectedItemId}
+                                    onChange={(e) => setSelectedItemId(e.target.value)}
+                                    className="pqrs-input"
+                                    style={{ width: '100%', minHeight: '46px', padding: '0.65rem 0.85rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 600, color: '#0F172A', outline: 'none', boxSizing: 'border-box' }}
+                                >
+                                    {orderItems.map((itm) => (
+                                        <option key={itm.id} value={itm.id}>
+                                            {itm.accounting_id ? `#${itm.accounting_id} ` : ''}{itm.name} — ({itm.quantity} {itm.unit})
+                                        </option>
+                                    ))}
+                                </select>
                             </div>
                         )}
-                    </div>
-                </header>
 
-                {/* 2. Formulario de Radicación */}
-                <form onSubmit={handleSubmit} style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', border: '1px solid #E2E8F0', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)', padding: 'clamp(1rem, 3.5vw, 1.25rem)', display: 'flex', flexDirection: 'column', gap: '1.25rem', boxSizing: 'border-box' }}>
-                    
-                    {/* Switcher de Tipo de Novedad */}
-                    <div>
-                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.5rem' }}>
-                            Tipo de Novedad
-                        </label>
-                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', backgroundColor: '#F1F5F9', padding: '4px', borderRadius: '12px' }}>
-                            <button
-                                type="button"
-                                onClick={() => setReportType('product')}
-                                style={{
-                                    minHeight: '44px',
-                                    padding: '0.5rem 0.65rem',
-                                    borderRadius: '9px',
-                                    border: 'none',
-                                    fontSize: '0.78rem',
-                                    fontWeight: 700,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '6px',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.2s',
-                                    backgroundColor: reportType === 'product' ? '#FFFFFF' : 'transparent',
-                                    color: reportType === 'product' ? '#0D7A57' : '#64748B',
-                                    boxShadow: reportType === 'product' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none'
-                                }}
-                            >
-                                <Package size={15} />
-                                Producto Afectado
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setReportType('general')}
-                                style={{
-                                    minHeight: '44px',
-                                    padding: '0.5rem 0.65rem',
-                                    borderRadius: '9px',
-                                    border: 'none',
-                                    fontSize: '0.78rem',
-                                    fontWeight: 700,
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '6px',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.2s',
-                                    backgroundColor: reportType === 'general' ? '#FFFFFF' : 'transparent',
-                                    color: reportType === 'general' ? '#0D7A57' : '#64748B',
-                                    boxShadow: reportType === 'general' ? '0 1px 3px rgba(0,0,0,0.08)' : 'none'
-                                }}
-                            >
-                                <Truck size={15} />
-                                Novedad de Entrega
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Selector de Producto (si es reporte de producto) */}
-                    {reportType === 'product' && (
+                        {/* 3. Motivo (2 columnas holgadas sin truncado) */}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                    Selecciona el Producto Despachado
-                                </label>
-                                <span style={{ fontSize: '11px', fontFamily: 'monospace', color: '#94A3B8' }}>
-                                    {orderItems.length} ítems en remisión
-                                </span>
+                            <label style={SECTION_LABEL_STYLE}>
+                                ¿Cuál fue el inconveniente?
+                            </label>
+                            <div className="pqrs-reasons-grid">
+                                {NOVELTY_TYPES.map((nt) => {
+                                    const Icon = nt.icon;
+                                    const isSelected = reasonId === nt.id;
+                                    return (
+                                        <button
+                                            key={nt.id}
+                                            type="button"
+                                            onClick={() => setReasonId(nt.id)}
+                                            style={{
+                                                minHeight: '46px',
+                                                padding: '0.55rem 0.75rem',
+                                                borderRadius: '12px',
+                                                textAlign: 'left',
+                                                border: isSelected ? '1.5px solid #0B4F3A' : '1px solid #E2E8E4',
+                                                backgroundColor: isSelected ? '#ECFDF5' : '#F8FAF8',
+                                                color: isSelected ? '#0B4F3A' : '#334155',
+                                                fontSize: '0.8rem',
+                                                fontWeight: isSelected ? 700 : 600,
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                gap: '8px',
+                                                cursor: 'pointer',
+                                                lineHeight: 1.25,
+                                                transition: 'all 0.15s'
+                                            }}
+                                        >
+                                            <Icon size={15} color={nt.color} style={{ flexShrink: 0 }} />
+                                            <span>{nt.short}</span>
+                                        </button>
+                                    );
+                                })}
                             </div>
+                        </div>
 
-                            <select
-                                value={selectedItemId}
-                                onChange={(e) => setSelectedItemId(e.target.value)}
-                                className="pqrs-input"
-                                style={{ width: '100%', minHeight: '44px', padding: '0.6rem 0.75rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 600, color: '#1E293B', outline: 'none', boxSizing: 'border-box' }}
-                            >
-                                {orderItems.map((itm) => (
-                                    <option key={itm.id} value={itm.id}>
-                                        {itm.accounting_id ? `#${itm.accounting_id} ` : ''}{itm.name} — ({itm.quantity} {itm.unit})
-                                    </option>
-                                ))}
-                            </select>
-
-                            {selectedProduct && (
-                                <div style={{ padding: '0.65rem 0.75rem', backgroundColor: '#ECFDF5', border: '1px solid #D1FAE5', borderRadius: '12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontSize: '0.78rem' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
-                                        <div style={{ width: '28px', height: '28px', borderRadius: '8px', backgroundColor: '#0D7A57', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'monospace', fontWeight: 700, fontSize: '11px', flexShrink: 0 }}>
-                                            {selectedProduct.accounting_id ? `#${selectedProduct.accounting_id}` : 'ITM'}
-                                        </div>
-                                        <div style={{ minWidth: 0 }}>
-                                            <span style={{ fontWeight: 700, color: '#1E293B', display: 'block', lineHeight: 1.25 }}>{selectedProduct.name}</span>
-                                            <span style={{ fontSize: '11px', color: '#065F46' }}>Despacho oficial de entrega</span>
-                                        </div>
-                                    </div>
-                                    <span style={{ fontFamily: 'monospace', fontWeight: 700, fontSize: '0.78rem', backgroundColor: '#FFFFFF', padding: '3px 8px', borderRadius: '6px', border: '1px solid #A7F3D0', color: '#0D7A57', flexShrink: 0 }}>
-                                        {selectedProduct.quantity} {selectedProduct.unit}
+                        {/* 4. Cantidad Afectada */}
+                        {reportType === 'product' && selectedProduct && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                                    <label style={SECTION_LABEL_STYLE}>
+                                        Cantidad afectada
+                                    </label>
+                                    <span style={{ fontSize: '11px', color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
+                                        Pedido original: <strong>{selectedProduct.quantity} {selectedProduct.unit}</strong>
                                     </span>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        value={affectedQtyStr}
+                                        onChange={(e) => {
+                                            const raw = e.target.value.replace(/[^0-9.,]/g, '');
+                                            setAffectedQtyStr(raw);
+                                        }}
+                                        className="pqrs-input"
+                                        style={{ flex: 1, minHeight: '46px', padding: '0.65rem 0.85rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0F172A', textAlign: 'right', outline: 'none', boxSizing: 'border-box' }}
+                                    />
+                                    <span style={{ minHeight: '46px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 0.85rem', backgroundColor: '#F3F6F4', border: '1px solid #E2E8E4', borderRadius: '12px', fontSize: '0.82rem', fontFamily: 'monospace', fontWeight: 700, color: '#334155', minWidth: '64px', boxSizing: 'border-box' }}>
+                                        {selectedProduct.unit}
+                                    </span>
+                                </div>
+                            </div>
+                        )}
+
+                        {/* 5. Fotografía de Evidencia */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            <label style={SECTION_LABEL_STYLE}>
+                                Foto del producto {reportType === 'product' ? '(Obligatoria)' : '(Opcional)'}
+                            </label>
+
+                            {!photoPreview ? (
+                                <label style={{ border: '1.5px dashed #CBD5E1', backgroundColor: '#F8FAF8', borderRadius: '14px', padding: '1.15rem 1rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px', cursor: 'pointer', transition: 'border-color 0.15s' }}>
+                                    <div style={{ width: '42px', height: '42px', borderRadius: '12px', backgroundColor: '#FFFFFF', border: '1px solid #E2E8E4', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0B4F3A', flexShrink: 0 }}>
+                                        <Camera size={20} />
+                                    </div>
+                                    <div style={{ textAlign: 'left' }}>
+                                        <span style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0F172A', display: 'block' }}>
+                                            Tomar foto o subir desde galería
+                                        </span>
+                                        <span style={{ fontSize: '11px', color: '#64748B' }}>
+                                            JPG, PNG o WebP
+                                        </span>
+                                    </div>
+                                    <input
+                                        type="file"
+                                        accept="image/*"
+                                        capture="environment"
+                                        onChange={handlePhotoChange}
+                                        style={{ display: 'none' }}
+                                    />
+                                </label>
+                            ) : (
+                                <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', border: '1px solid #E2E8E4', backgroundColor: '#0F172A' }}>
+                                    <img
+                                        src={photoPreview}
+                                        alt="Evidencia cargada"
+                                        style={{ width: '100%', height: '180px', objectFit: 'cover', display: 'block' }}
+                                    />
+                                    <div style={{ position: 'absolute', bottom: '8px', left: '8px', padding: '4px 10px', borderRadius: '8px', backgroundColor: 'rgba(15, 23, 42, 0.78)', color: '#FFFFFF', fontSize: '11px', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <CheckCircle2 size={13} color="#34D399" />
+                                        Foto adjunta
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={handleClearPhoto}
+                                        aria-label="Eliminar foto"
+                                        style={{ position: 'absolute', top: '8px', right: '8px', width: '34px', height: '34px', borderRadius: '50%', border: 'none', backgroundColor: 'rgba(220, 38, 38, 0.92)', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+                                        title="Eliminar foto"
+                                    >
+                                        <X size={16} />
+                                    </button>
                                 </div>
                             )}
                         </div>
-                    )}
 
-                    {/* Diagnóstico de Calidad / Motivo */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                            Diagnóstico de Calidad / Motivo
-                        </label>
-                        <div className="pqrs-reasons-grid">
-                            {NOVELTY_TYPES.map((nt) => {
-                                const Icon = nt.icon;
-                                const isSelected = reasonId === nt.id;
-                                return (
-                                    <button
-                                        key={nt.id}
-                                        type="button"
-                                        onClick={() => setReasonId(nt.id)}
-                                        style={{
-                                            minHeight: '44px',
-                                            padding: '0.5rem 0.6rem',
-                                            borderRadius: '12px',
-                                            textAlign: 'left',
-                                            border: isSelected ? '1.5px solid #0D7A57' : '1px solid #E2E8F0',
-                                            backgroundColor: isSelected ? 'rgba(13, 122, 87, 0.06)' : '#F8FAFC',
-                                            color: isSelected ? '#0D7A57' : '#475569',
-                                            fontSize: '0.75rem',
-                                            fontWeight: 600,
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            gap: '6px',
-                                            cursor: 'pointer',
-                                            minWidth: 0,
-                                            transition: 'all 0.15s'
-                                        }}
-                                    >
-                                        <Icon size={14} color={nt.color} style={{ flexShrink: 0 }} />
-                                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{nt.short}</span>
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    </div>
-
-                    {/* Cantidad Afectada (si es producto) */}
-                    {reportType === 'product' && selectedProduct && (
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
-                                <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                                    Cantidad Afectada / Reclamada
-                                </label>
-                                <span style={{ fontSize: '11px', color: '#94A3B8' }}>
-                                    Máximo permitido: {selectedProduct.quantity} {selectedProduct.unit}
-                                </span>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <input
-                                    type="text"
-                                    inputMode="decimal"
-                                    value={affectedQtyStr}
-                                    onChange={(e) => {
-                                        let raw = e.target.value.replace(/[^0-9.,]/g, '');
-                                        setAffectedQtyStr(raw);
-                                    }}
-                                    className="pqrs-input"
-                                    style={{ flex: 1, minHeight: '44px', padding: '0.6rem 0.75rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontFamily: 'monospace', fontWeight: 700, color: '#1E293B', textAlign: 'right', outline: 'none', boxSizing: 'border-box' }}
-                                />
-                                <span style={{ minHeight: '44px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '0 0.75rem', backgroundColor: '#F1F5F9', border: '1px solid #E2E8F0', borderRadius: '12px', fontSize: '0.8rem', fontFamily: 'monospace', fontWeight: 700, color: '#334155', minWidth: '54px', boxSizing: 'border-box' }}>
-                                    {selectedProduct.unit}
-                                </span>
-                            </div>
-                        </div>
-                    )}
-
-                    {/* Captura de Evidencia Fotográfica */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                            Fotografía de Evidencia (Obligatoria)
-                        </label>
-                        
-                        {!photoPreview ? (
-                            <label style={{ border: '2px dashed #CBD5E1', backgroundColor: '#F8FAFC', borderRadius: '16px', padding: '1.25rem 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', textAlign: 'center', transition: 'all 0.2s' }}>
-                                <div style={{ width: '48px', height: '48px', borderRadius: '14px', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748B', marginBottom: '0.5rem' }}>
-                                    <Camera size={24} />
-                                </div>
-                                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#334155' }}>
-                                    Tomar foto o subir desde galería
-                                </span>
-                                <span style={{ fontSize: '11px', color: '#94A3B8', marginTop: '2px' }}>
-                                    JPG, PNG o WebP de alta resolución
-                                </span>
-                                <input
-                                    type="file"
-                                    accept="image/*"
-                                    capture="environment"
-                                    onChange={handlePhotoChange}
-                                    style={{ display: 'none' }}
-                                />
+                        {/* 6. Compensación Deseada */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            <label style={SECTION_LABEL_STYLE}>
+                                ¿Cómo prefieres que lo resolvamos?
                             </label>
-                        ) : (
-                            <div style={{ position: 'relative', borderRadius: '16px', overflow: 'hidden', border: '1px solid #E2E8F0', backgroundColor: '#0F172A' }}>
-                                <img
-                                    src={photoPreview}
-                                    alt="Evidencia cargada"
-                                    style={{ width: '100%', height: '180px', objectFit: 'cover', display: 'block' }}
-                                />
-                                <div style={{ position: 'absolute', bottom: '8px', left: '8px', padding: '4px 10px', borderRadius: '6px', backgroundColor: 'rgba(0,0,0,0.65)', color: '#FFFFFF', fontSize: '11px', fontFamily: 'monospace', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    <CheckCircle2 size={13} color="#34D399" />
-                                    Evidencia lista para radicación
-                                </div>
+                            <div className="pqrs-two-col">
                                 <button
                                     type="button"
-                                    onClick={handleClearPhoto}
-                                    style={{ position: 'absolute', top: '8px', right: '8px', width: '36px', height: '36px', borderRadius: '50%', border: 'none', backgroundColor: 'rgba(220, 38, 38, 0.92)', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                                    title="Eliminar foto"
+                                    onClick={() => setResolutionPref('reposicion')}
+                                    style={{
+                                        minHeight: '54px',
+                                        padding: '0.75rem 0.85rem',
+                                        borderRadius: '12px',
+                                        border: resolutionPref === 'reposicion' ? '1.5px solid #0B4F3A' : '1px solid #E2E8E4',
+                                        backgroundColor: resolutionPref === 'reposicion' ? '#ECFDF5' : '#F8FAF8',
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.15s'
+                                    }}
                                 >
-                                    <X size={16} />
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 700, color: resolutionPref === 'reposicion' ? '#0B4F3A' : '#0F172A', marginBottom: '3px' }}>
+                                        <RefreshCw size={14} color={resolutionPref === 'reposicion' ? '#0B4F3A' : '#64748B'} />
+                                        Reposición Express
+                                    </div>
+                                    <p style={{ fontSize: '11.5px', color: '#64748B', lineHeight: 1.35, margin: 0 }}>
+                                        Te enviamos el producto nuevo en la próxima ruta.
+                                    </p>
+                                </button>
+
+                                <button
+                                    type="button"
+                                    onClick={() => setResolutionPref('nota_credito')}
+                                    style={{
+                                        minHeight: '54px',
+                                        padding: '0.75rem 0.85rem',
+                                        borderRadius: '12px',
+                                        border: resolutionPref === 'nota_credito' ? '1.5px solid #0B4F3A' : '1px solid #E2E8E4',
+                                        backgroundColor: resolutionPref === 'nota_credito' ? '#ECFDF5' : '#F8FAF8',
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                        transition: 'all 0.15s'
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 700, color: resolutionPref === 'nota_credito' ? '#0B4F3A' : '#0F172A', marginBottom: '3px' }}>
+                                        <FileText size={14} color={resolutionPref === 'nota_credito' ? '#0B4F3A' : '#64748B'} />
+                                        Nota Crédito / Saldo
+                                    </div>
+                                    <p style={{ fontSize: '11.5px', color: '#64748B', lineHeight: 1.35, margin: 0 }}>
+                                        Descuento directo aplicado a tu pedido o próxima compra.
+                                    </p>
                                 </button>
                             </div>
-                        )}
-                    </div>
+                        </div>
 
-                    {/* Solución Deseada por el Cliente */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                            Compensación Deseada
-                        </label>
+                        {/* 7. Detalle de la Novedad */}
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                            <label style={SECTION_LABEL_STYLE}>
+                                Cuéntanos brevemente qué ocurrió
+                            </label>
+                            <textarea
+                                rows={3}
+                                placeholder="Ej: Llegaron 3 tomates golpeados en la parte inferior de la bolsa..."
+                                value={description}
+                                onChange={(e) => setDescription(e.target.value)}
+                                className="pqrs-input"
+                                style={{ width: '100%', padding: '0.75rem 0.85rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', color: '#0F172A', lineHeight: 1.5, outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }}
+                            />
+                        </div>
+
+                        {/* 8. Datos de Contacto */}
                         <div className="pqrs-two-col">
-                            <button
-                                type="button"
-                                onClick={() => setResolutionPref('reposicion')}
-                                style={{
-                                    minHeight: '54px',
-                                    padding: '0.75rem',
-                                    borderRadius: '12px',
-                                    border: resolutionPref === 'reposicion' ? '1.5px solid #0D7A57' : '1px solid #E2E8F0',
-                                    backgroundColor: resolutionPref === 'reposicion' ? 'rgba(13, 122, 87, 0.06)' : '#F8FAFC',
-                                    textAlign: 'left',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.15s'
-                                }}
-                            >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700, color: '#1E293B', marginBottom: '3px' }}>
-                                    <RefreshCw size={14} color={resolutionPref === 'reposicion' ? '#0D7A57' : '#94A3B8'} />
-                                    Reposición Express
+                            <div>
+                                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                    Tu nombre
+                                </label>
+                                <div style={{ position: 'relative' }}>
+                                    <User size={15} color="#94A3B8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                                    <input
+                                        type="text"
+                                        placeholder="Tu nombre"
+                                        value={contactName}
+                                        onChange={(e) => setContactName(e.target.value)}
+                                        className="pqrs-input"
+                                        style={{ width: '100%', minHeight: '44px', padding: '0.55rem 0.75rem 0.55rem 2.25rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 500, color: '#0F172A', outline: 'none', boxSizing: 'border-box' }}
+                                    />
                                 </div>
-                                <p style={{ fontSize: '11px', color: '#64748B', lineHeight: 1.35, margin: 0 }}>
-                                    Mercancía de reemplazo en el próximo corte de despacho.
-                                </p>
-                            </button>
+                            </div>
 
-                            <button
-                                type="button"
-                                onClick={() => setResolutionPref('nota_credito')}
-                                style={{
-                                    minHeight: '54px',
-                                    padding: '0.75rem',
-                                    borderRadius: '12px',
-                                    border: resolutionPref === 'nota_credito' ? '1.5px solid #0D7A57' : '1px solid #E2E8F0',
-                                    backgroundColor: resolutionPref === 'nota_credito' ? 'rgba(13, 122, 87, 0.06)' : '#F8FAFC',
-                                    textAlign: 'left',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.15s'
-                                }}
-                            >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.82rem', fontWeight: 700, color: '#1E293B', marginBottom: '3px' }}>
-                                    <FileText size={14} color={resolutionPref === 'nota_credito' ? '#0D7A57' : '#94A3B8'} />
-                                    Nota Crédito
+                            <div>
+                                <label style={{ display: 'block', fontSize: '11.5px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
+                                    WhatsApp de contacto
+                                </label>
+                                <div style={{ position: 'relative' }}>
+                                    <Phone size={15} color="#94A3B8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                                    <input
+                                        type="tel"
+                                        placeholder="310 000 0000"
+                                        value={contactPhone}
+                                        onChange={(e) => setContactPhone(e.target.value)}
+                                        className="pqrs-input"
+                                        style={{ width: '100%', minHeight: '44px', padding: '0.55rem 0.75rem 0.55rem 2.25rem', backgroundColor: '#F8FAF8', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontWeight: 500, color: '#0F172A', outline: 'none', boxSizing: 'border-box' }}
+                                    />
                                 </div>
-                                <p style={{ fontSize: '11px', color: '#64748B', lineHeight: 1.35, margin: 0 }}>
-                                    Descuento monetario directo aplicado a la factura/remisión.
-                                </p>
-                            </button>
-                        </div>
-                    </div>
-
-                    {/* Explicación / Detalle de la Novedad */}
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                            Detalle de la Novedad
-                        </label>
-                        <textarea
-                            rows={3}
-                            placeholder="Describe brevemente lo ocurrido (ej: Tomate magullado en la base de la canastilla, o faltante de 2 kilos al pesar)..."
-                            value={description}
-                            onChange={(e) => setDescription(e.target.value)}
-                            className="pqrs-input"
-                            style={{ width: '100%', padding: '0.75rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', color: '#1E293B', lineHeight: 1.5, outline: 'none', boxSizing: 'border-box', fontFamily: 'inherit' }}
-                        />
-                    </div>
-
-                    {/* Datos de Contacto */}
-                    <div className="pqrs-two-col">
-                        <div>
-                            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                                Nombre de quien reporta
-                            </label>
-                            <div style={{ position: 'relative' }}>
-                                <User size={15} color="#94A3B8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-                                <input
-                                    type="text"
-                                    placeholder="Chef / Almacenista"
-                                    value={contactName}
-                                    onChange={(e) => setContactName(e.target.value)}
-                                    className="pqrs-input"
-                                    style={{ width: '100%', minHeight: '44px', padding: '0.55rem 0.75rem 0.55rem 2.25rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontWeight: 500, color: '#1E293B', outline: 'none', boxSizing: 'border-box' }}
-                                />
                             </div>
                         </div>
 
-                        <div>
-                            <label style={{ display: 'block', fontSize: '11px', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>
-                                Teléfono / WhatsApp
-                            </label>
-                            <div style={{ position: 'relative' }}>
-                                <Phone size={15} color="#94A3B8" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
-                                <input
-                                    type="tel"
-                                    placeholder="310 000 0000"
-                                    value={contactPhone}
-                                    onChange={(e) => setContactPhone(e.target.value)}
-                                    className="pqrs-input"
-                                    style={{ width: '100%', minHeight: '44px', padding: '0.55rem 0.75rem 0.55rem 2.25rem', backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '12px', fontSize: '16px', fontFamily: 'monospace', fontWeight: 500, color: '#1E293B', outline: 'none', boxSizing: 'border-box' }}
-                                />
+                        {formError && (
+                            <div style={{ padding: '0.75rem', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '12px', fontSize: '0.8rem', color: '#B91C1C', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                                <AlertTriangle size={16} color="#EF4444" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <span>{formError}</span>
                             </div>
-                        </div>
-                    </div>
-
-                    {/* Alerta de Error si ocurre */}
-                    {formError && (
-                        <div style={{ padding: '0.75rem', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '12px', fontSize: '0.8rem', color: '#B91C1C', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-                            <AlertTriangle size={16} color="#EF4444" style={{ flexShrink: 0, marginTop: '2px' }} />
-                            <span>{formError}</span>
-                        </div>
-                    )}
-
-                    {/* Botón Primario de Radicación */}
-                    <button
-                        type="submit"
-                        disabled={submitting}
-                        style={{ width: '100%', minHeight: '48px', padding: '0.85rem 1rem', background: 'linear-gradient(90deg, #0D7A57 0%, #0A6346 100%)', color: '#FFFFFF', border: 'none', borderRadius: '12px', fontWeight: 700, fontSize: '0.95rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: submitting ? 'not-allowed' : 'pointer', opacity: submitting ? 0.55 : 1, boxShadow: '0 8px 20px rgba(13, 122, 87, 0.2)', boxSizing: 'border-box' }}
-                    >
-                        {submitting ? (
-                            <>
-                                <Loader2 size={16} className="pqrs-spin" />
-                                Radicando Garantía Oficial...
-                            </>
-                        ) : (
-                            <>
-                                <Send size={16} />
-                                Radicar Garantía de Calidad
-                            </>
                         )}
-                    </button>
 
-                </form>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingTop: '0.25rem' }}>
+                            <button
+                                type="submit"
+                                disabled={submitting}
+                                style={{ width: '100%', minHeight: '48px', padding: '0.85rem 1rem', backgroundColor: '#0B4F3A', color: '#FFFFFF', border: 'none', borderRadius: '12px', fontWeight: 700, fontSize: '0.95rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', cursor: submitting ? 'not-allowed' : 'pointer', opacity: submitting ? 0.55 : 1, boxShadow: '0 8px 20px rgba(11, 79, 58, 0.22)', boxSizing: 'border-box' }}
+                            >
+                                {submitting ? (
+                                    <>
+                                        <Loader2 size={16} className="pqrs-spin" />
+                                        Enviando reporte...
+                                    </>
+                                ) : (
+                                    <>
+                                        <Send size={16} />
+                                        Enviar reporte de garantía
+                                    </>
+                                )}
+                            </button>
 
-                {/* Footer de Respaldo Institucional */}
-                <footer style={{ textAlign: 'center', padding: '0.5rem 0', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                    <p style={{ fontSize: '11px', color: '#94A3B8', fontWeight: 500, margin: 0 }}>
-                        Investments Cortes S.A.S. • Protocolo Oficial de Calidad FruFresco
-                    </p>
-                    <p style={{ fontSize: '10px', color: '#94A3B8', margin: 0 }}>
-                        Línea de soporte al cliente: <span style={{ fontFamily: 'monospace', fontWeight: 700, color: '#64748B' }}>+57 316 702 2898</span>
+                            <button
+                                type="button"
+                                onClick={handleClose}
+                                style={{ width: '100%', minHeight: '40px', background: 'none', border: 'none', color: '#64748B', fontSize: '0.82rem', fontWeight: 600, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                            >
+                                <ArrowLeft size={14} />
+                                Cancelar y volver a la tienda
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
+                <footer style={{ textAlign: 'center', padding: '0.35rem 0 0.75rem', display: 'flex', flexDirection: 'column', gap: '3px' }}>
+                    <p style={{ fontSize: '11px', color: '#64748B', fontWeight: 500, margin: 0 }}>
+                        FruFresco · Garantía de Frescura · Soporte WhatsApp <span style={{ fontFamily: 'monospace', fontWeight: 700 }}>+57 316 702 2898</span>
                     </p>
                 </footer>
-
             </div>
 
             <style jsx global>{`
                 .pqrs-reasons-grid {
                     display: grid;
-                    grid-template-columns: repeat(3, minmax(0, 1fr));
+                    grid-template-columns: repeat(2, minmax(0, 1fr));
                     gap: 8px;
                 }
                 .pqrs-two-col {
@@ -859,9 +939,9 @@ function PqrsContent() {
                     gap: 10px;
                 }
                 .pqrs-input:focus {
-                    border-color: #0D7A57 !important;
+                    border-color: #0B4F3A !important;
                     background-color: #FFFFFF !important;
-                    box-shadow: 0 0 0 3px rgba(13, 122, 87, 0.12);
+                    box-shadow: 0 0 0 3px rgba(11, 79, 58, 0.12);
                 }
                 .pqrs-spin {
                     animation: pqrsSpin 1s linear infinite;
@@ -870,12 +950,8 @@ function PqrsContent() {
                     from { transform: rotate(0deg); }
                     to { transform: rotate(360deg); }
                 }
-                @media (max-width: 640px) {
-                    .pqrs-reasons-grid {
-                        grid-template-columns: repeat(2, minmax(0, 1fr));
-                    }
-                }
                 @media (max-width: 520px) {
+                    .pqrs-reasons-grid,
                     .pqrs-two-col {
                         grid-template-columns: 1fr;
                     }
@@ -888,8 +964,8 @@ function PqrsContent() {
 export default function PqrsPage() {
     return (
         <Suspense fallback={
-            <div style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <Loader2 size={32} color="#0D7A57" />
+            <div style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                <Loader2 size={32} color="#0B4F3A" />
             </div>
         }>
             <PqrsContent />
