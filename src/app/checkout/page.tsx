@@ -1547,13 +1547,21 @@ export default function CheckoutPage() {
             wompiParams.set('signature:integrity', hash);
             wompiParams.set('redirect-url', `${window.location.origin}/checkout/result`);
 
-            if (email.trim()) wompiParams.set('customer-data:email', email.trim());
+            const trimmedEmail = email.trim();
+            if (trimmedEmail && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+                wompiParams.set('customer-data:email', trimmedEmail);
+            }
             if (name.trim()) wompiParams.set('customer-data:full-name', name.trim());
 
-            let cleanPhone = phone.replace(/\D/g, '');
-            if (cleanPhone.length === 12 && cleanPhone.startsWith('57')) {
-                cleanPhone = cleanPhone.slice(2);
-            }
+            const normalizeCoPhone = (raw: string) => {
+                let digits = raw.replace(/\D/g, '');
+                if (digits.length === 12 && digits.startsWith('57')) {
+                    digits = digits.slice(2);
+                }
+                return digits;
+            };
+
+            const cleanPhone = normalizeCoPhone(phone);
             if (cleanPhone.length === 10) {
                 wompiParams.set('customer-data:phone-number', cleanPhone);
                 wompiParams.set('customer-data:phone-number-prefix', '+57');
@@ -1565,11 +1573,19 @@ export default function CheckoutPage() {
                 wompiParams.set('customer-data:legal-id-type', (isB2B || requiresInvoiceWithNit) ? 'NIT' : 'CC');
             }
 
-            if (fullShippingAddress.trim()) {
-                wompiParams.set('shipping-address:address-line-1', fullShippingAddress.trim());
+            const cleanRecipientPhone = isGiftForRecipient ? normalizeCoPhone(recipientPhone) : '';
+            const useGiftShipping = isGiftForRecipient && Boolean(recipientName.trim()) && cleanRecipientPhone.length === 10;
+            const shippingName = useGiftShipping ? recipientName.trim() : name.trim();
+            const shippingPhone = useGiftShipping ? cleanRecipientPhone : cleanPhone;
+
+            // Wompi exige los 6 campos de shipping-address:* en bloque atómico; si falta alguno, se omite el bloque completo.
+            if (fullShippingAddress.trim() && shippingName && shippingPhone.length === 10) {
+                wompiParams.set('shipping-address:address-line-1', fullShippingAddress.trim().slice(0, 120));
                 wompiParams.set('shipping-address:city', 'Bogotá');
                 wompiParams.set('shipping-address:region', 'Bogotá D.C.');
                 wompiParams.set('shipping-address:country', 'CO');
+                wompiParams.set('shipping-address:name', shippingName);
+                wompiParams.set('shipping-address:phone-number', shippingPhone);
             }
 
             // Mantener carrito e identidad intactos hasta confirmar APPROVED en /checkout/result
