@@ -18438,6 +18438,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Mostrar `# Pedido` copiable, monto, método real usado, fecha de entrega, botón WhatsApp SAC **`573167022898`** con pedido pre-llenado y botón **"Reintentar pago"** ante rechazo.
   7. **Bloqueo del Simulador en Producción ([`src/app/payments/simulator/page.tsx`](file:///c:/Projects/frufresco/src/app/payments/simulator/page.tsx)):**
      - Guard SSR-safe dentro de `useEffect(() => { if (!isSandboxMode()) router.replace('/checkout'); }, [router])`, retornando `null` cuando `!isSandboxMode()`.
+  8. **Filtro de Compras Válidas en Reorden / Garantía ([`src/app/api/orders/last-purchase/route.ts`](file:///c:/Projects/frufresco/src/app/api/orders/last-purchase/route.ts)):**
+     - Excluir órdenes canceladas/rechazadas (`status` en `cancelled/canceled/rejected/voided`, `payment_status` en `rechazado/declined/voided/error/failed/cancelled`) e intentos de pasarela online (`wompi`/`bold`/`pasarela`/`online`) sin pago confirmado (`Pagado`/`paid`/`approved`), consultando `.limit(15)` para que intentos abandonados nunca oculten compras reales en *"Repetir pedido"* o *"Garantía"*.
 
 
 - **Deuda Técnica Menor (`DT-497-1` — Limpieza de Proyectos Vercel Legados en `sigpro219-8657's projects`):**

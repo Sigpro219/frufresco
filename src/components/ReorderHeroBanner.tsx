@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useCart } from '../lib/cartContext';
 import { ShoppingCart, RotateCcw, Sparkles, X, Loader2, Calendar, CheckCircle2, ChevronRight, History, Star, ShieldCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -42,6 +43,18 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
             }
         }
     }, []);
+
+    useEffect(() => {
+        if (!showRecentModal && !showLookupModal) return;
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setShowRecentModal(false);
+                setShowLookupModal(false);
+            }
+        };
+        window.addEventListener('keydown', handleKeyDown);
+        return () => window.removeEventListener('keydown', handleKeyDown);
+    }, [showRecentModal, showLookupModal]);
 
     const handleQuickReorder = async (targetOrderId?: string) => {
         setLoading(true);
@@ -314,71 +327,90 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                 </div>
             )}
 
-            {/* Toast Feedback */}
-            {feedbackMsg && (
-                <div style={{
-                    position: 'fixed',
-                    bottom: '2rem',
-                    right: '2rem',
-                    zIndex: 9999,
-                    backgroundColor: feedbackMsg.type === 'success' ? '#065F46' : '#991B1B',
-                    color: 'white',
-                    padding: '1rem 1.5rem',
-                    borderRadius: '16px',
-                    boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                    fontWeight: '700',
-                    fontSize: '0.88rem'
-                }}>
-                    {feedbackMsg.type === 'success' ? <CheckCircle2 size={20} /> : <X size={20} />}
-                    {feedbackMsg.text}
-                </div>
-            )}
-
-            {/* Modal: Micro-Historial de Recompra (Últimos 3 Pedidos) */}
-            {showRecentModal && (
-                <div style={{
-                    position: 'fixed',
-                    inset: 0,
-                    backgroundColor: 'rgba(0,0,0,0.5)',
-                    backdropFilter: 'blur(5px)',
-                    zIndex: 9999,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '1rem'
-                }}>
-                    <div 
-                        className="custom-scrollbar"
-                        style={{
-                            backgroundColor: 'white',
-                            borderRadius: '24px',
-                            maxWidth: '520px',
-                            width: '100%',
-                            maxHeight: 'calc(100dvh - 32px)',
-                            overflowY: 'auto',
-                            overscrollBehavior: 'contain',
-                            padding: '1.75rem',
-                            boxShadow: '0 20px 50px rgba(0,0,0,0.2)',
-                            textAlign: 'left'
-                        }}
-                    >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <History size={22} color="#059669" />
-                                <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '900', color: '#1E293B', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                    Tus Compras Recientes
-                                </h3>
-                            </div>
-                            <button
-                                onClick={() => setShowRecentModal(false)}
-                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}
-                            >
-                                <X size={20} />
-                            </button>
+            {isMounted && (feedbackMsg || showRecentModal || showLookupModal) && createPortal(
+                <>
+                    {/* Toast Feedback */}
+                    {feedbackMsg && (
+                        <div style={{
+                            position: 'fixed',
+                            bottom: '2rem',
+                            right: '2rem',
+                            zIndex: 9999,
+                            backgroundColor: feedbackMsg.type === 'success' ? '#065F46' : '#991B1B',
+                            color: 'white',
+                            padding: '1rem 1.5rem',
+                            borderRadius: '16px',
+                            boxShadow: '0 10px 30px rgba(0,0,0,0.2)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '10px',
+                            fontWeight: '700',
+                            fontSize: '0.88rem'
+                        }}>
+                            {feedbackMsg.type === 'success' ? <CheckCircle2 size={20} /> : <X size={20} />}
+                            {feedbackMsg.text}
                         </div>
+                    )}
+
+                    {/* Modal: Micro-Historial de Recompra (Últimos 3 Pedidos) */}
+                    {showRecentModal && (
+                        <div
+                            onClick={() => setShowRecentModal(false)}
+                            style={{
+                                position: 'fixed',
+                                inset: 0,
+                                backgroundColor: 'rgba(0,0,0,0.5)',
+                                backdropFilter: 'blur(5px)',
+                                zIndex: 9999,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '1rem'
+                            }}
+                        >
+                            <div
+                                className="custom-scrollbar"
+                                onClick={(e) => e.stopPropagation()}
+                                style={{
+                                    backgroundColor: 'white',
+                                    borderRadius: '24px',
+                                    maxWidth: '520px',
+                                    width: '100%',
+                                    maxHeight: 'calc(100dvh - 32px)',
+                                    overflowY: 'auto',
+                                    overscrollBehavior: 'contain',
+                                    padding: '1.75rem',
+                                    boxShadow: '0 20px 50px rgba(0,0,0,0.2)',
+                                    textAlign: 'left'
+                                }}
+                            >
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        <History size={22} color="#059669" />
+                                        <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '900', color: '#1E293B', fontFamily: 'var(--font-outfit), sans-serif' }}>
+                                            Tus Compras Recientes
+                                        </h3>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        aria-label="Cerrar"
+                                        onClick={() => setShowRecentModal(false)}
+                                        style={{
+                                            width: '34px',
+                                            height: '34px',
+                                            borderRadius: '999px',
+                                            backgroundColor: '#F1F5F9',
+                                            border: 'none',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                            color: '#475569'
+                                        }}
+                                    >
+                                        <X size={18} />
+                                    </button>
+                                </div>
 
                         <p style={{ margin: '0 0 1.25rem 0', fontSize: '0.82rem', color: '#64748B', lineHeight: '1.4' }}>
                             Selecciona el mercado que deseas repetir. Los productos se añadirán a tu carrito con los <strong>precios actualizados de hoy</strong>.
@@ -485,19 +517,23 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
 
             {/* Modal: Búsqueda rápida por Teléfono/Email para nuevo dispositivo */}
             {showLookupModal && (
-                <div style={{
-                    position: 'fixed',
-                    inset: 0,
-                    backgroundColor: 'rgba(0,0,0,0.5)',
-                    backdropFilter: 'blur(5px)',
-                    zIndex: 9999,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    padding: '1rem'
-                }}>
-                    <div 
+                <div
+                    onClick={() => setShowLookupModal(false)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(0,0,0,0.5)',
+                        backdropFilter: 'blur(5px)',
+                        zIndex: 9999,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '1rem'
+                    }}
+                >
+                    <div
                         className="custom-scrollbar"
+                        onClick={(e) => e.stopPropagation()}
                         style={{
                             backgroundColor: 'white',
                             borderRadius: '24px',
@@ -516,10 +552,23 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                                 <RotateCcw size={18} color="#059669" /> Repetir Pedido Anterior
                             </h3>
                             <button
+                                type="button"
+                                aria-label="Cerrar"
                                 onClick={() => setShowLookupModal(false)}
-                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}
+                                style={{
+                                    width: '34px',
+                                    height: '34px',
+                                    borderRadius: '999px',
+                                    backgroundColor: '#F1F5F9',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    color: '#475569'
+                                }}
                             >
-                                <X size={20} />
+                                <X size={18} />
                             </button>
                         </div>
 
@@ -571,6 +620,9 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                         </form>
                     </div>
                 </div>
+            )}
+                </>,
+                document.body
             )}
         </>
     );

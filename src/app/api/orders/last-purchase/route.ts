@@ -40,10 +40,11 @@ export async function GET(request: Request) {
         if (profileId && isValidUuid(profileId)) {
             const { data } = await supabase
                 .from('orders')
-                .select('id, created_at, total')
+                .select('id, created_at, total, status, payment_method, payment_status')
                 .eq('profile_id', profileId)
+                .neq('status', 'cancelled')
                 .order('created_at', { ascending: false })
-                .limit(5);
+                .limit(15);
             if (data) data.forEach((o: any) => candidateOrdersMap.set(o.id, o));
         }
 
@@ -65,17 +66,21 @@ export async function GET(request: Request) {
                 const pids = matchedProfiles.map(p => p.id);
                 const { data } = await supabase
                     .from('orders')
-                    .select('id, created_at, total')
+                    .select('id, created_at, total, status, payment_method, payment_status')
                     .in('profile_id', pids)
+                    .neq('status', 'cancelled')
                     .order('created_at', { ascending: false })
-                    .limit(5);
+                    .limit(15);
                 if (data) data.forEach((o: any) => candidateOrdersMap.set(o.id, o));
             }
         }
 
         // 3. Buscar pedidos guest/invitado por special_notes ilike
         if (email || phone || identification) {
-            let notesQuery = supabase.from('orders').select('id, created_at, total');
+            let notesQuery = supabase
+                .from('orders')
+                .select('id, created_at, total, status, payment_method, payment_status')
+                .neq('status', 'cancelled');
             const filterParts = [];
             if (email) filterParts.push(`special_notes.ilike.%Email: ${email}%`);
             if (phone) filterParts.push(`special_notes.ilike.%Tel: ${phone}%`);
@@ -83,12 +88,29 @@ export async function GET(request: Request) {
             
             if (filterParts.length > 0) {
                 notesQuery = notesQuery.or(filterParts.join(','));
-                const { data } = await notesQuery.order('created_at', { ascending: false }).limit(5);
+                const { data } = await notesQuery.order('created_at', { ascending: false }).limit(15);
                 if (data) data.forEach((o: any) => candidateOrdersMap.set(o.id, o));
             }
         }
 
-        const candidateOrders = Array.from(candidateOrdersMap.values());
+        const isValidCompletedPurchase = (o: any): boolean => {
+            const status = String(o?.status || '').toLowerCase().trim();
+            if (['cancelled', 'canceled', 'rejected', 'voided'].includes(status)) {
+                return false;
+            }
+            const payStatus = String(o?.payment_status || '').toLowerCase().trim();
+            if (['rechazado', 'declined', 'voided', 'error', 'failed', 'cancelled', 'canceled'].includes(payStatus)) {
+                return false;
+            }
+            const payMethod = String(o?.payment_method || '').toLowerCase().trim();
+            const isOnlineGateway = payMethod.includes('wompi') || payMethod.includes('bold') || payMethod.includes('pasarela') || payMethod === 'online';
+            if (isOnlineGateway && !['pagado', 'paid', 'approved'].includes(payStatus)) {
+                return false;
+            }
+            return true;
+        };
+
+        const candidateOrders = Array.from(candidateOrdersMap.values()).filter(isValidCompletedPurchase);
 
         // Ordenar candidatos por fecha descendente
         candidateOrders.sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
