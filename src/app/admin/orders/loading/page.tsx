@@ -2543,7 +2543,7 @@ useEffect(() => {
     };
 
     // Real-time calculations
-    const currentTotal = orderItems.reduce((acc, item) => acc + ((item.unit_price || 0) * item.quantity), 0);
+    const currentTotal = orderItems.reduce((acc, item) => acc + Math.round((item.unit_price || 0) * item.quantity), 0);
     const currentTax = orderItems.reduce((acc, item) => {
         const price = Number(item.unit_price || 0);
         const qty = Number(item.quantity || 0);
@@ -3061,7 +3061,7 @@ useEffect(() => {
         newOrderItems[idx] = {
             ...currentItem,
             quantity: newQty,
-            unit: currentItem.products?.unit_of_measure || currentItem.unit || 'Kg',
+            unit: currentItem.unit || currentItem.products?.unit_of_measure || 'Kg',
             ...(prevOpts !== undefined ? { selected_options: prevOpts } : {}),
             isModified: true
         };
@@ -3249,7 +3249,7 @@ useEffect(() => {
                     variant_label: item.variant_label,
                     selected_options: mergedSelectedOptions,
                     nickname: item.nickname || item.variant_label || null,
-                    unit: item.products?.unit_of_measure || item.unit || 'Kg'
+                    unit: item.unit || item.products?.unit_of_measure || 'Kg'
                 };
                 if (!item.isNew && item.id) {
                     baseItem.id = item.id;
@@ -7694,12 +7694,12 @@ useEffect(() => {
                                                                         }}
                                                                         style={{ width: '65px', height: '28px', textAlign: 'center', padding: '2px 4px', borderRadius: '6px', border: '1px solid #CBD5E1', fontWeight: '800', backgroundColor: 'white', fontSize: '0.85rem' }}
                                                                     />
-                                                                    <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: '600' }}>{item.products?.unit_of_measure}</span>
+                                                                    <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: '600' }}>{item.unit || item.products?.unit_of_measure}</span>
                                                                 </div>
                                                                 {(() => {
                                                                     const specText = formatStructuredSpecification({
                                                                         quantity: item.quantity,
-                                                                        unit: item.products?.unit_of_measure,
+                                                                        unit: item.unit || item.products?.unit_of_measure,
                                                                         variant_label: item.variant_label,
                                                                         nickname: item.nickname,
                                                                         selected_options: item.selected_options
@@ -7738,14 +7738,14 @@ useEffect(() => {
                                                                 }}>
                                                                     {formatQuantity(item.quantity)} 
                                                                     <span style={{ fontSize: '0.72rem', color: '#64748B', marginLeft: '3px', fontWeight: '600' }}>
-                                                                        {item.products?.unit_of_measure}
+                                                                        {item.unit || item.products?.unit_of_measure}
                                                                     </span>
                                                                 </span>
                                                                 {/* Especificación Culinaria/Operativa Estructurada (e.g. "12 und de 2 kg; Maduro") */}
                                                                 {(() => {
                                                                     const specText = formatStructuredSpecification({
                                                                         quantity: item.quantity,
-                                                                        unit: item.products?.unit_of_measure,
+                                                                        unit: item.unit || item.products?.unit_of_measure,
                                                                         variant_label: item.variant_label,
                                                                         nickname: item.nickname,
                                                                         selected_options: item.selected_options

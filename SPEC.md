@@ -19063,6 +19063,77 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 519: Estandarización B2C Web Hogar — Sello `POR COBRAR` en Remisión, Conversión Canónica a `Kg` y Peso Real en `/api/orders/public`, Fix `Kg` en Storefront y Paridad de Unidades en Modal Pedidos
+- **Estado del Contrato:** `🟢 CERTIFICADO — /tirano CERTIFICACIÓN PLENA (100%)`
+- **Enmienda Acotada `READ-ONLY LOCK` (`Escenario 477 §1`):** Autorización acotada sobre:
+  - [`src/app/admin/orders/contingency-print/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/contingency-print/page.tsx): **exclusivamente** para agregar `origin_source` en `OrderData` (`L44-100`) y `.select()` (`L653-660`), redondear `Math.round(qty * unit_price)` al acumular `itemsCalculatedSubtotal` (`L1751-1752`) y agregar el sello de alto contraste `POR COBRAR — CONTRA ENTREGA` / `PAGADO ONLINE` junto a los avisos de pago (`L1894`), sin alterar layout de tabla, columnas ni numeración.
+  - [`src/app/admin/orders/loading/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/loading/page.tsx): **exclusivamente** para mostrar `{item.unit || item.products?.unit_of_measure}` en `L7697` y `L7741`, pasar `item.unit || item.products?.unit_of_measure` a `formatStructuredSpecification` en `L7702` y `L7748`, preservar `currentItem.unit || currentItem.products?.unit_of_measure` en `L3064` y `L3252`, y redondear `Math.round(price * item.quantity)` en `L2546` (`currentWeight` en `L2556` y pie del modal en `L7964` ya usan `computeLineWeightKg` con `1` decimal).
+- **Archivos en Alcance (Lista Cerrada — 4 archivos):**
+  1. [`src/lib/storefront/storefrontEngine.ts`](file:///c:/Projects/frufresco/src/lib/storefront/storefrontEngine.ts)
+  2. [`src/app/api/orders/public/route.ts`](file:///c:/Projects/frufresco/src/app/api/orders/public/route.ts)
+  3. [`src/app/admin/orders/contingency-print/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/contingency-print/page.tsx)
+  4. [`src/app/admin/orders/loading/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/loading/page.tsx)
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Fix `Kg` en Storefront + Helpers Puros Canónicos (`storefrontEngine.ts`):**
+     - En `resolveProductStorefrontPresentation` (`L168-191`), dentro de `if (isKgBase)`, agregar rama explícita **antes** de `else if (webFactor > 0.5)`: cuando `rawWebUnit === 'kg' || rawWebUnit === 'kilo' || rawWebUnit === 'kilogramo'`, emitir `{ key: 'kg_1000', label: 'Kg', cartUnit: 'Kg', conversionFactor: 1, weightKg: 1, isFixedWeightPack: false }` (jamás rebautizar `Kg` como `Unidad (±1 kg)`).
+     - Exportar helper puro `resolveRemissionPaymentSeal({ paymentMethod, paymentStatus, originSource, isObsequio })` consumido tanto por `contingency-print/page.tsx` como por `GC-4`.
+     - Exportar función pura `resolvePublicOrderItemCanonical(params)` que recibe `{ quantity, unit, unitPrice, variantLabel, selectedOptions, isKgProd, isCrateDepositItem, productWebUnit, webConversionFactor, productWeightKg, parsedWeightKg }`:
+       - **Fix `unitFactor`:** si `isKgUnit` (`unitLower === 'kg' || unitLower === 'kilo' || unitLower === 'kilogramo'`) → `unitFactor = 1` (jamás cae al fallback `webConversionFactor`); si `isLibraUnit` (`unitLower === 'lb' || unitLower.includes('libra') || unitLower.includes('500g')`) → `unitFactor = 0.5`; else `parsedWeightKg ?? (webConversionFactor > 0 ? webConversionFactor : 1)`.
+       - Si `isKgProd && !isCrateDepositItem && unitFactor > 0 && (Math.abs(unitFactor - 1) > 0.0001 || unitLower !== 'kg')`:
+         - `quantity = Number((qtyWeb * unitFactor).toFixed(3))`
+         - `unit = 'Kg'`
+         - `lineSubtotal = Number((qtyWeb * sentUnitPrice).toFixed(2))`
+         - `unit_price = quantity > 0 ? Number((lineSubtotal / quantity).toFixed(2)) : sentUnitPrice` *(2 decimales para que `Math.round(quantity * unit_price) === Math.round(lineSubtotal)` sin saltos de pesos en Remisión ni Control Tower)*.
+         - `selected_options = { ...(selectedOptions || {}), _original_qty: qtyWeb, _original_unit: unit || productWebUnit || 'Unidad', _physical_instruction: "Pedido Web: ${qtyWeb} ${unit || 'Und'} (${quantity} kg)" }`.
+       - Calcula `lineWeightKg`: para `isKgProd && !isCrateDepositItem` usa `quantity` (ya en `Kg`), de lo contrario `qtyWeb * (productWeightKg || 0)`.
+  2. **Conversión Canónica, Whitelist `order_items` & Peso Real en `/api/orders/public/route.ts`:**
+     - Preservar intacta la validación de precios contra `pricing_model_prices` (usando el `unitFactor` corregido para `'Lb'` y `'Kg'`) y el hardening Wompi (`ee4c216a`).
+     - Invocar `resolvePublicOrderItemCanonical` para cada ítem validado, acumular `calculatedWeight` en `Kg` reales y asignarlo explícitamente a `order.total_weight_kg = Number(calculatedWeight.toFixed(2))` antes de `.insert(order)` (`L425`).
+     - Reemplazar el spread crudo `{ ...item, order_id }` (`L446-453`) por **whitelist estricta de columnas persistibles** (`order_id`, `product_id`, `quantity`, `unit`, `unit_price`, `variant_label`, `selected_options`, `nickname`).
+     - Garantiza que tanto el modal de `loading` (`0.5 Kg`, `0.7 Kg`, `15,4 kg`) como el motor de neteo (`procurementNettingEngine.ts`) reciban las cantidades reales en `Kg` desde origen.
+  3. **Sello `POR COBRAR` en Remisión Impresa (`contingency-print/page.tsx`):**
+     - Agregar `origin_source?: string | null` en `OrderData` y `.select()`, redondear `Math.round(qty * unit_price)` en `itemsCalculatedSubtotal` (`L1751-1752`), y usar `isObsequio` (`L1722`) real:
+     - `isCashOnDeliveryPending = order.payment_method === 'contra_entrega' && (order.payment_status || '').toLowerCase() !== 'pagado' && !isObsequio`.
+     - `isPaidOnline = order.origin_source === 'web_b2c' && (order.payment_status || '').toLowerCase() === 'pagado' && !isObsequio`.
+     - Evaluados mediante `resolveRemissionPaymentSeal(...)` y renderizados en sello de alto contraste (borde doble `#0F172A`, cero emojis, apto impresora láser B/N):
+       - Si `isCashOnDeliveryPending`: `PEDIDO POR COBRAR — CONTRA ENTREGA · RECAUDAR EN PUERTA: $${order.total || subtotal}` + casillas `[ ] Efectivo  [ ] Transferencia / Nequi / Daviplata`.
+       - Si `isPaidOnline`: `PAGADO ONLINE — NO COBRAR EN PUERTA`.
+  4. **Paridad de Unidades y Peso Real en Modal Pedidos (`loading/page.tsx`):**
+     - Mostrar `{item.unit || item.products?.unit_of_measure}` en `L7697` y `L7741`, pasar `item.unit || item.products?.unit_of_measure` en `L7702` y `L7748`, preservar `currentItem.unit || currentItem.products?.unit_of_measure || 'Kg'` en `L3064` y `L3252`, y usar `Math.round(price * item.quantity)` en `L2546`.
+- **Criterio de Aceptación (Golden Cases):**
+  - `GC-1`: `resolveProductStorefrontPresentation` con `Papa sabanera` (`unit_of_measure: 'Kg'`, `web_unit: 'Kg'`, `web_conversion_factor: 1`) → `defaultOption.cartUnit === 'Kg'`, `label === 'Kg'` (nunca `'Unidad'`).
+  - `GC-2`: `resolvePublicOrderItemCanonical` para Puerro (`1 Unidad`, `webConversionFactor: 0.7`, `$3.800`) → `quantity === 0.7`, `unit === 'Kg'`, `Math.round(quantity * unit_price) === 3800`, `selected_options._physical_instruction` no vacío; Arveja (`1 Lb`, `$4.800`) → `quantity === 0.5`, `unit === 'Kg'`, `unit_price === 9600`; y compra en `'Kg'` sobre producto con `webConversionFactor: 0.7` → `quantity === 1`, `unit === 'Kg'` (no `0.7`).
+  - `GC-3`: Suma de `lineWeightKg` en los `19` ítems reales de `#2541` da `15.4` kg (`15.40 kg`, nunca `0` ni `25.0`), y `Math.round(q * up)` totaliza `$155.700`.
+  - `GC-4`: Sello `POR COBRAR` se activa únicamente para `contra_entrega` no pagado y `!isObsequio`, y `PAGADO ONLINE` para `web_b2c` con `payment_status === 'Pagado'`.
+
+---
+
+### Escenario 520: Estabilización Checkout Hogar — Bloqueo de Colapso Prematuro al Escribir Dirección, Botón "Usar mi ubicación actual" con Pan de Mapa y Sincronización Operativa de Geocerca B2C
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL (tsc 0 errores + smoke test)`
+- **Archivos en Alcance (Lista Cerrada — 2 archivos, libres de `READ-ONLY LOCK`):**
+  1. [`src/app/checkout/page.tsx`](file:///c:/Projects/frufresco/src/app/checkout/page.tsx)
+  2. [`src/components/checkout/GooglePlacesAddressInput.tsx`](file:///c:/Projects/frufresco/src/components/checkout/GooglePlacesAddressInput.tsx)
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Bloqueo de Colapso Prematuro al Escribir (`src/app/checkout/page.tsx`):**
+     - `isKnownCustomer` (`L372-377`) se calcula en vivo como `Boolean(name.trim() && phone.trim() && address.trim())`, mientras `isEditingDeliveryInfo` (`L100`) inicia en `false`, causando que al escribir el primer carácter de la dirección el formulario (`L1978`) se desmonte de golpe y la tecla `Espacio` haga scroll hasta el footer.
+     - En `handleNameChange` (`L505`), `handlePhoneChange` (`L515`), `handleEmailChange` (`L520`), `handleAddressChange` (`L525`), `handleRecipientNameChange` (`L563`) y `handleRecipientPhoneChange` (`L568`): invocar `setIsEditingDeliveryInfo(true)` para impedir que el formulario colapse mientras el usuario escribe.
+     - Adicionalmente, al hidratar desde `localStorage` en el `useEffect` inicial (`L433-503`): respetar el modo regalo (`savedIsGift === 'true'`) evaluando `const hasBaseData = savedIsGift === 'true' ? Boolean(savedRecipientName?.trim() && savedRecipientPhone?.trim() && savedAddress?.trim()) : Boolean(savedName?.trim() && savedPhone?.trim() && savedAddress?.trim());` y, si `!hasBaseData`, inicializar `setIsEditingDeliveryInfo(true)` para que todo cliente nuevo arranque explícitamente en modo edición hasta que confirme o salga del formulario.
+     - Preservar el flujo `Fast-Track` de cliente recurrente (`isKnownCustomer && !isEditingDeliveryInfo`) cuando el cliente ya llega con datos completos de perfil/storage o pulsa el botón de confirmar edición (`L2417`).
+  2. **Reconexión Botón "Usar mi ubicación actual" + Pan Real de `<Map>` (`src/app/checkout/page.tsx` y `GooglePlacesAddressInput.tsx`):**
+     - Importar `useMap` desde `@vis.gl/react-google-maps` (`L8`) y `LocateFixed` desde `lucide-react` (cero emojis).
+     - Agregar estado `mapPanTarget: { lat: number; lng: number; ts: number } | null` en `checkout/page.tsx` y un micro-componente interno `CheckoutMapPanController({ target })` montado dentro de `<Map>` (`L3532-3595`) que, mediante `useMap()`, ejecute `map.panTo({ lat: target.lat, lng: target.lng })` y `map.setZoom(16)` únicamente cuando cambie `target.ts` (sin interferir con el arrastre manual en `onCameraChanged`).
+     - En `handleGetLocation` (`L979-1010`), tras capturar `lat, lng` con `navigator.geolocation.getCurrentPosition`, persistir `checkout_latitude` y `checkout_longitude` en `localStorage`, invocar `setMapPanTarget({ lat, lng, ts: Date.now() })` y asegurar `setIsEditingDeliveryInfo(true)` para que el mapa haga pan inmediato y el formulario no colapse.
+     - Exponer props opcionales `onGetCurrentLocation?: () => void` e `isGettingLocation?: boolean` en `GooglePlacesAddressInputProps` (`GooglePlacesAddressInput.tsx:6-18`), cablear `onGetCurrentLocation={handleGetLocation}` e `isGettingLocation={isGettingLocation}` en `checkout/page.tsx:2264-2275`, cambiar el contenedor flex de cabecera de `<label>` a `<div>` manteniendo `<label>` solo para el texto (`GooglePlacesAddressInput.tsx:140-164`), y renderizar a la derecha un botón compacto **"Usar mi ubicación"** (icono `<LocateFixed size={12} />`, estado `disabled={isGettingLocation}` con `<Loader2 className="animate-spin" />`).
+     - Renderizar un botón flotante **"Usar mi ubicación actual"** (`onClick={handleGetLocation}`, `disabled={isGettingLocation}`, icono `<LocateFixed size={15} />`) en `bottom: 16px, left: 14px` dentro del contenedor del modal `Selecciona tu Ubicación` (`checkout/page.tsx:3501-3531`, sin tapar el badge ni los controles nativos de Google Maps).
+  3. **Sincronización Operativa de Geocerca (Sin cambio de código):**
+     - La geocerca B2C (`app_settings.geofence_b2c_poly`) en Producción (`FruFrescoMainBD`) se sincronizará desde Sandbox únicamente bajo autorización expresa del CTO; `isInsidePolygon(..., graceMarginMeters = 300)` en `src/lib/geoUtils.ts` no se altera en este escenario.
+- **Criterios de Aceptación (Golden Cases):**
+  - `GC-1`: Cliente nuevo con `name` y `phone` diligenciados y `address = ''` escribe `"Calle 158 # 93a 37"` (con espacios): `isEditingDeliveryInfo` permanece `true`, el `<input>` de `GooglePlacesAddressInput` nunca se desmonta y no ocurre scroll hacia el footer.
+  - `GC-2`: Al hacer clic en `"Usar mi ubicación actual"` tanto en `GooglePlacesAddressInput` como dentro del modal `Selecciona tu Ubicación`, se ejecuta `handleGetLocation`, se actualizan `latitude`/`longitude`, el `<Map>` hace `panTo` + zoom `16` al punto GPS y se resuelve `address` vía `reverseGeocode`.
+  - `GC-3`: Cliente recurrente que entra con `name`, `phone` y `address` ya guardados en `localStorage` mantiene el modo tarjeta resumen `Fast-Track` (`isKnownCustomer && !isEditingDeliveryInfo`).
+
+---
+
 ### Hoja de Ruta Fase 2 — Red de Nodos B2C Cross-Docking, Última Milla & Posicionamiento Agresivo (Sin Impacto en Código Fase 1)
 - **Fase 1 (Vigente — Operación Central B2B & Cimiento Único):**
   - Se conserva intacto el SEO base higiénico actual (`src/app/robots.ts`, `src/app/sitemap.ts` con 5 URLs estáticas, `src/app/layout.tsx`) y `$0` en pauta paga Hogar (Google Ads / SEM) para proteger la capacidad logística mientras se consolida la operación B2B.

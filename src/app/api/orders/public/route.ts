@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { resolvePricingModelId, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
-import { isFrioganProteinProduct, parseFrioganStorefrontMode } from '@/lib/storefront/storefrontEngine';
+import {
+    isFrioganProteinProduct,
+    parseFrioganStorefrontMode,
+    resolvePublicOrderUnitFactor,
+    resolvePublicOrderItemCanonical,
+} from '@/lib/storefront/storefrontEngine';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
@@ -42,6 +47,17 @@ export async function POST(request: Request) {
         if (!supabase) {
             return NextResponse.json({ error: 'Database connection not available' }, { status: 500 });
         }
+
+        let canonicalItemsToInsert: Array<{
+            product_id: string;
+            quantity: number;
+            unit: string;
+            unit_price: number;
+            variant_label: string | null;
+            selected_options: Record<string, unknown>;
+            nickname: string | null;
+        }> = [];
+        let calculatedWeight = 0;
 
         // Validate prices securely against database precalculated cache
         try {
@@ -141,7 +157,7 @@ export async function POST(request: Request) {
             const productIds = items.map((item: { product_id: string }) => item.product_id);
             const { data: dbProducts, error: dbErr } = await supabase
                 .from('products')
-                .select('id, base_price, category, inventory_group, tags, web_conversion_factor, unit_of_measure, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
+                .select('id, base_price, category, inventory_group, tags, web_unit, web_conversion_factor, weight_kg, unit_of_measure, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
                 .in('id', productIds);
 
             if (dbErr) {
@@ -158,9 +174,13 @@ export async function POST(request: Request) {
                     }
                     const isCrateDepositItem = item.product_id === STOREFRONT_CRATE_PRODUCT_ID;
                     const parsedWeight = getParsedWeight(item.unit) || getParsedWeight(item.variant_label);
-                    const isLibraUnit = !!(item.unit && (item.unit.toLowerCase().includes('libra') || item.unit.toLowerCase().includes('500g')));
                     const isKgProd = (dbProd.unit_of_measure || '').toLowerCase() === 'kg';
-                    const unitFactor = parsedWeight !== null ? parsedWeight : ((isLibraUnit && isKgProd) ? 0.5 : (dbProd.web_conversion_factor || 1));
+                    const unitFactor = resolvePublicOrderUnitFactor({
+                        unit: item.unit,
+                        parsedWeightKg: parsedWeight,
+                        isKgProd,
+                        webConversionFactor: dbProd.web_conversion_factor,
+                    });
 
                     const basePrices: number[] = [];
                     if (isCrateDepositItem && dbProd.base_price && Number(dbProd.base_price) > 0) {
@@ -207,35 +227,36 @@ export async function POST(request: Request) {
                         console.error(`Price validation rejected: Product: ${item.product_id}, Sent price: ${sentUnitPrice}, Allowed:`, positiveAllowed);
                         return NextResponse.json({ error: 'Invalid item price detected.' }, { status: 400 });
                     }
+
+                    const canonical = resolvePublicOrderItemCanonical({
+                        quantity: Number(item.quantity) || 0,
+                        unit: item.unit,
+                        unitPrice: sentUnitPrice,
+                        selectedOptions: item.selected_options || null,
+                        isKgProd,
+                        isCrateDepositItem,
+                        productWebUnit: dbProd.web_unit,
+                        webConversionFactor: dbProd.web_conversion_factor,
+                        productWeightKg: dbProd.weight_kg,
+                        parsedWeightKg: parsedWeight,
+                    });
+
+                    calculatedWeight += canonical.lineWeightKg;
+                    canonicalItemsToInsert.push({
+                        product_id: item.product_id,
+                        quantity: canonical.quantity,
+                        unit: canonical.unit,
+                        unit_price: canonical.unit_price,
+                        variant_label: item.variant_label || null,
+                        selected_options: canonical.selected_options,
+                        nickname: item.nickname || null,
+                    });
                 }
             }
         } catch (validationErr: unknown) {
             const msg = validationErr instanceof Error ? validationErr.message : String(validationErr);
             console.error("Backend price validation threw exception:", msg);
             return NextResponse.json({ error: 'Unable to verify order pricing' }, { status: 500 });
-        }
-
-        // Calculate total weight for the order
-        let calculatedWeight = 0;
-        try {
-            const productIds = items.map((item: any) => item.product_id);
-            const { data: weightProds } = await supabase
-                .from('products')
-                .select('id, weight_kg, unit_of_measure')
-                .in('id', productIds);
-            
-            if (weightProds) {
-                for (const item of items) {
-                    const dbProd = weightProds.find((p: any) => p.id === item.product_id);
-                    if (dbProd) {
-                        const qtyNum = parseFloat(item.quantity?.toString() || '0');
-                        const w = dbProd.weight_kg || (dbProd.unit_of_measure?.toLowerCase() === 'kg' ? 1 : 0);
-                        calculatedWeight += (qtyNum * w);
-                    }
-                }
-            }
-        } catch (weightErr) {
-            console.error('Error calculating weight in public order api:', weightErr);
         }
         // Ensure profile_id is a valid UUID or null
         if (order.profile_id && (typeof order.profile_id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(order.profile_id))) {
@@ -413,8 +434,9 @@ export async function POST(request: Request) {
             console.error('Exception during B2C profile sync in checkout:', profileSyncErr.message);
         }
 
-        // 1. Crear la cabecera del pedido (blindaje server-side anti-spoofing de pago)
+        // 1. Crear la cabecera del pedido (blindaje server-side anti-spoofing de pago + peso real)
         order.payment_status = order.payment_method === 'payroll_deduction' ? 'payroll_authorized' : 'Pendiente';
+        order.total_weight_kg = Number(calculatedWeight.toFixed(2));
         delete order.wompi_transaction_id;
         if (order.status !== 'pending_payment') {
             order.status = 'pending_approval';
@@ -442,10 +464,16 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: orderError.message }, { status: 500 });
         }
 
-        // 2. Adjuntar el ID del pedido a los items y crearlos
-        const orderItemsData = items.map((item: any) => ({
-            ...item,
-            order_id: orderData.id
+        // 2. Adjuntar el ID del pedido a los items con whitelist estricta de columnas
+        const orderItemsData = canonicalItemsToInsert.map((item) => ({
+            order_id: orderData.id,
+            product_id: item.product_id,
+            quantity: item.quantity,
+            unit: item.unit,
+            unit_price: item.unit_price,
+            variant_label: item.variant_label,
+            selected_options: item.selected_options,
+            nickname: item.nickname,
         }));
 
         const { error: itemsError } = await supabase

@@ -1,11 +1,11 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { useCart } from '../../lib/cartContext';
 import { supabase } from '../../lib/supabase';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { Map } from '@vis.gl/react-google-maps';
+import { Map, useMap } from '@vis.gl/react-google-maps';
 import { Polygon } from '@/components/admin/GeofencingManager';
 import { isAbortError } from '../../lib/errorUtils';
 import { isInsidePolygon, Point } from '../../lib/geoUtils';
@@ -59,7 +59,8 @@ import {
     Heart,
     UserPlus,
     CalendarClock,
-    BookmarkCheck
+    BookmarkCheck,
+    LocateFixed
 } from 'lucide-react';
 import { useAuth } from '../../lib/authContext';
 import { getNextValidDeliveryDate, isValidDeliveryDate, parseStoreVacationConfig, StoreVacationConfig, getMaxFutureDeliveryDate, formatDateToYYYYMMDD } from '@/lib/colombianHolidays';
@@ -68,6 +69,18 @@ import dynamic from 'next/dynamic';
 import GooglePlacesAddressInput from '@/components/checkout/GooglePlacesAddressInput';
 
 const QuickViewModal = dynamic(() => import('../../components/QuickViewModal'), { ssr: false });
+
+function CheckoutMapPanController({ target }: { target: { lat: number; lng: number; ts: number } | null }) {
+    const map = useMap();
+    const lastTsRef = useRef<number | null>(null);
+    useEffect(() => {
+        if (!map || !target || target.ts === lastTsRef.current) return;
+        lastTsRef.current = target.ts;
+        map.panTo({ lat: target.lat, lng: target.lng });
+        map.setZoom(16);
+    }, [map, target]);
+    return null;
+}
 
 export default function CheckoutPage() {
     const isWompiEnabled = Boolean((process.env.NEXT_PUBLIC_WOMPI_PUBLIC_KEY || '').trim()) || isSandboxMode();
@@ -111,6 +124,7 @@ export default function CheckoutPage() {
     const [isGettingLocation, setIsGettingLocation] = useState(false);
     const [isRegisteringRejection, setIsRegisteringRejection] = useState(false);
     const [showMapPicker, setShowMapPicker] = useState(false);
+    const [mapPanTarget, setMapPanTarget] = useState<{ lat: number; lng: number; ts: number } | null>(null);
     const [b2cGeofence, setB2cGeofence] = useState<Point[]>([]);
     const [b2bGeofence, setB2bGeofence] = useState<Point[]>([]);
     const [outOfZone, setOutOfZone] = useState(false);
@@ -488,6 +502,13 @@ export default function CheckoutPage() {
             if (savedName) setName(savedName);
             if (savedAddress) setAddress(savedAddress);
 
+            const hasBaseData = savedIsGift === 'true'
+                ? Boolean(savedRecipientName?.trim() && savedRecipientPhone?.trim() && savedAddress?.trim())
+                : Boolean(savedName?.trim() && savedPhone?.trim() && savedAddress?.trim());
+            if (!hasBaseData) {
+                setIsEditingDeliveryInfo(true);
+            }
+
             const savedBeneficiariesJson = localStorage.getItem('checkout_beneficiaries');
             if (savedBeneficiariesJson) {
                 try {
@@ -503,6 +524,7 @@ export default function CheckoutPage() {
     }, []);
 
     const handleNameChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setName(val);
         localStorage.setItem('checkout_name', val);
     };
@@ -513,16 +535,19 @@ export default function CheckoutPage() {
     };
 
     const handlePhoneChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setPhone(val);
         localStorage.setItem('checkout_phone', val);
     };
 
     const handleEmailChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setEmail(val);
         localStorage.setItem('checkout_email', val);
     };
 
     const handleAddressChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setAddress(val);
         localStorage.setItem('checkout_address', val);
     };
@@ -561,11 +586,13 @@ export default function CheckoutPage() {
     };
 
     const handleRecipientNameChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setRecipientName(val);
         localStorage.setItem('checkout_recipient_name', val);
     };
 
     const handleRecipientPhoneChange = (val: string) => {
+        setIsEditingDeliveryInfo(true);
         setRecipientPhone(val);
         localStorage.setItem('checkout_recipient_phone', val);
     };
@@ -989,6 +1016,10 @@ export default function CheckoutPage() {
                 const lng = position.coords.longitude;
                 setLatitude(lat);
                 setLongitude(lng);
+                localStorage.setItem('checkout_latitude', lat.toString());
+                localStorage.setItem('checkout_longitude', lng.toString());
+                setMapPanTarget({ lat, lng, ts: Date.now() });
+                setIsEditingDeliveryInfo(true);
                 setIsGettingLocation(false);
                 const resolved = await reverseGeocode(lat, lng);
                 if (resolved) {
@@ -2268,6 +2299,8 @@ export default function CheckoutPage() {
                                         longitude={longitude}
                                         onCoordinatesResolved={handleCoordinatesResolved}
                                         onOpenMapPicker={() => setShowMapPicker(true)}
+                                        onGetCurrentLocation={handleGetLocation}
+                                        isGettingLocation={isGettingLocation}
                                         isOutOfZone={outOfZone}
                                         locale={locale as 'es' | 'en'}
                                         label={isGiftForRecipient ? (locale === 'es' ? 'Dirección de quien recibe' : 'Recipient Address') : (locale === 'es' ? 'Dirección de entrega' : 'Delivery Address')}
@@ -3529,6 +3562,35 @@ export default function CheckoutPage() {
                                 </span>
                             </div>
 
+                            <button
+                                type="button"
+                                onClick={handleGetLocation}
+                                disabled={isGettingLocation}
+                                style={{
+                                    position: 'absolute',
+                                    bottom: '16px',
+                                    left: '14px',
+                                    zIndex: 2,
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#047857',
+                                    border: '1.5px solid #10B981',
+                                    borderRadius: '12px',
+                                    padding: '8px 14px',
+                                    boxShadow: '0 6px 18px rgba(15, 23, 42, 0.16)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '7px',
+                                    fontFamily: 'var(--font-outfit), sans-serif',
+                                    fontSize: '0.8rem',
+                                    fontWeight: '800',
+                                    cursor: isGettingLocation ? 'wait' : 'pointer',
+                                    opacity: isGettingLocation ? 0.75 : 1
+                                }}
+                            >
+                                {isGettingLocation ? <Loader2 size={15} className="animate-spin" /> : <LocateFixed size={15} />}
+                                <span>{locale === 'es' ? 'Usar mi ubicación actual' : 'Use my current location'}</span>
+                            </button>
+
                             <Map
                                 defaultCenter={{ lat: latitude || 4.67, lng: longitude || -74.06 }} // Uses geocoded address or Bogota
                                 defaultZoom={14}
@@ -3552,6 +3614,7 @@ export default function CheckoutPage() {
                                     }
                                 }}
                             >
+                                <CheckoutMapPanController target={mapPanTarget} />
 
                                 {/* Polígono Sutil de Cobertura */}
                                 {activeGeofence && activeGeofence.length > 0 && (

@@ -20,6 +20,38 @@ function getSupabaseAdmin() {
     });
 }
 
+type MatchedFleetVehicle = {
+    id: string;
+    plate: string;
+    gps_imei: string | null;
+    gps_kit_id: string | null;
+    vehicle_type: string | null;
+};
+
+async function queryVehicleByField(
+    supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
+    field: 'gps_imei' | 'plate',
+    value: string
+): Promise<MatchedFleetVehicle | null> {
+    const baseQuery = supabaseAdmin
+        .from('fleet_vehicles')
+        .select('id, plate, gps_imei, gps_kit_id, vehicle_type')
+        .neq('status', 'inactive');
+    const { data, error } = await (field === 'gps_imei' ? baseQuery.eq('gps_imei', value) : baseQuery.ilike('plate', value)).maybeSingle();
+
+    if (error && (error.code === '42703' || (error.message || '').includes('gps_kit_id'))) {
+        const fbQuery = supabaseAdmin
+            .from('fleet_vehicles')
+            .select('id, plate, gps_imei, vehicle_type')
+            .neq('status', 'inactive');
+        const fallback = await (field === 'gps_imei' ? fbQuery.eq('gps_imei', value) : fbQuery.ilike('plate', value)).maybeSingle();
+        if (fallback.error) throw fallback.error;
+        return fallback.data ? { ...fallback.data, gps_kit_id: null } : null;
+    }
+    if (error) throw error;
+    return data;
+}
+
 export async function GET(req: NextRequest) {
     const requestId = req.headers.get('x-request-id') || crypto.randomUUID();
     const startTime = Date.now();
@@ -94,23 +126,11 @@ export async function GET(req: NextRequest) {
 
         // 4. Procesamiento Paralelo Concurrente (Promise.allSettled) para máxima velocidad
         const updatePromises = liveObjects.map(async (item) => {
-            let matchedVehicle: {
-                id: string;
-                plate: string;
-                gps_imei: string | null;
-                gps_kit_id: string | null;
-                vehicle_type: string | null;
-            } | null = null;
+            let matchedVehicle: MatchedFleetVehicle | null = null;
             let matchedByImei = false;
 
             if (item.imei) {
-                const { data: byImei, error: imeiErr } = await supabaseAdmin
-                    .from('fleet_vehicles')
-                    .select('id, plate, gps_imei, gps_kit_id, vehicle_type')
-                    .eq('gps_imei', item.imei)
-                    .neq('status', 'inactive')
-                    .maybeSingle();
-                if (imeiErr) throw imeiErr;
+                const byImei = await queryVehicleByField(supabaseAdmin, 'gps_imei', item.imei);
                 if (byImei) {
                     matchedVehicle = byImei;
                     matchedByImei = true;
@@ -118,13 +138,7 @@ export async function GET(req: NextRequest) {
             }
 
             if (!matchedVehicle && item.plate) {
-                const { data: byPlate, error: plateErr } = await supabaseAdmin
-                    .from('fleet_vehicles')
-                    .select('id, plate, gps_imei, gps_kit_id, vehicle_type')
-                    .ilike('plate', item.plate)
-                    .neq('status', 'inactive')
-                    .maybeSingle();
-                if (plateErr) throw plateErr;
+                const byPlate = await queryVehicleByField(supabaseAdmin, 'plate', item.plate);
                 if (byPlate) {
                     matchedVehicle = byPlate;
                 }

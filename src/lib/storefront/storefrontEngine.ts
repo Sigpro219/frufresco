@@ -172,6 +172,8 @@ export function resolveProductStorefrontPresentation(
     if (rawWebUnit.includes('libra') || rawWebUnit.includes('pound') || rawWebUnit === 'lb') {
       pushOpt({ key: 'lb_500', label: isEn ? 'Pound 500g' : 'Libra 500g', cartUnit: 'Lb', conversionFactor: 0.5, weightKg: 0.5, isFixedWeightPack: false });
       pushOpt({ key: 'kg_1000', label: 'Kg', cartUnit: 'Kg', conversionFactor: 1, weightKg: 1, isFixedWeightPack: false });
+    } else if (rawWebUnit === 'kg' || rawWebUnit === 'kilo' || rawWebUnit === 'kilogramo') {
+      pushOpt({ key: 'kg_1000', label: 'Kg', cartUnit: 'Kg', conversionFactor: 1, weightKg: 1, isFixedWeightPack: false });
     } else if (isEmpaque) {
       const f = webFactor > 0 ? webFactor : 1;
       pushOpt({ key: `pkg_${Math.round(f * 1000)}`, label: product.web_unit || 'Bandeja', cartUnit: product.web_unit || 'Bandeja', conversionFactor: f, weightKg: f, isFixedWeightPack: false });
@@ -420,5 +422,122 @@ export function buildStorefrontRuntimeConfig(
     quickSuggestions,
     logoUrl: (map.get('app_logo_url') || '').trim() || '/logo.png',
     heroImageUrl: (map.get('hero_image_url') || '').trim() || '/hero_fresh_produce.png',
+  };
+}
+
+export function resolvePublicOrderUnitFactor(params: {
+  unit?: string | null;
+  parsedWeightKg?: number | null;
+  isKgProd: boolean;
+  webConversionFactor?: number | null;
+}): number {
+  const unitLower = (params.unit || '').trim().toLowerCase();
+  const isKgUnit = unitLower === 'kg' || unitLower === 'kilo' || unitLower === 'kilogramo';
+  if (isKgUnit) return 1;
+  const isLibraUnit = unitLower === 'lb' || unitLower.includes('libra') || unitLower.includes('500g');
+  if (isLibraUnit) return 0.5;
+  if (params.parsedWeightKg !== null && params.parsedWeightKg !== undefined && params.parsedWeightKg > 0) {
+    return params.parsedWeightKg;
+  }
+  const fallback = Number(params.webConversionFactor || 1);
+  return Number.isFinite(fallback) && fallback > 0 ? fallback : 1;
+}
+
+export interface CanonicalPublicOrderItemResult {
+  quantity: number;
+  unit: string;
+  unit_price: number;
+  selected_options: Record<string, unknown>;
+  lineWeightKg: number;
+}
+
+/**
+ * Normaliza un ítem de pedido público B2C a unidad maestra `Kg` cuando el producto base
+ * factura/alista en `Kg` (Escenario 519), conservando exacto el subtotal cobrado en checkout.
+ */
+export function resolvePublicOrderItemCanonical(params: {
+  quantity: number;
+  unit?: string | null;
+  unitPrice: number;
+  selectedOptions?: Record<string, unknown> | null;
+  isKgProd: boolean;
+  isCrateDepositItem: boolean;
+  productWebUnit?: string | null;
+  webConversionFactor?: number | null;
+  productWeightKg?: number | null;
+  parsedWeightKg?: number | null;
+}): CanonicalPublicOrderItemResult {
+  const qtyWeb = Number(params.quantity) || 0;
+  const sentUnitPrice = Number(params.unitPrice) || 0;
+  const rawUnit = (params.unit || '').trim();
+  const unitLower = rawUnit.toLowerCase();
+
+  const unitFactor = resolvePublicOrderUnitFactor({
+    unit: rawUnit,
+    parsedWeightKg: params.parsedWeightKg,
+    isKgProd: params.isKgProd,
+    webConversionFactor: params.webConversionFactor,
+  });
+
+  if (
+    params.isKgProd &&
+    !params.isCrateDepositItem &&
+    unitFactor > 0 &&
+    (Math.abs(unitFactor - 1) > 0.0001 || unitLower !== 'kg')
+  ) {
+    const persistedQty = Number((qtyWeb * unitFactor).toFixed(3));
+    const lineSubtotal = Number((qtyWeb * sentUnitPrice).toFixed(2));
+    const persistedUnitPrice =
+      persistedQty > 0 ? Number((lineSubtotal / persistedQty).toFixed(2)) : sentUnitPrice;
+    const origUnitLabel = rawUnit || params.productWebUnit || 'Unidad';
+    return {
+      quantity: persistedQty,
+      unit: 'Kg',
+      unit_price: persistedUnitPrice,
+      selected_options: {
+        ...(params.selectedOptions || {}),
+        _original_qty: qtyWeb,
+        _original_unit: origUnitLabel,
+        _physical_instruction: `Pedido Web: ${qtyWeb} ${origUnitLabel} (${persistedQty} kg)`,
+      },
+      lineWeightKg: persistedQty,
+    };
+  }
+
+  const lineWeightKg = params.isCrateDepositItem
+    ? 0
+    : params.isKgProd
+      ? qtyWeb
+      : qtyWeb * (Number(params.productWeightKg) || 0);
+
+  return {
+    quantity: qtyWeb,
+    unit: params.isKgProd ? 'Kg' : (rawUnit || params.productWebUnit || 'Unidad'),
+    unit_price: sentUnitPrice,
+    selected_options: { ...(params.selectedOptions || {}) },
+    lineWeightKg: Number(lineWeightKg.toFixed(3)),
+  };
+}
+
+export interface RemissionPaymentSealResult {
+  showPorCobrar: boolean;
+  showPagadoOnline: boolean;
+}
+
+/**
+ * Evalúa qué sello de cobro debe imprimirse en la remisión (Escenario 519).
+ * Fuente única compartida entre contingency-print/page.tsx y los Golden Cases.
+ */
+export function resolveRemissionPaymentSeal(params: {
+  paymentMethod?: string | null;
+  paymentStatus?: string | null;
+  originSource?: string | null;
+  isObsequio: boolean;
+}): RemissionPaymentSealResult {
+  const statusLower = (params.paymentStatus || '').trim().toLowerCase();
+  const isPaid = statusLower === 'pagado';
+  return {
+    showPorCobrar: params.paymentMethod === 'contra_entrega' && !isPaid && !params.isObsequio,
+    showPagadoOnline: params.originSource === 'web_b2c' && isPaid && !params.isObsequio,
   };
 }

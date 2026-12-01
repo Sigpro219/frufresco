@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef } from 'react';
-import { MapPin, Loader2, CheckCircle2, AlertTriangle, Compass, X } from 'lucide-react';
+import { MapPin, Loader2, CheckCircle2, AlertTriangle, Compass, X, LocateFixed } from 'lucide-react';
 
 interface GooglePlacesAddressInputProps {
     address: string;
@@ -10,6 +10,8 @@ interface GooglePlacesAddressInputProps {
     longitude: number | null;
     onCoordinatesResolved: (lat: number, lng: number, formattedAddress: string) => void;
     onOpenMapPicker: () => void;
+    onGetCurrentLocation?: () => void;
+    isGettingLocation?: boolean;
     placeholder?: string;
     locale?: 'es' | 'en';
     isOutOfZone?: boolean;
@@ -24,6 +26,8 @@ export default function GooglePlacesAddressInput({
     longitude,
     onCoordinatesResolved,
     onOpenMapPicker,
+    onGetCurrentLocation,
+    isGettingLocation = false,
     placeholder = 'Ej: Calle 140 # 19-35, Bogotá',
     locale = 'es',
     isOutOfZone = false,
@@ -138,29 +142,61 @@ export default function GooglePlacesAddressInput({
     return (
         <div ref={containerRef} style={{ position: 'relative', width: '100%' }}>
             {label && (
-                <label style={{
+                <div style={{
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
+                    gap: '8px',
+                    flexWrap: 'wrap',
                     marginBottom: '0.4rem',
-                    fontWeight: '800',
-                    fontSize: '0.74rem',
-                    color: '#334155',
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.04em',
                     fontFamily: 'var(--font-outfit), sans-serif'
                 }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <label style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontWeight: '800',
+                        fontSize: '0.74rem',
+                        color: '#334155',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.04em'
+                    }}>
                         <MapPin size={15} color="var(--primary)" />
                         {label} {required && <span style={{ color: '#059669' }}>*</span>}
-                    </span>
-                    {latitude && (
-                        <span style={{ fontSize: '0.7rem', color: '#059669', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            <CheckCircle2 size={12} />
-                            {locale === 'es' ? 'GPS Exacto' : 'Exact GPS'}
-                        </span>
-                    )}
-                </label>
+                    </label>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {latitude && (
+                            <span style={{ fontSize: '0.7rem', color: '#059669', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                                <CheckCircle2 size={12} />
+                                {locale === 'es' ? 'GPS Exacto' : 'Exact GPS'}
+                            </span>
+                        )}
+                        {onGetCurrentLocation && (
+                            <button
+                                type="button"
+                                onClick={onGetCurrentLocation}
+                                disabled={isGettingLocation}
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
+                                    padding: '3px 9px',
+                                    borderRadius: '8px',
+                                    border: '1px solid #A7F3D0',
+                                    backgroundColor: '#ECFDF5',
+                                    color: '#047857',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '800',
+                                    cursor: isGettingLocation ? 'wait' : 'pointer',
+                                    opacity: isGettingLocation ? 0.7 : 1
+                                }}
+                            >
+                                {isGettingLocation ? <Loader2 size={12} className="animate-spin" /> : <LocateFixed size={12} />}
+                                <span>{locale === 'es' ? 'Usar mi ubicación' : 'Use my location'}</span>
+                            </button>
+                        )}
+                    </div>
+                </div>
             )}
 
             {/* Input with MapPin & Search indicator */}

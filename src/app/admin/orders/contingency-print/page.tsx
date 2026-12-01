@@ -17,6 +17,7 @@ import { calculateProcurementNetting, NettingOrderItem } from '@/lib/procurement
 import { QRCodeSVG } from 'qrcode.react';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
+import { resolveRemissionPaymentSeal } from '@/lib/storefront/storefrontEngine';
 
 interface OrderItem {
     id: string;
@@ -69,6 +70,7 @@ interface OrderData {
     profile_id?: string;
     payment_method?: string;
     payment_status?: string;
+    origin_source?: string | null;
     special_attention?: SpecialClientAttentionState;
     profiles?: {
         id?: string;
@@ -652,7 +654,7 @@ function ContingencyPrintContent() {
                     .from('orders')
                     .select(`
                         id, sequence_id, status, type, created_at, delivery_date, delivery_slot, total, subtotal, tax, profile_id,
-                        payment_method, payment_status,
+                        payment_method, payment_status, origin_source,
                         total_weight_kg, crates_count, is_manual_delivery, manual_delivery_time, manual_delivery_margin, manual_delivery_note, logistics_data,
                         latitude, longitude, shipping_address, admin_notes, special_notes, warehouse_spaces,
                         profiles:profiles(id, created_at, company_name, contact_name, contact_phone, phone, address, city, municipality, latitude, longitude, delivery_restrictions, logistics_data, nit, role, parent_id, document_type, remission_with_prices, needs_crates, crate_balance, parent:parent_id(id, company_name, document_type, remission_with_prices, logistics_data)),
@@ -1748,7 +1750,7 @@ function ContingencyPrintContent() {
                         return nameA.localeCompare(nameB, 'es', { sensitivity: 'base' });
                     });
                     // Escenario 439 SDD: Reconciliación aritmética dinámica (la suma de ítems manda sobre el subtotal estático de cabecera)
-                    const itemsCalculatedSubtotal = items.reduce((sum: number, itm: any) => sum + (Number(itm.quantity || 0) * Number(itm.unit_price || 0)), 0);
+                    const itemsCalculatedSubtotal = items.reduce((sum: number, itm: any) => sum + Math.round(Number(itm.quantity || 0) * Number(itm.unit_price || 0)), 0);
                     const subtotal = itemsCalculatedSubtotal > 0 ? itemsCalculatedSubtotal : (order.subtotal || order.total || 0);
                     const itemsCount = items.length;
                     const crateBalance = typeof order.profiles?.crate_balance === 'number' ? order.profiles.crate_balance : 0;
@@ -1899,6 +1901,38 @@ function ContingencyPrintContent() {
                                             </span>
                                         </div>
                                     )}
+
+                                    {/* Escenario 519: Sello Alto Contraste POR COBRAR — CONTRA ENTREGA / PAGADO ONLINE */}
+                                    {(() => {
+                                        const paymentSeal = resolveRemissionPaymentSeal({
+                                            paymentMethod: order.payment_method,
+                                            paymentStatus: order.payment_status,
+                                            originSource: order.origin_source,
+                                            isObsequio,
+                                        });
+                                        return (
+                                            <>
+                                                {paymentSeal.showPorCobrar && (
+                                                    <div style={{ backgroundColor: '#FFFBEB', border: '2px solid #0F172A', padding: '5px 9px', borderRadius: '4px', marginBottom: '4px', fontSize: '7.6pt', color: '#0F172A', fontWeight: 900, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                                            <ShieldAlert size={12} /> PEDIDO POR COBRAR — CONTRA ENTREGA · RECAUDAR EN PUERTA: ${(order.total || subtotal).toLocaleString('es-CO')}
+                                                        </span>
+                                                        <span style={{ border: '1px solid #0F172A', backgroundColor: '#FFFFFF', padding: '1px 7px', borderRadius: '3px', fontSize: '6.6pt', fontWeight: 800 }}>
+                                                            [ ] Efectivo &nbsp;&nbsp; [ ] Transferencia / Nequi / Daviplata
+                                                        </span>
+                                                    </div>
+                                                )}
+                                                {paymentSeal.showPagadoOnline && (
+                                                    <div style={{ backgroundColor: '#F0FDF4', border: '1.5px solid #166534', padding: '4px 9px', borderRadius: '4px', marginBottom: '4px', fontSize: '7.2pt', color: '#14532D', fontWeight: 900, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                                        <span>PAGADO ONLINE — NO COBRAR EN PUERTA</span>
+                                                        <span style={{ backgroundColor: '#166534', color: '#FFFFFF', padding: '1px 6px', borderRadius: '3px', fontSize: '6.2pt' }}>
+                                                            PAGO VERIFICADO
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </>
+                                        );
+                                    })()}
 
                                     {/* Client & Route Micro-Grid (Adaptativo según densidad de página) */}
                                     <div style={{
