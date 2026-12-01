@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { evaluateOrderWarranty } from '@/lib/pqrs/warrantyWindow';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
@@ -48,12 +49,23 @@ export async function POST(request: NextRequest) {
         // 2. Validar existencia del pedido en base de datos
         const { data: order, error: orderErr } = await supabase
             .from('orders')
-            .select('id, sequence_id, profile_id, delivery_date, shipping_address, profiles:profile_id(id, company_name, contact_name)')
+            .select('id, sequence_id, profile_id, status, delivery_date, payment_method, payment_status, shipping_address, profiles:profile_id(id, company_name, contact_name)')
             .eq('id', payload.order_id)
             .maybeSingle();
 
         if (orderErr || !order) {
             return NextResponse.json({ error: 'El pedido especificado no existe o no pudo ser verificado' }, { status: 404 });
+        }
+
+        const warranty = evaluateOrderWarranty(order);
+        if (!warranty.eligible) {
+            return NextResponse.json(
+                {
+                    error: warranty.message || 'Pedido fuera de la ventana de garantía de 24 horas.',
+                    warranty_status: warranty.status,
+                },
+                { status: 422 }
+            );
         }
 
         // 3. Validación Server-Side Estricta de Productos Despachados (Zero-Trust Anti-Falsificación)

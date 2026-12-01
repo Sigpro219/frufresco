@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { evaluateOrderWarranty } from '@/lib/pqrs/warrantyWindow';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
@@ -26,7 +27,7 @@ export async function GET(request: NextRequest) {
         let orderQuery = supabase
             .from('orders')
             .select(`
-                id, sequence_id, status, delivery_date, shipping_address, profile_id,
+                id, sequence_id, status, delivery_date, shipping_address, profile_id, payment_method, payment_status,
                 profiles:profile_id(id, company_name, contact_name, phone, contact_phone, nit)
             `);
 
@@ -96,7 +97,8 @@ export async function GET(request: NextRequest) {
                 client_name: clientName,
                 shipping_address: order.shipping_address
             },
-            items: sanitizedItems
+            items: sanitizedItems,
+            warranty: evaluateOrderWarranty(order)
         });
 
     } catch (err: any) {

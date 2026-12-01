@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import type { Product } from '@/lib/supabase';
+import { evaluateOrderWarranty } from '@/lib/pqrs/warrantyWindow';
 import {
     parseFrioganStorefrontMode,
     isFrioganProteinProduct,
@@ -40,7 +41,7 @@ export async function GET(request: Request) {
         if (profileId && isValidUuid(profileId)) {
             const { data } = await supabase
                 .from('orders')
-                .select('id, created_at, total, status, payment_method, payment_status')
+                .select('id, created_at, delivery_date, total, status, payment_method, payment_status')
                 .eq('profile_id', profileId)
                 .not('status', 'in', '(cancelled,pending_payment)')
                 .order('created_at', { ascending: false })
@@ -66,7 +67,7 @@ export async function GET(request: Request) {
                 const pids = matchedProfiles.map(p => p.id);
                 const { data } = await supabase
                     .from('orders')
-                    .select('id, created_at, total, status, payment_method, payment_status')
+                    .select('id, created_at, delivery_date, total, status, payment_method, payment_status')
                     .in('profile_id', pids)
                     .not('status', 'in', '(cancelled,pending_payment)')
                     .order('created_at', { ascending: false })
@@ -79,7 +80,7 @@ export async function GET(request: Request) {
         if (email || phone || identification) {
             let notesQuery = supabase
                 .from('orders')
-                .select('id, created_at, total, status, payment_method, payment_status')
+                .select('id, created_at, delivery_date, total, status, payment_method, payment_status')
                 .not('status', 'in', '(cancelled,pending_payment)');
             const filterParts = [];
             if (email) filterParts.push(`special_notes.ilike.%Email: ${email}%`);
@@ -211,7 +212,9 @@ export async function GET(request: Request) {
         const recentOrders = candidateOrders.slice(0, 3).map((o: any) => ({
             id: o.id,
             created_at: o.created_at,
-            total: o.total
+            delivery_date: o.delivery_date || null,
+            total: o.total,
+            warranty_eligible: evaluateOrderWarranty(o).eligible
         }));
 
         return NextResponse.json({

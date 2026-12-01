@@ -22,7 +22,13 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
     const [showRecentModal, setShowRecentModal] = useState(false);
     const [showLookupModal, setShowLookupModal] = useState(false);
     const [lookupInput, setLookupInput] = useState('');
-    const [recentOrders, setRecentOrders] = useState<any[]>([]);
+    const [recentOrders, setRecentOrders] = useState<{
+        id: string;
+        created_at: string;
+        delivery_date?: string | null;
+        total: number;
+        warranty_eligible?: boolean;
+    }[]>([]);
     const [feedbackMsg, setFeedbackMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
 
     useEffect(() => {
@@ -424,7 +430,7 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                         ) : recentOrders.length > 0 ? (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
                                 {recentOrders.map((ord, idx) => {
-                                    const dateStr = formatBogotaDate(ord.created_at, {
+                                    const dateStr = formatBogotaDate(ord.delivery_date || ord.created_at, {
                                         weekday: 'short',
                                         year: 'numeric',
                                         month: 'short',
@@ -450,7 +456,7 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                                                     {idx === 0 ? <><Star size={13} fill="#059669" color="#059669" /> Tu Última Compra</> : `Compra Anterior #${idx + 1}`}
                                                 </div>
                                                 <div style={{ fontSize: '0.9rem', fontWeight: '800', color: '#1E293B', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <Calendar size={14} color="#64748B" /> {dateStr}
+                                                    <Calendar size={14} color="#64748B" /> {ord.delivery_date ? `Entrega: ${dateStr}` : dateStr}
                                                 </div>
                                                 <div style={{ fontSize: '0.82rem', color: '#64748B', marginTop: '2px' }}>
                                                     Total anterior: ${Number(ord.total || 0).toLocaleString('es-CO')} COP
@@ -458,26 +464,28 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
                                             </div>
 
                                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                                                <Link
-                                                    href={`/pqrs?order_id=${ord.id}`}
-                                                    onClick={() => setShowRecentModal(false)}
-                                                    style={{
-                                                        backgroundColor: '#FEF2F2',
-                                                        color: '#991B1B',
-                                                        border: '1px solid #FCA5A5',
-                                                        padding: '0.55rem 0.75rem',
-                                                        borderRadius: '10px',
-                                                        fontWeight: '700',
-                                                        fontSize: '0.78rem',
-                                                        textDecoration: 'none',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px'
-                                                    }}
-                                                    title="Reportar garantía sobre este pedido"
-                                                >
-                                                    <ShieldCheck size={13} color="#DC2626" /> Garantía
-                                                </Link>
+                                                {ord.warranty_eligible === true && (
+                                                    <Link
+                                                        href={`/pqrs?order_id=${ord.id}`}
+                                                        onClick={() => setShowRecentModal(false)}
+                                                        style={{
+                                                            backgroundColor: '#FEF2F2',
+                                                            color: '#991B1B',
+                                                            border: '1px solid #FCA5A5',
+                                                            padding: '0.55rem 0.75rem',
+                                                            borderRadius: '10px',
+                                                            fontWeight: '700',
+                                                            fontSize: '0.78rem',
+                                                            textDecoration: 'none',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px'
+                                                        }}
+                                                        title="Reportar garantía sobre este pedido"
+                                                    >
+                                                        <ShieldCheck size={13} color="#DC2626" /> Garantía
+                                                    </Link>
+                                                )}
 
                                                 <button
                                                     onClick={() => handleQuickReorder(ord.id)}

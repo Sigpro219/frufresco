@@ -9,6 +9,8 @@ import {
     Sparkles, RefreshCw, Scale, Info, X
 } from 'lucide-react';
 import Link from 'next/link';
+import { formatBogotaDate } from '@/lib/dateUtils';
+import type { OrderWarrantyEvaluation } from '@/lib/pqrs/warrantyWindow';
 
 interface OrderItemDto {
     id: string;
@@ -81,6 +83,7 @@ function PqrsContent() {
 
     const [order, setOrder] = useState<OrderDto | null>(null);
     const [orderItems, setOrderItems] = useState<OrderItemDto[]>([]);
+    const [warranty, setWarranty] = useState<OrderWarrantyEvaluation | null>(null);
     const [loading, setLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -145,11 +148,13 @@ function PqrsContent() {
                     setErrorMsg(json.error || 'No se encontró el pedido especificado.');
                     setOrder(null);
                     setOrderItems([]);
+                    setWarranty(null);
                     return;
                 }
 
                 setOrder(json.order);
                 setOrderItems(json.items || []);
+                setWarranty(json.warranty || null);
                 if (json.items && json.items.length > 0) {
                     setSelectedItemId(json.items[0].id);
                 }
@@ -277,8 +282,10 @@ function PqrsContent() {
             if (res.ok && json.order) {
                 setOrder(json.order);
                 setOrderItems(json.items || []);
+                setWarranty(json.warranty || null);
                 if (json.items?.length > 0) setSelectedItemId(json.items[0].id);
             } else {
+                setWarranty(null);
                 setErrorMsg(json.error || 'No se encontró ningún pedido con ese código.');
             }
         } catch {
@@ -516,6 +523,100 @@ function PqrsContent() {
 
     const friendlyNum = order.sequence_id ? `#PED-${order.sequence_id}` : `#${order.id.slice(0, 8)}`;
 
+    if (warranty && !warranty.eligible) {
+        const waHelpMessage = encodeURIComponent(
+            `Hola FruFresco, necesito ayuda con la garantía de mi pedido *${friendlyNum}* (${order.client_name}).`
+        );
+        const formattedDelivery = formatBogotaDate(order.delivery_date, { dateStyle: 'medium' }, 'Sin fecha');
+        const badgeLabel =
+            warranty.status === 'not_delivered_yet'
+                ? 'Pedido aún no entregado'
+                : warranty.status === 'expired'
+                    ? 'Ventana de 24h finalizada'
+                    : 'Pedido no elegible';
+
+        return (
+            <main style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', padding: 'clamp(1rem, 4vw, 2.25rem) 1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', overflowX: 'hidden', boxSizing: 'border-box' }}>
+                <div style={{ ...CARD_SHELL_STYLE, maxWidth: '480px', padding: 'clamp(1.25rem, 4vw, 1.65rem)', display: 'flex', flexDirection: 'column', gap: '1.15rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                            <div style={{ width: '44px', height: '44px', borderRadius: '14px', backgroundColor: '#FEF3C7', border: '1px solid #FDE68A', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#B45309', flexShrink: 0 }}>
+                                <Clock size={22} />
+                            </div>
+                            <div>
+                                <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#B45309', textTransform: 'uppercase', letterSpacing: '0.05em', display: 'block' }}>
+                                    {badgeLabel}
+                                </span>
+                                <h1 style={{ fontSize: '1.15rem', fontWeight: 800, fontFamily: 'var(--font-outfit), sans-serif', color: '#0F172A', margin: '2px 0 0', lineHeight: 1.2 }}>
+                                    Garantía de Frescura (24h)
+                                </h1>
+                            </div>
+                        </div>
+
+                        <button
+                            type="button"
+                            onClick={handleClose}
+                            aria-label="Cerrar y volver a la tienda"
+                            style={CLOSE_BTN_STYLE}
+                        >
+                            <X size={18} />
+                        </button>
+                    </div>
+
+                    <div style={{ backgroundColor: '#F6F8F5', border: '1px solid #E5EBE6', borderRadius: '14px', padding: '0.85rem 1rem', fontSize: '0.82rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                            <span style={{ fontWeight: 700, color: '#0F172A' }}>{order.client_name}</span>
+                            <span style={{ fontFamily: 'monospace', fontVariantNumeric: 'tabular-nums', fontWeight: 700, color: '#0B4F3A' }}>{friendlyNum}</span>
+                        </div>
+                        <span style={{ fontSize: '0.76rem', color: '#64748B' }}>
+                            Entrega programada: {formattedDelivery}
+                        </span>
+                    </div>
+
+                    <p style={{ margin: 0, fontSize: '0.88rem', color: '#334155', lineHeight: 1.55 }}>
+                        {warranty.message}
+                    </p>
+
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem', paddingTop: '0.2rem' }}>
+                        <a
+                            href={`https://wa.me/573167022898?text=${waHelpMessage}`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            style={{ width: '100%', minHeight: '46px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', padding: '0.75rem 1rem', backgroundColor: '#25D366', color: '#FFFFFF', borderRadius: '12px', fontWeight: 700, fontSize: '0.9rem', textDecoration: 'none', boxSizing: 'border-box', boxShadow: '0 4px 12px rgba(37, 211, 102, 0.22)' }}
+                        >
+                            <MessageCircle size={18} />
+                            Hablar con soporte por WhatsApp
+                        </a>
+
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setOrder(null);
+                                    setOrderItems([]);
+                                    setWarranty(null);
+                                    setErrorMsg(null);
+                                    setLookupQuery('');
+                                }}
+                                style={{ flex: 1, minWidth: '140px', minHeight: '42px', backgroundColor: '#F3F6F4', border: '1px solid #E2E8E4', borderRadius: '12px', color: '#334155', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
+                            >
+                                Buscar otro pedido
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleClose}
+                                style={{ flex: 1, minWidth: '140px', minHeight: '42px', backgroundColor: '#FFFFFF', border: '1px solid #E2E8E4', borderRadius: '12px', color: '#0B4F3A', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                            >
+                                <ArrowLeft size={14} />
+                                Volver a la tienda
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </main>
+        );
+    }
+
     return (
         <main style={{ minHeight: '100vh', backgroundColor: '#F6F8F5', padding: 'clamp(1rem, 3vw, 2rem) clamp(0.75rem, 3vw, 1.5rem)', overflowX: 'hidden', boxSizing: 'border-box' }}>
             <div style={{ width: '100%', maxWidth: '560px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -558,7 +659,7 @@ function PqrsContent() {
                             <span style={{ fontWeight: 700, color: '#0F172A' }}>{order.client_name}</span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontVariantNumeric: 'tabular-nums' }}>
                                 <Calendar size={13} color="#64748B" />
-                                Entrega: {order.delivery_date || 'Hoy'}
+                                Entrega: {formatBogotaDate(order.delivery_date, { dateStyle: 'medium' }, 'Sin fecha')}
                             </span>
                             {order.shipping_address && (
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minWidth: 0, maxWidth: '100%' }}>
