@@ -19257,6 +19257,41 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 524: Manifiesto de Despacho Golden Print (1 Hoja Carta por Vehículo) + Constructor Flexible de Mezcla de Flota Tercerizada (hasta 20 uds/perfil)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL (tsc 0 errores + Golden Cases 4/4)`
+- **Archivos en Alcance (Lista Cerrada — 2 archivos, 0 migraciones SQL, libres de `READ-ONLY LOCK`):**
+  1. [`src/lib/transport/supportFleetAdvisor.ts`](file:///c:/Projects/frufresco/src/lib/transport/supportFleetAdvisor.ts)
+  2. [`src/components/RoutePlanner.tsx`](file:///c:/Projects/frufresco/src/components/RoutePlanner.tsx)
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Constructor de Mezcla Flexible de Flota de Apoyo (`src/lib/transport/supportFleetAdvisor.ts`):**
+     - Ampliar el límite de `buildVirtualSupportVehicles` de `5` a `20` unidades por perfil (`safeQty = Math.max(1, Math.min(20, ...))`).
+     - Exportar tipo `SupportFleetMix = Record<SupportVehicleTierId, number>` y helper puro `createInitialSupportMix(rec?: SupportFleetRecommendation): SupportFleetMix` (inicializa los 5 perfiles en `0` y asigna `rec.quantity` al `rec.tierId` recomendado si existe).
+     - Exportar función pura `buildVirtualSupportFleetFromMix(mix: Partial<SupportFleetMix>, existingIds?: string[]): VirtualSupportVehicle[]`:
+       - Itera `SUPPORT_VEHICLE_CATALOG` en orden ascendente de costo (`moto` → `van` → `nhr` → `npr` → `furgon`), acumula `usedIds` para evitar colisiones de `id`/`plate`, y genera `Math.min(20, Math.max(0, Math.floor(qty)))` vehículos virtuales por cada perfil con `qty > 0`.
+     - Exportar helper puro `summarizeSupportMix(mix: Partial<SupportFleetMix>): { totalVehicles: number; totalKg: number; totalCrates: number }`.
+  2. **UI de Constructor de Mezcla de Flota Tercerizada (`src/components/RoutePlanner.tsx`):**
+     - Reemplazar los estados simples `selectedSupportTier` / `selectedSupportQty` por `supportMix: SupportFleetMix` (inicializado en `createInitialSupportMix()`).
+     - Cuando `handleAutoOptimize` reciba `nextSkipped.length > 0`, pre-llenar `setSupportMix(createInitialSupportMix(rec))` con la sugerencia automática al menor costo.
+     - En el modal `Justificación de Ruteo IA` (`L3290-3420`) — dentro de **«Rescate de Capacidad (Tirada 2)»** — reemplazar los 2 `<select>` por una mini-tabla compacta de 5 filas (`Moto`, `Van/Carry`, `Turbo/NHR`, `NPR`, `Furgón 4.5T`) con steppers `− [ n ] +` (`0` a `20` cada uno), resumen en vivo (`+X vehículos · +Y kg · +Z canastillas`), y botón **«Re-rutear con Apoyo (Tirada 2)»** que genera `buildVirtualSupportFleetFromMix(supportMix, effectiveVehicles.map(v => v.id))` y ejecuta `handleAutoOptimize([...vehicles, ...nextVirtual])`.
+     - Agregar además un botón compacto **`+ Flota Apoyo`** (icono Lucide `Truck`, cero emojis) junto al botón de Optimización Automática (`L1845`) que abra un modal ligero con el mismo constructor `supportMix` para configurar 5, 10 o la mezcla deseada incluso **antes** de Tirada 1 (y mostrar pill con contador de apoyos activos + botón limpiar).
+  3. **Manifiesto de Despacho Golden Print (`printManifestViaNewWindow` en `RoutePlanner.tsx:1120-1265`):**
+     - Cumplir estrictamente `REF-PDF-GOLDEN-PRINT-MEMBRETE`:
+       - `@page { size: letter; margin: 10mm 11mm; }`, `print-color-adjust: exact !important; -webkit-print-color-adjust: exact !important;`.
+       - Eliminar `min-height: 297mm` y `padding: 2rem` (erradicar páginas en blanco residuales).
+       - Inyectar `<base href="${window.location.origin}/">` en `<head>`, fuentes del sistema (`-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`, cero Google Fonts), y disparador de impresión reactivo con red de seguridad de `400ms`.
+       - **1 hoja limpia por vehículo** (`.manifest-sheet { page-break-after: always !important; break-after: page !important; }` y `.manifest-sheet:last-child { page-break-after: auto !important; break-after: auto !important; }`) con:
+         - Membrete compacto corporativo (`Investments Cortes S.A.S · NIT 901.393.217-5`, logo `height: 44px`, Fecha `America/Bogota`, `Hoja X de Y`, badge `PROPIO` o `APOYO TERCERO` resuelto con `isThirdPartyVehicle(vehicles.find(v => v.plate === route.vehicle_plate)?.vehicle_type) || String(route.vehicle_plate || '').toUpperCase().startsWith('APOYO-')`).
+         - Strip operativo de la ruta: Placa, Conductor, Entregas, Peso Total (`tabular-nums`), Total Canastillas (`Number(route.total_crates) || suma de stops`), y Espacios Bodega.
+         - Tabla vectorial con `thead { display: table-header-group !important; }`, `tr { break-inside: avoid !important; }`, `white-space: nowrap` en cifras y `ESP`, y `font-variant-numeric: tabular-nums`: columnas `#`, `Cliente / Sede`, `Peso (kg)`, `Can.`, `ESP`, `Chequeo [ ]`.
+         - Bloque compacto de firmas al pie de cada hoja con `break-inside: avoid !important;` (*Despachador / Muelle* y *Conductor — Recibí a conformidad*).
+- **Criterios de Aceptación (Golden Cases):**
+  - `GC-1`: `buildVirtualSupportFleetFromMix({ moto: 2, nhr: 3, npr: 5 })` genera exactamente `10` vehículos virtuales (`APOYO-MOTO-1..2`, `APOYO-NHR-1..3`, `APOYO-NPR-1..5`) con IDs únicos y `summarizeSupportMix` retorna `{ totalVehicles: 10, totalKg: 17080, totalCrates: 1473 }`.
+  - `GC-2`: `createInitialSupportMix(recommendSupportFleet({ skippedKg: 1367, skippedCrates: 111 }))` retorna `{ moto: 0, van: 0, nhr: 1, npr: 0, furgon: 0 }`.
+  - `GC-3`: `buildVirtualSupportFleetFromMix({ nhr: 25 })` aplica clamp seguro a `20` unidades sin colisiones ni errores.
+  - `GC-4`: `printManifestViaNewWindow` no contiene `min-height: 297mm`, incluye `@page { size: letter; margin: 10mm 11mm; }`, `<base href=...>`, `thead { display: table-header-group`, `tabular-nums`, `white-space: nowrap` en `ESP`/peso, y 1 `.manifest-sheet` por ruta con firmas.
+
+---
+
 ### Hoja de Ruta Fase 2 — Red de Nodos B2C Cross-Docking, Última Milla & Posicionamiento Agresivo (Sin Impacto en Código Fase 1)
 - **Fase 1 (Vigente — Operación Central B2B & Cimiento Único):**
   - Se conserva intacto el SEO base higiénico actual (`src/app/robots.ts`, `src/app/sitemap.ts` con 5 URLs estáticas, `src/app/layout.tsx`) y `$0` en pauta paga Hogar (Google Ads / SEM) para proteger la capacidad logística mientras se consolida la operación B2B.

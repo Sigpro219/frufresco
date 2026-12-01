@@ -137,12 +137,12 @@ export function buildVirtualSupportVehicles(
   existingIds: string[] = []
 ): VirtualSupportVehicle[] {
   const tier = SUPPORT_VEHICLE_CATALOG.find((t) => t.id === tierId) || SUPPORT_VEHICLE_CATALOG[2];
-  const safeQty = Math.max(1, Math.min(5, Math.floor(Number(quantity) || 1)));
+  const safeQty = Math.max(1, Math.min(20, Math.floor(Number(quantity) || 1)));
   const usedIds = new Set(existingIds);
   const result: VirtualSupportVehicle[] = [];
 
   let seq = 1;
-  while (result.length < safeQty && seq <= 50) {
+  while (result.length < safeQty && seq <= 100) {
     const id = `virtual-support-${tier.id}-${seq}`;
     if (!usedIds.has(id)) {
       usedIds.add(id);
@@ -164,4 +164,62 @@ export function buildVirtualSupportVehicles(
   }
 
   return result;
+}
+
+export type SupportFleetMix = Record<SupportVehicleTierId, number>;
+
+export function createInitialSupportMix(rec?: SupportFleetRecommendation): SupportFleetMix {
+  const mix: SupportFleetMix = {
+    moto: 0,
+    van: 0,
+    nhr: 0,
+    npr: 0,
+    furgon: 0,
+  };
+  if (rec?.tierId && rec.quantity > 0) {
+    mix[rec.tierId] = Math.min(20, Math.max(0, Math.floor(rec.quantity)));
+  }
+  return mix;
+}
+
+export function buildVirtualSupportFleetFromMix(
+  mix: Partial<SupportFleetMix>,
+  existingIds: string[] = []
+): VirtualSupportVehicle[] {
+  const usedIds = new Set(existingIds);
+  const combined: VirtualSupportVehicle[] = [];
+
+  for (const tier of SUPPORT_VEHICLE_CATALOG) {
+    const rawQty = Number(mix[tier.id] || 0);
+    const qty = Math.min(20, Math.max(0, Math.floor(Number.isFinite(rawQty) ? rawQty : 0)));
+    if (qty <= 0) continue;
+    const built = buildVirtualSupportVehicles(tier.id, qty, Array.from(usedIds));
+    for (const v of built) {
+      usedIds.add(v.id);
+      combined.push(v);
+    }
+  }
+
+  return combined;
+}
+
+export function summarizeSupportMix(mix: Partial<SupportFleetMix>): {
+  totalVehicles: number;
+  totalKg: number;
+  totalCrates: number;
+} {
+  let totalVehicles = 0;
+  let totalKg = 0;
+  let totalCrates = 0;
+
+  for (const tier of SUPPORT_VEHICLE_CATALOG) {
+    const rawQty = Number(mix[tier.id] || 0);
+    const qty = Math.min(20, Math.max(0, Math.floor(Number.isFinite(rawQty) ? rawQty : 0)));
+    if (qty <= 0) continue;
+    totalVehicles += qty;
+    totalKg += qty * tier.capacity_kg;
+    totalCrates += qty * tier.max_crates_capacity;
+  }
+
+  return { totalVehicles, totalKg, totalCrates };
 }

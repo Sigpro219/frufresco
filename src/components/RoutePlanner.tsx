@@ -16,9 +16,12 @@ import { normalizeFleetOwnership, isThirdPartyVehicle } from '@/lib/transport/fl
 import {
     SUPPORT_VEHICLE_CATALOG,
     SupportVehicleTierId,
+    SupportFleetMix,
     VirtualSupportVehicle,
     recommendSupportFleet,
-    buildVirtualSupportVehicles
+    createInitialSupportMix,
+    buildVirtualSupportFleetFromMix,
+    summarizeSupportMix
 } from '@/lib/transport/supportFleetAdvisor';
 import { RouteSpaghettiMapModal } from '@/components/RouteSpaghettiMapModal';
 import { 
@@ -142,8 +145,8 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
     };
     const [vehicles, setVehicles] = useState<Vehicle[]>([]);
     const [virtualSupportVehicles, setVirtualSupportVehicles] = useState<VirtualSupportVehicle[]>([]);
-    const [selectedSupportTier, setSelectedSupportTier] = useState<SupportVehicleTierId>('nhr');
-    const [selectedSupportQty, setSelectedSupportQty] = useState<number>(1);
+    const [supportMix, setSupportMix] = useState<SupportFleetMix>(() => createInitialSupportMix());
+    const [showSupportFleetModal, setShowSupportFleetModal] = useState(false);
     const effectiveVehicles = useMemo<Vehicle[]>(
         () => [...vehicles, ...virtualSupportVehicles],
         [vehicles, virtualSupportVehicles]
@@ -760,10 +763,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 const skippedKg = skippedList.reduce((sum, o) => sum + (Number(o.total_weight_kg) || 0), 0);
                 const skippedCrates = skippedList.reduce((sum, o) => sum + (Number(o.crates) || 1), 0);
                 const rec = recommendSupportFleet({ skippedKg, skippedCrates });
-                if (rec.tierId) {
-                    setSelectedSupportTier(rec.tierId);
-                    setSelectedSupportQty(Math.min(3, Math.max(1, rec.quantity)));
-                }
+                setSupportMix(createInitialSupportMix(rec));
             }
 
             if (result.explanation) {
@@ -1132,116 +1132,140 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             confirmedManifest?.[0]?.delivery_date ||
             (!showAllDates && selectedDeliveryDate ? selectedDeliveryDate : getBogotaDateString());
         const dateStr = formatBogotaDate(parseBogotaDate(resolvedManifestDate), { day: 'numeric', month: 'long', year: 'numeric' });
+        const totalSheets = confirmedManifest.length;
 
         const routesHtml = confirmedManifest.map((route: any, idx: number) => {
-            const stopsHtml = route.stops && route.stops.length > 0 
-                ? `
-                <div style="margin-top: 1rem;">
-                    <div style="font-size: 10px; font-weight: 800; color: #94A3B8; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.5rem;">Secuencia de Carga y Entrega</div>
-                    <div style="display: flex; flex-direction: column; gap: 0.4rem;">
-                        ${route.stops.map((stop: any, sIdx: number) => `
-                            <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8rem; padding: 0.25rem 0; border-bottom: 1px solid #F1F5F9;">
-                                <div style="display: flex; align-items: center; gap: 8px;">
-                                    <span style="background-color: #E2E8F0; color: #475569; font-size: 0.65rem; font-weight: 800; border-radius: 50%; width: 18px; height: 18px; display: flex; align-items: center; justify-content: center;">${sIdx + 1}</span>
-                                    <span style="font-weight: 700; color: #1E293B;">${stop.customer_name}</span>
-                                </div>
-                                <div style="display: flex; align-items: center; gap: 12px;">
-                                    <span style="font-size: 0.75rem; color: #64748B;">${formatNumber(stop.total_weight_kg || 0, 1)} kg (${stop.crates} can.)</span>
-                                    <span style="font-size: 0.7rem; font-weight: 850; background-color: rgba(14, 165, 233, 0.08); color: #0284C7; padding: 2px 6px; border-radius: 4px;">
-                                        ${(() => {
-                                            const label = getOrderSpaceDisplayLabel({ warehouse_spaces: stop.warehouse_spaces, logistics_data: stop.logistics_data });
-                                            return label ? `ESP ${label}` : (stop.warehouse_spaces && stop.warehouse_spaces.length > 0 ? `ESP ${stop.warehouse_spaces.join(', ')}` : 'Sin Espacio');
-                                        })()}
-                                    </span>
-                                </div>
-                            </div>
-                        `).join('')}
-                    </div>
-                </div>
-                `
-                : '';
+            const matchedVehicle = vehicles.find(v => v.plate === route.vehicle_plate);
+            const isSupportRoute =
+                isThirdPartyVehicle(matchedVehicle?.vehicle_type) ||
+                String(route.vehicle_plate || '').toUpperCase().startsWith('APOYO-');
+            const badgeBg = isSupportRoute ? '#FEF3C7' : '#ECFDF5';
+            const badgeColor = isSupportRoute ? '#92400E' : '#065F46';
+            const badgeBorder = isSupportRoute ? '#FCD34D' : '#A7F3D0';
+            const badgeText = isSupportRoute ? 'APOYO TERCERO' : 'FLOTA PROPIA';
+
+            const stops = Array.isArray(route.stops) ? route.stops : [];
+            const totalCrates =
+                Number(route.total_crates) > 0
+                    ? Number(route.total_crates)
+                    : stops.reduce((sum: number, s: any) => sum + (Number(s.crates) || 1), 0);
+            const spacesText =
+                route.warehouse_spaces && route.warehouse_spaces.length > 0
+                    ? route.warehouse_spaces.join(', ')
+                    : 'Por asignar';
+
+            const rowsHtml = stops.length > 0
+                ? stops.map((stop: any, sIdx: number) => {
+                    const label = getOrderSpaceDisplayLabel({ warehouse_spaces: stop.warehouse_spaces, logistics_data: stop.logistics_data });
+                    const espText = label
+                        ? `ESP ${label}`
+                        : (stop.warehouse_spaces && stop.warehouse_spaces.length > 0 ? `ESP ${stop.warehouse_spaces.join(', ')}` : 'S/E');
+                    const stopCrates = Number(stop.crates) || 1;
+                    return `
+                        <tr>
+                            <td style="text-align: center; font-weight: 800; color: #475569; width: 28px;">${sIdx + 1}</td>
+                            <td style="font-weight: 700; color: #0F172A;">${stop.customer_name || 'Cliente'}</td>
+                            <td style="text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 700; color: #1E293B;">${formatNumber(stop.total_weight_kg || 0, 1)} kg</td>
+                            <td style="text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; color: #475569; font-weight: 700;">${stopCrates} can.</td>
+                            <td style="text-align: center; white-space: nowrap;">
+                                <span style="display: inline-block; background-color: #E0F2FE; color: #0369A1; font-weight: 800; font-size: 9.5px; padding: 2px 6px; border-radius: 4px; white-space: nowrap;">${espText}</span>
+                            </td>
+                            <td style="text-align: center; width: 42px; font-weight: 800; color: #64748B;">[ &nbsp; ]</td>
+                        </tr>
+                    `;
+                }).join('')
+                : `<tr><td colspan="6" style="text-align: center; color: #64748B; padding: 14px;">Sin paradas registradas en esta ruta.</td></tr>`;
 
             return `
-            <div class="page-break-inside-avoid" style="border: 1px solid #E2E8F0; border-radius: 16px; padding: 1.25rem; background-color: #F8FAFC; margin-bottom: 1rem; display: flex; flex-direction: column; gap: 1rem;">
-                <div style="display: grid; grid-template-columns: 1.2fr 1fr 1fr; gap: 1rem; align-items: center; border-bottom: ${route.stops && route.stops.length > 0 ? '1px solid #F1F5F9' : 'none'}; padding-bottom: ${route.stops && route.stops.length > 0 ? '0.75rem' : 0};">
-                    <div>
-                        <div style="font-weight: 900; color: #0F172A; font-size: 0.95rem;">${route.vehicle_plate}</div>
-                        <div style="font-size: 0.75rem; color: #64748B; font-weight: 700; margin-top: 2px;">Conductor: ${route.driver_name}</div>
-                    </div>
-                    <div>
-                        <div style="font-size: 0.75rem; color: #64748B; font-weight: 800;">ENTREGAS / PESO</div>
-                        <div style="font-weight: 800; color: #1E293B; font-size: 0.85rem; margin-top: 2px;">${route.stops_count} entregas • ${formatNumber(route.total_kilos || 0, 1)} kg</div>
-                    </div>
-                    <div>
-                        <div style="font-size: 0.75rem; color: #64748B; font-weight: 800;">ESPACIOS BODEGA</div>
-                        <div style="font-weight: 900; color: #0EA5E9; font-size: 0.85rem; margin-top: 2px;">
-                            ${route.warehouse_spaces && route.warehouse_spaces.length > 0 
-                                ? `[${route.warehouse_spaces.join(', ')}]` 
-                                : 'Por asignar'}
+            <section class="manifest-sheet">
+                <header style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0F172A; padding-bottom: 8px; margin-bottom: 10px;">
+                    <div style="display: flex; align-items: center; gap: 10px;">
+                        <img src="${window.location.origin}/assets/branding/logo_corporate.png?v=3" alt="Investments Cortes Logo" style="height: 44px; width: auto; object-fit: contain;" />
+                        <div>
+                            <div style="font-size: 13px; font-weight: 900; color: #0F172A; letter-spacing: 0.02em; text-transform: uppercase;">Manifiesto de Despacho y Plan de Ruta</div>
+                            <div style="font-size: 10px; color: #475569; font-weight: 700;">Fecha: <span style="color: #0F172A;">${dateStr}</span> &nbsp;|&nbsp; Hoja ${idx + 1} de ${totalSheets}</div>
                         </div>
                     </div>
+                    <div style="text-align: right; font-size: 9.5px; color: #475569; line-height: 1.3;">
+                        <div style="font-weight: 900; color: #0F172A; font-size: 10.5px;">INVESTMENTS CORTES S.A.S</div>
+                        <div>NIT: 901.393.217-5</div>
+                        <div>pedidos@frufresco.com · www.frufresco.com</div>
+                    </div>
+                </header>
+
+                <div style="display: grid; grid-template-columns: 1.2fr 1fr 1.2fr; gap: 8px; background-color: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 8px; padding: 8px 10px; margin-bottom: 10px;">
+                    <div>
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                            <span style="font-size: 14px; font-weight: 900; color: #0F172A;">${route.vehicle_plate || 'POR ASIGNAR'}</span>
+                            <span style="font-size: 9px; font-weight: 800; padding: 1px 6px; border-radius: 4px; background-color: ${badgeBg}; color: ${badgeColor}; border: 1px solid ${badgeBorder}; white-space: nowrap;">${badgeText}</span>
+                        </div>
+                        <div style="font-size: 10px; color: #475569; font-weight: 700; margin-top: 2px;">Conductor: ${route.driver_name || 'Sin Asignar'}</div>
+                    </div>
+                    <div>
+                        <div style="font-size: 9px; color: #64748B; font-weight: 800; text-transform: uppercase;">Carga Asignada</div>
+                        <div style="font-size: 11px; font-weight: 900; color: #0F172A; font-variant-numeric: tabular-nums; margin-top: 2px;">${route.stops_count || stops.length} entregas · ${formatNumber(route.total_kilos || 0, 1)} kg · ${totalCrates} can.</div>
+                    </div>
+                    <div>
+                        <div style="font-size: 9px; color: #64748B; font-weight: 800; text-transform: uppercase;">Espacios Bodega</div>
+                        <div style="font-size: 10.5px; font-weight: 800; color: #0369A1; font-variant-numeric: tabular-nums; margin-top: 2px;">[${spacesText}]</div>
+                    </div>
                 </div>
-                ${stopsHtml}
-            </div>
+
+                <table style="width: 100%; border-collapse: collapse; font-size: 10.5px;">
+                    <thead>
+                        <tr style="background-color: #0F172A; color: #FFFFFF;">
+                            <th style="padding: 5px 6px; text-align: center; font-size: 9.5px; text-transform: uppercase;">#</th>
+                            <th style="padding: 5px 8px; text-align: left; font-size: 9.5px; text-transform: uppercase;">Cliente / Sede (Secuencia de Entrega)</th>
+                            <th style="padding: 5px 8px; text-align: right; font-size: 9.5px; text-transform: uppercase; white-space: nowrap;">Peso</th>
+                            <th style="padding: 5px 8px; text-align: right; font-size: 9.5px; text-transform: uppercase; white-space: nowrap;">Can.</th>
+                            <th style="padding: 5px 8px; text-align: center; font-size: 9.5px; text-transform: uppercase; white-space: nowrap;">Espacio</th>
+                            <th style="padding: 5px 6px; text-align: center; font-size: 9.5px; text-transform: uppercase; white-space: nowrap;">OK</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${rowsHtml}
+                    </tbody>
+                </table>
+
+                <div class="signatures-block" style="margin-top: 14px; display: grid; grid-template-columns: 1fr 1fr 0.8fr; gap: 14px; border-top: 1px solid #CBD5E1; padding-top: 10px; font-size: 9.5px; color: #334155;">
+                    <div>
+                        <div style="height: 22px; border-bottom: 1px solid #0F172A;"></div>
+                        <div style="margin-top: 3px; font-weight: 800;">Despachador / Muelle (Firma)</div>
+                    </div>
+                    <div>
+                        <div style="height: 22px; border-bottom: 1px solid #0F172A;"></div>
+                        <div style="margin-top: 3px; font-weight: 800;">Conductor — Recibí a Conformidad</div>
+                    </div>
+                    <div style="border: 1px dashed #94A3B8; border-radius: 6px; padding: 4px 8px;">
+                        <div style="font-weight: 800; color: #0F172A;">Canastillas Entregadas: ______</div>
+                        <div style="margin-top: 4px; font-weight: 700; color: #475569;">Hora Salida Real: __________</div>
+                    </div>
+                </div>
+            </section>
             `;
         }).join('');
-
-        const logoUrl = window.location.origin + '/assets/branding/logo_corporate.png?v=3';
 
         printWindow.document.write(`
             <!DOCTYPE html>
             <html>
             <head>
+                <base href="${window.location.origin}/">
                 <title>Manifiesto de Despacho - Investments Cortes</title>
                 <style>
-                    @page { margin: 15mm 15mm; size: letter; }
-                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #ffffff !important; margin: 0; color: #1f2937; }
-                    .page-break-inside-avoid { page-break-inside: avoid !important; break-inside: avoid !important; }
-                    * { -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                    @page { margin: 10mm 11mm; size: letter; }
+                    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+                    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; background: #ffffff !important; margin: 0; color: #0F172A; }
+                    .manifest-sheet { width: 100%; page-break-after: always !important; break-after: page !important; }
+                    .manifest-sheet:last-child { page-break-after: auto !important; break-after: auto !important; }
+                    thead { display: table-header-group !important; }
+                    tr { page-break-inside: avoid !important; break-inside: avoid !important; }
+                    tbody tr:nth-child(even) { background-color: #F8FAFC; }
+                    tbody td { padding: 5px 8px; border-bottom: 1px solid #E2E8F0; vertical-align: middle; }
+                    .signatures-block { page-break-inside: avoid !important; break-inside: avoid !important; }
                 </style>
             </head>
-            <body style="background-color: #ffffff; margin: 0;">
-                <div style="max-width: 210mm; margin: 0 auto; min-height: 297mm; padding: 2rem; display: flex; flex-direction: column; justify-content: space-between; box-sizing: border-box;">
-                    <div>
-                        <!-- Header -->
-                        <header style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #1e3a8a; padding-bottom: 0.5rem; margin-bottom: 1.5rem;">
-                            <div>
-                                <img src="${logoUrl}" alt="Investments Cortes Logo" style="height: 65px; width: auto; object-fit: contain;" />
-                            </div>
-                            <div style="text-align: right; font-size: 0.8rem; color: #4b5563; line-height: 1.4;">
-                                <div style="font-weight: 800; color: #111827; font-size: 1.1rem; text-transform: uppercase; margin-bottom: 0.25rem;">Investments Cortes S.A.S</div>
-                                <div>NIT: 901.393.217-5</div>
-                                <div style="font-weight: 700; color: #1E293B;">Contáctanos</div>
-                                <div>30154217612</div>
-                                <div>pedidos@frufresco.com</div>
-                                <div style="color: #0D7A57; font-weight: 600;">www.frufresco.com</div>
-                            </div>
-                        </header>
-
-                        <!-- Meta -->
-                        <div style="margin-bottom: 2rem; display: flex; justify-content: space-between; font-size: 0.9rem; color: #6b7280;">
-                            <div>Fecha: <span style="font-weight: 700; color: #374151;">${dateStr}</span></div>
-                            <div>Ref: <span style="font-weight: 700; color: #374151;">Manifiesto de Despacho</span></div>
-                        </div>
-
-                        <!-- Title -->
-                        <h1 style="font-size: 1.5rem; font-weight: 900; color: #111827; margin-bottom: 1.5rem; text-align: center; text-transform: uppercase; letter-spacing: -0.025em;">
-                            Manifiesto de Despacho y Plan de Rutas
-                        </h1>
-
-                        <!-- Content -->
-                        <div>
-                            ${routesHtml}
-                        </div>
-                    </div>
-
-                    <!-- Footer -->
-                    <footer style="margin-top: 3rem; border-top: 1px solid #f3f4f6; padding-top: 1.5rem; font-size: 0.75rem; color: #9ca3af; text-align: center;">
-                        <p>Este documento es propiedad de Investments Cortes S.A.S. Prohibida su reproducción total o parcial sin autorización.</p>
-                        <div style="margin-top: 0.5rem; font-weight: 600; color: #4b5563; letter-spacing: 0.05em;">CORTESÍA • CALIDAD • COMPROMISO</div>
-                    </footer>
-                </div>
-                
+            <body>
+                ${routesHtml}
                 <script>
                     (function() {
                         var printed = false;
@@ -1256,10 +1280,10 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                             }
                         }
                         if (document.readyState === 'complete') {
-                            setTimeout(doPrint, 200);
+                            setTimeout(doPrint, 150);
                         } else {
-                            window.addEventListener('load', function() { setTimeout(doPrint, 150); });
-                            setTimeout(doPrint, 600);
+                            window.addEventListener('load', function() { setTimeout(doPrint, 100); });
+                            setTimeout(doPrint, 400);
                         }
                     })();
                 </script>
@@ -1842,6 +1866,26 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                             >
                                 <Settings size={14} />
                             </button>
+                        <button
+                            type="button"
+                            onClick={() => setShowSupportFleetModal(true)}
+                            style={{
+                                padding: '0.4rem 0.75rem',
+                                borderRadius: '8px',
+                                backgroundColor: virtualSupportVehicles.length > 0 ? '#ECFDF5' : '#FFFFFF',
+                                color: virtualSupportVehicles.length > 0 ? '#065F46' : '#334155',
+                                border: `1px solid ${virtualSupportVehicles.length > 0 ? '#6EE7B7' : '#CBD5E1'}`,
+                                fontWeight: '800',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                fontSize: '0.72rem'
+                            }}
+                        >
+                            <Truck size={13} strokeWidth={2} />
+                            <span>+ Flota Apoyo{virtualSupportVehicles.length > 0 ? ` (${virtualSupportVehicles.length})` : ''}</span>
+                        </button>
                         <button 
                             onClick={() => handleAutoOptimize()}
                             disabled={optimizing}
@@ -3325,81 +3369,93 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                         <p style={{ margin: 0, fontSize: '0.78rem', color: '#78350F', fontWeight: '600' }}>
                                             {rec.tier
                                                 ? `Sugerencia al menor costo: +${rec.quantity} ${rec.tier.label} (cap. ${rec.tier.capacity_kg} kg / ${rec.tier.max_crates_capacity} can.). Tu flota propia seguirá ocupándose primero.`
-                                                : 'Agrega apoyo temporal para absorber los pedidos que quedaron fuera por ventana horaria o capacidad.'}
+                                                : 'Configura la mezcla de vehículos de apoyo para absorber los pedidos que quedaron fuera.'}
                                         </p>
 
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
-                                            <select
-                                                value={selectedSupportTier}
-                                                onChange={(e) => setSelectedSupportTier(e.target.value as SupportVehicleTierId)}
-                                                style={{
-                                                    padding: '0.45rem 0.7rem',
-                                                    borderRadius: '8px',
-                                                    border: '1px solid #FCD34D',
-                                                    backgroundColor: '#FFFFFF',
-                                                    color: '#0F172A',
-                                                    fontSize: '0.78rem',
-                                                    fontWeight: '700',
-                                                    flex: '1 1 200px'
-                                                }}
-                                            >
-                                                {SUPPORT_VEHICLE_CATALOG.map((tier) => (
-                                                    <option key={tier.id} value={tier.id}>
-                                                        {tier.label} — {tier.capacity_kg} kg / {tier.max_crates_capacity} can. ({tier.platePrefix})
-                                                    </option>
-                                                ))}
-                                            </select>
+                                        {(() => {
+                                            const mixSummary = summarizeSupportMix(supportMix);
+                                            return (
+                                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                                    <div style={{ backgroundColor: '#FFFFFF', borderRadius: '10px', border: '1px solid #FDE68A', overflow: 'hidden' }}>
+                                                        {SUPPORT_VEHICLE_CATALOG.map((tier, tIdx) => {
+                                                            const qty = supportMix[tier.id] || 0;
+                                                            return (
+                                                                <div
+                                                                    key={tier.id}
+                                                                    style={{
+                                                                        display: 'flex',
+                                                                        alignItems: 'center',
+                                                                        justifyContent: 'space-between',
+                                                                        padding: '0.45rem 0.75rem',
+                                                                        borderBottom: tIdx < SUPPORT_VEHICLE_CATALOG.length - 1 ? '1px solid #FEF3C7' : 'none',
+                                                                        gap: '8px'
+                                                                    }}
+                                                                >
+                                                                    <div style={{ minWidth: 0 }}>
+                                                                        <div style={{ fontSize: '0.78rem', fontWeight: '800', color: '#0F172A' }}>{tier.label}</div>
+                                                                        <div style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: '600' }}>
+                                                                            {tier.capacity_kg} kg · {tier.max_crates_capacity} can. · {tier.platePrefix}
+                                                                        </div>
+                                                                    </div>
+                                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={qty <= 0}
+                                                                            onClick={() => setSupportMix(prev => ({ ...prev, [tier.id]: Math.max(0, (prev[tier.id] || 0) - 1) }))}
+                                                                            style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#0F172A', fontWeight: '900', cursor: qty <= 0 ? 'not-allowed' : 'pointer', opacity: qty <= 0 ? 0.45 : 1 }}
+                                                                        >−</button>
+                                                                        <span style={{ minWidth: '22px', textAlign: 'center', fontSize: '0.82rem', fontWeight: '900', color: qty > 0 ? '#0D7A57' : '#64748B', fontVariantNumeric: 'tabular-nums' }}>{qty}</span>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={qty >= 20}
+                                                                            onClick={() => setSupportMix(prev => ({ ...prev, [tier.id]: Math.min(20, (prev[tier.id] || 0) + 1) }))}
+                                                                            style={{ width: '24px', height: '24px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', color: '#0F172A', fontWeight: '900', cursor: qty >= 20 ? 'not-allowed' : 'pointer', opacity: qty >= 20 ? 0.45 : 1 }}
+                                                                        >+</button>
+                                                                    </div>
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
 
-                                            <select
-                                                value={selectedSupportQty}
-                                                onChange={(e) => setSelectedSupportQty(Number(e.target.value))}
-                                                style={{
-                                                    padding: '0.45rem 0.65rem',
-                                                    borderRadius: '8px',
-                                                    border: '1px solid #FCD34D',
-                                                    backgroundColor: '#FFFFFF',
-                                                    color: '#0F172A',
-                                                    fontSize: '0.78rem',
-                                                    fontWeight: '700'
-                                                }}
-                                            >
-                                                <option value={1}>+1 unidad</option>
-                                                <option value={2}>+2 unidades</option>
-                                                <option value={3}>+3 unidades</option>
-                                            </select>
-
-                                            <button
-                                                type="button"
-                                                disabled={optimizing}
-                                                onClick={async () => {
-                                                    const added = buildVirtualSupportVehicles(
-                                                        selectedSupportTier,
-                                                        selectedSupportQty,
-                                                        effectiveVehicles.map(v => v.id)
-                                                    );
-                                                    const nextVirtual = [...virtualSupportVehicles, ...added];
-                                                    setVirtualSupportVehicles(nextVirtual);
-                                                    setShowAiModal(false);
-                                                    await handleAutoOptimize([...vehicles, ...nextVirtual]);
-                                                }}
-                                                style={{
-                                                    padding: '0.5rem 0.95rem',
-                                                    borderRadius: '9px',
-                                                    border: 'none',
-                                                    backgroundColor: '#0D7A57',
-                                                    color: '#FFFFFF',
-                                                    fontSize: '0.78rem',
-                                                    fontWeight: '800',
-                                                    cursor: optimizing ? 'wait' : 'pointer',
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '6px'
-                                                }}
-                                            >
-                                                <Sparkles size={14} />
-                                                Re-rutear con Apoyo (Tirada 2)
-                                            </button>
-                                        </div>
+                                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                                        <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#92400E', fontVariantNumeric: 'tabular-nums' }}>
+                                                            Mezcla: +{mixSummary.totalVehicles} veh. · +{formatNumber(mixSummary.totalKg, 0)} kg · +{mixSummary.totalCrates} can.
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            disabled={optimizing || mixSummary.totalVehicles === 0}
+                                                            onClick={async () => {
+                                                                const added = buildVirtualSupportFleetFromMix(
+                                                                    supportMix,
+                                                                    effectiveVehicles.map(v => v.id)
+                                                                );
+                                                                if (added.length === 0) return;
+                                                                const nextVirtual = [...virtualSupportVehicles, ...added];
+                                                                setVirtualSupportVehicles(nextVirtual);
+                                                                setShowAiModal(false);
+                                                                await handleAutoOptimize([...vehicles, ...nextVirtual]);
+                                                            }}
+                                                            style={{
+                                                                padding: '0.5rem 0.95rem',
+                                                                borderRadius: '9px',
+                                                                border: 'none',
+                                                                backgroundColor: mixSummary.totalVehicles === 0 ? '#CBD5E1' : '#0D7A57',
+                                                                color: '#FFFFFF',
+                                                                fontSize: '0.78rem',
+                                                                fontWeight: '800',
+                                                                cursor: (optimizing || mixSummary.totalVehicles === 0) ? 'not-allowed' : 'pointer',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '6px'
+                                                            }}
+                                                        >
+                                                            <Sparkles size={14} />
+                                                            Re-rutear con Apoyo (Tirada 2)
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 );
                             })()}
@@ -3469,6 +3525,121 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     </div>
                 </div>
             )}
+
+            {showSupportFleetModal && !readOnly && (() => {
+                const mixSummary = summarizeSupportMix(supportMix);
+                return (
+                    <div
+                        style={{
+                            position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
+                            backgroundColor: 'rgba(15, 23, 42, 0.55)', backdropFilter: 'blur(6px)',
+                            display: 'flex', alignItems: 'center', justifyContent: 'center',
+                            zIndex: 2000, padding: '1rem'
+                        }}
+                        onClick={() => setShowSupportFleetModal(false)}
+                    >
+                        <div
+                            style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '18px',
+                                width: '100%',
+                                maxWidth: '560px',
+                                boxShadow: '0 24px 48px rgba(15, 23, 42, 0.22)',
+                                border: '1px solid #E2E8F0',
+                                overflow: 'hidden'
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #F1F5F9', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC' }}>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontWeight: '900', fontSize: '0.95rem', color: '#0F172A' }}>
+                                    <Truck size={18} color="#0D7A57" />
+                                    Constructor de Flota de Apoyo Tercerizada
+                                </span>
+                                <button type="button" onClick={() => setShowSupportFleetModal(false)} style={{ border: 'none', background: 'none', color: '#64748B', cursor: 'pointer', display: 'flex' }}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+
+                            <div style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                                <p style={{ margin: 0, fontSize: '0.78rem', color: '#475569', fontWeight: '600' }}>
+                                    Configura la mezcla exacta de vehículos temporales (hasta 20 por tipo). Tu flota propia siempre tendrá prioridad.
+                                </p>
+
+                                <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', overflow: 'hidden' }}>
+                                    {SUPPORT_VEHICLE_CATALOG.map((tier, tIdx) => {
+                                        const qty = supportMix[tier.id] || 0;
+                                        return (
+                                            <div key={tier.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.55rem 0.85rem', borderBottom: tIdx < SUPPORT_VEHICLE_CATALOG.length - 1 ? '1px solid #F1F5F9' : 'none', gap: '8px' }}>
+                                                <div>
+                                                    <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#0F172A' }}>{tier.label}</div>
+                                                    <div style={{ fontSize: '0.7rem', color: '#64748B', fontWeight: '600' }}>{tier.capacity_kg} kg · {tier.max_crates_capacity} can. · {tier.platePrefix}</div>
+                                                </div>
+                                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                                                    <button type="button" disabled={qty <= 0} onClick={() => setSupportMix(prev => ({ ...prev, [tier.id]: Math.max(0, (prev[tier.id] || 0) - 1) }))} style={{ width: '26px', height: '26px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', fontWeight: '900', cursor: qty <= 0 ? 'not-allowed' : 'pointer', opacity: qty <= 0 ? 0.45 : 1 }}>−</button>
+                                                    <span style={{ minWidth: '24px', textAlign: 'center', fontSize: '0.85rem', fontWeight: '900', color: qty > 0 ? '#0D7A57' : '#64748B', fontVariantNumeric: 'tabular-nums' }}>{qty}</span>
+                                                    <button type="button" disabled={qty >= 20} onClick={() => setSupportMix(prev => ({ ...prev, [tier.id]: Math.min(20, (prev[tier.id] || 0) + 1) }))} style={{ width: '26px', height: '26px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', fontWeight: '900', cursor: qty >= 20 ? 'not-allowed' : 'pointer', opacity: qty >= 20 ? 0.45 : 1 }}>+</button>
+                                                </div>
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.78rem', fontWeight: '800', color: '#065F46', backgroundColor: '#ECFDF5', padding: '0.5rem 0.85rem', borderRadius: '8px', border: '1px solid #A7F3D0', fontVariantNumeric: 'tabular-nums' }}>
+                                    <span>Capacidad adicional seleccionada:</span>
+                                    <span>+{mixSummary.totalVehicles} veh. · +{formatNumber(mixSummary.totalKg, 0)} kg · +{mixSummary.totalCrates} can.</span>
+                                </div>
+                            </div>
+
+                            <div style={{ padding: '0.9rem 1.25rem', borderTop: '1px solid #F1F5F9', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                {virtualSupportVehicles.length > 0 ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            setVirtualSupportVehicles([]);
+                                            setSupportMix(createInitialSupportMix());
+                                        }}
+                                        style={{ padding: '0.5rem 0.85rem', borderRadius: '8px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontSize: '0.76rem', fontWeight: '800', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                    >
+                                        <RotateCcw size={13} />
+                                        Limpiar Apoyos ({virtualSupportVehicles.length})
+                                    </button>
+                                ) : <span />}
+                                <div style={{ display: 'flex', gap: '8px' }}>
+                                    <button
+                                        type="button"
+                                        disabled={mixSummary.totalVehicles === 0}
+                                        onClick={() => {
+                                            const added = buildVirtualSupportFleetFromMix(supportMix, effectiveVehicles.map(v => v.id));
+                                            if (added.length === 0) return;
+                                            setVirtualSupportVehicles(prev => [...prev, ...added]);
+                                            setShowSupportFleetModal(false);
+                                        }}
+                                        style={{ padding: '0.5rem 0.9rem', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: '0.78rem', fontWeight: '800', cursor: mixSummary.totalVehicles === 0 ? 'not-allowed' : 'pointer', opacity: mixSummary.totalVehicles === 0 ? 0.5 : 1 }}
+                                    >
+                                        Solo Agregar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={optimizing || mixSummary.totalVehicles === 0}
+                                        onClick={async () => {
+                                            const added = buildVirtualSupportFleetFromMix(supportMix, effectiveVehicles.map(v => v.id));
+                                            if (added.length === 0) return;
+                                            const nextVirtual = [...virtualSupportVehicles, ...added];
+                                            setVirtualSupportVehicles(nextVirtual);
+                                            setShowSupportFleetModal(false);
+                                            await handleAutoOptimize([...vehicles, ...nextVirtual]);
+                                        }}
+                                        style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: 'none', backgroundColor: mixSummary.totalVehicles === 0 ? '#CBD5E1' : '#0D7A57', color: '#FFFFFF', fontSize: '0.78rem', fontWeight: '800', cursor: (optimizing || mixSummary.totalVehicles === 0) ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                                    >
+                                        <Sparkles size={14} />
+                                        Aplicar y Optimizar
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {showPreConfirm && (
                 <div style={{
