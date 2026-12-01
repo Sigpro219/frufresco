@@ -19,6 +19,7 @@ import FrioganShowcaseRail from '@/components/storefront/FrioganShowcaseRail';
 import HorecaExecutiveBand from '@/components/storefront/HorecaExecutiveBand';
 import ProductGridContainer from '@/components/ProductGridContainer';
 import FeaturedProductsCarousel from '@/components/FeaturedProductsCarousel';
+import ScrollToTopButton from '@/components/storefront/ScrollToTopButton';
 
 export const dynamic = 'force-dynamic';
 
@@ -257,6 +258,7 @@ export default async function Home({
       )}
 
       <HorecaExecutiveBand config={config} locale={locale} />
+      <ScrollToTopButton />
     </main>
   );
 }
