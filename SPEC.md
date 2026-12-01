@@ -18434,12 +18434,16 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Verificar `Number(wompiTx.amount_in_cents) === Math.round(Number(order.total) * 100)` antes de sincronizar idempotentemente `payment_status='Pagado'`; mapear `APPROVED` desde `payment_status === 'Pagado'` (además de `approved`/`paid`); retornar `{ status, amount_in_cents, currency, reference, order_id, order_sequence, order_created_at, delivery_date, payment_method_type }`.
   6. **Recibo Premium + Auto-Polling ([`src/app/checkout/result/page.tsx`](file:///c:/Projects/frufresco/src/app/checkout/result/page.tsx)):**
      - Auto-polling cada `3s` (máx. 10 intentos / `30s`) con cleanup en unmount cuando `status === 'pending'`.
-     - Ejecutar `clearCart()` + limpieza exclusiva de las **8 llaves transitorias** (preservando identidad cookie-less `SPEC.md §25.2`) **una sola vez** vía `useRef(false)` cuando `status === 'success' && codStatus !== 'cod_success'`.
+     - Ejecutar `clearCart()` + limpieza exclusiva de las **9 llaves transitorias** (incluyendo `checkout_selected_delivery_date`, preservando identidad cookie-less `SPEC.md §25.2`) **una sola vez** vía `useRef(false)` cuando `status === 'success' && codStatus !== 'cod_success'`.
      - Mostrar `# Pedido` copiable, monto, método real usado, fecha de entrega, botón WhatsApp SAC **`573167022898`** con pedido pre-llenado y botón **"Reintentar pago"** ante rechazo.
   7. **Bloqueo del Simulador en Producción ([`src/app/payments/simulator/page.tsx`](file:///c:/Projects/frufresco/src/app/payments/simulator/page.tsx)):**
      - Guard SSR-safe dentro de `useEffect(() => { if (!isSandboxMode()) router.replace('/checkout'); }, [router])`, retornando `null` cuando `!isSandboxMode()`.
   8. **Filtro de Compras Válidas en Reorden / Garantía ([`src/app/api/orders/last-purchase/route.ts`](file:///c:/Projects/frufresco/src/app/api/orders/last-purchase/route.ts)):**
-     - Excluir órdenes canceladas/rechazadas (`status` en `cancelled/canceled/rejected/voided`, `payment_status` en `rechazado/declined/voided/error/failed/cancelled`) e intentos de pasarela online (`wompi`/`bold`/`pasarela`/`online`) sin pago confirmado (`Pagado`/`paid`/`approved`), consultando `.limit(15)` para que intentos abandonados nunca oculten compras reales en *"Repetir pedido"* o *"Garantía"*.
+     - Excluir órdenes canceladas/rechazadas (`status` en `cancelled/canceled/rejected/voided/pending_payment`, `payment_status` en `rechazado/declined/voided/error/failed/cancelled`) e intentos de pasarela online (`wompi`/`bold`/`pasarela`/`online`) sin pago confirmado (`Pagado`/`paid`/`approved`), consultando `.limit(15)` para que intentos abandonados nunca oculten compras reales en *"Repetir pedido"* o *"Garantía"*.
+  9. **Blindaje de Ciclo de Vida `pending_payment → pending_approval`, Anti-Doble-Clic y Persistencia de Fecha (SDD v1.9.457):**
+     - **Checkout ([`src/app/checkout/page.tsx`](file:///c:/Projects/frufresco/src/app/checkout/page.tsx)):** Candado `submittingRef` anti-doble-clic en `executeOrderSubmission`; órdenes Wompi nacen exclusivamente en `status: 'pending_payment'` (Contra Entrega / Nómina / B2B siguen naciendo en `pending_approval`); hidratar `checkout_selected_delivery_date` desde `localStorage` al montar y en `initDeliveryDate()` (con respaldo anti-race condition cuando sea válida y `>= minDeliveryDate`), limpiándola solo al confirmar orden Contra Entrega/Nómina o `APPROVED` en `/checkout/result`.
+     - **Promoción Atómica en Pago Confirmado ([`webhook/route.ts`](file:///c:/Projects/frufresco/src/app/api/payments/wompi/webhook/route.ts), [`status/route.ts`](file:///c:/Projects/frufresco/src/app/api/payments/status/route.ts)):** Al confirmar `APPROVED` (con monto validado), promover `pending_payment` (y `cancelled`) a `pending_approval` junto con `payment_status: 'Pagado'`.
+     - **Exclusión Operativa Total (Enmienda Acotada `READ-ONLY LOCK` en [`loading/page.tsx:1867`](file:///c:/Projects/frufresco/src/app/admin/orders/loading/page.tsx#L1867) + [`admin/dashboard/page.tsx:86`](file:///c:/Projects/frufresco/src/app/admin/dashboard/page.tsx#L86)):** Excluir `pending_payment` con `.not('status', 'in', '(cancelled,billing_only,pending_payment)')` para que ningún intento sin pagar aparezca como duplicado o `POR PROCESAR` en Torre de Control, Compras ni KPIs.
 
 
 - **Deuda Técnica Menor (`DT-497-1` — Limpieza de Proyectos Vercel Legados en `sigpro219-8657's projects`):**
@@ -19133,6 +19137,42 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-1`: Cliente nuevo con `name` y `phone` diligenciados y `address = ''` escribe `"Calle 158 # 93a 37"` (con espacios): `isEditingDeliveryInfo` permanece `true`, el `<input>` de `GooglePlacesAddressInput` nunca se desmonta y no ocurre scroll hacia el footer.
   - `GC-2`: Al hacer clic en `"Usar mi ubicación actual"` tanto en `GooglePlacesAddressInput` como dentro del modal `Selecciona tu Ubicación`, se ejecuta `handleGetLocation`, se actualizan `latitude`/`longitude`, el `<Map>` hace `panTo` + zoom `16` al punto GPS y se resuelve `address` vía `reverseGeocode`.
   - `GC-3`: Cliente recurrente que entra con `name`, `phone` y `address` ya guardados en `localStorage` mantiene el modo tarjeta resumen `Fast-Track` (`isKnownCustomer && !isEditingDeliveryInfo`).
+
+---
+
+### Escenario 521: Arquitectura Consolidada de 3 Caminos Comerciales (Camino 1 Hogar/Leads, Camino 2 Nivel 1+2 al 95%, Camino 3 Excepciones 5% + Trazabilidad Real) y Plan de Saneamiento F1–F11
+- **Estado del Contrato:** `🟡 BORRADOR EN AUDITORÍA GOLDFISH PRE-VUELO` *(Cero modificaciones en `src/` hasta aprobación expresa del CTO; amplía y consolida el `Escenario 482` sin ejecutar).*
+- **1. Arquitectura Canónica de los 3 Caminos Comerciales:**
+  - **Camino 1 — Matriz de Costos & Modelos Dinámicos (`commercial_cost_matrix` → `pricing_model_prices`):**
+    - Exclusivo para `Clientes Hogar` (B2C), `Modelo Corporativo` (Obsequios/imputación interna) y `Cotizaciones para Leads/Prospectos`.
+    - **Prohibido** usar `General institucional dinámico` (`d90a91e5-827c-473d-9d4f-3e28c7c91e15`) como fallback silencioso para pedidos B2B y **prohibido** usar compras pre-digitales (`is_pre_digital_entry = true`) o con `purchase_unit IS NULL` en `resolveLatestProductCost` (`src/lib/pricingUtils.ts:97-104`) para productos vendidos por `Kg`.
+  - **Camino 2 — Acuerdos Especiales / Listas Maestras Compartidas (~95% de sedes B2B, [`SpecialAgreementsModule.tsx`](file:///c:/Projects/frufresco/src/components/SpecialAgreementsModule.tsx)):**
+    - 100% data-driven sobre `special_agreement_models` (agregando `priority_tier: 1 | 2` y `display_order`, nombre editable desde UI) y **fuente única de membresía** `special_agreement_model_clients` (deprecando/limpiando `profiles.logistics_data.active_master_agreement_id` muertos y llaves duplicadas `agreement_clients:*` en `app_settings`).
+    - **Nivel 1 (Prioridad Principal — 4 actuales):** `Grupo Nutresa (IRCC)`, `Colsubsidio`, `Lista General Quincenal`, `Lista General Mensual`.
+    - **Nivel 2 (Prioridad Secundaria — 15+ nuevas listas extensibles):** inicializadas como `Lista 1`…`Lista 15` con **nombre editable por Comercial** y compartiendo exactamente el mismo motor de cálculo de utilidad, precios, importación Excel, padrón y `Consagrar Acuerdo`.
+    - **Paridad CRM ([`ClientsModule.tsx`](file:///c:/Projects/frufresco/src/components/ClientsModule.tsx)):** lectura nativa de `special_agreement_model_clients` para erradicar falsos `SIN ACUERDO` y mostrar filas de Camino 2 en solo lectura con enlace directo a Acuerdos Especiales.
+  - **Camino 3 — Acuerdos Institucionales 1 a 1 (~5% excepciones B2B, [`CommercialAgreementsModule.tsx`](file:///c:/Projects/frufresco/src/components/CommercialAgreementsModule.tsx)):**
+    - Exclusivo para clientes atípicos con vigencia cerrada o negociación 1 a 1 SKU por SKU.
+    - **Prohibido:** doble membresía simultánea (`Camino 2 + Camino 3`), creación de listas multi-cliente dentro de Camino 3, y edición de precios de Camino 2 desde Camino 3.
+    - **Trazabilidad Real de Cambios Puntuales de Precio (`handleSaveSinglePrice` y adenda parcial):** escribir obligatoriamente en `quote_items` (`updated_by`, `updated_by_name` real, `updated_at`) **y** en `audit_logs` (`action: 'UPDATE_quote_item_price'`, `collaborator_id: profile?.collaborator_id || null`, `collaborator_name` real, `old_price`, `new_price`, `justification`, `quote_id`, `product_id`) validando `{ error }` para erradicar fallos silenciosos.
+- **2. Catálogo Cerrado de las 11 Fugas a Sanear Secuencialmente (`F1`–`F11`):**
+  - `F1`: Blindaje `resolveLatestProductCost` ([`src/lib/pricingUtils.ts:97-104`](file:///c:/Projects/frufresco/src/lib/pricingUtils.ts#L97-L104)) contra `is_pre_digital_entry` / `purchase_unit IS NULL`.
+  - `F2`: Fuente única `special_agreement_model_clients` + limpieza `9` punteros muertos + paridad `ClientsModule.tsx` + soporte `Nivel 1 / Nivel 2` editable en `SpecialAgreementsModule.tsx`.
+  - `F3`: Sincronización/alerta sobre pedidos abiertos (`billing_cut_id IS NULL`) al consagrar/actualizar acuerdo *(regla exacta `[DECISIÓN AL EJECUTAR F3]` según confirmación operativa)*.
+  - `F4`: Eliminación de las `37` colisiones `Camino 2 + Camino 3` y exclusividad estricta *(regla Matriz vs. Sucursal `[DECISIÓN AL EJECUTAR F4]`)*.
+  - `F5`: Cierre de fallback silencioso a `General Institucional` en [`src/app/api/orders/resolve-agreement-pricing/route.ts:398-408,493`](file:///c:/Projects/frufresco/src/app/api/orders/resolve-agreement-pricing/route.ts#L398-L408) para B2B sin acuerdo *(regla Bloqueo Total vs. Remisión `$0` `[DECISIÓN AL EJECUTAR F5]`)*.
+  - `F6`: Erradicación de los 5 fallbacks a `products.base_price` en [`src/app/admin/orders/create/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/create/page.tsx) (`L1474, L4213, L5385, L5507, L5550`).
+  - `F7`: Erradicación de `base_price` en [`src/components/EmailDraftsModule.tsx`](file:///c:/Projects/frufresco/src/components/EmailDraftsModule.tsx) (`L3988, L4615`) y modo fail-closed en [`src/app/api/orders/email-drafts/approve/route.ts:87-139`](file:///c:/Projects/frufresco/src/app/api/orders/email-drafts/approve/route.ts#L87-L139).
+  - `F8`: Migrar `addProductToEditList` ([`src/app/admin/orders/[id]/page.tsx:422-444`](file:///c:/Projects/frufresco/src/app/admin/orders/%5Bid%5D/page.tsx#L422-L444)) al motor único `/api/orders/resolve-agreement-pricing` (erradicando `General Institucional` / `pmp[0]`).
+  - `F9`: Corregir reasignación de sede ([`src/app/admin/orders/loading/page.tsx:1292-1295`](file:///c:/Projects/frufresco/src/app/admin/orders/loading/page.tsx#L1292-L1295)) para que no conserve `unit_price` viejo del cliente anterior cuando el destino no tiene el SKU en acuerdo.
+  - `F10`: Semáforo Pre-Corte en [`src/app/admin/commercial/billing/page.tsx:2895-2950`](file:///c:/Projects/frufresco/src/app/admin/commercial/billing/page.tsx#L2895-L2950) antes de exportar a World Office *(enlazado a `[DECISIÓN AL EJECUTAR F3/F10]`)*.
+  - `F11` (Trazabilidad Camino 3): Reparar `handleSaveSinglePrice` (`L1868-1927`) y adenda parcial (`L2043-2059`) en `CommercialAgreementsModule.tsx`.
+- **3. Criterios de Aceptación (Golden Cases `GC-1` a `GC-5`):**
+  - `GC-1` (`F1`): SKU sin `commercial_cost_matrix` cuya única compra en `purchase_history_normalized` tiene `is_pre_digital_entry = true` o `purchase_unit = null` → costo resuelto `0` (nunca `\$12.000` ni `\$15.000/kg`).
+  - `GC-2` (`F2`/`F4`): Cliente asignado a `Lista 1` (Nivel 2, renombrada por Comercial) resuelve precios desde `special_agreement_model_clients` sin duplicidad en Camino 3 y aparece como vigente en `ClientsModule`.
+  - `GC-3` (`F8`/`F9`): Agregar ítem en `/admin/orders/[id]` o reasignar sede en `/admin/orders/loading` consulta `/api/orders/resolve-agreement-pricing` y jamás inyecta `General Institucional`, `pmp[0]` ni precio viejo.
+  - `GC-4` (`F11`): Editar precio puntual en Camino 3 persiste `updated_by_name` en `quote_items` y crea registro `UPDATE_quote_item_price` en `audit_logs` con `old_price`, `new_price`, `justification` y autor real (0 errores silenciosos).
+  - `GC-5` (`F6`/`F7`): `grep` de `.base_price` en flujos de creación/aprobación de pedidos retorna `0` coincidencias activas.
 
 ---
 

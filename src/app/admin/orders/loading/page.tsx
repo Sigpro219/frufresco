@@ -1864,7 +1864,7 @@ useEffect(() => {
                 let query = supabase
                     .from('orders')
                     .select('*, billing_invoices!orders_invoice_id_fkey(invoice_number, status), profiles:profiles(id, created_at, role, contact_phone, latitude, longitude, company_name, contact_name, nit, email, address, pricing_model_id, parent_id, payment_days, logistics_data, delivery_restrictions, document_type, remission_with_prices, print_invoice), order_items(id, product_id, quantity, unit, unit_price, nickname, products(id, name, sku, weight_kg, unit_of_measure, accounting_id, category, purchase_sublist, inventory_group, requires_label))')
-                    .not('status', 'in', '(cancelled,billing_only)');
+                    .not('status', 'in', '(cancelled,billing_only,pending_payment)');
 
 
 

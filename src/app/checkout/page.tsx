@@ -113,6 +113,7 @@ export default function CheckoutPage() {
     const [isEditingDeliveryInfo, setIsEditingDeliveryInfo] = useState(false);
     const [showDetailItemsModal, setShowDetailItemsModal] = useState(false);
     const [loading, setLoading] = useState(false);
+    const submittingRef = useRef(false);
     const router = useRouter();
     const [selectedProduct, setSelectedProduct] = useState<any | null>(null);
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -464,8 +465,12 @@ export default function CheckoutPage() {
             const savedBeneficiaryIdx = localStorage.getItem('checkout_selected_beneficiary_idx');
             const savedLat = localStorage.getItem('checkout_latitude');
             const savedLng = localStorage.getItem('checkout_longitude');
+            const savedDeliveryDate = localStorage.getItem('checkout_selected_delivery_date');
 
             if (savedId) setIdentification(savedId);
+            if (savedDeliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(savedDeliveryDate)) {
+                setDate(savedDeliveryDate);
+            }
             if (savedEmail) setEmail(savedEmail);
             if (savedPhone) setPhone(savedPhone);
             if (savedNotes) setSpecialNotes(savedNotes);
@@ -1100,7 +1105,14 @@ export default function CheckoutPage() {
                 const dateStr = formatDateToYYYYMMDD(validDate);
 
                 setMinDeliveryDate(dateStr);
-                setDate(prev => (!prev || prev < dateStr || !isValidDeliveryDate(prev, sundaysAllowed, holidaysAllowed, parsedVac, activeB2cDays)) ? dateStr : prev);
+                const savedDeliveryDate = typeof window !== 'undefined' ? localStorage.getItem('checkout_selected_delivery_date') : null;
+                const validSaved = savedDeliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(savedDeliveryDate) ? savedDeliveryDate : '';
+                setDate(prev => {
+                    const candidate = prev || validSaved;
+                    return (!candidate || candidate < dateStr || !isValidDeliveryDate(candidate, sundaysAllowed, holidaysAllowed, parsedVac, activeB2cDays))
+                        ? dateStr
+                        : candidate;
+                });
             } catch (err) {
                 console.error("Error initializing delivery date in checkout:", err);
             }
@@ -1332,6 +1344,8 @@ export default function CheckoutPage() {
     };
 
     const executeOrderSubmission = async () => {
+        if (submittingRef.current) return;
+        submittingRef.current = true;
         setShowConfirmationModal(false);
         setLoading(true);
 
@@ -1382,7 +1396,7 @@ export default function CheckoutPage() {
 
             const orderDataToInsert = {
                 type: isB2B ? 'b2b_client' : 'b2c_client',
-                status: 'pending_approval',
+                status: paymentMethod === 'wompi' ? 'pending_payment' : 'pending_approval',
                 delivery_date: date,
                 shipping_address: fullShippingAddress,
                 subtotal: roundedSubtotal,
@@ -1462,8 +1476,10 @@ export default function CheckoutPage() {
                     localStorage.removeItem('checkout_building_complex');
                     localStorage.removeItem('checkout_unit_details');
                     localStorage.removeItem('checkout_selected_beneficiary_idx');
+                    localStorage.removeItem('checkout_selected_delivery_date');
                 }
                 clearCart();
+                submittingRef.current = false;
                 router.push(`/checkout/result?reference=${orderData.id}&sequence=${orderData.sequence_id}&created_at=${encodeURIComponent(orderData.created_at)}&status=cod_success`);
                 return;
             }
@@ -1592,6 +1608,7 @@ export default function CheckoutPage() {
             window.location.href = `https://checkout.wompi.co/p/?${wompiParams.toString()}`;
 
         } catch (err: unknown) {
+            submittingRef.current = false;
             console.error('Checkout Failed:', err);
             
             let userMsg = locale === 'es' ? 'Error al procesar el pedido.' : 'Error processing the order.';

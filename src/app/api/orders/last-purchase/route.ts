@@ -42,7 +42,7 @@ export async function GET(request: Request) {
                 .from('orders')
                 .select('id, created_at, total, status, payment_method, payment_status')
                 .eq('profile_id', profileId)
-                .neq('status', 'cancelled')
+                .not('status', 'in', '(cancelled,pending_payment)')
                 .order('created_at', { ascending: false })
                 .limit(15);
             if (data) data.forEach((o: any) => candidateOrdersMap.set(o.id, o));
@@ -68,7 +68,7 @@ export async function GET(request: Request) {
                     .from('orders')
                     .select('id, created_at, total, status, payment_method, payment_status')
                     .in('profile_id', pids)
-                    .neq('status', 'cancelled')
+                    .not('status', 'in', '(cancelled,pending_payment)')
                     .order('created_at', { ascending: false })
                     .limit(15);
                 if (data) data.forEach((o: any) => candidateOrdersMap.set(o.id, o));
@@ -80,7 +80,7 @@ export async function GET(request: Request) {
             let notesQuery = supabase
                 .from('orders')
                 .select('id, created_at, total, status, payment_method, payment_status')
-                .neq('status', 'cancelled');
+                .not('status', 'in', '(cancelled,pending_payment)');
             const filterParts = [];
             if (email) filterParts.push(`special_notes.ilike.%Email: ${email}%`);
             if (phone) filterParts.push(`special_notes.ilike.%Tel: ${phone}%`);
@@ -95,7 +95,7 @@ export async function GET(request: Request) {
 
         const isValidCompletedPurchase = (o: any): boolean => {
             const status = String(o?.status || '').toLowerCase().trim();
-            if (['cancelled', 'canceled', 'rejected', 'voided'].includes(status)) {
+            if (['cancelled', 'canceled', 'rejected', 'voided', 'pending_payment'].includes(status)) {
                 return false;
             }
             const payStatus = String(o?.payment_status || '').toLowerCase().trim();

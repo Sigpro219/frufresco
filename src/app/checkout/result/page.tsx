@@ -28,7 +28,8 @@ const TRANSIENT_CHECKOUT_KEYS = [
     'checkout_address_details',
     'checkout_building_complex',
     'checkout_unit_details',
-    'checkout_selected_beneficiary_idx'
+    'checkout_selected_beneficiary_idx',
+    'checkout_selected_delivery_date'
 ];
 
 function formatPaymentMethodLabel(raw?: string | null): string {

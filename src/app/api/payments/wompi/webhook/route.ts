@@ -94,7 +94,7 @@ export async function POST(request: Request) {
 
             if (txStatus === 'APPROVED') {
                 nextPaymentStatus = 'Pagado';
-                if (order.status === 'cancelled') {
+                if (order.status === 'cancelled' || order.status === 'pending_payment') {
                     nextStatus = 'pending_approval';
                 }
 

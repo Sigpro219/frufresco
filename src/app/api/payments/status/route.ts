@@ -128,7 +128,7 @@ export async function GET(request: Request) {
                         .from('orders')
                         .update({
                             payment_status: 'Pagado',
-                            status: order.status === 'cancelled' ? 'pending_approval' : order.status,
+                            status: (order.status === 'cancelled' || order.status === 'pending_payment') ? 'pending_approval' : order.status,
                             admin_notes: updatedNotes
                         })
                         .eq('id', order.id);
