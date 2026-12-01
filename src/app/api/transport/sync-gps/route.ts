@@ -14,10 +14,21 @@ const SyncQuerySchema = z.object({
 
 function getSupabaseAdmin() {
     const supabaseUrl = (process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim().replace(/^["']|["']$/g, '');
-    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '').trim().replace(/^["']|["']$/g, '');
+    const serviceRoleKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');
+    if (!supabaseUrl || !serviceRoleKey) {
+        throw new Error('MISSING_SERVICE_ROLE_KEY');
+    }
     return createClient(supabaseUrl, serviceRoleKey, {
         auth: { persistSession: false }
     });
+}
+
+function sanitizeSyncErrorReason(reason: unknown): string {
+    const errObj = reason && typeof reason === 'object' ? (reason as { code?: unknown; message?: unknown }) : null;
+    const code = errObj?.code ? `[${String(errObj.code)}] ` : '';
+    const rawMsg = errObj?.message ? String(errObj.message) : String(reason || 'Error desconocido');
+    const clean = rawMsg.replace(/https?:\/\/\S+/gi, '[url]').replace(/\s+/g, ' ').trim();
+    return `${code}${clean}`.slice(0, 200);
 }
 
 type MatchedFleetVehicle = {
@@ -94,6 +105,7 @@ export async function GET(req: NextRequest) {
 
         const customApiKey = parsedQuery.data.key;
         const targetPlate = parsedQuery.data.plate?.toUpperCase();
+        const supabaseAdmin = getSupabaseAdmin();
 
         // 3. Consulta telemática satelital resiliente con timeout
         const liveObjects = await fetchApps360Fleet(customApiKey);
@@ -121,8 +133,6 @@ export async function GET(req: NextRequest) {
                 headers: { 'x-request-id': requestId }
             });
         }
-
-        const supabaseAdmin = getSupabaseAdmin();
 
         // 4. Procesamiento Paralelo Concurrente (Promise.allSettled) para máxima velocidad
         const updatePromises = liveObjects.map(async (item) => {
@@ -168,13 +178,13 @@ export async function GET(req: NextRequest) {
             };
 
             if (!matchedByImei && item.imei && !matchedVehicle.gps_kit_id && !matchedVehicle.gps_imei) {
-                const { data: existingOwner } = await supabaseAdmin
+                const { data: existingOwner, error: ownerErr } = await supabaseAdmin
                     .from('fleet_vehicles')
                     .select('id')
                     .eq('gps_imei', item.imei)
                     .neq('id', matchedVehicle.id)
                     .maybeSingle();
-                if (!existingOwner) {
+                if (!ownerErr && !existingOwner) {
                     updatePayload.gps_imei = item.imei;
                 }
             }
@@ -194,8 +204,8 @@ export async function GET(req: NextRequest) {
                 throw error;
             }
 
-            // Registro histórico en vehicle_gps_logs de forma no-bloqueante con placa real de BD
-            supabaseAdmin.from('vehicle_gps_logs').insert({
+            // Registro histórico en vehicle_gps_logs (esperado antes de cerrar el Lambda, no-bloqueante)
+            const { error: logErr } = await supabaseAdmin.from('vehicle_gps_logs').insert({
                 vehicle_id: matchedVehicle.id,
                 plate: matchedVehicle.plate,
                 latitude: item.latitude,
@@ -205,7 +215,10 @@ export async function GET(req: NextRequest) {
                 ignition_status: item.ignition_status,
                 tracking_source: 'hardware_gps',
                 created_at: item.last_gps_sync
-            }).then(null, () => {});
+            });
+            if (logErr) {
+                console.warn(`[Sync GPS API][${requestId}] Log GPS omitido (${resolvedPlate}):`, logErr.message);
+            }
 
             return {
                 resolvedPlate,
@@ -219,6 +232,7 @@ export async function GET(req: NextRequest) {
         const settledResults = await Promise.allSettled(updatePromises);
         const syncedVehicles: string[] = [];
         const syncedSummaries: Array<{ plate: string; speed: number; heading: number; ignition: boolean; lastSync: string }> = [];
+        const errorSamples: string[] = [];
         let errorsCount = 0;
 
         for (const res of settledResults) {
@@ -233,19 +247,27 @@ export async function GET(req: NextRequest) {
                 });
             } else if (res.status === 'rejected') {
                 errorsCount++;
+                const sanitized = sanitizeSyncErrorReason(res.reason);
+                console.warn(`[Sync GPS API][${requestId}] Fallo vehículo #${errorsCount}:`, sanitized);
+                if (errorSamples.length < 5) {
+                    errorSamples.push(sanitized);
+                }
             }
         }
 
         const durationMs = Date.now() - startTime;
+        const overallSuccess = syncedVehicles.length > 0 || errorsCount === 0;
 
         // 5. Estructura Canónica RFC 7807 y Retrocompatible
         return NextResponse.json({
-            success: true,
+            success: overallSuccess,
+            ...(overallSuccess ? {} : { message: `Fallo sincronizando ${errorsCount} vehículos: ${errorSamples[0] || 'error desconocido'}` }),
             data: {
                 total_fetched: liveObjects.length,
                 synced_count: syncedVehicles.length,
                 synced_plates: syncedVehicles,
                 errors_count: errorsCount,
+                ...(errorSamples.length > 0 ? { error_samples: errorSamples } : {}),
                 vehicles: syncedSummaries
             },
             meta: {
@@ -266,14 +288,21 @@ export async function GET(req: NextRequest) {
         const durationMs = Date.now() - startTime;
         console.error(`[Sync GPS API Error][${requestId}]:`, err.message || err);
 
+        const isMissingKey = err?.message === 'MISSING_SERVICE_ROLE_KEY';
         const isTimeout = (err.message || '').includes('timeout');
         return NextResponse.json({
             success: false,
             error: {
-                code: isTimeout ? 'UPSTREAM_GATEWAY_TIMEOUT' : 'INTERNAL_SYNC_ERROR',
-                message: isTimeout 
-                    ? 'El proveedor satelital (Apps-360) tardó más de lo esperado en responder.'
-                    : 'Error inesperado al sincronizar telemetría satelital.',
+                code: isMissingKey
+                    ? 'MISSING_SERVICE_ROLE_KEY'
+                    : isTimeout
+                        ? 'UPSTREAM_GATEWAY_TIMEOUT'
+                        : 'INTERNAL_SYNC_ERROR',
+                message: isMissingKey
+                    ? 'Configuración incompleta: falta SUPABASE_SERVICE_ROLE_KEY en el entorno.'
+                    : isTimeout
+                        ? 'El proveedor satelital (Apps-360) tardó más de lo esperado en responder.'
+                        : 'Error inesperado al sincronizar telemetría satelital.',
                 details: [{ reason: err.message || 'Unknown internal error' }]
             },
             meta: {

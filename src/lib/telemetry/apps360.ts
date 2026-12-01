@@ -296,9 +296,11 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
     const host = baseUrl || process.env.APPS360_BASE_URL || 'https://plataforma.apps-360.online';
     
     let apiHash = userHashOrKey || process.env.APPS360_USER_API_HASH || process.env.APPS360_API_KEY || process.env.NEXT_PUBLIC_APPS360_API_KEY;
+    let usedLoginCache = false;
 
     if (!apiHash) {
         apiHash = await loginApps360(undefined, undefined, host) || undefined;
+        usedLoginCache = Boolean(apiHash);
     }
 
     if (!apiHash) {
@@ -307,8 +309,8 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
     }
 
     try {
-        const devicesUrl = `${host}/api/get_devices?user_api_hash=${encodeURIComponent(apiHash)}`;
-        const res = await fetchWithTimeout(devicesUrl, {
+        let devicesUrl = `${host}/api/get_devices?user_api_hash=${encodeURIComponent(apiHash)}`;
+        let res = await fetchWithTimeout(devicesUrl, {
             method: 'GET',
             headers: {
                 'Accept': 'application/json'
@@ -316,6 +318,23 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
             next: { revalidate: 0 },
             timeoutMs: 12000
         });
+
+        if ((res.status === 401 || res.status === 403) && usedLoginCache) {
+            cachedUserApiHash = null;
+            const freshHash = await loginApps360(undefined, undefined, host);
+            if (freshHash) {
+                apiHash = freshHash;
+                devicesUrl = `${host}/api/get_devices?user_api_hash=${encodeURIComponent(apiHash)}`;
+                res = await fetchWithTimeout(devicesUrl, {
+                    method: 'GET',
+                    headers: {
+                        'Accept': 'application/json'
+                    },
+                    next: { revalidate: 0 },
+                    timeoutMs: 12000
+                });
+            }
+        }
 
         if (res.ok) {
             const data = await res.json();
