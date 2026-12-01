@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { isSandboxMode } from '@/lib/sandboxGuard';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
@@ -13,6 +13,13 @@ import {
     buildGoogleMapsDirectionChunks
 } from '@/lib/transport/gpsHygiene';
 import { normalizeFleetOwnership, isThirdPartyVehicle } from '@/lib/transport/fleetOwnership';
+import {
+    SUPPORT_VEHICLE_CATALOG,
+    SupportVehicleTierId,
+    VirtualSupportVehicle,
+    recommendSupportFleet,
+    buildVirtualSupportVehicles
+} from '@/lib/transport/supportFleetAdvisor';
 import { RouteSpaghettiMapModal } from '@/components/RouteSpaghettiMapModal';
 import { 
     Calendar, 
@@ -49,7 +56,8 @@ import {
     Navigation,
     Route,
     ExternalLink,
-    Info
+    Info,
+    RotateCcw
 } from 'lucide-react';
 
 interface Order {
@@ -83,7 +91,7 @@ interface Vehicle {
     plate: string;
     vehicle_type: string;
     capacity_kg: number;
-    driver_id?: string;
+    driver_id?: string | null;
     driver_name?: string;
     driver_avatar?: string;
     driver?: {
@@ -91,6 +99,10 @@ interface Vehicle {
         avatar_url?: string;
     } | null;
     max_crates_capacity: number;
+    is_refrigerated?: boolean;
+    is_virtual_support?: boolean;
+    support_fixed_cost?: number;
+    support_tier_label?: string;
 }
 
 export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean }) {
@@ -129,6 +141,13 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         });
     };
     const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+    const [virtualSupportVehicles, setVirtualSupportVehicles] = useState<VirtualSupportVehicle[]>([]);
+    const [selectedSupportTier, setSelectedSupportTier] = useState<SupportVehicleTierId>('nhr');
+    const [selectedSupportQty, setSelectedSupportQty] = useState<number>(1);
+    const effectiveVehicles = useMemo<Vehicle[]>(
+        () => [...vehicles, ...virtualSupportVehicles],
+        [vehicles, virtualSupportVehicles]
+    );
     const [tableSearch, setTableSearch] = useState<string>('');
     const [tableFilter, setTableFilter] = useState<'all' | 'pending' | 'priority'>('all');
     const [sortField, setSortField] = useState<'type' | 'customer' | 'esp' | 'load' | null>(null);
@@ -691,7 +710,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         }
     }, [assignments, isOptimized, optimizationSource, stopEtas, routeStartTimes, theoreticalMetrics, routeMetrics, stopLegMetrics, trafficMode, routePolylines, aiReportText, loading, selectedDeliveryDate, showAllDates, readOnly]);
 
-    const handleAutoOptimize = async () => {
+    const handleAutoOptimize = async (overrideVehicles?: Vehicle[]) => {
         if (readOnly) return;
         try {
             setOptimizing(true);
@@ -699,13 +718,14 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             setOptimizerErrorBanner(null);
             setExcludedNoGpsIds([]);
             setSkippedWarnings([]);
+            const fleetToOptimize = Array.isArray(overrideVehicles) ? overrideVehicles : effectiveVehicles;
             
             const response = await fetch('/api/transport/optimize', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     orders,
-                    vehicles,
+                    vehicles: fleetToOptimize,
                     parameters: params,
                     priorityOrderIds
                 })
@@ -731,7 +751,20 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 setTrafficMode(result.traffic_mode || null);
             }
             setExcludedNoGpsIds(Array.isArray(result.excluded_no_gps_order_ids) ? result.excluded_no_gps_order_ids.map(String) : []);
-            setSkippedWarnings(Array.isArray(result.skipped_orders) ? result.skipped_orders : []);
+            const nextSkipped = Array.isArray(result.skipped_orders) ? result.skipped_orders : [];
+            setSkippedWarnings(nextSkipped);
+
+            if (nextSkipped.length > 0) {
+                const skippedIdSet = new Set(nextSkipped.map((sw: any) => String(sw.orderId)));
+                const skippedList = orders.filter(o => skippedIdSet.has(String(o.id)));
+                const skippedKg = skippedList.reduce((sum, o) => sum + (Number(o.total_weight_kg) || 0), 0);
+                const skippedCrates = skippedList.reduce((sum, o) => sum + (Number(o.crates) || 1), 0);
+                const rec = recommendSupportFleet({ skippedKg, skippedCrates });
+                if (rec.tierId) {
+                    setSelectedSupportTier(rec.tierId);
+                    setSelectedSupportQty(Math.min(3, Math.max(1, rec.quantity)));
+                }
+            }
 
             if (result.explanation) {
                 setAiReportText(result.explanation);
@@ -814,7 +847,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     assignments,
-                    vehicles,
+                    vehicles: effectiveVehicles,
                     isOptimized,
                     theoreticalMetrics,
                     params,
@@ -1535,7 +1568,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                 })
                                 .map(order => {
                                     const assignedVehicleId = Object.keys(assignments).find(vid => (assignments[vid] || []).includes(order.id));
-                                    const assignedVehicle = assignedVehicleId ? vehicles.find(v => v.id === assignedVehicleId) : null;
+                                    const assignedVehicle = assignedVehicleId ? effectiveVehicles.find(v => v.id === assignedVehicleId) : null;
                                     const isAssigned = Boolean(assignedVehicleId);
                                     const isPriority = priorityOrderIds.includes(String(order.id));
                                     const rowBg = isPriority ? '#FFFBEB' : (isAssigned ? '#F8FAFC' : '#FFFFFF');
@@ -1709,7 +1742,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                     }}
                                                 >
                                                     <option value="">Sin asignar</option>
-                                                    {vehicles.map(v => (
+                                                    {effectiveVehicles.map(v => (
                                                         <option key={v.id} value={v.id}>{v.plate}</option>
                                                     ))}
                                                 </select>
@@ -1810,7 +1843,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                 <Settings size={14} />
                             </button>
                         <button 
-                            onClick={handleAutoOptimize}
+                            onClick={() => handleAutoOptimize()}
                             disabled={optimizing}
                             style={{ 
                                 padding: '0.4rem 1.0rem', 
@@ -2647,7 +2680,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 )}
 
                 {(() => {
-                    const sortedVehicles = [...vehicles].sort((a, b) => {
+                    const sortedVehicles = [...effectiveVehicles].sort((a, b) => {
                         const aOrders = assignments[a.id] || [];
                         const bOrders = assignments[b.id] || [];
                         if (aOrders.length > 0 && bOrders.length === 0) return -1;
@@ -3257,6 +3290,119 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                             lineHeight: '1.6'
                         }}>
                             {renderAiReport(aiReportText)}
+
+                            {skippedWarnings.length > 0 && !readOnly && (() => {
+                                const skippedIdSet = new Set(skippedWarnings.map((sw: any) => String(sw.orderId)));
+                                const skippedList = orders.filter(o => skippedIdSet.has(String(o.id)));
+                                const skippedKg = skippedList.reduce((sum, o) => sum + (Number(o.total_weight_kg) || 0), 0);
+                                const skippedCrates = skippedList.reduce((sum, o) => sum + (Number(o.crates) || 1), 0);
+                                const rec = recommendSupportFleet({ skippedKg, skippedCrates });
+                                const ownCapKg = vehicles.reduce((sum, v) => sum + (Number(v.capacity_kg) || 0), 0);
+                                const totalDemandKg = orders.reduce((sum, o) => sum + (Number(o.total_weight_kg) || 0), 0);
+                                const occupancyPct = ownCapKg > 0 ? Math.round((totalDemandKg / ownCapKg) * 100) : 0;
+
+                                return (
+                                    <div style={{
+                                        marginTop: '1.25rem',
+                                        padding: '1rem 1.15rem',
+                                        borderRadius: '14px',
+                                        backgroundColor: '#FFFBEB',
+                                        border: '1.5px solid #F59E0B',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.75rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontWeight: '800', fontSize: '0.88rem', color: '#92400E' }}>
+                                                <Truck size={16} color="#D97706" />
+                                                Rescate de Capacidad (Tirada 2)
+                                            </span>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '2px 8px', borderRadius: '99px', border: '1px solid #FDE68A' }}>
+                                                Flota propia al {occupancyPct}% · Fuera: {skippedWarnings.length} ped. ({skippedKg.toFixed(1)} kg · {skippedCrates} can.)
+                                            </span>
+                                        </div>
+
+                                        <p style={{ margin: 0, fontSize: '0.78rem', color: '#78350F', fontWeight: '600' }}>
+                                            {rec.tier
+                                                ? `Sugerencia al menor costo: +${rec.quantity} ${rec.tier.label} (cap. ${rec.tier.capacity_kg} kg / ${rec.tier.max_crates_capacity} can.). Tu flota propia seguirá ocupándose primero.`
+                                                : 'Agrega apoyo temporal para absorber los pedidos que quedaron fuera por ventana horaria o capacidad.'}
+                                        </p>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                            <select
+                                                value={selectedSupportTier}
+                                                onChange={(e) => setSelectedSupportTier(e.target.value as SupportVehicleTierId)}
+                                                style={{
+                                                    padding: '0.45rem 0.7rem',
+                                                    borderRadius: '8px',
+                                                    border: '1px solid #FCD34D',
+                                                    backgroundColor: '#FFFFFF',
+                                                    color: '#0F172A',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '700',
+                                                    flex: '1 1 200px'
+                                                }}
+                                            >
+                                                {SUPPORT_VEHICLE_CATALOG.map((tier) => (
+                                                    <option key={tier.id} value={tier.id}>
+                                                        {tier.label} — {tier.capacity_kg} kg / {tier.max_crates_capacity} can. ({tier.platePrefix})
+                                                    </option>
+                                                ))}
+                                            </select>
+
+                                            <select
+                                                value={selectedSupportQty}
+                                                onChange={(e) => setSelectedSupportQty(Number(e.target.value))}
+                                                style={{
+                                                    padding: '0.45rem 0.65rem',
+                                                    borderRadius: '8px',
+                                                    border: '1px solid #FCD34D',
+                                                    backgroundColor: '#FFFFFF',
+                                                    color: '#0F172A',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '700'
+                                                }}
+                                            >
+                                                <option value={1}>+1 unidad</option>
+                                                <option value={2}>+2 unidades</option>
+                                                <option value={3}>+3 unidades</option>
+                                            </select>
+
+                                            <button
+                                                type="button"
+                                                disabled={optimizing}
+                                                onClick={async () => {
+                                                    const added = buildVirtualSupportVehicles(
+                                                        selectedSupportTier,
+                                                        selectedSupportQty,
+                                                        effectiveVehicles.map(v => v.id)
+                                                    );
+                                                    const nextVirtual = [...virtualSupportVehicles, ...added];
+                                                    setVirtualSupportVehicles(nextVirtual);
+                                                    setShowAiModal(false);
+                                                    await handleAutoOptimize([...vehicles, ...nextVirtual]);
+                                                }}
+                                                style={{
+                                                    padding: '0.5rem 0.95rem',
+                                                    borderRadius: '9px',
+                                                    border: 'none',
+                                                    backgroundColor: '#0D7A57',
+                                                    color: '#FFFFFF',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '800',
+                                                    cursor: optimizing ? 'wait' : 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '6px'
+                                                }}
+                                            >
+                                                <Sparkles size={14} />
+                                                Re-rutear con Apoyo (Tirada 2)
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
                         </div>
 
                         {/* Footer */}
@@ -3264,9 +3410,36 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                             padding: '1.25rem 2rem',
                             borderTop: '1px solid #F1F5F9',
                             display: 'flex',
-                            justifyContent: 'flex-end',
+                            justifyContent: virtualSupportVehicles.length > 0 ? 'space-between' : 'flex-end',
+                            alignItems: 'center',
+                            gap: '0.75rem',
                             backgroundColor: '#F8FAFC'
                         }}>
+                            {virtualSupportVehicles.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setVirtualSupportVehicles([]);
+                                        setShowAiModal(false);
+                                    }}
+                                    style={{
+                                        padding: '0.6rem 1rem',
+                                        backgroundColor: '#FFFFFF',
+                                        color: '#475569',
+                                        border: '1px solid #CBD5E1',
+                                        borderRadius: '10px',
+                                        fontSize: '0.8rem',
+                                        fontWeight: '700',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px'
+                                    }}
+                                >
+                                    <RotateCcw size={14} />
+                                    Quitar apoyo virtual ({virtualSupportVehicles.length})
+                                </button>
+                            )}
                             <button
                                 onClick={() => setShowAiModal(false)}
                                 style={{
@@ -3377,7 +3550,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                     <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: '0.35rem' }}>
                                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(440px, 1fr))', gap: '0.85rem' }}>
                                             {activeVehicleIds.map((vid) => {
-                                                const vehicle = vehicles.find(v => v.id === vid);
+                                                const vehicle = effectiveVehicles.find(v => v.id === vid);
                                                 const orderIds = assignments[vid] || [];
                                                 const routeOrders = orders.filter(o => orderIds.includes(o.id));
                                                 const totalWeight = routeOrders.reduce((wSum, o) => wSum + o.total_weight_kg, 0);
@@ -3761,7 +3934,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     setSpaghettiVehicleId(null);
                     setSpaghettiOverride(null);
                 }}
-                vehicles={spaghettiOverride ? spaghettiOverride.vehicles : vehicles}
+                vehicles={spaghettiOverride ? spaghettiOverride.vehicles : effectiveVehicles}
                 orders={spaghettiOverride ? spaghettiOverride.orders : orders}
                 assignments={spaghettiOverride ? spaghettiOverride.assignments : assignments}
                 routePolylines={spaghettiOverride ? spaghettiOverride.routePolylines : routePolylines}

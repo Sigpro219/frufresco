@@ -19168,8 +19168,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
     - **Trazabilidad Real de Cambios Puntuales de Precio (`F11` — `handleSaveSinglePrice` `L1868-1927` y adenda parcial `L2043-2059`):** persistir en `quote_items` (`updated_by: user?.id || null`, `updated_by_name: profile?.contact_name || user?.email`, `updated_at: nowIso`) **y** en `audit_logs` (`action: 'UPDATE_quote_item_price'`, `collaborator_id: profile?.collaborator_id || null`, `collaborator_name: profile?.contact_name || user?.email`, y `details` JSONB con `{ quote_id, quote_item_id, product_id, product_name, old_price, new_price, old_margin, new_margin, cost_basis, justification, changed_at }`), validando `{ error }` sin silenciar fallos.
 - **2. Catálogo Cerrado de las 14 Fugas a Sanear Secuencialmente (`F1`–`F14`):**
   - `F1` (**`🟢 IMPLEMENTADO EN LOCAL`**): Blindaje en [`src/lib/pricingUtils.ts`](file:///c:/Projects/frufresco/src/lib/pricingUtils.ts) sobre `purchases` crudas con `is_pre_digital_entry = true` o `purchase_unit IS NULL` para productos en `Kg`, más Doble Seguro (`src/lib/commercial/costFreshnessGuard.ts`): ocultamiento automático en Storefront Hogar (`src/lib/data.ts`) y bloqueo en Cotizaciones (`quotes/create/page.tsx`) para SKUs en `$0` o `> 15d`, + Banda Andon de 2 Niveles (Roja Críticos + Ámbar 11–15d) en `/admin/commercial` (`CommercialCostAndonBanner.tsx`) con filtro directo en `cost-matrix/page.tsx`.
-  - `F2`: Migración SQL (`priority_tier`, `display_order`, seed `Lista 1..15`), `SpecialModelId = string` en `SpecialAgreementsModule.tsx`, fuente única `special_agreement_model_clients`, limpieza `9` punteros muertos y paridad `ClientsModule.tsx`.
-  - `F3`: Sincronización/alerta sobre pedidos abiertos (`billing_cut_id IS NULL`) al consagrar/actualizar acuerdo *(se sella al ejecutar `F3` según confirmación operativa)*.
+  - `F2` (**`🟢 IMPLEMENTADO EN LOCAL`**): Seed de `lista_1`…`lista_15` en `special_agreement_models` (`19` listas activas), limpieza de `13` punteros muertos `active_master_agreement_id` en `profiles.logistics_data`, `SpecialModelId = string` + Rejilla Compacta Colapsable Nivel 2 (Opción 2A con renombrado inline) en `SpecialAgreementsModule.tsx`, y paridad de lectura de `special_agreement_model_clients` en `ClientsModule.tsx`.
+  - `F3` (**`🟢 IMPLEMENTADO EN LOCAL`**): Regla de Corte Operativo `1:00 p. m. COT` (`src/lib/commercial/agreementEffectiveGuard.ts`) integrada en Camino 2 (`SpecialAgreementsModule.tsx`) y Camino 3 (`CommercialAgreementsModule.tsx`): vigencias futuras (`> hoy`) entran a las `00:01` sin restricción ni alerta; vigencias el mismo día o retroactivas antes de `13:00 COT` proceden sin fricción; a partir de las `13:00 COT` (`>= 13:00`) son **no restrictivas**, muestran alerta visual + confirmación explícita con conteo de pedidos abiertos sin facturar (`billing_cut_id IS NULL`) y registran `POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE` en `audit_logs`.
   - `F4`: Eliminación de las `37` colisiones `Camino 2 + Camino 3` y exclusividad estricta *(se sella al ejecutar `F4`: mismo camino por Casa Matriz vs. excepción por sucursal)*.
   - `F5`: Cierre de fallback silencioso a `General Institucional` en [`src/app/api/orders/resolve-agreement-pricing/route.ts:398-408,493`](file:///c:/Projects/frufresco/src/app/api/orders/resolve-agreement-pricing/route.ts#L398-L408) *(default vigente `Bloqueo Total` de `Escenario 482`, se confirma al ejecutar `F5`: Bloqueo Total vs. Remisión `$0`)*.
   - `F6`: Erradicación de los 5 fallbacks a `products.base_price` en [`src/app/admin/orders/create/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/create/page.tsx) (`L1474, L4213, L5385, L5507, L5550`).
@@ -19215,6 +19215,45 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-2`: Si `fleet_vehicles` carece de `gps_kit_id` (`42703`), `queryVehicleByField` hace fallback limpio con `gps_kit_id: null` y sincroniza los vehículos.
   - `GC-3`: Si `updatePromises` falla para los 4 vehículos, la respuesta incluye `success: false`, `data.errors_count: 4` y `data.error_samples.length > 0` con el motivo real sanitizado.
   - `GC-4`: Si `/api/get_devices` devuelve `401` con un hash cacheado de `loginApps360`, `fetchApps360Fleet` invalida `cachedUserApiHash`, re-loguea 1 vez y reintenta sin bucle infinito.
+
+---
+
+### Escenario 523: Rescate de Capacidad en 2 Tiradas — Sugerencia Automática de Vehículo de Apoyo Externo al Menor Costo + Prioridad Matemática Flota Propia + Etiqueta Temporal
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL (tsc 0 errores + Golden Cases 4/4)`
+- **Archivos en Alcance (Lista Cerrada — 3 archivos, 0 migraciones SQL, libres de `READ-ONLY LOCK`):**
+  1. [`src/lib/transport/supportFleetAdvisor.ts`](file:///c:/Projects/frufresco/src/lib/transport/supportFleetAdvisor.ts) *(nuevo módulo puro)*
+  2. [`src/app/api/transport/optimize/route.ts`](file:///c:/Projects/frufresco/src/app/api/transport/optimize/route.ts)
+  3. [`src/components/RoutePlanner.tsx`](file:///c:/Projects/frufresco/src/components/RoutePlanner.tsx)
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Catálogo Escalonado & Motor Puro de Recomendación (`src/lib/transport/supportFleetAdvisor.ts`):**
+     - Exportar constante `SUPPORT_VEHICLE_CATALOG` ordenada de menor a mayor costo real en Bogotá:
+       - `moto`: label `'Moto / Mensajería'`, `capacity_kg: 40`, `max_crates_capacity: 4`, `platePrefix: 'APOYO-MOTO'`, `supportFixedCost: 15000`, `is_refrigerated: false`.
+       - `van`: label `'Van / Carry'`, `capacity_kg: 750`, `max_crates_capacity: 60`, `platePrefix: 'APOYO-VAN'`, `supportFixedCost: 30000`, `is_refrigerated: false`.
+       - `nhr`: label `'Turbo / NHR (1.5T)'`, `capacity_kg: 1500`, `max_crates_capacity: 130`, `platePrefix: 'APOYO-NHR'`, `supportFixedCost: 45000`, `is_refrigerated: false`.
+       - `npr`: label `'NPR (2.5T)'`, `capacity_kg: 2500`, `max_crates_capacity: 215`, `platePrefix: 'APOYO-NPR'`, `supportFixedCost: 60000`, `is_refrigerated: false`.
+       - `furgon`: label `'NQR / Furgón (4.5T)'`, `capacity_kg: 4500`, `max_crates_capacity: 380`, `platePrefix: 'APOYO-FURGON'`, `supportFixedCost: 85000`, `is_refrigerated: true`.
+     - Exportar función pura `recommendSupportFleet(params: { skippedKg: number; skippedCrates: number; needsRefrigerated?: boolean }): SupportFleetRecommendation`:
+       - Si `skippedKg <= 0 && skippedCrates <= 0`, retorna `{ tierId: null, quantity: 0, reason: 'none' }`.
+       - Selecciona el perfil más barato del catálogo que cubra `(skippedKg, skippedCrates)` con `1` unidad (y `is_refrigerated` si `needsRefrigerated`); si supera el mayor perfil (`4500 kg` / `380 can.`), calcula `quantity = Math.max(Math.ceil(skippedKg / 4500), Math.ceil(skippedCrates / 380))` con `tierId: 'furgon'`.
+     - Exportar función pura `buildVirtualSupportVehicles(tierId, quantity, existingIds?): VirtualSupportVehicle[]` que genera objetos compatibles con `RoutePlanner` y `/api/transport/optimize` (`id: 'virtual-support-${tierId}-${i}'`, `plate: '${platePrefix}-${i}'`, `vehicle_type: 'Tercero'`, `driver_id: null`, `driver_name: 'Apoyo Externo (Por asignar)'`, `is_virtual_support: true`, `support_fixed_cost`, `capacity_kg`, `max_crates_capacity`, `is_refrigerated`).
+  2. **Prioridad Flota Propia + Timeout Gemini (`src/app/api/transport/optimize/route.ts`):**
+     - En `L735-737`: al calcular `thisVehicleFixedCost`, si `v.is_virtual_support === true` y `Number(v.support_fixed_cost) > 0`, usar `Math.max(thirdPartyVehicleFixedCost, Number(v.support_fixed_cost))` (garantizando matemáticamente `ownVehicleFixedCost < thirdPartyVehicleFixedCost <= supportFixedCost`, de modo que Google siempre llene primero la flota propia y solo envíe al apoyo temporal el desborde indispensable).
+     - En `L1307`: elevar `timeoutMs` del resumen narrativo Gemini de `12000` a `20000` ms, manteniendo intacto el fallback determinístico cuando Gemini no responda.
+  3. **Flujo de 2 Tiradas en Planeación (`src/components/RoutePlanner.tsx`):**
+     - Ampliar `Vehicle.driver_id?: string | null` (`L86`) e importar `RotateCcw` en `lucide-react` (`L17-53`).
+     - Mantener estado `virtualSupportVehicles: VirtualSupportVehicle[]` (inicialmente `[]`) y derivar `effectiveVehicles = [...vehicles, ...virtualSupportVehicles]` (usado en `handleAutoOptimize`, `handleConfirmRoutes` `L817`, tabla de pedidos `L1538, L1712`, tarjetas de ruta `L2650`, pre-confirmación `L3380` y mapa espagueti `L3764`). Las rutas confirmadas persisten `vehicle_plate: 'APOYO-NHR-1'`, `driver_id: null`, `driver_name: 'Apoyo Externo (Por asignar)'` sin FK contra `fleet_vehicles` conforme a `confirm/route.ts:266-294`.
+     - Cambiar la firma de `handleAutoOptimize(overrideVehicles?: Vehicle[])` (`L694-712`) usando `const fleetToOptimize = overrideVehicles ?? effectiveVehicles;` para evitar stale closure al disparar Tirada 2 inmediatamente tras `setVirtualSupportVehicles`.
+     - Al recibir `skippedWarnings.length > 0`, calcular `skippedKg` y `skippedCrates` desde `orders` e invocar `recommendSupportFleet({ skippedKg, skippedCrates })` (omitiendo `needsRefrigerated` — default `false`, pues `Order` en `RoutePlanner.tsx` no mapea cadena de frío).
+     - En el modal `Justificación de Ruteo IA` (`L3227`): cuando `skippedWarnings.length > 0` y `!readOnly`, mostrar la tarjeta **«Rescate de Capacidad (Tirada 2)»** (cero emojis, iconos Lucide `Truck`, `Sparkles`, `RotateCcw`) con:
+       - Diagnóstico: total de pedidos, kilos y canastillas que quedaron fuera + ocupación física de la flota actual.
+       - Selector pre-llenado con `recommendSupportFleet(...)`: tipo de vehículo de apoyo (`Moto`, `Van/Carry`, `Turbo/NHR`, `NPR`, `Furgón 4.5T`) y cantidad (`1` a `3`).
+       - Botón **«Re-rutear con Apoyo (Tirada 2)»** que inyecta `buildVirtualSupportVehicles(...)` y dispara automáticamente `handleAutoOptimize([...vehicles, ...nextVirtual])`.
+     - Botón compacto **«Quitar apoyo virtual»** para limpiar vehículos virtuales y volver a Tirada 1.
+- **Criterios de Aceptación (Golden Cases):**
+  - `GC-1` (Sin desborde): `skippedKg = 0, skippedCrates = 0` → `recommendSupportFleet` devuelve `tierId: null, quantity: 0` y no se muestra tarjeta de rescate.
+  - `GC-2` (Desborde Hogar liviano): `skippedKg = 22, skippedCrates = 2` → recomienda `tierId: 'moto', quantity: 1` (`APOYO-MOTO-1`, `40 kg`, `4 can.`).
+  - `GC-3` (Caso real `01/12`): `skippedKg = 1367, skippedCrates = 111` → recomienda `tierId: 'nhr', quantity: 1` (`APOYO-NHR-1`, `1500 kg`, `130 can.`, `support_fixed_cost: 45000 > ownVehicleFixedCost`).
+  - `GC-4` (Desborde masivo > 4.5T): `skippedKg = 5200, skippedCrates = 420` → recomienda `tierId: 'furgon', quantity: 2` (`APOYO-FURGON-1`, `APOYO-FURGON-2`).
 
 ---
 

@@ -732,9 +732,11 @@ export async function POST(request: Request) {
                         };
                     }
 
-                    const thisVehicleFixedCost = isThirdPartyVehicle(v.vehicle_type)
-                        ? thirdPartyVehicleFixedCost
-                        : ownVehicleFixedCost;
+                    const thisVehicleFixedCost = v.is_virtual_support && Number(v.support_fixed_cost) > 0
+                        ? Math.max(thirdPartyVehicleFixedCost, Number(v.support_fixed_cost))
+                        : isThirdPartyVehicle(v.vehicle_type)
+                            ? thirdPartyVehicleFixedCost
+                            : ownVehicleFixedCost;
 
                     const vehicleObj: any = {
                         startLocation: { latitude: BODEGA_CENTRAL.lat, longitude: BODEGA_CENTRAL.lng },
@@ -1304,7 +1306,7 @@ Menciona esto en la PRIMERA viñeta explicando qué clientes quedaron por fuera.
                     apiKey,
                     moduleName: 'transport_logistics',
                     operationName: 'route_optimization_explanation',
-                    timeoutMs: 12000,
+                    timeoutMs: 20000,
                 }
             );
 
