@@ -1,0 +1,957 @@
+'use client';
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import Link from 'next/link';
+import {
+  Wallet,
+  Users,
+  ShieldAlert,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  Save,
+  RefreshCw,
+  Sliders,
+  ExternalLink,
+  Banknote,
+  CreditCard,
+  Loader2,
+} from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { THEME, formatMoney } from '@/lib/adminTheme';
+import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import {
+  OPERATIONAL_BUYER_ROLES,
+  DEFAULT_CASH_ROLLOVER_POLICY,
+  SublistAssignmentMap,
+  CashRolloverPolicy,
+  CashBudgetStatus,
+  evaluateCashBalance,
+  detectPurchaseAnomalies,
+  filterLivePurchases,
+  parseAppSettingJson,
+  PurchaseAnomaly,
+} from '@/lib/procurement/doubleEntryCashEngine';
+
+interface BuyerProfile {
+  id: string;
+  contact_name: string | null;
+  company_name: string | null;
+  role: string | null;
+  email: string | null;
+}
+
+interface CashBudgetRow {
+  id: string;
+  target_date: string;
+  amount: number;
+  status: CashBudgetStatus;
+  notes: string | null;
+  buyer_id?: string | null;
+  buyer_name?: string | null;
+  rollover_in_amount?: number | null;
+  rollover_streak_days?: number | null;
+  declared_return_amount?: number | null;
+  declared_rollover_amount?: number | null;
+  dispute_note?: string | null;
+}
+
+interface PurchaseRow {
+  id: string;
+  product_id: string;
+  provider_id: string | null;
+  quantity: number;
+  unit_price: number;
+  total_cost: number;
+  payment_method: string | null;
+  notes: string | null;
+  budget_id: string | null;
+  voided_at?: string | null;
+  created_at: string;
+}
+
+const PRIORITY_BUYER_TOKENS = ['julio', 'camilo', 'nelson'];
+
+function getBuyerDisplayName(p: BuyerProfile): string {
+  return (p.contact_name || p.company_name || p.email || 'Comprador').trim();
+}
+
+function parseNotesMeta(notes: unknown): { buyer_id?: string; buyer_name?: string } {
+  if (!notes) return {};
+  if (typeof notes === 'object') return notes as { buyer_id?: string; buyer_name?: string };
+  if (typeof notes === 'string') {
+    try {
+      return JSON.parse(notes);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+const STATUS_BADGE_MAP: Record<
+  string,
+  { label: string; bg: string; color: string; border: string }
+> = {
+  pending_acceptance: {
+    label: 'Pendiente Aceptar',
+    bg: '#FEF3C7',
+    color: '#92400E',
+    border: '#FDE68A',
+  },
+  accepted: {
+    label: 'Aceptado',
+    bg: '#DCFCE7',
+    color: '#166534',
+    border: '#BBF7D0',
+  },
+  authorized: {
+    label: 'Autorizado',
+    bg: '#DCFCE7',
+    color: '#166534',
+    border: '#BBF7D0',
+  },
+  pending_close: {
+    label: 'Cierre Declarado',
+    bg: '#E0F2FE',
+    color: '#075985',
+    border: '#BAE6FD',
+  },
+  closed_verified: {
+    label: 'Verificado',
+    bg: '#F1F5F9',
+    color: '#334155',
+    border: '#CBD5E1',
+  },
+  closed: {
+    label: 'Cerrado',
+    bg: '#F1F5F9',
+    color: '#475569',
+    border: '#CBD5E1',
+  },
+  disputed: {
+    label: 'En Disputa',
+    bg: '#FEE2E2',
+    color: '#991B1B',
+    border: '#FECACA',
+  },
+  pending: {
+    label: 'Pendiente',
+    bg: '#FEF3C7',
+    color: '#92400E',
+    border: '#FDE68A',
+  },
+};
+
+export default function CeoProcurementCashTab() {
+  const [selectedDate, setSelectedDate] = useState<string>(getBogotaDateString());
+  const [loading, setLoading] = useState(true);
+  const [savingAssignment, setSavingAssignment] = useState<string | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState(false);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  const [buyers, setBuyers] = useState<BuyerProfile[]>([]);
+  const [sublists, setSublists] = useState<string[]>([]);
+  const [assignments, setAssignments] = useState<SublistAssignmentMap>({});
+  const [policy, setPolicy] = useState<CashRolloverPolicy>(DEFAULT_CASH_ROLLOVER_POLICY);
+
+  const [budgets, setBudgets] = useState<CashBudgetRow[]>([]);
+  const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
+  const [receptionByPurchaseId, setReceptionByPurchaseId] = useState<Record<string, number>>({});
+  const [productNameById, setProductNameById] = useState<Record<string, string>>({});
+  const [providerTypeById, setProviderTypeById] = useState<Record<string, string>>({});
+  const [refPriceByProduct, setRefPriceByProduct] = useState<Record<string, number>>({});
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(selectedDate);
+
+      const [
+        profilesRes,
+        productsRes,
+        settingsRes,
+        budgetsRes,
+        purchasesRes,
+        providersRes,
+        costMatrixRes,
+      ] = await Promise.all([
+        supabase
+          .from('profiles')
+          .select('id, contact_name, company_name, role, email')
+          .in('role', [...OPERATIONAL_BUYER_ROLES]),
+        supabase
+          .from('products')
+          .select('id, name, purchase_sublist')
+          .eq('is_active', true),
+        supabase
+          .from('app_settings')
+          .select('key, value')
+          .in('key', ['procurement_sublist_assignments', 'procurement_cash_rollover_policy']),
+        supabase
+          .from('cash_budgets')
+          .select('*')
+          .eq('target_date', selectedDate),
+        supabase
+          .from('purchases')
+          .select(
+            'id, product_id, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at, voided_at'
+          )
+          .gte('created_at', startUtcIso)
+          .lte('created_at', endUtcIso),
+        supabase.from('providers').select('id, type'),
+        supabase
+          .from('commercial_cost_matrix')
+          .select('product_id, manual_cost')
+          .eq('is_active', true),
+      ]);
+
+      // 1. Buyers sorted with Julio, Camilo, Nelson first
+      const rawProfiles: BuyerProfile[] = profilesRes.data || [];
+      const sortedBuyers = [...rawProfiles].sort((a, b) => {
+        const na = getBuyerDisplayName(a).toLowerCase();
+        const nb = getBuyerDisplayName(b).toLowerCase();
+        const ia = PRIORITY_BUYER_TOKENS.findIndex((t) => na.includes(t));
+        const ib = PRIORITY_BUYER_TOKENS.findIndex((t) => nb.includes(t));
+        if (ia !== -1 && ib === -1) return -1;
+        if (ia === -1 && ib !== -1) return 1;
+        if (ia !== -1 && ib !== -1 && ia !== ib) return ia - ib;
+        return na.localeCompare(nb, 'es');
+      });
+      setBuyers(sortedBuyers);
+
+      // 2. Active sublists + product names
+      const sublistSet = new Set<string>();
+      const prodNames: Record<string, string> = {};
+      (productsRes.data || []).forEach((p: any) => {
+        prodNames[p.id] = p.name;
+        const sl = (p.purchase_sublist || '').trim();
+        if (sl) sublistSet.add(sl);
+      });
+      setProductNameById(prodNames);
+      setSublists(Array.from(sublistSet).sort((a, b) => a.localeCompare(b, 'es')));
+
+      // 3. Settings
+      const settingsMap: Record<string, unknown> = {};
+      (settingsRes.data || []).forEach((s: any) => {
+        settingsMap[s.key] = s.value;
+      });
+      setAssignments(
+        parseAppSettingJson<SublistAssignmentMap>(
+          settingsMap['procurement_sublist_assignments'],
+          {}
+        )
+      );
+      setPolicy(
+        parseAppSettingJson<CashRolloverPolicy>(
+          settingsMap['procurement_cash_rollover_policy'],
+          DEFAULT_CASH_ROLLOVER_POLICY
+        )
+      );
+
+      // 4. Budgets & Purchases (tolerar columna voided_at opcional antes de migración)
+      setBudgets((budgetsRes.data || []) as CashBudgetRow[]);
+      let loadedPurchases: PurchaseRow[] = [];
+      if (purchasesRes.error) {
+        // Fallback si voided_at aún no existe en entorno remoto
+        const fallbackPurchases = await supabase
+          .from('purchases')
+          .select('id, product_id, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at')
+          .gte('created_at', startUtcIso)
+          .lte('created_at', endUtcIso);
+        loadedPurchases = (fallbackPurchases.data || []) as PurchaseRow[];
+      } else {
+        loadedPurchases = (purchasesRes.data || []) as PurchaseRow[];
+      }
+      setPurchases(loadedPurchases);
+
+      // 4b. Recepciones en báscula (inventory_movements) para detectar desfases de cantidad
+      const liveIds = filterLivePurchases(loadedPurchases).map((p) => p.id);
+      if (liveIds.length > 0) {
+        const { data: recRows } = await supabase
+          .from('inventory_movements')
+          .select('reference_id, quantity')
+          .in('reference_id', liveIds)
+          .eq('reference_type', 'purchase_reception');
+        const recMap: Record<string, number> = {};
+        (recRows || []).forEach((mv: any) => {
+          if (mv.reference_id) {
+            recMap[mv.reference_id] = (recMap[mv.reference_id] || 0) + (Number(mv.quantity) || 0);
+          }
+        });
+        setReceptionByPurchaseId(recMap);
+      } else {
+        setReceptionByPurchaseId({});
+      }
+
+      // 5. Providers & Ref prices
+      const provMap: Record<string, string> = {};
+      (providersRes.data || []).forEach((pr: any) => {
+        if (pr.id && pr.type) provMap[pr.id] = pr.type;
+      });
+      setProviderTypeById(provMap);
+
+      const refMap: Record<string, number> = {};
+      (costMatrixRes.data || []).forEach((cm: any) => {
+        if (cm.product_id && Number(cm.manual_cost) > 0) {
+          refMap[cm.product_id] = Number(cm.manual_cost);
+        }
+      });
+      setRefPriceByProduct(refMap);
+    } catch (err) {
+      console.error('Error cargando CeoProcurementCashTab:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedDate]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const showTempFeedback = (msg: string) => {
+    setFeedbackMsg(msg);
+    setTimeout(() => setFeedbackMsg(null), 3000);
+  };
+
+  const handleAssignSublist = async (sublistName: string, buyerId: string) => {
+    const selectedBuyer = buyers.find((b) => b.id === buyerId);
+    const nextMap: SublistAssignmentMap = {
+      ...assignments,
+      [sublistName]: {
+        buyer_id: buyerId || null,
+        buyer_name: selectedBuyer ? getBuyerDisplayName(selectedBuyer) : 'Sin asignar',
+      },
+    };
+    setAssignments(nextMap);
+    setSavingAssignment(sublistName);
+    try {
+      const { error } = await supabase.from('app_settings').upsert(
+        {
+          key: 'procurement_sublist_assignments',
+          value: JSON.stringify(nextMap),
+        },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      showTempFeedback(`Sublista "${sublistName}" asignada.`);
+    } catch (err: any) {
+      alert('Error guardando asignación: ' + (err?.message || err));
+    } finally {
+      setSavingAssignment(null);
+    }
+  };
+
+  const handleSavePolicy = async () => {
+    setSavingPolicy(true);
+    try {
+      const cleanPolicy: CashRolloverPolicy = {
+        max_consecutive_days: Math.max(1, Number(policy.max_consecutive_days) || 2),
+        max_rollover_amount: Math.max(0, Number(policy.max_rollover_amount) || 0),
+        price_alert_threshold_pct: Math.max(1, Number(policy.price_alert_threshold_pct) || 15),
+      };
+      setPolicy(cleanPolicy);
+      const { error } = await supabase.from('app_settings').upsert(
+        {
+          key: 'procurement_cash_rollover_policy',
+          value: JSON.stringify(cleanPolicy),
+        },
+        { onConflict: 'key' }
+      );
+      if (error) throw error;
+      showTempFeedback('Política de arrastre y alertas actualizada.');
+    } catch (err: any) {
+      alert('Error guardando política: ' + (err?.message || err));
+    } finally {
+      setSavingPolicy(false);
+    }
+  };
+
+  // Agrupar tablero en vivo por comprador
+  const buyerLedgerCards = useMemo(() => {
+    const livePurchases = filterLivePurchases(purchases);
+    const ledgerByBuyer = new Map<
+      string,
+      {
+        buyerId: string;
+        buyerName: string;
+        rolloverIn: number;
+        delivered: number;
+        cashSpent: number;
+        creditSpent: number;
+        statuses: string[];
+        purchases: PurchaseRow[];
+        disputeNotes: string[];
+      }
+    >();
+
+    const ensureEntry = (id: string, name: string) => {
+      if (!ledgerByBuyer.has(id)) {
+        ledgerByBuyer.set(id, {
+          buyerId: id,
+          buyerName: name,
+          rolloverIn: 0,
+          delivered: 0,
+          cashSpent: 0,
+          creditSpent: 0,
+          statuses: [],
+          purchases: [],
+          disputeNotes: [],
+        });
+      }
+      return ledgerByBuyer.get(id)!;
+    };
+
+    budgets.forEach((b) => {
+      const meta = parseNotesMeta(b.notes);
+      const id = b.buyer_id || meta.buyer_id || 'general';
+      const name =
+        b.buyer_name ||
+        meta.buyer_name ||
+        (id === 'general' ? 'Bolsa General Plaza' : 'Comprador');
+      const entry = ensureEntry(id, name);
+      entry.rolloverIn += Number(b.rollover_in_amount) || 0;
+      entry.delivered += Number(b.amount) || 0;
+      entry.statuses.push(b.status);
+      if (b.dispute_note) entry.disputeNotes.push(b.dispute_note);
+    });
+
+    livePurchases.forEach((p) => {
+      const meta = parseNotesMeta(p.notes);
+      const id = meta.buyer_id || 'general';
+      const name = meta.buyer_name || (id === 'general' ? 'Compras Sin Asignar' : 'Comprador');
+      const entry = ensureEntry(id, name);
+      const cost = Number(p.total_cost) || 0;
+      if ((p.payment_method || 'cash') === 'credit') {
+        entry.creditSpent += cost;
+      } else {
+        entry.cashSpent += cost;
+      }
+      entry.purchases.push(p);
+    });
+
+    return Array.from(ledgerByBuyer.values()).map((entry) => {
+      const balance = evaluateCashBalance({
+        rolloverIn: entry.rolloverIn,
+        delivered: entry.delivered,
+        cashSpent: entry.cashSpent,
+        creditSpent: entry.creditSpent,
+      });
+      const receptionByProduct: Record<string, number> = {};
+      entry.purchases.forEach((p) => {
+        const recQty = receptionByPurchaseId[p.id] || 0;
+        if (recQty > 0) {
+          receptionByProduct[p.product_id] = (receptionByProduct[p.product_id] || 0) + recQty;
+        }
+      });
+      const anomalies = detectPurchaseAnomalies({
+        purchases: entry.purchases.map((p) => ({
+          ...p,
+          product_name: productNameById[p.product_id] || 'Producto',
+        })),
+        receptionByProduct,
+        referencePriceByProduct: refPriceByProduct,
+        providerTypeById,
+        priceAlertPct: policy.price_alert_threshold_pct,
+      });
+      const primaryStatus = entry.statuses[0] || 'pending';
+      return { ...entry, balance, anomalies, primaryStatus };
+    });
+  }, [budgets, purchases, receptionByPurchaseId, productNameById, refPriceByProduct, providerTypeById, policy]);
+
+  const allAnomalies: Array<PurchaseAnomaly & { buyerName: string }> = useMemo(() => {
+    const out: Array<PurchaseAnomaly & { buyerName: string }> = [];
+    buyerLedgerCards.forEach((c) => {
+      c.anomalies.forEach((a) => out.push({ ...a, buyerName: c.buyerName }));
+    });
+    return out;
+  }, [buyerLedgerCards]);
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      {/* Header Barra CEO */}
+      <div
+        style={{
+          backgroundColor: THEME.colors.surface,
+          border: `1px solid ${THEME.colors.border}`,
+          borderRadius: THEME.radius.md,
+          padding: '1rem 1.25rem',
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '0.75rem',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+          <div
+            style={{
+              width: '40px',
+              height: '40px',
+              borderRadius: '10px',
+              backgroundColor: '#ECFDF5',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: THEME.colors.primary,
+            }}
+          >
+            <Wallet size={20} />
+          </div>
+          <div>
+            <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: THEME.colors.textMain }}>
+              Gobernanza CEO: Sublistas Persistentes & Caja Partida Doble
+            </h2>
+            <p style={{ margin: '2px 0 0 0', fontSize: '0.76rem', color: THEME.colors.textSecondary }}>
+              Asigna listas a Julio, Camilo y Nelson, edita reglas de arrastre y audita efectivo/créditos al centavo.
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <input
+            type="date"
+            value={selectedDate}
+            onChange={(e) => setSelectedDate(e.target.value)}
+            style={{
+              padding: '0.45rem 0.7rem',
+              borderRadius: '8px',
+              border: `1px solid ${THEME.colors.border}`,
+              fontSize: '0.82rem',
+              fontWeight: 700,
+              color: THEME.colors.textMain,
+              backgroundColor: THEME.colors.background,
+            }}
+          />
+          <button
+            type="button"
+            onClick={loadData}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '0.45rem 0.8rem',
+              borderRadius: '8px',
+              border: `1px solid ${THEME.colors.border}`,
+              backgroundColor: 'white',
+              color: THEME.colors.textMain,
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
+          >
+            <RefreshCw size={14} /> Actualizar
+          </button>
+          <Link
+            href="/admin/procurement/treasury"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '0.45rem 0.85rem',
+              borderRadius: '8px',
+              backgroundColor: THEME.colors.primary,
+              color: 'white',
+              fontSize: '0.8rem',
+              fontWeight: 700,
+              textDecoration: 'none',
+            }}
+          >
+            <ExternalLink size={14} /> Ir a Tesorería
+          </Link>
+        </div>
+      </div>
+
+      {feedbackMsg && (
+        <div
+          style={{
+            padding: '0.65rem 1rem',
+            borderRadius: '8px',
+            backgroundColor: '#ECFDF5',
+            border: '1px solid #A7F3D0',
+            color: '#065F46',
+            fontSize: '0.82rem',
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+          }}
+        >
+          <CheckCircle2 size={16} /> {feedbackMsg}
+        </div>
+      )}
+
+      {loading ? (
+        <div style={{ padding: '3rem', textAlign: 'center', color: THEME.colors.textSecondary }}>
+          <Loader2 className="animate-spin" size={24} style={{ margin: '0 auto 0.5rem auto', color: THEME.colors.primary }} />
+          Cargando tablero de compras y caja...
+        </div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.25rem' }}>
+          {/* Bloque 1: Matriz Persistente de Sublistas */}
+          <div
+            style={{
+              backgroundColor: THEME.colors.surface,
+              border: `1px solid ${THEME.colors.border}`,
+              borderRadius: THEME.radius.md,
+              padding: '1.1rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+              <Users size={17} color={THEME.colors.primary} />
+              <h3 style={{ margin: 0, fontSize: '0.94rem', fontWeight: 800, color: THEME.colors.textMain }}>
+                Asignación Persistente de Sublistas
+              </h3>
+            </div>
+            <p style={{ margin: '0 0 0.85rem 0', fontSize: '0.75rem', color: THEME.colors.textSecondary }}>
+              Permanece activa día tras día hasta que hagas un nuevo cambio. Los productos se agrupan desde el Maestro de Productos.
+            </p>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '360px', overflowY: 'auto' }}>
+              {sublists.length === 0 ? (
+                <div style={{ fontSize: '0.8rem', color: THEME.colors.textSecondary, padding: '1rem 0' }}>
+                  No hay sublistas activas configuradas en productos.
+                </div>
+              ) : (
+                sublists.map((sl) => {
+                  const currentBuyerId = assignments[sl]?.buyer_id || '';
+                  return (
+                    <div
+                      key={sl}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.65rem',
+                        padding: '0.5rem 0.65rem',
+                        borderRadius: '8px',
+                        border: `1px solid ${THEME.colors.border}`,
+                        backgroundColor: THEME.colors.background,
+                      }}
+                    >
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: THEME.colors.textMain }}>
+                        {sl}
+                      </span>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        {savingAssignment === sl && <Loader2 size={13} className="animate-spin" color={THEME.colors.primary} />}
+                        <select
+                          value={currentBuyerId}
+                          onChange={(e) => handleAssignSublist(sl, e.target.value)}
+                          style={{
+                            padding: '0.35rem 0.55rem',
+                            borderRadius: '6px',
+                            border: `1px solid ${THEME.colors.border}`,
+                            backgroundColor: 'white',
+                            fontSize: '0.78rem',
+                            fontWeight: 600,
+                            color: THEME.colors.textMain,
+                            minWidth: '170px',
+                          }}
+                        >
+                          <option value="">-- Sin asignar (Todos) --</option>
+                          {buyers.map((b) => (
+                            <option key={b.id} value={b.id}>
+                              {getBuyerDisplayName(b)} ({b.role})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* Bloque 2: Política Editable de Arrastre y Antifraude */}
+          <div
+            style={{
+              backgroundColor: THEME.colors.surface,
+              border: `1px solid ${THEME.colors.border}`,
+              borderRadius: THEME.radius.md,
+              padding: '1.1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'space-between',
+            }}
+          >
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
+                <Sliders size={17} color={THEME.colors.primary} />
+                <h3 style={{ margin: 0, fontSize: '0.94rem', fontWeight: 800, color: THEME.colors.textMain }}>
+                  Regla Editable de Arrastre & Alertas
+                </h3>
+              </div>
+              <p style={{ margin: '0 0 1rem 0', fontSize: '0.75rem', color: THEME.colors.textSecondary }}>
+                Controla cuánto efectivo puede conservar un comprador de un día a otro y el umbral de sobreprecio.
+              </p>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
+                    Máximo días consecutivos de arrastre
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={policy.max_consecutive_days}
+                    onChange={(e) =>
+                      setPolicy((prev) => ({ ...prev, max_consecutive_days: Number(e.target.value) || 1 }))
+                    }
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem 0.7rem',
+                      borderRadius: '8px',
+                      border: `1px solid ${THEME.colors.border}`,
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
+                    Tope máximo de efectivo arrastrable (COP)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={50000}
+                    value={policy.max_rollover_amount}
+                    onChange={(e) =>
+                      setPolicy((prev) => ({ ...prev, max_rollover_amount: Number(e.target.value) || 0 }))
+                    }
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem 0.7rem',
+                      borderRadius: '8px',
+                      border: `1px solid ${THEME.colors.border}`,
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                    }}
+                  />
+                </div>
+
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
+                    Umbral alerta sobreprecio vs referencia (%)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={policy.price_alert_threshold_pct}
+                    onChange={(e) =>
+                      setPolicy((prev) => ({
+                        ...prev,
+                        price_alert_threshold_pct: Number(e.target.value) || 15,
+                      }))
+                    }
+                    style={{
+                      width: '100%',
+                      padding: '0.5rem 0.7rem',
+                      borderRadius: '8px',
+                      border: `1px solid ${THEME.colors.border}`,
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={savingPolicy}
+              onClick={handleSavePolicy}
+              style={{
+                marginTop: '1.1rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '6px',
+                padding: '0.6rem 1rem',
+                borderRadius: '8px',
+                border: 'none',
+                backgroundColor: THEME.colors.primary,
+                color: 'white',
+                fontSize: '0.82rem',
+                fontWeight: 800,
+                cursor: savingPolicy ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {savingPolicy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+              Guardar Política
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Bloque 3: Tablero en Vivo Partida Doble por Comprador */}
+      {!loading && (
+        <div
+          style={{
+            backgroundColor: THEME.colors.surface,
+            border: `1px solid ${THEME.colors.border}`,
+            borderRadius: THEME.radius.md,
+            padding: '1.1rem',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.9rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <Banknote size={18} color={THEME.colors.primary} />
+              <h3 style={{ margin: 0, fontSize: '0.96rem', fontWeight: 800, color: THEME.colors.textMain }}>
+                Partida Doble en Vivo por Comprador ({selectedDate})
+              </h3>
+            </div>
+            <span style={{ fontSize: '0.74rem', color: THEME.colors.textSecondary, fontWeight: 600 }}>
+              Fórmula: Arrastre + Entregado Tesorería − Gastado Efectivo = Saldo en Mano
+            </span>
+          </div>
+
+          {buyerLedgerCards.length === 0 ? (
+            <div style={{ padding: '2rem', textAlign: 'center', color: THEME.colors.textSecondary, fontSize: '0.84rem' }}>
+              Sin presupuestos ni compras registradas para {selectedDate}.
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: '0.9rem' }}>
+              {buyerLedgerCards.map((card) => {
+                const badge = STATUS_BADGE_MAP[card.primaryStatus] || STATUS_BADGE_MAP.pending;
+                return (
+                  <div
+                    key={card.buyerId}
+                    style={{
+                      border: `1px solid ${THEME.colors.border}`,
+                      borderRadius: '10px',
+                      padding: '0.9rem',
+                      backgroundColor: THEME.colors.background,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.55rem',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                      <span style={{ fontSize: '0.9rem', fontWeight: 800, color: THEME.colors.textMain }}>
+                        {card.buyerName}
+                      </span>
+                      <span
+                        style={{
+                          fontSize: '0.68rem',
+                          fontWeight: 800,
+                          padding: '2px 8px',
+                          borderRadius: '99px',
+                          backgroundColor: badge.bg,
+                          color: badge.color,
+                          border: `1px solid ${badge.border}`,
+                        }}
+                      >
+                        {badge.label}
+                      </span>
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontSize: '0.76rem' }}>
+                      <div style={{ color: THEME.colors.textSecondary }}>
+                        Arrastre previo:
+                        <div style={{ fontWeight: 800, color: THEME.colors.textMain }}>{formatMoney(card.rolloverIn)}</div>
+                      </div>
+                      <div style={{ color: THEME.colors.textSecondary }}>
+                        Entregado hoy:
+                        <div style={{ fontWeight: 800, color: THEME.colors.textMain }}>{formatMoney(card.delivered)}</div>
+                      </div>
+                      <div style={{ color: THEME.colors.textSecondary }}>
+                        Gastado efectivo:
+                        <div style={{ fontWeight: 800, color: '#DC2626' }}>-{formatMoney(card.cashSpent)}</div>
+                      </div>
+                      <div style={{ color: THEME.colors.textSecondary }}>
+                        Saldo en mano:
+                        <div
+                          style={{
+                            fontWeight: 900,
+                            color: card.balance.expectedCashInHand < 0 ? '#DC2626' : '#059669',
+                          }}
+                        >
+                          {formatMoney(card.balance.expectedCashInHand)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      style={{
+                        borderTop: `1px solid ${THEME.colors.border}`,
+                        paddingTop: '0.45rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: '0.75rem',
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#0369A1', fontWeight: 700 }}>
+                        <CreditCard size={13} /> Créditos (CxP): {formatMoney(card.balance.creditTotal)}
+                      </span>
+                      <span style={{ color: THEME.colors.textSecondary, fontWeight: 600 }}>
+                        {card.purchases.length} compras
+                      </span>
+                    </div>
+
+                    {card.disputeNotes.length > 0 && (
+                      <div
+                        style={{
+                          padding: '0.45rem 0.6rem',
+                          borderRadius: '6px',
+                          backgroundColor: '#FEE2E2',
+                          color: '#991B1B',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                        }}
+                      >
+                        Disputa: {card.disputeNotes.join(' | ')}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Alertas Antifraude */}
+          {allAnomalies.length > 0 && (
+            <div
+              style={{
+                marginTop: '1rem',
+                padding: '0.85rem 1rem',
+                borderRadius: '10px',
+                backgroundColor: '#FEF2F2',
+                border: '1px solid #FECACA',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#991B1B', fontWeight: 800, fontSize: '0.82rem', marginBottom: '0.5rem' }}>
+                <ShieldAlert size={16} /> Alertas Antifraude Detectadas ({allAnomalies.length})
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                {allAnomalies.slice(0, 12).map((a, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '0.75rem',
+                      color: a.severity === 'red' ? '#991B1B' : '#92400E',
+                      fontWeight: 600,
+                    }}
+                  >
+                    <AlertTriangle size={13} />
+                    <span>
+                      <strong>{a.buyerName}</strong> · {a.productName || 'Producto'}: {a.message}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

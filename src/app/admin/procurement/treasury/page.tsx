@@ -36,15 +36,38 @@ import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { cleanHumanResolutionNotes, parseRcaFromRecord } from '@/lib/rcaTaxonomy';
+import {
+    CashBudgetStatus,
+    OPERATIONAL_BUYER_ROLES,
+    isActiveCashBudgetStatus,
+} from '@/lib/procurement/doubleEntryCashEngine';
+
+interface BuyerOption {
+    id: string;
+    contact_name: string | null;
+    company_name: string | null;
+    email: string | null;
+    role: string | null;
+}
 
 interface BudgetRecord {
     id: string;
     amount: number;
     target_date: string;
-    status: 'authorized' | 'pending' | 'closed';
+    status: CashBudgetStatus;
     notes: string | null;
     created_at: string;
     authorized_by: string | null;
+    buyer_id?: string | null;
+    buyer_name?: string | null;
+    rollover_in_amount?: number | null;
+    rollover_streak_days?: number | null;
+    accepted_at?: string | null;
+    dispute_note?: string | null;
+    declared_return_amount?: number | null;
+    declared_rollover_amount?: number | null;
+    closed_verified_at?: string | null;
+    closed_verified_by?: string | null;
 }
 
 export interface ProviderClaimRecord {
@@ -99,10 +122,12 @@ export default function TreasuryPage() {
     const [settlementSuccessMsg, setSettlementSuccessMsg] = useState<string | null>(null);
 
     // Form State for Budgets
+    const [buyers, setBuyers] = useState<BuyerOption[]>([]);
+    const [selectedBuyerId, setSelectedBuyerId] = useState('');
     const [budgetAmount, setBudgetAmount] = useState('');
     const [budgetDate, setBudgetDate] = useState(getBogotaDateString());
     const [budgetNotes, setBudgetNotes] = useState('');
-    const [budgetStatus, setBudgetStatus] = useState<'authorized' | 'pending'>('authorized');
+    const [budgetStatus, setBudgetStatus] = useState<CashBudgetStatus>('authorized');
     const [modalError, setModalError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -115,22 +140,37 @@ export default function TreasuryPage() {
             setLoading(true);
             const { startUtcIso: todayIso } = getBogotaDayRangeUtcIso(getBogotaDateString());
 
-            // 1. Fetch budgets
-            const { data: bData, error: bErr } = await supabase
-                .from('cash_budgets')
-                .select('*')
-                .order('target_date', { ascending: false });
+            // 1. Fetch budgets & operational buyers
+            const [bRes, buyersRes] = await Promise.all([
+                supabase
+                    .from('cash_budgets')
+                    .select('*')
+                    .order('target_date', { ascending: false }),
+                supabase
+                    .from('profiles')
+                    .select('id, contact_name, company_name, email, role')
+                    .in('role', [...OPERATIONAL_BUYER_ROLES])
+            ]);
 
-            if (bErr) throw bErr;
-            setBudgets(bData || []);
+            if (bRes.error) throw bRes.error;
+            setBudgets(bRes.data || []);
+            setBuyers(buyersRes.data || []);
 
             // 2. Fetch today's executed purchases & expenses to calculate real execution
             const [purchasesRes, expensesRes] = await Promise.all([
-                supabase.from('purchases').select('total_cost').eq('payment_method', 'cash').gte('created_at', todayIso),
+                supabase.from('purchases').select('total_cost, voided_at').eq('payment_method', 'cash').gte('created_at', todayIso),
                 supabase.from('cash_movements').select('amount').eq('type', 'expense').gte('created_at', todayIso)
             ]);
 
-            const sumPurchases = (purchasesRes.data || []).reduce((acc: number, curr: any) => acc + (Number(curr.total_cost) || 0), 0);
+            let livePurchasesData = purchasesRes.data || [];
+            if (purchasesRes.error) {
+                const fallbackRes = await supabase.from('purchases').select('total_cost').eq('payment_method', 'cash').gte('created_at', todayIso);
+                livePurchasesData = fallbackRes.data || [];
+            }
+
+            const sumPurchases = livePurchasesData
+                .filter((p: any) => p.voided_at == null)
+                .reduce((acc: number, curr: any) => acc + (Number(curr.total_cost) || 0), 0);
             const sumExpenses = (expensesRes.data || []).reduce((acc: number, curr: any) => acc + (Number(curr.amount) || 0), 0);
             setTodayExecuted(sumPurchases + sumExpenses);
 
@@ -312,21 +352,66 @@ export default function TreasuryPage() {
 
         try {
             setSubmitting(true);
+            const buyerObj = buyers.find((b) => b.id === selectedBuyerId);
+            const buyerDisplayName = buyerObj
+                ? (buyerObj.contact_name || buyerObj.company_name || buyerObj.email || 'Comprador').trim()
+                : null;
+
+            let rolloverInAmount = 0;
+            let rolloverStreakDays = 0;
+
+            if (selectedBuyerId) {
+                const lastVerified = budgets.find(
+                    (b) => b.buyer_id === selectedBuyerId && b.status === 'closed_verified'
+                );
+                const alreadyLoadedRolloverToday = budgets.some(
+                    (b) =>
+                        b.buyer_id === selectedBuyerId &&
+                        b.target_date === budgetDate &&
+                        (Number(b.rollover_in_amount) || 0) > 0
+                );
+                if (
+                    lastVerified &&
+                    (Number(lastVerified.declared_rollover_amount) || 0) > 0 &&
+                    !alreadyLoadedRolloverToday
+                ) {
+                    rolloverInAmount = Number(lastVerified.declared_rollover_amount) || 0;
+                    rolloverStreakDays = (Number(lastVerified.rollover_streak_days) || 0) + 1;
+                }
+            }
+
+            const notesPayload = selectedBuyerId && buyerDisplayName
+                ? JSON.stringify({
+                    buyer_id: selectedBuyerId,
+                    buyer_name: buyerDisplayName,
+                    text: budgetNotes.trim() || null,
+                })
+                : (budgetNotes.trim() ? budgetNotes.trim() : null);
+
+            const insertPayload: Record<string, unknown> = {
+                amount: amountNum,
+                target_date: budgetDate,
+                status: selectedBuyerId ? 'pending_acceptance' : budgetStatus,
+                notes: notesPayload,
+                ...(selectedBuyerId
+                    ? {
+                        buyer_id: selectedBuyerId,
+                        buyer_name: buyerDisplayName,
+                        rollover_in_amount: rolloverInAmount,
+                        rollover_streak_days: rolloverStreakDays,
+                    }
+                    : {}),
+            };
+
             const { error } = await supabase
                 .from('cash_budgets')
-                .insert([
-                    {
-                        amount: amountNum,
-                        target_date: budgetDate,
-                        status: budgetStatus,
-                        notes: budgetNotes.trim() ? budgetNotes.trim() : null
-                    }
-                ]);
+                .insert([insertPayload]);
 
             if (error) throw error;
 
             setBudgetAmount('');
             setBudgetNotes('');
+            setSelectedBuyerId('');
             setShowModal(false);
             await fetchData();
         } catch (err: any) {
@@ -347,12 +432,39 @@ export default function TreasuryPage() {
         }
     };
 
+    const handleVerifyCloseBudget = async (b: BudgetRecord) => {
+        const ret = Number(b.declared_return_amount) || 0;
+        const roll = Number(b.declared_rollover_amount) || 0;
+        if (
+            !confirm(
+                `¿Confirmar recepción física del billete y sellar cierre?\n\nComprador: ${b.buyer_name || 'Comprador'}\nDevolución física declarada: ${formatMoney(ret)}\nArrastre para mañana: ${formatMoney(roll)}`
+            )
+        ) {
+            return;
+        }
+        try {
+            const { data: authData } = await supabase.auth.getUser();
+            const { error } = await supabase
+                .from('cash_budgets')
+                .update({
+                    status: 'closed_verified',
+                    closed_verified_at: new Date().toISOString(),
+                    closed_verified_by: authData?.user?.id || null,
+                })
+                .eq('id', b.id);
+            if (error) throw error;
+            await fetchData();
+        } catch (err: any) {
+            alert('Error al verificar cierre: ' + (err?.message || err));
+        }
+    };
+
     if (!mounted) return null;
 
     // Real dynamic calculations
     const todayStr = getBogotaDateString();
-    const todayBudgets = budgets.filter(b => b.target_date === todayStr && b.status === 'authorized');
-    const presupuestoHoy = todayBudgets.reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+    const todayBudgets = budgets.filter(b => b.target_date === todayStr && isActiveCashBudgetStatus(b.status));
+    const presupuestoHoy = todayBudgets.reduce((sum, b) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0), 0);
     const remanentePlaza = presupuestoHoy - todayExecuted;
 
     const pendientesAutorizar = budgets
@@ -605,15 +717,33 @@ export default function TreasuryPage() {
                                                         <Calendar size={14} strokeWidth={1.5} color={THEME.colors.textSecondary} />
                                                         {b.target_date}
                                                     </div>
+                                                    {b.buyer_name && (
+                                                        <div style={{ fontSize: '0.72rem', color: THEME.colors.primary, fontWeight: '700', marginTop: '2px' }}>
+                                                            {b.buyer_name}
+                                                            {(Number(b.rollover_in_amount) || 0) > 0 && ` · Arrastre: ${formatMoney(Number(b.rollover_in_amount))}`}
+                                                        </div>
+                                                    )}
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem' }}>
-                                                    {b.status === 'authorized' ? (
+                                                    {b.status === 'authorized' || b.status === 'accepted' ? (
                                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#DCFCE7', color: '#15803D', fontSize: '0.72rem', fontWeight: '700' }}>
-                                                            <CheckCircle2 size={12} strokeWidth={2} /> Autorizado
+                                                            <CheckCircle2 size={12} strokeWidth={2} /> {b.status === 'accepted' ? 'Aceptado' : 'Autorizado'}
                                                         </span>
-                                                    ) : b.status === 'closed' ? (
+                                                    ) : b.status === 'pending_acceptance' ? (
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#FEF3C7', color: '#B45309', fontSize: '0.72rem', fontWeight: '700' }}>
+                                                            <Clock size={12} strokeWidth={2} /> Por Aceptar
+                                                        </span>
+                                                    ) : b.status === 'pending_close' ? (
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#E0F2FE', color: '#075985', fontSize: '0.72rem', fontWeight: '700' }}>
+                                                            <Coins size={12} strokeWidth={2} /> Cierre Declarado
+                                                        </span>
+                                                    ) : b.status === 'disputed' ? (
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#FEE2E2', color: '#991B1B', fontSize: '0.72rem', fontWeight: '700' }}>
+                                                            <AlertCircle size={12} strokeWidth={2} /> Disputado
+                                                        </span>
+                                                    ) : b.status === 'closed' || b.status === 'closed_verified' ? (
                                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#F1F5F9', color: '#64748B', fontSize: '0.72rem', fontWeight: '700' }}>
-                                                            <Lock size={12} strokeWidth={2} /> Cerrado
+                                                            <Lock size={12} strokeWidth={2} /> {b.status === 'closed_verified' ? 'Verificado' : 'Cerrado'}
                                                         </span>
                                                     ) : (
                                                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.2rem 0.6rem', borderRadius: '9999px', backgroundColor: '#FEF3C7', color: '#B45309', fontSize: '0.72rem', fontWeight: '700' }}>
@@ -621,14 +751,35 @@ export default function TreasuryPage() {
                                                         </span>
                                                     )}
                                                 </td>
-                                                <td style={{ padding: '1rem 1.5rem', fontSize: '0.8rem', color: THEME.colors.textSecondary, maxWidth: '200px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {b.notes || <span style={{ color: '#CBD5E1' }}>Sin notas</span>}
+                                                <td style={{ padding: '1rem 1.5rem', fontSize: '0.8rem', color: THEME.colors.textSecondary, maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                    {b.dispute_note
+                                                        ? `Disputa: ${b.dispute_note}`
+                                                        : b.status === 'pending_close'
+                                                            ? `Devuelve: ${formatMoney(Number(b.declared_return_amount) || 0)} · Arrastre: ${formatMoney(Number(b.declared_rollover_amount) || 0)}`
+                                                            : (b.notes || <span style={{ color: '#CBD5E1' }}>Sin notas</span>)}
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontSize: '0.95rem', fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums' }}>
                                                     {formatMoney(b.amount)}
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
-                                                    {b.status === 'authorized' && (
+                                                    {b.status === 'pending_close' ? (
+                                                        <button
+                                                            onClick={() => handleVerifyCloseBudget(b)}
+                                                            style={{
+                                                                padding: '0.35rem 0.75rem',
+                                                                fontSize: '0.72rem',
+                                                                fontWeight: '800',
+                                                                backgroundColor: '#0D7A57',
+                                                                color: '#FFFFFF',
+                                                                border: 'none',
+                                                                borderRadius: THEME.radius.sm,
+                                                                cursor: 'pointer'
+                                                            }}
+                                                            title="Verificar efectivo físico y sellar cierre"
+                                                        >
+                                                            Verificar Billete y Sellar Cierre
+                                                        </button>
+                                                    ) : (b.status === 'authorized' || b.status === 'accepted') && (
                                                         <button
                                                             onClick={() => handleCloseBudget(b.id)}
                                                             style={{
@@ -1222,6 +1373,29 @@ export default function TreasuryPage() {
                             <form onSubmit={handleCreateBudget}>
                                 <div style={{ marginBottom: '1.25rem' }}>
                                     <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
+                                        Comprador Asignado (Partida Doble)
+                                    </label>
+                                    <select
+                                        value={selectedBuyerId}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            setSelectedBuyerId(val);
+                                            if (val) setBudgetStatus('pending_acceptance');
+                                            else setBudgetStatus('authorized');
+                                        }}
+                                        style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none', fontWeight: '600' }}
+                                    >
+                                        <option value="">Bolsa General Plaza (Sin comprador específico)</option>
+                                        {buyers.map((b) => (
+                                            <option key={b.id} value={b.id}>
+                                                {(b.contact_name || b.company_name || b.email || 'Comprador').trim()} ({b.role})
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+
+                                <div style={{ marginBottom: '1.25rem' }}>
+                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
                                         Monto Asignado (COP) *
                                     </label>
                                     <div style={{ position: 'relative' }}>
@@ -1257,11 +1431,17 @@ export default function TreasuryPage() {
                                     </label>
                                     <select 
                                         value={budgetStatus}
-                                        onChange={(e) => setBudgetStatus(e.target.value as any)}
+                                        onChange={(e) => setBudgetStatus(e.target.value as CashBudgetStatus)}
                                         style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none', fontWeight: '600' }}
                                     >
-                                        <option value="authorized">Autorizado Inmediato (Disponible en Plaza)</option>
-                                        <option value="pending">Pendiente de Aprobación Gerencial</option>
+                                        {selectedBuyerId ? (
+                                            <option value="pending_acceptance">Pendiente Aceptación Comprador (Partida Doble)</option>
+                                        ) : (
+                                            <>
+                                                <option value="authorized">Autorizado Inmediato (Disponible en Plaza)</option>
+                                                <option value="pending">Pendiente de Aprobación Gerencial</option>
+                                            </>
+                                        )}
                                     </select>
                                 </div>
 

@@ -80,13 +80,23 @@ export default function CashOperationsPage() {
             const [prodsRes, provsRes, budgetRes] = await Promise.all([
                 supabase.from('products').select('id, name, sku').eq('is_active', true).order('name', { ascending: true }),
                 supabase.from('providers').select('id, name').order('name', { ascending: true }),
-                supabase.from('cash_budgets').select('amount').eq('target_date', todayDateStr).eq('status', 'authorized')
+                supabase.from('cash_budgets').select('amount, rollover_in_amount').eq('target_date', todayDateStr).in('status', ['authorized', 'accepted'])
             ]);
 
             setProducts(prodsRes.data || []);
             setProviders(provsRes.data || []);
 
-            const totalBudget = (budgetRes.data || []).reduce((acc: number, curr: any) => acc + (Number(curr.amount) || 0), 0);
+            let budgetRows: any[] = budgetRes.data || [];
+            if (budgetRes.error) {
+                const fallbackBudgetRes = await supabase
+                    .from('cash_budgets')
+                    .select('amount')
+                    .eq('target_date', todayDateStr)
+                    .in('status', ['authorized', 'accepted']);
+                budgetRows = fallbackBudgetRes.data || [];
+            }
+
+            const totalBudget = budgetRows.reduce((acc: number, curr: any) => acc + (Number(curr.amount) || 0) + (Number(curr.rollover_in_amount) || 0), 0);
             setDailyBudget(totalBudget);
 
             // 2. Fetch operations
@@ -118,7 +128,7 @@ export default function CashOperationsPage() {
             ]);
             
             const combined = [
-                ...(purchasesRes.data || []).map(p => ({ ...p, op_type: 'product' })),
+                ...(purchasesRes.data || []).filter((p: any) => p.voided_at == null).map(p => ({ ...p, op_type: 'product' })),
                 ...(expensesRes.data || []).map(e => ({ ...e, op_type: 'expense' }))
             ].sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
 

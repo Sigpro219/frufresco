@@ -29,6 +29,16 @@ import {
 } from '@/lib/procurement/buyerRouteLearning';
 import BuyerCashBar, { type BuyerSortMode, type NextRouteTaskInfo } from '@/components/ops/BuyerCashBar';
 import ProcurementAccountingVoucherPrint, { type VoucherPurchaseRow } from '@/components/ops/ProcurementAccountingVoucherPrint';
+import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
+import {
+  isActiveCashBudgetStatus,
+  filterLivePurchases,
+  validateRolloverRequest,
+  DEFAULT_CASH_ROLLOVER_POLICY,
+  parseAppSettingJson,
+  type CashRolloverPolicy,
+  type SublistAssignmentMap,
+} from '@/lib/procurement/doubleEntryCashEngine';
 import { 
   Calendar, 
   BookOpen, 
@@ -245,6 +255,13 @@ export default function ProcurementPage() {
   const [voucherPreview, setVoucherPreview] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
+  const [vendorSignatureData, setVendorSignatureData] = useState<string | null>(null);
+  const [sublistAssignments, setSublistAssignments] = useState<SublistAssignmentMap>({});
+  const [rolloverPolicy, setRolloverPolicy] = useState<CashRolloverPolicy>(DEFAULT_CASH_ROLLOVER_POLICY);
+  const [showCloseCashModal, setShowCloseCashModal] = useState(false);
+  const [declaredReturnStr, setDeclaredReturnStr] = useState("");
+  const [declaredRolloverStr, setDeclaredRolloverStr] = useState("");
+  const [cashActionLoading, setCashActionLoading] = useState(false);
 
   // Quick Provider states
   const [isQuickProvider, setIsQuickProvider] = useState(false);
@@ -344,7 +361,27 @@ export default function ProcurementPage() {
             fetchProviders(signal),
             fetchConversions(signal),
             fetchCashBudgets(dateToUse, signal),
-            fetchBuyerRouteHistory(signal)
+            fetchBuyerRouteHistory(signal),
+            (async () => {
+              try {
+                const { data: settingsRows } = await supabase
+                  .from('app_settings')
+                  .select('key, value')
+                  .in('key', ['procurement_sublist_assignments', 'procurement_cash_rollover_policy'])
+                  .abortSignal(signal as any);
+                if (settingsRows && isMounted.current && !signal.aborted) {
+                  settingsRows.forEach((row: any) => {
+                    if (row.key === 'procurement_sublist_assignments') {
+                      setSublistAssignments(parseAppSettingJson<SublistAssignmentMap>(row.value, {}));
+                    } else if (row.key === 'procurement_cash_rollover_policy') {
+                      setRolloverPolicy(parseAppSettingJson<CashRolloverPolicy>(row.value, DEFAULT_CASH_ROLLOVER_POLICY));
+                    }
+                  });
+                }
+              } catch {
+                // Non-blocking
+              }
+            })()
           ]);
         }
       }
@@ -779,7 +816,7 @@ export default function ProcurementPage() {
     try {
       const { data, error } = await supabase
         .from("cash_budgets")
-        .select("id, target_date, amount, status, notes, created_at")
+        .select("*")
         .eq("target_date", targetDate)
         .abortSignal(signal as any);
       if (error) {
@@ -1043,6 +1080,7 @@ export default function ProcurementPage() {
     setPurchaseUnit("Kg");
     setPickupTimeMinutes(0); // Default to 'YA' for convenience
     setPaymentMethod("cash");
+    setVendorSignatureData(null);
     setFormError(null);
     setPurchaseSuccess(false);
   };
@@ -1269,27 +1307,120 @@ export default function ProcurementPage() {
   };
 
   const matchingBudgets = cashBudgets.filter((b: any) => {
+    if (b.buyer_id && buyerId) return b.buyer_id === buyerId;
     const parsed = parseBuyerNotes(b.notes);
     if (parsed.buyer_id && buyerId) return parsed.buyer_id === buyerId;
+    if (b.buyer_name && buyerName) {
+      return b.buyer_name.toLowerCase().trim() === buyerName.toLowerCase().trim();
+    }
     if (parsed.buyer_name && buyerName) {
       return parsed.buyer_name.toLowerCase().trim() === buyerName.toLowerCase().trim();
     }
     return false;
   });
 
-  const authorizedBudgets = matchingBudgets.filter((b: any) => b.status === 'authorized');
+  const authorizedBudgets = matchingBudgets.filter((b: any) => isActiveCashBudgetStatus(b.status));
+  const pendingAcceptanceBudgets = matchingBudgets.filter((b: any) => b.status === 'pending_acceptance');
   const activeAuthorizedBudgetId: string | null = authorizedBudgets[0]?.id || null;
-  const budgetStatus: string | null = authorizedBudgets[0]?.status || matchingBudgets[0]?.status || null;
+  const activeCashBudgetObj: any = authorizedBudgets[0] || null;
+  const budgetStatus: string | null =
+    pendingAcceptanceBudgets[0]?.status || authorizedBudgets[0]?.status || matchingBudgets[0]?.status || null;
   const receivedCash = (authorizedBudgets.length > 0 ? authorizedBudgets : matchingBudgets).reduce(
-    (sum: number, b: any) => sum + (Number(b.amount) || 0),
+    (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
     0
   );
 
-  const buyerDayPurchases = taskPurchases.filter((p: any) => {
+  const buyerDayPurchases = filterLivePurchases(taskPurchases).filter((p: any) => {
     const parsed = parseBuyerNotes(p.notes);
-    if (parsed.buyer_id && buyerId) return parsed.buyer_id === buyerId;
+    if (buyerId) {
+      if (parsed.buyer_id) return parsed.buyer_id === buyerId;
+      if (p.budget_id && activeAuthorizedBudgetId) return p.budget_id === activeAuthorizedBudgetId;
+      return false;
+    }
     return true;
   });
+
+  const handleAcceptCashBudget = async (budgetId: string) => {
+    setCashActionLoading(true);
+    try {
+      const { error } = await supabase
+        .from("cash_budgets")
+        .update({
+          status: "accepted",
+          accepted_at: new Date().toISOString(),
+          accepted_by: buyerId || null,
+        })
+        .eq("id", budgetId);
+      if (error) throw error;
+      if (selectedDate) await fetchCashBudgets(selectedDate);
+      (window as any).showToast?.("Efectivo aceptado. Caja habilitada.", "success");
+    } catch (err: any) {
+      alert("Error aceptando efectivo: " + (err?.message || err));
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleDisputeCashBudget = async (budgetId: string) => {
+    const note = prompt("Describe la diferencia encontrada en el efectivo entregado:");
+    if (!note || !note.trim()) return;
+    setCashActionLoading(true);
+    try {
+      const { error } = await supabase
+        .from("cash_budgets")
+        .update({
+          status: "disputed",
+          dispute_note: note.trim(),
+        })
+        .eq("id", budgetId);
+      if (error) throw error;
+      if (selectedDate) await fetchCashBudgets(selectedDate);
+      (window as any).showToast?.("Diferencia reportada a Tesorería.", "error");
+    } catch (err: any) {
+      alert("Error reportando diferencia: " + (err?.message || err));
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
+
+  const handleDeclareCloseCash = async () => {
+    if (!activeCashBudgetObj) return;
+    const declaredReturn = Math.max(0, parseFloat(declaredReturnStr || "0") || 0);
+    const declaredRollover = Math.max(0, parseFloat(declaredRolloverStr || "0") || 0);
+    const currentStreak = Number(activeCashBudgetObj.rollover_streak_days) || 0;
+
+    const validation = validateRolloverRequest({
+      declaredRollover,
+      currentStreakDays: currentStreak,
+      policy: rolloverPolicy,
+    });
+    if (!validation.allowed) {
+      alert(validation.reason || "Arrastre no permitido por política de caja.");
+      return;
+    }
+
+    setCashActionLoading(true);
+    try {
+      const { error } = await supabase
+        .from("cash_budgets")
+        .update({
+          status: "pending_close",
+          declared_return_amount: declaredReturn,
+          declared_rollover_amount: declaredRollover,
+        })
+        .eq("id", activeCashBudgetObj.id);
+      if (error) throw error;
+      setShowCloseCashModal(false);
+      setDeclaredReturnStr("");
+      setDeclaredRolloverStr("");
+      if (selectedDate) await fetchCashBudgets(selectedDate);
+      (window as any).showToast?.("Cierre de caja declarado. Pendiente verificación en Tesorería.", "success");
+    } catch (err: any) {
+      alert("Error declarando cierre de caja: " + (err?.message || err));
+    } finally {
+      setCashActionLoading(false);
+    }
+  };
 
   const spentCash = buyerDayPurchases
     .filter((p: any) => (p.payment_method || 'cash') === 'cash')
@@ -1329,6 +1460,11 @@ export default function ProcurementPage() {
       const cost = qtyToBuy * realUnitPrice;
       const provObj = providers.find((p) => p.id === provId);
       const quickPayMethod: 'cash' | 'credit' = provObj?.type === 'credito' ? 'credit' : 'cash';
+      if (quickPayMethod === 'cash' && pendingAcceptanceBudgets.length > 0) {
+        alert("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.");
+        setIsSubmittingQuickPurchase(false);
+        return;
+      }
       const notesPayload = JSON.stringify({ buyer_id: buyerId, buyer_name: buyerName });
 
       const { error: pErr } = await supabase.from("purchases").insert({
@@ -1401,6 +1537,10 @@ export default function ProcurementPage() {
       setFormError("Selecciona una hora estimada de recogida");
       return;
     }
+    if (paymentMethod === 'cash' && pendingAcceptanceBudgets.length > 0) {
+      setFormError("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.");
+      return;
+    }
 
     let providerId = selectedProvider;
 
@@ -1466,7 +1606,8 @@ export default function ProcurementPage() {
         status: "pending_pickup", // Mark as pending pickup so logistics team sees it
         budget_id: activeAuthorizedBudgetId,
         payment_method: paymentMethod,
-        notes: notesPayload
+        notes: notesPayload,
+        ...(vendorSignatureData ? { vendor_signature_data: vendorSignatureData } : {}),
       });
 
       if (pErr) throw pErr;
@@ -1696,17 +1837,30 @@ export default function ProcurementPage() {
   
   const customPerms = profile?.custom_permissions || [];
   const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
+  const isSupervisorOrAdmin = ['admin', 'sys_admin', 'web_admin'].includes(profile?.role || '');
+  const assignedSublistsForBuyer = useMemo(() => {
+    if (!buyerId) return [] as string[];
+    return Object.entries(sublistAssignments)
+      .filter(([, v]) => v?.buyer_id === buyerId)
+      .map(([k]) => k);
+  }, [sublistAssignments, buyerId]);
+
   const allowedCategories = dynamicCategories.filter(cat => {
-    if (!hasCategoryRestrictions) return true;
-    return customPerms.includes(`ops.compras.category:${cat}`) || 
-           customPerms.includes(`ops.compras.category:${cat.toUpperCase()}`) || 
-           customPerms.includes(`ops.compras.category:${cat.toLowerCase()}`) ||
-           customPerms.includes('*') || 
-           customPerms.includes('ops.compras') || 
-           customPerms.includes('ops.compras.*');
+    if (hasCategoryRestrictions) {
+      return customPerms.includes(`ops.compras.category:${cat}`) || 
+             customPerms.includes(`ops.compras.category:${cat.toUpperCase()}`) || 
+             customPerms.includes(`ops.compras.category:${cat.toLowerCase()}`) ||
+             customPerms.includes('*') || 
+             customPerms.includes('ops.compras') || 
+             customPerms.includes('ops.compras.*');
+    }
+    if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
+      return assignedSublistsForBuyer.includes(cat);
+    }
+    return true;
   });
 
-  // Enforce category restrictions on profile changes
+  // Enforce category restrictions (custom_permissions first, then CEO sublist assignments)
   useEffect(() => {
     if (!profile) return;
     const customPerms = profile.custom_permissions || [];
@@ -1724,8 +1878,13 @@ export default function ProcurementPage() {
         setFilterCategory(allowed[0]);
         fetchTasks(undefined, allowed[0], selectedDate);
       }
+    } else if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
+      if (!filterCategory || filterCategory === "Ver Todo" || !assignedSublistsForBuyer.includes(filterCategory)) {
+        setFilterCategory(assignedSublistsForBuyer[0]);
+        fetchTasks(undefined, assignedSublistsForBuyer[0], selectedDate);
+      }
     }
-  }, [profile, filterCategory, selectedDate]);
+  }, [profile, filterCategory, selectedDate, assignedSublistsForBuyer, isSupervisorOrAdmin]);
 
   const categoryStats = allowedCategories.map((cat) => {
     const catGroups = allSortedGroups.filter((g) => g.category === cat && !g.isCoveredByStock);
@@ -2255,6 +2414,78 @@ export default function ProcurementPage() {
 
         return (
           <>
+            {pendingAcceptanceBudgets.length > 0 && (
+              <div
+                className="no-print"
+                style={{
+                  marginBottom: "0.65rem",
+                  padding: "0.9rem 1rem",
+                  borderRadius: "12px",
+                  backgroundColor: "rgba(245, 158, 11, 0.14)",
+                  border: "2px solid #F59E0B",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "0.75rem",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 900, color: "#FBBF24", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <AlertTriangle size={16} /> Efectivo pendiente de aceptación (Partida Doble)
+                  </div>
+                  <div style={{ fontSize: "0.78rem", color: "var(--ops-text)", marginTop: "2px" }}>
+                    Tesorería asignó{" "}
+                    <strong>{formatMoney(Number(pendingAcceptanceBudgets[0].amount) || 0)}</strong>
+                    {(Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0) > 0 && (
+                      <> + arrastre <strong>{formatMoney(Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0)}</strong></>
+                    )}
+                    . Confirma que recibiste el dinero físico para habilitar compras en efectivo.
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    disabled={cashActionLoading}
+                    onClick={() => handleAcceptCashBudget(pendingAcceptanceBudgets[0].id)}
+                    style={{
+                      padding: "0.55rem 0.95rem",
+                      borderRadius: "8px",
+                      border: "none",
+                      backgroundColor: "#10B981",
+                      color: "#FFFFFF",
+                      fontSize: "0.8rem",
+                      fontWeight: 800,
+                      cursor: cashActionLoading ? "not-allowed" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                    }}
+                  >
+                    <CheckCircle2 size={15} />
+                    Acepto haber recibido {formatMoney((Number(pendingAcceptanceBudgets[0].amount) || 0) + (Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0))}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cashActionLoading}
+                    onClick={() => handleDisputeCashBudget(pendingAcceptanceBudgets[0].id)}
+                    style={{
+                      padding: "0.55rem 0.85rem",
+                      borderRadius: "8px",
+                      border: "1px solid #EF4444",
+                      backgroundColor: "rgba(239, 68, 68, 0.15)",
+                      color: "#FCA5A5",
+                      fontSize: "0.78rem",
+                      fontWeight: 700,
+                      cursor: cashActionLoading ? "not-allowed" : "pointer",
+                    }}
+                  >
+                    Reportar Diferencia
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="no-print" style={{ marginBottom: "0.65rem" }}>
               <BuyerCashBar
                 receivedCash={receivedCash}
@@ -2275,6 +2506,34 @@ export default function ProcurementPage() {
                 onOpenPrintVoucher={() => setShowVoucherPrintModal(true)}
                 buyerName={buyerName}
               />
+              {activeCashBudgetObj && (
+                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "0.4rem" }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const expectedHand = Math.max(0, receivedCash - spentCash);
+                      setDeclaredReturnStr(String(expectedHand));
+                      setDeclaredRolloverStr("0");
+                      setShowCloseCashModal(true);
+                    }}
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                      padding: "0.4rem 0.8rem",
+                      borderRadius: "8px",
+                      border: "1px solid rgba(16, 185, 129, 0.4)",
+                      backgroundColor: "rgba(16, 185, 129, 0.12)",
+                      color: "#34D399",
+                      fontSize: "0.75rem",
+                      fontWeight: 800,
+                      cursor: "pointer",
+                    }}
+                  >
+                    <Coins size={13} /> Cerrar mi Caja (Devolver / Arrastrar)
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Tira Única Horizontal: Cobertura + Orden ciclable (Mobile-First >= 48px) */}
@@ -3298,13 +3557,39 @@ export default function ProcurementPage() {
                             const prov = providers.find((p) => p.id === selectedProvider);
                             if (!prov) return <span style={{ color: "var(--ops-text-muted)" }}>Seleccionar proveedor...</span>;
                             return (
-                              <div style={{ display: "flex", alignItems: "center" }}>
-                                <span style={{ color: "#10B981", fontWeight: "800", marginRight: "6px" }}>
-                                  {prov.product ? prov.product.toUpperCase() : "PRODUCTO"}
-                                </span>
-                                <span style={{ color: "var(--ops-text)", opacity: 0.9 }}>
-                                  - {prov.name}
-                                </span>
+                              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flex: 1, gap: "0.5rem", flexWrap: "wrap" }}>
+                                <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap" }}>
+                                  <span style={{ color: "#10B981", fontWeight: "800", marginRight: "6px" }}>
+                                    {prov.product ? prov.product.toUpperCase() : "PRODUCTO"}
+                                  </span>
+                                  <span style={{ color: "var(--ops-text)", opacity: 0.9 }}>
+                                    - {prov.name}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setShowLocationContingency(!showLocationContingency);
+                                  }}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "4px",
+                                    padding: "0.22rem 0.55rem",
+                                    borderRadius: "999px",
+                                    border: "1px solid var(--ops-border)",
+                                    backgroundColor: showLocationContingency ? "rgba(16, 185, 129, 0.16)" : "var(--ops-surface)",
+                                    color: location ? "var(--ops-primary)" : "var(--ops-text-muted)",
+                                    fontSize: "0.72rem",
+                                    fontWeight: "700",
+                                    cursor: "pointer",
+                                  }}
+                                  title="Cambiar ubicación de recogida"
+                                >
+                                  <MapPin size={11} />
+                                  <span>{location || "Sin puesto"} · {showLocationContingency ? "Ocultar" : "Cambiar"}</span>
+                                </button>
                               </div>
                             );
                           })()}
@@ -3715,53 +4000,8 @@ export default function ProcurementPage() {
                   </div>
                 </div>
 
-                <div>
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.5rem" }}>
-                    <label
-                      style={{
-                        display: "block",
-                        fontSize: "0.8rem",
-                        fontWeight: "bold",
-                        color: "var(--ops-text-muted)",
-                      }}
-                    >
-                      UBICACIÓN DE RECOGIDA
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setShowLocationContingency(!showLocationContingency)}
-                      style={{
-                        background: "none",
-                        border: "none",
-                        cursor: "pointer",
-                        color: showLocationContingency ? "var(--ops-primary)" : "var(--ops-text-muted)",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "0.25rem",
-                        fontSize: "0.78rem",
-                        fontWeight: "800",
-                        padding: "0.2rem 0.5rem",
-                        borderRadius: "6px",
-                        backgroundColor: showLocationContingency ? "rgba(8, 145, 178, 0.1)" : "transparent",
-                      }}
-                      title="Cambiar ubicación"
-                    >
-                      <Pencil size={12} style={{ display: 'inline-flex', alignItems: 'center' }} /> {showLocationContingency ? "Ocultar" : "Cambiar"}
-                    </button>
-                  </div>
-                  <div style={{
-                    padding: "0.75rem 1rem",
-                    borderRadius: "12px",
-                    backgroundColor: "var(--ops-bg)",
-                    border: "1px solid var(--ops-border)",
-                    color: location ? "var(--ops-text)" : "var(--ops-text-muted)",
-                    fontSize: "0.85rem",
-                    fontWeight: "700",
-                  }}>
-                    {location || "Sin ubicación asignada (toca Cambiar para editar)"}
-                  </div>
-                  {showLocationContingency && (
-                    <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", marginTop: "0.5rem", padding: "0.75rem", backgroundColor: "var(--ops-surface)", borderRadius: "12px", border: "1px dashed var(--ops-border)" }}>
+                {showLocationContingency && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", padding: "0.75rem", backgroundColor: "var(--ops-surface)", borderRadius: "12px", border: "1px dashed var(--ops-border)" }}>
                       <input
                         type="text"
                         value={location}
@@ -3836,7 +4076,6 @@ export default function ProcurementPage() {
                       </div>
                     </div>
                   )}
-                </div>
 
                 <div style={{ marginBottom: "1rem" }}>
                   <label
@@ -3902,6 +4141,12 @@ export default function ProcurementPage() {
                     </button>
                   </div>
                 </div>
+
+                <VendorSignaturePad
+                  value={vendorSignatureData}
+                  onChange={setVendorSignatureData}
+                  disabled={submitting}
+                />
 
                 {formError && (
                   <div
@@ -4517,6 +4762,117 @@ export default function ProcurementPage() {
                 }}
               >
                 {isSubmittingQuickPurchase ? "Guardando..." : "Registrar Compra"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showCloseCashModal && activeCashBudgetObj && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            backgroundColor: "rgba(0,0,0,0.7)",
+            zIndex: 9999,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "1rem",
+          }}
+          onClick={() => setShowCloseCashModal(false)}
+        >
+          <div
+            style={{
+              backgroundColor: "var(--ops-surface)",
+              border: "1px solid var(--ops-border)",
+              borderRadius: "16px",
+              padding: "1.25rem",
+              maxWidth: "420px",
+              width: "100%",
+              color: "var(--ops-text)",
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 style={{ margin: "0 0 0.35rem 0", fontSize: "1rem", fontWeight: 900 }}>
+              Cerrar mi Caja — Partida Doble
+            </h3>
+            <p style={{ margin: "0 0 1rem 0", fontSize: "0.78rem", color: "var(--ops-text-muted)" }}>
+              Saldo esperado en mano: <strong>{formatMoney(Math.max(0, receivedCash - spentCash))}</strong>
+            </p>
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.75rem" }}>
+              <div>
+                <label style={{ display: "block", fontSize: "0.74rem", fontWeight: 700, marginBottom: "4px" }}>
+                  Efectivo físico a devolver hoy (COP)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={declaredReturnStr}
+                  onChange={(e) => setDeclaredReturnStr(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "0.65rem",
+                    borderRadius: "8px",
+                    border: "1px solid var(--ops-border)",
+                    backgroundColor: "var(--ops-bg)",
+                    color: "var(--ops-text)",
+                    fontWeight: 800,
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ display: "block", fontSize: "0.74rem", fontWeight: 700, marginBottom: "4px" }}>
+                  Arrastre para mañana (máx {formatMoney(rolloverPolicy.max_rollover_amount)} / {rolloverPolicy.max_consecutive_days} días)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={declaredRolloverStr}
+                  onChange={(e) => setDeclaredRolloverStr(e.target.value)}
+                  style={{
+                    width: "100%",
+                    padding: "0.65rem",
+                    borderRadius: "8px",
+                    border: "1px solid var(--ops-border)",
+                    backgroundColor: "var(--ops-bg)",
+                    color: "var(--ops-text)",
+                    fontWeight: 800,
+                  }}
+                />
+              </div>
+            </div>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.6rem", marginTop: "1.1rem" }}>
+              <button
+                type="button"
+                onClick={() => setShowCloseCashModal(false)}
+                style={{
+                  padding: "0.55rem 0.9rem",
+                  borderRadius: "8px",
+                  border: "1px solid var(--ops-border)",
+                  backgroundColor: "transparent",
+                  color: "var(--ops-text-muted)",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={cashActionLoading}
+                onClick={handleDeclareCloseCash}
+                style={{
+                  padding: "0.55rem 1rem",
+                  borderRadius: "8px",
+                  border: "none",
+                  backgroundColor: "#10B981",
+                  color: "#FFFFFF",
+                  fontWeight: 800,
+                  cursor: cashActionLoading ? "not-allowed" : "pointer",
+                }}
+              >
+                Confirmar Cierre
               </button>
             </div>
           </div>
