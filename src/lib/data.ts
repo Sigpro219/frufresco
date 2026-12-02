@@ -3,6 +3,7 @@ import { unstable_cache } from 'next/cache';
 import { supabase, createAdminClient, type Product } from './supabase';
 import { filterStorefrontProductsByFrioganMode } from './storefront/storefrontEngine';
 import type { FrioganStorefrontMode } from './storefront/storefrontContracts';
+import { evaluateCostAndonStatus } from './commercial/costFreshnessGuard';
 
 const STOREFRONT_PRODUCT_FALLBACK_COLUMNS =
   'id, sku, name, display_name, name_en, description, category, inventory_group, tags, unit_of_measure, web_unit, weight_kg, options_config, image_url, web_conversion_factor, accounting_id, iva_rate, keywords, is_active, show_on_web, min_inventory_level';
@@ -56,14 +57,35 @@ const getVisibleProductsCached = unstable_cache(
       // Safe fallback
     }
 
-    const { data, error } = await dbClient
-      .from('products')
-      .select(STOREFRONT_PRODUCT_COLUMNS)
-      .eq('is_active', true)
-      .eq('show_on_web', true)
-      .eq('pricing_model_prices.model_id', modelId)
-      .order('name', { ascending: true })
-      .limit(500);
+    const [{ data, error }, { data: ccmRows, error: ccmErr }] = await Promise.all([
+      dbClient
+        .from('products')
+        .select(STOREFRONT_PRODUCT_COLUMNS)
+        .eq('is_active', true)
+        .eq('show_on_web', true)
+        .eq('pricing_model_prices.model_id', modelId)
+        .order('name', { ascending: true })
+        .limit(500),
+      dbClient
+        .from('commercial_cost_matrix')
+        .select('product_id, manual_cost, updated_at')
+        .eq('is_active', true)
+    ]);
+
+    let validCostIds: Set<string> | null = null;
+    if (!ccmErr && Array.isArray(ccmRows)) {
+      const nowMs = Date.now();
+      validCostIds = new Set(
+        ccmRows
+          .filter((row: any) => !evaluateCostAndonStatus(row.manual_cost, row.updated_at, nowMs).isBlocked)
+          .map((row: any) => row.product_id)
+      );
+    } else if (ccmErr) {
+      console.warn('Warning reading commercial_cost_matrix in getVisibleProducts:', ccmErr.message);
+    }
+
+    const isAllowedOnStorefront = (p: Product) =>
+      !lockedIds.has(p.id) && (validCostIds === null || validCostIds.has(p.id));
 
     if (error) {
       console.error('Error fetching products with prices, trying fallback:', error.message);
@@ -78,10 +100,10 @@ const getVisibleProductsCached = unstable_cache(
         console.error('Fallback products fetch failed:', fallbackError);
         return [];
       }
-      const fallbackList = ((fallbackData || []) as Product[]).filter(p => !lockedIds.has(p.id));
+      const fallbackList = ((fallbackData || []) as Product[]).filter(isAllowedOnStorefront);
       return fallbackList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }));
     }
-    const productList = ((data || []) as Product[]).filter(p => !lockedIds.has(p.id));
+    const productList = ((data || []) as Product[]).filter(isAllowedOnStorefront);
     return productList.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'es', { sensitivity: 'base' }));
   },
   ['visible-products'],

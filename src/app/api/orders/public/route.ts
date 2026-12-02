@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { resolvePricingModelId, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 import {
@@ -485,6 +486,12 @@ export async function POST(request: Request) {
             // Compensación ACID: Eliminar orden huérfana para evitar registros corruptos sin productos
             await supabase.from('orders').delete().eq('id', orderData.id);
             return NextResponse.json({ error: `Error registrando los productos del pedido: ${itemsError.message}` }, { status: 500 });
+        }
+
+        try {
+            await rebalanceStagingSpacesForDates(supabase, [orderData.delivery_date]);
+        } catch (rebErr) {
+            console.warn('[Public Order API] Advertencia rebalanceando espacios:', rebErr);
         }
 
         // Escenario 229 (SDD): Si el pedido es de un colaborador con Deducción de Nómina (Crédito Empleado),

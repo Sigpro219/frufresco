@@ -5,6 +5,11 @@ import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
+import {
+    evaluateAgreementEffectiveWindow,
+    countOpenUnbilledOrdersForClients,
+    buildPostCutoffConfirmMessage,
+} from '@/lib/commercial/agreementEffectiveGuard';
 
 const formatCompactMoney = (num: number): string => {
     if (Math.abs(num) >= 1_000_000) {
@@ -68,10 +73,12 @@ import {
     BookOpen,
     ChevronDown,
     ChevronUp,
-    Copy
+    Copy,
+    Pencil
 } from 'lucide-react';
 
-export type SpecialModelId = 'nutresa' | 'colsubsidio' | 'general_quincenal' | 'general_mensual';
+export type SpecialModelId = string;
+export const isGeneralListModel = (id: string) => id !== 'nutresa' && id !== 'colsubsidio';
 
 export interface AgreementItem {
     id: string;
@@ -511,6 +518,50 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
     const [selectedClientIdsForRun, setSelectedClientIdsForRun] = useState<string[]>([]);
     const [clientModalSearch, setClientModalSearch] = useState('');
     const [clientModalFilterTab, setClientModalFilterTab] = useState<ClientModalFilterTab>('roster');
+    const [tier2Expanded, setTier2Expanded] = useState(false);
+    const [renamingModelId, setRenamingModelId] = useState<string | null>(null);
+    const [renamingModelValue, setRenamingModelValue] = useState('');
+    const [savingModelName, setSavingModelName] = useState(false);
+
+    const handleRenameTier2Model = async (modelId: string) => {
+        const trimmed = renamingModelValue.trim();
+        if (!trimmed) {
+            setRenamingModelId(null);
+            return;
+        }
+        setSavingModelName(true);
+        try {
+            const { error } = await supabase
+                .from('special_agreement_models')
+                .update({ name: trimmed, updated_at: new Date().toISOString() })
+                .eq('id', modelId);
+            if (error) throw error;
+            setModelsMeta(prev => {
+                const existing: SpecialModelMetadata = prev[modelId] || {
+                    id: modelId,
+                    name: trimmed,
+                    subtitle: 'Nivel 2 · Lista Especial Editable',
+                    cycle_type: 'tier2_general',
+                    default_duration_days: 30,
+                    master_quote_id: '',
+                    start_date: '',
+                    valid_until: ''
+                };
+                return {
+                    ...prev,
+                    [modelId]: { ...existing, id: modelId, name: trimmed }
+                };
+            });
+            setRenamingModelId(null);
+            setSuccessMsg(`Lista renombrada a "${trimmed}".`);
+            setTimeout(() => setSuccessMsg(null), 3000);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : 'Error al renombrar';
+            alert(msg);
+        } finally {
+            setSavingModelName(false);
+        }
+    };
 
     // Cambiar de tarjeta de modelo reseteando filtros incompatibles (Fix Hallazgo #5)
     const handleSelectModel = (modelId: SpecialModelId) => {
@@ -575,21 +626,20 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     }
                 });
                 setModelsMeta(prev => {
-                    const next = { ...prev };
+                    const next: Record<SpecialModelId, SpecialModelMetadata> = { ...prev };
                     typedModels.forEach((m) => {
                         const key = m.id as SpecialModelId;
-                        if (next[key]) {
-                            next[key] = {
-                                id: key,
-                                name: m.name || next[key].name,
-                                subtitle: m.subtitle || next[key].subtitle,
-                                cycle_type: m.cycle_type || next[key].cycle_type,
-                                default_duration_days: Number(m.default_duration_days) || next[key].default_duration_days,
-                                master_quote_id: m.master_quote_id || next[key].master_quote_id,
-                                start_date: m.start_date || next[key].start_date,
-                                valid_until: m.valid_until || next[key].valid_until
-                            };
-                        }
+                        const existing = next[key];
+                        next[key] = {
+                            id: key,
+                            name: m.name || existing?.name || key,
+                            subtitle: m.subtitle || existing?.subtitle || 'Nivel 2 · Lista Especial Editable',
+                            cycle_type: m.cycle_type || existing?.cycle_type || 'tier2_general',
+                            default_duration_days: Number(m.default_duration_days) || existing?.default_duration_days || 30,
+                            master_quote_id: m.master_quote_id || existing?.master_quote_id || '',
+                            start_date: m.start_date || existing?.start_date || '',
+                            valid_until: m.valid_until || existing?.valid_until || ''
+                        };
                     });
                     return next;
                 });
@@ -601,13 +651,17 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 general_quincenal: [],
                 general_mensual: []
             };
+            typedModels.forEach((m) => {
+                if (m.id && !newMap[m.id]) newMap[m.id] = [];
+            });
             const clientSubs: Record<string, SpecialModelId[]> = {};
             const lastAppMap: Record<string, string> = {};
 
             const typedRoster = (rosterRes.data || []) as DbRosterRow[];
             typedRoster.forEach((r) => {
                 const mId = r.model_id as SpecialModelId;
-                if (newMap[mId] && !newMap[mId].includes(r.client_id)) {
+                if (!newMap[mId]) newMap[mId] = [];
+                if (!newMap[mId].includes(r.client_id)) {
                     newMap[mId].push(r.client_id);
                 }
                 if (!clientSubs[r.client_id]) clientSubs[r.client_id] = [];
@@ -1622,7 +1676,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     setAgreementItems(finalItems);
 
                     // Persistencia inmediata del borrador en BD (app_settings) para inmunidad ante F5 / recargas
-                    if (selectedClient === 'general_quincenal' || selectedClient === 'general_mensual') {
+                    if (isGeneralListModel(selectedClient)) {
                         await saveGeneralListDraftToDb(selectedClient, finalItems);
                     }
 
@@ -1764,7 +1818,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             our_counterproposal: item.client_proposed_price
         }));
         setAgreementItems(updated);
-        if (selectedClient === 'general_quincenal' || selectedClient === 'general_mensual') {
+        if (isGeneralListModel(selectedClient)) {
             saveGeneralListDraftToDb(selectedClient, updated);
         }
         setSuccessMsg('Precios no congelados restaurados a los valores vigentes de la lista anterior.');
@@ -1845,6 +1899,25 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
 
     // Confirmar y ejecutar la Consagración Real en Base de Datos (Fuente Única de Verdad: quotes + quote_items + special_agreement_model_clients + app_settings + profiles)
     const handleConfirmConsagration = async () => {
+        const finalClientIds = Array.from(new Set(selectedClientIdsForRun));
+        const effectiveEval = evaluateAgreementEffectiveWindow(modalStartDate);
+        let postCutoffConfirmed = false;
+
+        if (effectiveEval.requiresPostCutoffWarning) {
+            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, finalClientIds);
+            const confirmed = window.confirm(
+                buildPostCutoffConfirmMessage({
+                    agreementName: modelsMeta[selectedClient]?.name || selectedClient,
+                    startDate: modalStartDate,
+                    formattedTime: effectiveEval.formattedTime,
+                    openUnbilledOrdersCount: openUnbilledCount,
+                    affectedClientsCount: finalClientIds.length,
+                })
+            );
+            if (!confirmed) return;
+            postCutoffConfirmed = true;
+        }
+
         setIsSaving(true);
         try {
             const currentMeta = modelsMeta[selectedClient];
@@ -1852,7 +1925,6 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             const previousRosterIds = modelClientsMap[selectedClient] || [];
 
             // Respetar la selección explícita de clientes y sucursales enviada desde el modal
-            const finalClientIds = Array.from(new Set(selectedClientIdsForRun));
             const removedClientIds = previousRosterIds.filter(cid => !finalClientIds.includes(cid));
 
             // 1. Actualizar los precios (unit_price y cost_basis) en quote_items del Acuerdo Maestro
@@ -2010,6 +2082,19 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 }
             }));
 
+            if (postCutoffConfirmed) {
+                try {
+                    const { data: authData } = await supabase.auth.getUser();
+                    await supabase.from('audit_logs').insert({
+                        user_id: authData?.user?.id || null,
+                        action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
+                        details: `Camino 2 ("${currentMeta.name}") consagrado con vigencia desde ${modalStartDate} a las ${effectiveEval.formattedTime} para ${finalClientIds.length} clientes/sedes.`
+                    });
+                } catch (auditErr) {
+                    console.warn('Advertencia registrando auditoría post-1PM:', auditErr);
+                }
+            }
+
             await fetchModelsAndRoster();
             setIsConsagrateModalOpen(false);
             setSuccessMsg(
@@ -2081,7 +2166,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     } else if (colsubsidioStatusFilter === 'frozen') {
                         matchesQuickFilter = Boolean(item.is_frozen_override);
                     }
-                } else if ((selectedClient === 'general_quincenal' || selectedClient === 'general_mensual') && generalListQuickFilter !== 'all') {
+                } else if (isGeneralListModel(selectedClient) && generalListQuickFilter !== 'all') {
                     if (generalListQuickFilter === 'with_demand') {
                         matchesQuickFilter = (item.demand_volume || 0) > 0;
                     } else if (generalListQuickFilter === 'low_margin') {
@@ -2202,7 +2287,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
         });
     }, [allB2BClients, modelClientsMap, selectedClient, clientModalFilterTab, clientModalSearch, selectedClientIdsForRun]);
 
-    const isGeneralList = selectedClient === 'general_quincenal' || selectedClient === 'general_mensual';
+    const isGeneralList = isGeneralListModel(selectedClient);
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
@@ -2482,6 +2567,163 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     </div>
                 </div>
             </div>
+
+            {/* NIVEL 2 — REJILLA COMPACTA COLAPSABLE DE LISTAS ADICIONALES (OPCIÓN 2A) */}
+            {(() => {
+                const tier2List = Object.values(modelsMeta)
+                    .filter((m) => !['nutresa', 'colsubsidio', 'general_quincenal', 'general_mensual'].includes(m.id))
+                    .sort((a, b) => a.id.localeCompare(b.id, 'es', { numeric: true }));
+                if (tier2List.length === 0) return null;
+                const activeWithClients = tier2List.filter((m) => (modelClientsMap[m.id]?.length || 0) > 0 || m.id === selectedClient);
+                const visibleTier2 = tier2Expanded
+                    ? tier2List
+                    : (activeWithClients.length > 0 ? activeWithClients : tier2List.slice(0, 5));
+
+                return (
+                    <div style={{
+                        backgroundColor: '#F8FAFC',
+                        border: `1px solid ${THEME.colors.border}`,
+                        borderRadius: THEME.radius.lg,
+                        padding: '0.75rem 1rem',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '0.6rem'
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                                    Nivel 2 · Listas Especiales Adicionales ({tier2List.length})
+                                </span>
+                                <span style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: 600 }}>
+                                    Haz clic en una lista para gestionarla o en el lápiz para renombrar
+                                </span>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => setTier2Expanded((v) => !v)}
+                                style={{
+                                    padding: '0.3rem 0.7rem',
+                                    borderRadius: '6px',
+                                    border: `1px solid ${THEME.colors.border}`,
+                                    backgroundColor: 'white',
+                                    color: '#0F172A',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px'
+                                }}
+                            >
+                                {tier2Expanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+                                {tier2Expanded ? 'Contraer Nivel 2' : `Ver las ${tier2List.length} listas`}
+                            </button>
+                        </div>
+
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            {visibleTier2.map((m) => {
+                                const isActive = selectedClient === m.id;
+                                const count = modelClientsMap[m.id]?.length || 0;
+                                const isRenaming = renamingModelId === m.id;
+
+                                return (
+                                    <div
+                                        key={m.id}
+                                        onClick={() => { if (!isRenaming) handleSelectModel(m.id); }}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '0.4rem 0.65rem',
+                                            borderRadius: '8px',
+                                            backgroundColor: isActive ? '#EEF2FF' : 'white',
+                                            border: isActive ? '2px solid #4F46E5' : `1px solid ${THEME.colors.border}`,
+                                            cursor: 'pointer',
+                                            fontSize: '0.76rem',
+                                            fontWeight: isActive ? 800 : 700,
+                                            color: isActive ? '#312E81' : '#0F172A'
+                                        }}
+                                    >
+                                        {isRenaming ? (
+                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }} onClick={(e) => e.stopPropagation()}>
+                                                <input
+                                                    type="text"
+                                                    value={renamingModelValue}
+                                                    onChange={(e) => setRenamingModelValue(e.target.value)}
+                                                    onKeyDown={(e) => {
+                                                        if (e.key === 'Enter') handleRenameTier2Model(m.id);
+                                                        if (e.key === 'Escape') setRenamingModelId(null);
+                                                    }}
+                                                    autoFocus
+                                                    style={{
+                                                        width: '130px',
+                                                        padding: '2px 6px',
+                                                        fontSize: '0.74rem',
+                                                        border: '1px solid #4F46E5',
+                                                        borderRadius: '4px',
+                                                        outline: 'none'
+                                                    }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    disabled={savingModelName}
+                                                    onClick={() => handleRenameTier2Model(m.id)}
+                                                    style={{ border: 'none', background: '#4F46E5', color: 'white', borderRadius: '4px', padding: '2px 5px', cursor: 'pointer' }}
+                                                    title="Guardar nombre"
+                                                >
+                                                    <Check size={12} />
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setRenamingModelId(null)}
+                                                    style={{ border: 'none', background: '#E2E8F0', color: '#475569', borderRadius: '4px', padding: '2px 5px', cursor: 'pointer' }}
+                                                    title="Cancelar"
+                                                >
+                                                    <X size={12} />
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <>
+                                                <span>{m.name}</span>
+                                                <span style={{
+                                                    fontSize: '0.66rem',
+                                                    fontWeight: 800,
+                                                    backgroundColor: count > 0 ? '#DCFCE7' : '#F1F5F9',
+                                                    color: count > 0 ? '#166534' : '#64748B',
+                                                    padding: '1px 6px',
+                                                    borderRadius: '999px'
+                                                }}>
+                                                    {count}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={(e) => {
+                                                        e.stopPropagation();
+                                                        setRenamingModelId(m.id);
+                                                        setRenamingModelValue(m.name);
+                                                    }}
+                                                    title="Renombrar lista"
+                                                    style={{
+                                                        border: 'none',
+                                                        background: 'transparent',
+                                                        color: '#64748B',
+                                                        padding: '2px',
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center'
+                                                    }}
+                                                >
+                                                    <Pencil size={12} />
+                                                </button>
+                                            </>
+                                        )}
+                                    </div>
+                                );
+                            })}
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* NOTIFICACIÓN ÉXITO */}
             {successMsg && (
@@ -5170,33 +5412,46 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                                 </div>
 
                                 {(() => {
-                                    const todayBogota = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
-                                    const isImmediateToday = modalStartDate === todayBogota;
-                                    const isFutureDate = modalStartDate > todayBogota;
+                                    const effectiveEval = evaluateAgreementEffectiveWindow(modalStartDate);
+                                    const isImmediateToday = effectiveEval.status === 'same_day_morning' || effectiveEval.status === 'same_day_after_cutoff';
+                                    const isFutureDate = effectiveEval.status === 'future';
+                                    const isPostCutoff = effectiveEval.requiresPostCutoffWarning;
+                                    const bg = isPostCutoff ? '#FEF2F2' : isImmediateToday ? '#ECFDF5' : isFutureDate ? '#EFF6FF' : '#FFFBEB';
+                                    const border = isPostCutoff ? '#FECACA' : isImmediateToday ? '#A7F3D0' : isFutureDate ? '#BFDBFE' : '#FDE68A';
+                                    const accent = isPostCutoff ? '#DC2626' : isImmediateToday ? '#059669' : isFutureDate ? '#2563EB' : '#D97706';
+                                    const titleColor = isPostCutoff ? '#991B1B' : isImmediateToday ? '#065F46' : isFutureDate ? '#1E40AF' : '#92400E';
                                     return (
                                         <div style={{
                                             padding: '10px 12px',
                                             borderRadius: '10px',
-                                            backgroundColor: isImmediateToday ? '#ECFDF5' : isFutureDate ? '#EFF6FF' : '#FFFBEB',
-                                            border: `1px solid ${isImmediateToday ? '#A7F3D0' : isFutureDate ? '#BFDBFE' : '#FDE68A'}`,
+                                            backgroundColor: bg,
+                                            border: `1px solid ${border}`,
                                             display: 'flex',
                                             alignItems: 'flex-start',
                                             gap: '10px',
                                             marginBottom: '1.25rem'
                                         }}>
-                                            <Clock size={16} color={isImmediateToday ? '#059669' : isFutureDate ? '#2563EB' : '#D97706'} style={{ marginTop: '2px', flexShrink: 0 }} />
+                                            {isPostCutoff ? (
+                                                <AlertTriangle size={16} color={accent} style={{ marginTop: '2px', flexShrink: 0 }} />
+                                            ) : (
+                                                <Clock size={16} color={accent} style={{ marginTop: '2px', flexShrink: 0 }} />
+                                            )}
                                             <div style={{ fontSize: '0.74rem', lineHeight: 1.45, color: '#1E293B' }}>
-                                                <div style={{ fontWeight: 800, color: isImmediateToday ? '#065F46' : isFutureDate ? '#1E40AF' : '#92400E', marginBottom: '2px' }}>
-                                                    {isImmediateToday
-                                                        ? 'Activación inmediata hoy mismo'
+                                                <div style={{ fontWeight: 800, color: titleColor, marginBottom: '2px' }}>
+                                                    {isPostCutoff
+                                                        ? `Alerta operativa (${effectiveEval.formattedTime}): pasó la 1:00 p. m. COT`
+                                                        : isImmediateToday
+                                                        ? 'Activación inmediata hoy mismo (antes de 1:00 p. m.)'
                                                         : isFutureDate
-                                                        ? `Activación programada (${modalStartDate} a las 00:00 h)`
+                                                        ? `Activación programada (${modalStartDate} a las 00:01 h)`
                                                         : `Vigencia retroactiva desde ${modalStartDate} (00:00 h)`}
                                                 </div>
                                                 <div style={{ color: '#475569' }}>
-                                                    {isImmediateToday
-                                                        ? 'Al confirmar, las tarifas entran en vigor de inmediato para todos los pedidos de hoy y rigen hasta las '
-                                                        : `Las tarifas se activarán automáticamente a las 00:00 h (medianoche Bogotá) del ${modalStartDate} y regirán hasta las `}
+                                                    {isPostCutoff
+                                                        ? 'Los pedidos se montan después de la 1:00 p. m. Activar para hoy puede afectar la operación; el sistema pedirá confirmación explícita antes de guardar. Vigente hasta las '
+                                                        : isImmediateToday
+                                                        ? 'Al confirmar, las tarifas entran en vigor de inmediato para los pedidos de hoy y rigen hasta las '
+                                                        : `Las tarifas se activarán automáticamente a las 00:01 h del ${modalStartDate} y regirán hasta las `}
                                                     <strong>23:59 h del {modalEndDate || 'día de vencimiento'}</strong>.
                                                 </div>
                                             </div>
@@ -5711,7 +5966,18 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                             gap: '10px'
                         }}>
                             <div style={{ fontSize: '0.78rem', color: '#334155', fontWeight: 600 }}>
-                                Se actualizarán <strong>{agreementItems.length} SKUs</strong> y se aplicarán a <strong>{selectedClientIdsForRun.length} clientes/sucursales</strong> del <strong>{modalStartDate}</strong> al <strong>{modalEndDate}</strong>.
+                                <div>
+                                    Se actualizarán <strong>{agreementItems.length} SKUs</strong> y se aplicarán a <strong>{selectedClientIdsForRun.length} clientes/sucursales</strong> del <strong>{modalStartDate}</strong> al <strong>{modalEndDate}</strong>.
+                                </div>
+                                {(() => {
+                                    const ev = evaluateAgreementEffectiveWindow(modalStartDate);
+                                    if (!ev.requiresPostCutoffWarning) return null;
+                                    return (
+                                        <div style={{ marginTop: '4px', color: '#B91C1C', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.74rem' }}>
+                                            <AlertTriangle size={14} /> Alerta ({ev.formattedTime}): pasó la 1:00 p. m. COT — activar para hoy puede afectar pedidos en curso.
+                                        </div>
+                                    );
+                                })()}
                             </div>
                             <div style={{ display: 'flex', gap: '10px' }}>
                                 <button

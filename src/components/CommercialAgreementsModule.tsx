@@ -5,6 +5,11 @@ import { supabase, fetchAllRows } from '@/lib/supabase';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { getBogotaDateString, addBogotaDays, diffBogotaDays, formatBogotaDate, parseBogotaDate } from '@/lib/dateUtils';
 import {
+    evaluateAgreementEffectiveWindow,
+    countOpenUnbilledOrdersForClients,
+    buildPostCutoffConfirmMessage,
+} from '@/lib/commercial/agreementEffectiveGuard';
+import {
     checkClientAgreementConflicts,
     formatAgreementConflictPrompt,
     cleanupConflictingAgreementsForClients
@@ -3054,6 +3059,29 @@ export default function CommercialAgreementsModule() {
                 : [b2bClients.find(c => c.id === selectedClientId)].filter(Boolean);
 
             if (targetClients.length === 0) throw new Error('No se encontraron clientes seleccionados');
+
+            // Escenario 521 (F3): Corte operativo 1:00 p.m. COT para vigencias el mismo día (no restrictivo)
+            const effectiveEval = evaluateAgreementEffectiveWindow(startDate || getBogotaDateString());
+            let postCutoffConfirmed = false;
+            const targetIds = targetClients.map(c => c.id).filter(Boolean);
+            if (effectiveEval.requiresPostCutoffWarning) {
+                const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, targetIds);
+                const label = agreementName.trim() || targetClients[0]?.company_name || 'Nuevo Acuerdo Comercial';
+                const confirmed = window.confirm(
+                    buildPostCutoffConfirmMessage({
+                        agreementName: label,
+                        startDate: startDate || getBogotaDateString(),
+                        formattedTime: effectiveEval.formattedTime,
+                        openUnbilledOrdersCount: openUnbilledCount,
+                        affectedClientsCount: targetIds.length,
+                    })
+                );
+                if (!confirmed) {
+                    setSavingAgreement(false);
+                    return;
+                }
+                postCutoffConfirmed = true;
+            }
             
             const numDuration = Math.max(1, Number(durationValue) || 1);
             const expiry = parseBogotaDate(startDate);
@@ -3304,6 +3332,15 @@ export default function CommercialAgreementsModule() {
                 }
                 showToast(`Acuerdo comercial activado con éxito para ${targetClients[0]?.company_name || 'el cliente'} (${itemsTemplate.length} productos asociados)!`, 'success');
             }
+
+            if (postCutoffConfirmed) {
+                await supabase.from('audit_logs').insert({
+                    user_id: user?.id || null,
+                    action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
+                    details: `Camino 3 (Creación): Acuerdo "${agreementName.trim() || targetClients[0]?.company_name || 'Institucional'}" activado con inicio ${startDate || getBogotaDateString()} a las ${effectiveEval.formattedTime} para ${targetIds.length} cliente(s).`
+                });
+            }
+
             setIsCreateModalOpen(false);
             
             // Reset modal states
@@ -3467,6 +3504,27 @@ export default function CommercialAgreementsModule() {
 
     const handleEditSubmit = async () => {
         if (!editingAgreement) return;
+
+        // Escenario 521 (F3): Corte operativo 1:00 p.m. COT para vigencias el mismo día (no restrictivo)
+        const effectiveStart = editStartDate || getBogotaDateString();
+        const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStart);
+        let postCutoffConfirmed = false;
+        if (effectiveEval.requiresPostCutoffWarning) {
+            const targetIds = editingAgreement.client_id ? [editingAgreement.client_id] : [];
+            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, targetIds);
+            const agLabel = editingAgreement.model_snapshot_name || editingAgreement.profiles?.company_name || editingAgreement.client_name || 'Acuerdo Comercial';
+            const confirmed = window.confirm(
+                buildPostCutoffConfirmMessage({
+                    agreementName: agLabel,
+                    startDate: effectiveStart,
+                    formattedTime: effectiveEval.formattedTime,
+                    openUnbilledOrdersCount: openUnbilledCount,
+                    affectedClientsCount: Math.max(1, targetIds.length),
+                })
+            );
+            if (!confirmed) return;
+            postCutoffConfirmed = true;
+        }
         
         setEditSaving(true);
         try {
@@ -3632,6 +3690,14 @@ export default function CommercialAgreementsModule() {
                 showToast(`Acuerdo modificado con éxito. Se actualizaron ${uniqueItems.length} precios de productos.`, 'success');
             } else {
                 showToast(`Acuerdo modificado con éxito. Fechas actualizadas.`, 'success');
+            }
+
+            if (postCutoffConfirmed) {
+                await supabase.from('audit_logs').insert({
+                    user_id: user?.id || null,
+                    action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
+                    details: `Camino 3 (Edición): Acuerdo "${editingAgreement.model_snapshot_name || editingAgreement.client_name || editingAgreement.id}" actualizado con inicio ${effectiveStart} a las ${effectiveEval.formattedTime}.`
+                });
             }
             
             setIsEditModalOpen(false);

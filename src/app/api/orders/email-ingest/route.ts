@@ -2289,7 +2289,7 @@ export async function POST(req: Request) {
 <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400..900;1,400..900&display=swap" rel="stylesheet">
 <div style="font-family: 'Playfair Display', Georgia, serif; color: #286a36; padding: 40px; background-color: #ffffff; max-width: 600px; margin: auto;">
     <center>
-        <img src="https://frufresco-liard.vercel.app/logo-investments.png" width="150" style="margin-bottom: 20px;" alt="Investments Cortés Logo">
+        <img src="${(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co').replace(/\/$/, '')}/logo-investments.png" width="150" style="margin-bottom: 20px;" alt="Investments Cortés Logo">
         <h1 style="color: #286a36; font-size: 28px; margin-bottom: 10px;">¡Gracias por tu compra${clientName ? `, ${clientName}` : ''}!</h1>
         <p style="font-size: 16px; color: #555; margin-top: 0;">Hemos recibido tu pedido con éxito y ya está en preparación.</p>
     </center>

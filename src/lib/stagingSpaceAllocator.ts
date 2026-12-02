@@ -626,6 +626,245 @@ export async function ensureUniversalStagingSpaces(
  * - Si amplía bahías (falta espacio): desplaza hacia arriba (slot + expandCount) todas las órdenes posteriores
  *   para abrir el hueco contiguo necesario, erradicando colisiones.
  */
+export interface RebalancedOrderUpdate {
+    id: string;
+    warehouse_spaces: number[] | null;
+    logistics_data?: any;
+}
+
+/**
+ * Determines whether an order's staging spaces are physically frozen/immutable:
+ * - Any operational status past `pending_approval` (`para_compra`, `picking`, `shipped`, `delivered`, etc.)
+ * - Any `pending_approval` order already stamped with `logistics_data.spaces_locked_at` (entered print/wizard)
+ * - Any order with `logistics_data.spaces_manual_override === true`
+ */
+export function isOrderSpaceLocked(order: any): boolean {
+    const status = String(order?.status || '').trim();
+    if (status === 'cancelled' || status === 'pending_payment' || status === 'billing_only') {
+        return false;
+    }
+    if (status && status !== 'pending_approval') {
+        return true;
+    }
+    const log = order?.logistics_data;
+    if (log && (log.spaces_locked_at || log.spaces_manual_override)) {
+        return true;
+    }
+    return false;
+}
+
+function sameSpaceArray(a: any, b: number[] | null): boolean {
+    if (b === null) return a === null || a === undefined;
+    if (!Array.isArray(a)) return false;
+    if (a.length !== b.length) return false;
+    return a.every((v, idx) => Number(v) === Number(b[idx]));
+}
+
+/**
+ * Pure deterministic rebalance for all orders on a single `delivery_date`:
+ * - Cancelled orders clear `warehouse_spaces = null`.
+ * - Locked orders (`isOrderSpaceLocked === true` with existing `warehouse_spaces`) keep their slots frozen.
+ * - Unlocked `pending_approval` orders form a live queue sorted strictly descending by combined weight
+ *   (Parent + $0 off-agreement child), taking contiguous free slots first-fit from 1 (elastic 121+).
+ */
+export function computeRebalancedStagingSpaces(
+    ordersForDate: any[],
+    config: StagingAllocatorConfig = {}
+): { spacesMap: Record<string, number[]>; updates: RebalancedOrderUpdate[] } {
+    const avgKgPerCrate = config.avg_kg_per_crate ?? 12.5;
+    const spaceCapacity = config.space_capacity ?? 36;
+
+    const spacesMap: Record<string, number[]> = {};
+    const updates: RebalancedOrderUpdate[] = [];
+    const occupiedSlots = new Set<number>();
+
+    const byId = new Map<string, any>();
+    (ordersForDate || []).forEach((o) => {
+        if (o?.id) byId.set(o.id, o);
+    });
+
+    // 1. Limpiar cancelados
+    (ordersForDate || []).forEach((o) => {
+        if (!o?.id) return;
+        if (o.status === 'cancelled' && Array.isArray(o.warehouse_spaces) && o.warehouse_spaces.length > 0) {
+            updates.push({ id: o.id, warehouse_spaces: null });
+        }
+    });
+
+    // 2. Reservar bahías congeladas (inmutables)
+    const lockedOrders = (ordersForDate || [])
+        .filter((o) => o?.id && isOrderSpaceLocked(o) && Array.isArray(o.warehouse_spaces) && o.warehouse_spaces.length > 0)
+        .sort((a, b) => compareOrderTieBreak(a.id, a.sequence_id, b.id, b.sequence_id));
+
+    lockedOrders.forEach((o) => {
+        const cleanSlots = o.warehouse_spaces.map(Number).filter((n: number) => Number.isFinite(n) && n > 0);
+        if (cleanSlots.length === 0) return;
+        cleanSlots.forEach((slot: number) => occupiedSlots.add(slot));
+        spacesMap[o.id] = cleanSlots;
+    });
+
+    // 3. Recolectar fila viva (`pending_approval` no bloqueados)
+    const liveOrders = (ordersForDate || []).filter(
+        (o) => o?.id && o.status === 'pending_approval' && !isOrderSpaceLocked(o)
+    );
+
+    const liveIds = new Set(liveOrders.map((o) => o.id));
+    const splitChildByParent = new Map<string, any[]>();
+    const splitChildIds = new Set<string>();
+    const inheritedFromLocked: { child: any; parentSpaces: number[] }[] = [];
+
+    liveOrders.forEach((o) => {
+        const log = o.logistics_data;
+        const parentId = log?.is_off_agreement_split ? log?.parent_order_id : null;
+        if (!parentId) return;
+        if (spacesMap[parentId]) {
+            splitChildIds.add(o.id);
+            inheritedFromLocked.push({ child: o, parentSpaces: spacesMap[parentId] });
+            return;
+        }
+        if (liveIds.has(parentId)) {
+            splitChildIds.add(o.id);
+            const list = splitChildByParent.get(parentId) || [];
+            list.push(o);
+            splitChildByParent.set(parentId, list);
+        }
+    });
+
+    // Hijos split cuyo padre ya está congelado heredan su mismo espacio
+    inheritedFromLocked.forEach(({ child, parentSpaces }) => {
+        spacesMap[child.id] = parentSpaces;
+        const expectedLabel = `${formatSpaceLabel(parentSpaces)}B`;
+        const prevLabel = child.logistics_data?.assigned_space_label;
+        if (!sameSpaceArray(child.warehouse_spaces, parentSpaces) || prevLabel !== expectedLabel) {
+            updates.push({
+                id: child.id,
+                warehouse_spaces: parentSpaces,
+                logistics_data: { ...(child.logistics_data || {}), assigned_space_label: expectedLabel },
+            });
+        }
+    });
+
+    // Agrupar clústeres vivos y ordenar por peso combinado DESC
+    const clusters = liveOrders
+        .filter((o) => !splitChildIds.has(o.id))
+        .map((parent) => {
+            const linkedChildren = splitChildByParent.get(parent.id) || [];
+            const combinedWeight =
+                resolveOrderWeightKg(parent) +
+                linkedChildren.reduce((sum, c) => sum + resolveOrderWeightKg(c), 0);
+            const { spaces } = calculateCratesAndSpaces(combinedWeight, avgKgPerCrate, spaceCapacity);
+            return { parent, linkedChildren, combinedWeight, spacesNeeded: spaces };
+        })
+        .sort((a, b) => {
+            if (b.combinedWeight !== a.combinedWeight) return b.combinedWeight - a.combinedWeight;
+            return compareOrderTieBreak(a.parent.id, a.parent.sequence_id, b.parent.id, b.parent.sequence_id);
+        });
+
+    let currentCandidate = 1;
+    for (const cluster of clusters) {
+        const { parent, linkedChildren, spacesNeeded } = cluster;
+        const assigned: number[] = [];
+        while (assigned.length < spacesNeeded) {
+            let allFree = true;
+            for (let offset = 0; offset < spacesNeeded; offset++) {
+                if (occupiedSlots.has(currentCandidate + offset)) {
+                    allFree = false;
+                    currentCandidate = currentCandidate + offset + 1;
+                    break;
+                }
+            }
+            if (allFree) {
+                for (let offset = 0; offset < spacesNeeded; offset++) {
+                    const slot = currentCandidate + offset;
+                    assigned.push(slot);
+                    occupiedSlots.add(slot);
+                }
+                currentCandidate += spacesNeeded;
+            }
+        }
+
+        spacesMap[parent.id] = assigned;
+        const hasChildren = linkedChildren.length > 0;
+        const baseLabel = formatSpaceLabel(assigned);
+
+        if (hasChildren) {
+            const parentLabel = `${baseLabel}A`;
+            const prevParentLabel = parent.logistics_data?.assigned_space_label;
+            if (!sameSpaceArray(parent.warehouse_spaces, assigned) || prevParentLabel !== parentLabel) {
+                updates.push({
+                    id: parent.id,
+                    warehouse_spaces: assigned,
+                    logistics_data: { ...(parent.logistics_data || {}), assigned_space_label: parentLabel },
+                });
+            }
+            linkedChildren.forEach((child) => {
+                spacesMap[child.id] = assigned;
+                const childLabel = `${baseLabel}B`;
+                const prevChildLabel = child.logistics_data?.assigned_space_label;
+                if (!sameSpaceArray(child.warehouse_spaces, assigned) || prevChildLabel !== childLabel) {
+                    updates.push({
+                        id: child.id,
+                        warehouse_spaces: assigned,
+                        logistics_data: { ...(child.logistics_data || {}), assigned_space_label: childLabel },
+                    });
+                }
+            });
+        } else {
+            const hasStaleLabel = Boolean(parent.logistics_data?.assigned_space_label);
+            if (!sameSpaceArray(parent.warehouse_spaces, assigned) || hasStaleLabel) {
+                let nextLogistics = parent.logistics_data;
+                if (hasStaleLabel) {
+                    nextLogistics = { ...(parent.logistics_data || {}) };
+                    delete nextLogistics.assigned_space_label;
+                }
+                updates.push({
+                    id: parent.id,
+                    warehouse_spaces: assigned,
+                    ...(hasStaleLabel ? { logistics_data: nextLogistics } : {}),
+                });
+            }
+        }
+    }
+
+    return { spacesMap, updates };
+}
+
+/**
+ * Non-blocking client trigger to rebalance live `pending_approval` staging spaces
+ * (and optionally lock printed/wizard order IDs first) on the serialized server endpoint.
+ */
+export async function triggerStagingSpaceRebalance(
+    deliveryDates: Array<string | null | undefined>,
+    options?: { lockOrderIds?: string[]; lockReason?: string }
+): Promise<Record<string, number[]> | null> {
+    const cleanDates = Array.from(
+        new Set(
+            deliveryDates
+                .map((d) => String(d || '').split('T')[0].trim())
+                .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+        )
+    );
+    if (cleanDates.length === 0 && (!options?.lockOrderIds || options.lockOrderIds.length === 0)) {
+        return null;
+    }
+    try {
+        const res = await fetch('/api/orders/rebalance-staging-spaces', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                deliveryDates: cleanDates,
+                lockOrderIds: options?.lockOrderIds || [],
+                lockReason: options?.lockReason,
+            }),
+        });
+        if (!res.ok) return null;
+        const json = await res.json();
+        return json?.spacesMap || null;
+    } catch {
+        return null;
+    }
+}
+
 export function adjustSpacesWithCascadingShift(
     prevMap: Record<string, number[]>,
     orderId: string,

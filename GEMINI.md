@@ -8,7 +8,7 @@
 ## 2. Guardián Matutino de Cosecha (Session Catch-up Guard)
 - Al recibir la primera interacción de una nueva jornada o semana (ej. lunes a cualquier hora o tras el fin de semana):
   - Verifica si la auditoría de avances y aprendizajes de la jornada previa o fin de semana está pendiente.
-  - Si la última cosecha no ha cubierto el delta reciente, activa al `/agente-cosechador` bajo su ventana dinámica:
+  - Si la última cosecha no ha cubierto el delta reciente, activa al `/cosechador` bajo su ventana dinámica:
     - **Lunes o post-fin de semana:** Últimas 72 horas (desde el viernes 9:00 AM).
     - **Martes a Viernes:** Últimas 24 horas.
   - Genera o actualiza las refacciones en el Arsenal Global (`~/.gemini/config/skills/arsenal/`) aplicando la **Regla de No-Proliferación y Sobrescritura Evolutiva** (degradar a antipatrón la solución anterior y consagrar el nuevo principio).

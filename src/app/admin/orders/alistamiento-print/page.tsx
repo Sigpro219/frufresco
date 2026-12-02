@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { getFriendlyOrderId, formatStructuredSpecification } from '@/lib/orderUtils';
-import { formatSpaceLabel, getOrderSpaceDisplayLabel, ensureUniversalStagingSpaces } from '@/lib/stagingSpaceAllocator';
+import { formatSpaceLabel, getOrderSpaceDisplayLabel, ensureUniversalStagingSpaces, triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { Printer, ArrowLeft, Filter, Layers, CheckSquare, Download, Columns } from 'lucide-react';
 import GoldenPrintStyles from '@/components/print/GoldenPrintStyles';
 import { printViaNewWindow, PrintDocumentSwitcher, getBogotaDate, DirectPdfSaveButton } from '@/components/print';
@@ -468,6 +468,11 @@ export default function AlistamientoSabanaPrintPage() {
 
             // Escenario 299: Garantía universal de asignación de bahías por cubicaje y clúster geográfico
             await ensureUniversalStagingSpaces(rawOrders, supabase);
+            // Escenario 527: Sellar spaces_locked_at síncronamente dentro del mutex al entrar a impresión de alistamiento
+            await triggerStagingSpaceRebalance(
+                (rawOrders || []).map((o: any) => o.delivery_date),
+                { lockOrderIds: (rawOrders || []).map((o: any) => o.id), lockReason: 'alistamiento_print' }
+            );
 
             // Evaluar Atención Especial por Ciclo de Vida para los clientes de la tanda
             const clientProfileIds = Array.from(new Set(

@@ -191,7 +191,7 @@ export function generateOrderConfirmationHtml(data: OrderConfirmationEmailData):
     <table role="presentation" width="100%" style="background-color: #FFFFFF; border-bottom: 2px solid #F1F5F9; padding: 18px 28px;">
       <tr>
         <td style="vertical-align: middle; text-align: left; width: 170px;">
-          <img src="https://frufresco-liard.vercel.app/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
+          <img src="${(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co').replace(/\/$/, '')}/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
         </td>
         <td style="vertical-align: middle; text-align: right; font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="font-size: 13px; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px;">
@@ -599,7 +599,7 @@ export function generateAgreementNotificationHtml(data: AgreementNotificationEma
     <table role="presentation" width="100%" style="background-color: #FFFFFF; border-bottom: 2px solid #F1F5F9; padding: 18px 28px;">
       <tr>
         <td style="vertical-align: middle; text-align: left; width: 170px;">
-          <img src="https://frufresco-liard.vercel.app/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
+          <img src="${(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co').replace(/\/$/, '')}/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
         </td>
         <td style="vertical-align: middle; text-align: right; font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="font-size: 13px; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px;">
@@ -972,7 +972,7 @@ export function generateWeeklyHarvestBulletinHtml(data: WeeklyHarvestBulletinEma
     <table role="presentation" width="100%" style="background-color: #FFFFFF; border-bottom: 2px solid #F1F5F9; padding: 18px 28px;">
       <tr>
         <td style="vertical-align: middle; text-align: left; width: 170px;">
-          <img src="https://frufresco-liard.vercel.app/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
+          <img src="${(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co').replace(/\/$/, '')}/logo-investments.png" width="160" height="auto" alt="Investments Cortés" style="border: 0; display: block; max-height: 54px; object-fit: contain;">
         </td>
         <td style="vertical-align: middle; text-align: right; font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
           <div style="font-size: 13px; font-weight: 800; color: #0F172A; text-transform: uppercase; letter-spacing: 0.5px;">

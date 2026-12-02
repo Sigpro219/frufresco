@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -25,6 +26,7 @@ export async function POST(req: Request) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+    let deletedDeliveryDate: string | null = null;
 
     // 1. Audit log previo a la eliminación
     try {
@@ -33,6 +35,7 @@ export async function POST(req: Request) {
         .select('*')
         .eq('id', orderId)
         .single();
+      deletedDeliveryDate = currentOrder?.delivery_date || null;
 
       const { data: currentItems } = await supabaseAdmin
         .from('order_items')
@@ -77,6 +80,12 @@ export async function POST(req: Request) {
         { success: false, error: `Error eliminando pedido: ${orderErr.message}` }, 
         { status: 500 }
       );
+    }
+
+    try {
+      await rebalanceStagingSpacesForDates(supabaseAdmin, [deletedDeliveryDate]);
+    } catch (rebErr) {
+      console.warn('[Order Delete API] Advertencia rebalanceando espacios:', rebErr);
     }
 
     return NextResponse.json({

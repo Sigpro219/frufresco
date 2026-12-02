@@ -280,7 +280,7 @@ export default function LoginPage() {
         try {
             const baseOrigin = (typeof window !== 'undefined' && window.location.origin)
                 ? window.location.origin
-                : (process.env.NEXT_PUBLIC_SITE_URL || 'https://frufresco-liard.vercel.app');
+                : (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co');
 
             const redirectUrl = `${baseOrigin.replace(/\/$/, '')}/auth/callback?next=${encodeURIComponent('/login?mode=recovery')}`;
             console.log('Solicitando código OTP de recuperación con redirectUrl:', redirectUrl);
@@ -324,7 +324,7 @@ export default function LoginPage() {
         try {
             const baseOrigin = (typeof window !== 'undefined' && window.location.origin)
                 ? window.location.origin
-                : (process.env.NEXT_PUBLIC_SITE_URL || 'https://frufresco-liard.vercel.app');
+                : (process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co');
 
             const redirectUrl = `${baseOrigin.replace(/\/$/, '')}/auth/callback?next=${encodeURIComponent('/login?mode=recovery')}`;
             console.log('Reenviando código OTP de recuperación con redirectUrl:', redirectUrl);

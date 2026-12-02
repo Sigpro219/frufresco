@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useCallback, useMemo, useDeferredValue } from 'react';
 import { supabase } from '@/lib/supabase';
+import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { 
     Mail, ArrowRight, Trash2, RotateCcw, MapPin, Phone, Hash, X, Check, Calendar, Search, 
@@ -6407,6 +6408,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             throw new Error('Error al registrar ítems: ' + itemsError.message);
           }
 
+          void triggerStagingSpaceRebalance([deliveryDate]);
+
           // E. Guardar nuevos aliases/mapeos
           const newAliases: Record<string, string> = {};
           editableItems.filter(item => !item.isDeleted).forEach(item => {
@@ -7004,6 +7007,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       if (itemsError) {
         throw new Error('Error al registrar ítems: ' + itemsError.message);
       }
+
+      void triggerStagingSpaceRebalance([deliveryDate]);
 
       // Escenario 221 / 287 Canónico: Cero Split - Emitir tarea comercial si incluye Fuera de Acuerdo o Sin Precio
       if (order && (hasOffAgreementItems || (unpricedItems.length > 0 && allowZeroPriceDispatch))) {

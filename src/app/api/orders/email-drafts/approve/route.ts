@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -252,6 +253,12 @@ export async function POST(req: Request) {
       // Clean up order if items insertion failed
       await supabaseAdmin.from('orders').delete().eq('id', newOrder.id);
       return NextResponse.json({ error: `Error al guardar ítems del pedido: ${itemsErr.message}` }, { status: 500 });
+    }
+
+    try {
+      await rebalanceStagingSpacesForDates(supabaseAdmin, [orderData.delivery_date]);
+    } catch (rebErr) {
+      console.warn('[Approve Email Draft] Advertencia rebalanceando espacios:', rebErr);
     }
 
     try {

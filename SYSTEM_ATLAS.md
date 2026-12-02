@@ -236,3 +236,82 @@ El Dictamen Goldfish en Frío (`2026-11-20`) emitió `🔴 VETO PREVENTIVO` sobr
 | **Inventarios, Sobrepeso, Compras & Familias** | `Escenarios 483–486`, `488` (`fbe1df3c`, `cc763f79`), `489` (`d4740cd7`), `495` (`4c8fec15`), `496` (`2c2ca753`) | Zona horaria Bogotá (`UTC-5`), cierre parcial vs definitivo (`Inv. Hoy`), umbral gobernable de sobrepeso (`overweight_billing_threshold_cop = $2.000 COP`), captura híbrida digital + manual (`Col M`), árbitro automático en Facturación, Pareto `Fuga Total \| Sobrepeso Pesada (M vs P)` en Dashboard, paridad 1:1 Excel 24 cols en familias (`Base / Estándar`), conciliación `Faltantes`/`Sobrantes` exclusiva en padre consolidado, jerarquía padre–hijos en planilla de compras (`purchases-print`), y visibilidad no-invasiva de stock familiar en Alistamiento impreso (`alistamiento-print`) y OPS digital (`/ops/picking` y `/ops/picking/terminal`) mediante `familyStockResolver.ts`. |
 | **Facturación, Carril `billing_only`, PQRS & Captura** | `Escenarios 479–481`, `490` (`02af3dc4`), `491` (`c90b6a81`), `492` (`07b12bb6`), `494` (`6d23d86a`) | Carril aislado `status = 'billing_only'` con acceso Zero-Trust exclusivo para Angied y Julissa (`/api/commercial/billing/historical-order` + `HistoricalBillingOrderModal.tsx`) y cierre de 6 fugas operativas; botón directo de reversión atómica de cortes con doble confirmación y candados DIAN/World Office/NC; bloqueo de cambio comercial en rectificación PQRS, reapertura controlada e idempotencia reposición D+1; y resaltado sincronizado lado a lado en captura de pedidos. |
 | **Tooling Sandbox (`scripts/sync-sandbox-today.mjs`)** | Commit actual | Saneamiento automático de `invoice_id` inexistente al importar pedidos diarios desde Producción (solo-lectura) hacia Sandbox. |
+
+---
+
+## 🗺️ Anexo Cartográfico 2026-12-01 — Pipeline Tarifario de 3 Caminos (Escenario 521) & Censo F1–F14
+
+> **Línea Base de Producción (01/12/2026):** `256` perfiles B2B activos · `185` en Camino 2 (`119` limpios + `37` en colisión con Camino 3 + herencia) · `24` acuerdos individuales activos en Camino 3 · `55` sin acuerdo · `9` punteros muertos (`active_master_agreement_id`) · `128` SKUs sin costo en `commercial_cost_matrix`.
+
+```mermaid
+flowchart TD
+    subgraph C1["CAMINO 1: Matriz de Costos -> Modelos (Hogar, Obsequios & Leads)"]
+        M1["commercial_cost_matrix (553 SKUs)"] --> M3["Costo Base"]
+        M2["🔴 F1: 128 SKUs sin matriz -> purchases 2025 sin unidad (bulto = 1 kg)"] --> M3
+        M3 --> M4["pricing_model_prices: Clientes Hogar | Corporativo | Cotizaciones Leads"]
+    end
+
+    subgraph C2["CAMINO 2: Acuerdos Especiales — Nivel 1 (4) + Nivel 2 (15+ editables) (~95% B2B)"]
+        S1["SpecialAgreementsModule (Nivel 1: Nutresa, Colsubsidio, Quincenal, Mensual + Nivel 2: Lista 1..15)"] --> S2["special_agreement_models + master_quote_id + quote_items"]
+        S2 --> S3["🔴 F2: Membresía dispersa en 3 sitios (samc + 9 punteros muertos + 8 llaves app_settings) + ClientsModule ciego"]
+        S2 --> S4["🟢 F3: Corte 1:00 p. m. COT implementado (alerta no restrictiva + audit_logs)"]
+    end
+
+    subgraph C3["CAMINO 3: Acuerdos Institucionales 1 a 1 (~5% Excepciones B2B)"]
+        I1["CommercialAgreementsModule"] --> I2["quotes (status='agreement') + quote_items"]
+        I2 --> I3["🔴 F4: 37 perfiles en colisión Camino 2 + Camino 3"]
+        I2 --> I4["🔴 F11: handleSaveSinglePrice / adenda omiten updated_by_name y fallan audit_logs en silencio"]
+    end
+
+    subgraph ENG["MOTOR ÚNICO (/api/orders/resolve-agreement-pricing)"]
+        E1["Jerarquía 2 Pasadas: 1. Sede (C3) > 2. Matriz (C3) > 3. Lista Maestra (C2)"]
+        E1 -->|"🔴 F5: !hasAssignedAgreement"| E_NO["Cae a General Institucional (viola Escenario 482)"]
+        E1 -->|"Vigente / Gracia <= 30d"| E_OK["Precio Acuerdo (o $0 / Bloqueo si fuera de convenio)"]
+        E1 -->|"Vencido > 30d"| E_EXP["Remisión $0 COP"]
+    end
+
+    subgraph CH["CANALES DE CAPTURA, EDICIÓN & REASIGNACIÓN"]
+        D1["orders/create (🔴 F6: 5x base_price)"] --> DB["order_items.unit_price"]
+        D2["EmailDraftsModule + approve (🔴 F7: base_price + OCR)"] --> DB
+        D3["orders/[id] (🔴 F8: ignora acuerdos -> pmp[0]/General Inst.)"] --> DB
+        D4["orders/loading reasignar (🔴 F9: conserva precio viejo)"] --> DB
+        D5["b2b/dashboard, orders/public, ProductGrid (🔴 F12-F14)"] --> DB
+    end
+
+    subgraph FAC["CORTE DE FACTURACIÓN -> WORLD OFFICE (billing/page.tsx)"]
+        DB --> W1["🔴 F10: Exporta billing_cuts sin Semáforo Pre-Corte vs acuerdo vigente"]
+    end
+
+    M4 --> ENG
+    S2 --> ENG
+    I2 --> ENG
+    ENG --> CH
+```
+
+### Censo de Estrellas Rojas Tarifarias (`F1`–`F14` — Escenario 521)
+
+| Tag | Dominio | Archivo & Líneas | Defecto en Código / BD | Estado |
+| :---: | :--- | :--- | :--- | :---: |
+| **F1** | Camino 1 | `src/lib/pricingUtils.ts`, `costFreshnessGuard.ts`, `data.ts`, `CommercialCostAndonBanner.tsx` | Blindado contra compras 2025/sin unidad + Doble Seguro Storefront/Cotizaciones (`>15d`/`$0`) + Andon 2 Bandas | Completado (Local) |
+| **F2** | Camino 2 | `SpecialAgreementsModule.tsx`, `ClientsModule.tsx` | Seed `Lista 1..15`, Rejilla Colapsable Nivel 2 (Opción 2A) editable, 13 punteros muertos limpiados y paridad CRM | Completado (Local) |
+| **F3** | Camino 2/3 | `agreementEffectiveGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | Corte operativo `1:00 p. m. COT`: futuro (`00:01`) y `<13:00` libres; `>=13:00` alerta no restrictiva + conteo pedidos abiertos + `audit_logs` | Completado (Local) |
+| **F4** | Camino 2↔3 | `agreementConflictGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | `37` perfiles en colisión activa Camino 2 + Camino 3 *(decisión Matriz/Sucursal al ejecutar)* | Pendiente |
+| **F5** | Motor | `resolve-agreement-pricing/route.ts:398-408,493` | Fallback silencioso a `General Institucional` para B2B sin acuerdo | Pendiente |
+| **F6** | Pedidos | `src/app/admin/orders/create/page.tsx:1474,4213,5385,5507,5550` | `5` fallbacks activos a `products.base_price` | Pendiente |
+| **F7** | Correo | `EmailDraftsModule.tsx:3988,4615`, `email-drafts/approve/route.ts:87-139` | `base_price` + fallback a precio OCR sin fail-closed | Pendiente |
+| **F8** | Edición | `src/app/admin/orders/[id]/page.tsx:422-444` | Ignora acuerdos al agregar ítem; inyecta `General Institucional` / `pmp[0]` | Pendiente |
+| **F9** | Despacho | `src/app/admin/orders/loading/page.tsx:1292-1295` | Al reasignar sede conserva `unit_price` del cliente anterior | Pendiente |
+| **F10** | Facturación | `src/app/admin/commercial/billing/page.tsx:2895-2950` | Sin Semáforo Pre-Corte contra acuerdo vigente antes de World Office | Pendiente |
+| **F11** | Camino 3 | `CommercialAgreementsModule.tsx:1868-1927,2043-2059` | Omite `updated_by_name` en `quote_items` y falla `audit_logs` en silencio | Pendiente |
+| **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1165` | Persiste `type: 'b2b_credit'` y bypass de motor único | Pendiente |
+| **F13** | Público | `src/app/api/orders/public/route.ts:114-197`, `ProductGridContainer.tsx:62` | Lee `active_master_agreement_id` / `base_price` y expone `General Inst.` | Pendiente |
+| **F14** | Gobernanza | `isGiftRemissionProfile` + `.agents/AGENTS.md §6` | Predicado duplicado y regla obsoleta en `AGENTS.md §6` | Pendiente |
+
+---
+
+## Anexo Cartográfico — Escenario 527 (Fila Viva de Espacios `pending_approval` + Candado de Impresión)
+
+- **Motor Puro:** [`src/lib/stagingSpaceAllocator.ts`](file:///c:/Projects/frufresco/src/lib/stagingSpaceAllocator.ts) (`isOrderSpaceLocked`, `computeRebalancedStagingSpaces`, `triggerStagingSpaceRebalance`).
+- **Serialización & Endpoint:** [`src/lib/server/rebalanceStagingSpacesServer.ts`](file:///c:/Projects/frufresco/src/lib/server/rebalanceStagingSpacesServer.ts) + [`src/app/api/orders/rebalance-staging-spaces/route.ts`](file:///c:/Projects/frufresco/src/app/api/orders/rebalance-staging-spaces/route.ts).
+- **Candados de Impresión:** `ManualDispatchWizardModal.tsx`, `contingency-print/page.tsx`, `alistamiento-print/page.tsx`.
+- **Disparadores Server/Client:** `api/orders/{update,delete,public,email-drafts/approve}`, `api/payments/wompi/webhook`, `orders/create`, `EmailDraftsModule`, `b2b/dashboard`, `quotes/[id]`.

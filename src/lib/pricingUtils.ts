@@ -3,6 +3,7 @@
  */
 
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { isSafePurchaseForCost } from '@/lib/commercial/costFreshnessGuard';
 
 export const GENERAL_INSTITUCIONAL_ID = 'd90a91e5-827c-473d-9d4f-3e28c7c91e15';
 export const CLIENTES_HOGAR_ID = 'f7043ca1-94d5-4d25-bd10-fbf30ce120ee';
@@ -32,11 +33,13 @@ interface CostMatrixRow {
 }
 
 interface PurchaseHistoryRow {
+    id?: string;
     product_id: string;
     unit_price: number | string | null;
     normalized_price?: number | string | null;
     purchase_unit?: string | null;
     created_at?: string | null;
+    is_pre_digital_entry?: boolean | null;
 }
 
 interface ProductConversionRow {
@@ -218,7 +221,7 @@ export async function recalculateAndSyncProductPrices(
         let baseCost = explicitCost;
         if (baseCost === undefined || baseCost === null || baseCost <= 0) {
             const resolveForTarget = async (targetId: string) => {
-                const [{ data: ccm }, { data: pur }, { data: rawPur }] = await Promise.all([
+                const [{ data: ccm }, { data: purRows }, { data: rawPurRows }] = await Promise.all([
                     supabaseClient
                         .from('commercial_cost_matrix')
                         .select('manual_cost, updated_at, updated_by')
@@ -227,18 +230,16 @@ export async function recalculateAndSyncProductPrices(
                         .maybeSingle(),
                     supabaseClient
                         .from('purchase_history_normalized')
-                        .select('unit_price, normalized_price, purchase_unit, created_at')
+                        .select('id, unit_price, normalized_price, purchase_unit, created_at')
                         .eq('product_id', targetId)
                         .order('created_at', { ascending: false })
-                        .limit(1)
-                        .maybeSingle(),
+                        .limit(5),
                     supabaseClient
                         .from('purchases')
-                        .select('unit_price, purchase_unit, created_at')
+                        .select('id, unit_price, purchase_unit, created_at, is_pre_digital_entry')
                         .eq('product_id', targetId)
                         .order('created_at', { ascending: false })
-                        .limit(1)
-                        .maybeSingle()
+                        .limit(5)
                 ]);
 
                 const ccmEntry = ccm?.manual_cost && Number(ccm.manual_cost) > 0
@@ -249,21 +250,35 @@ export async function recalculateAndSyncProductPrices(
                     }
                     : null;
 
-                const phnPrice = Number(pur?.normalized_price || pur?.unit_price || 0);
-                const rawPrice = Number(rawPur?.unit_price || 0);
+                const preDigitalIds = new Set(
+                    (rawPurRows || [])
+                        .filter((r: any) => r.is_pre_digital_entry === true && r.id)
+                        .map((r: any) => r.id)
+                );
+                const safePhn = (purRows || []).find((r: any) => {
+                    const price = Number(r.normalized_price || r.unit_price || 0);
+                    return price > 0 && (!r.id || !preDigitalIds.has(r.id));
+                });
+                const safeRaw = (rawPurRows || []).find((r: any) => {
+                    const price = Number(r.unit_price || 0);
+                    return price > 0 && isSafePurchaseForCost(r, prod.unit_of_measure);
+                });
+
+                const phnPrice = safePhn ? Number(safePhn.normalized_price || safePhn.unit_price || 0) : 0;
+                const rawPrice = safeRaw ? Number(safeRaw.unit_price || 0) : 0;
                 const purEntry = phnPrice > 0
                     ? {
                         cost: phnPrice,
-                        createdAt: pur?.created_at ? new Date(pur.created_at).getTime() : 0,
-                        createdAtIso: pur?.created_at || undefined,
+                        createdAt: safePhn.created_at ? new Date(safePhn.created_at).getTime() : 0,
+                        createdAtIso: safePhn.created_at || undefined,
                         unit: null
                     }
                     : (rawPrice > 0
                         ? {
                             cost: rawPrice,
-                            createdAt: rawPur?.created_at ? new Date(rawPur.created_at).getTime() : 0,
-                            createdAtIso: rawPur?.created_at || undefined,
-                            unit: rawPur?.purchase_unit || null
+                            createdAt: safeRaw.created_at ? new Date(safeRaw.created_at).getTime() : 0,
+                            createdAtIso: safeRaw.created_at || undefined,
+                            unit: safeRaw.purchase_unit || null
                         }
                         : null);
 
@@ -509,13 +524,13 @@ export async function batchRecalculateAndSyncPrices(
             fetchAllRows<PurchaseHistoryRow>(
                 supabaseClient,
                 'purchase_history_normalized',
-                'product_id, unit_price, normalized_price, purchase_unit, created_at',
+                'id, product_id, unit_price, normalized_price, purchase_unit, created_at',
                 { orderBy: { column: 'created_at', ascending: false } }
             ),
             fetchAllRows<PurchaseHistoryRow>(
                 supabaseClient,
                 'purchases',
-                'product_id, unit_price, purchase_unit, created_at',
+                'id, product_id, unit_price, purchase_unit, created_at, is_pre_digital_entry',
                 { orderBy: { column: 'created_at', ascending: false } }
             ),
             fetchAllRows<ProductConversionRow>(
@@ -525,9 +540,19 @@ export async function batchRecalculateAndSyncPrices(
             )
         ]);
 
+        const preDigitalIds = new Set(
+            (rawPurList || [])
+                .filter((p: PurchaseHistoryRow) => p.is_pre_digital_entry === true && p.id)
+                .map((p: PurchaseHistoryRow) => p.id as string)
+        );
+        const prodUomMap = new Map<string, string | null | undefined>(
+            (prods || []).map((p: PricingProductRow) => [p.id, p.unit_of_measure])
+        );
+
         const purchaseMap = new Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>();
         (phnList || []).forEach((p: PurchaseHistoryRow) => {
             const normCost = Number(p.normalized_price || p.unit_price || 0);
+            if (p.id && preDigitalIds.has(p.id)) return;
             if (!purchaseMap.has(p.product_id) && normCost > 0) {
                 purchaseMap.set(p.product_id, {
                     cost: normCost,
@@ -538,6 +563,7 @@ export async function batchRecalculateAndSyncPrices(
             }
         });
         (rawPurList || []).forEach((p: PurchaseHistoryRow) => {
+            if (!isSafePurchaseForCost(p, prodUomMap.get(p.product_id))) return;
             if (!purchaseMap.has(p.product_id) && Number(p.unit_price) > 0) {
                 purchaseMap.set(p.product_id, {
                     cost: Number(p.unit_price),

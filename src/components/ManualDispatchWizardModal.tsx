@@ -8,6 +8,7 @@ import {
     allocateStagingSpacesGeographically, 
     calculateCratesAndSpaces,
     ensureUniversalStagingSpaces,
+    triggerStagingSpaceRebalance,
     formatSpaceLabel,
     resolveOrderWeightKg,
     DEFAULT_NOMINAL_SPACES
@@ -159,6 +160,11 @@ export default function ManualDispatchWizardModal({
                             setSpacesSavedSuccess(true);
                         }
                     }
+                    // Escenario 527: Sellar spaces_locked_at síncronamente dentro del mutex antes de imprimir Pasos 2-3
+                    await triggerStagingSpaceRebalance([safeFallbackDate], {
+                        lockOrderIds: selectedOrdersList.map(o => o.id),
+                        lockReason: 'manual_dispatch_wizard',
+                    });
                 } catch (err) {
                     console.error('Error sincronizando bahías sin colisión al abrir wizard:', err);
                 }
@@ -472,15 +478,26 @@ export default function ManualDispatchWizardModal({
                 ...prev,
                 [orderId]: formatted
             }));
-            const { error: blurUpdateErr } = await supabase.from('orders').update({ warehouse_spaces: parsed }).eq('id', orderId);
+            const targetOrder = selectedOrdersList.find(o => o.id === orderId);
+            const nextLogistics = {
+                ...(targetOrder?.logistics_data || {}),
+                spaces_manual_override: true,
+                spaces_locked_at: targetOrder?.logistics_data?.spaces_locked_at || new Date().toISOString(),
+            };
+            const { error: blurUpdateErr } = await supabase
+                .from('orders')
+                .update({ warehouse_spaces: parsed, logistics_data: nextLogistics })
+                .eq('id', orderId);
             if (blurUpdateErr) {
                 console.error('Error guardando bahía manual:', blurUpdateErr);
                 setSpacesSavedSuccess(false);
                 alert(`No se pudo guardar el espacio en base de datos:\n\n${blurUpdateErr.message}`);
                 return;
             }
-            const targetOrder = selectedOrdersList.find(o => o.id === orderId);
-            if (targetOrder) targetOrder.warehouse_spaces = parsed;
+            if (targetOrder) {
+                targetOrder.warehouse_spaces = parsed;
+                targetOrder.logistics_data = nextLogistics;
+            }
             setSpacesSavedSuccess(true);
         }
     };

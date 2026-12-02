@@ -6,6 +6,7 @@ import { translations, Locale } from '@/lib/translations';
 import { supabase } from '@/lib/supabase';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { sanitizeDocText, resolveClientProfile, findBestProductMatch, findBestProductMatchDetails, recordLearningMemory } from '@/lib/orders/order-parser-engine';
 import { GENERAL_INSTITUCIONAL_ID, CLIENTES_HOGAR_ID } from '@/lib/pricingUtils';
 import { formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
@@ -4484,6 +4485,7 @@ function CreateOrderContent() {
 
             // 5c. SDD Escenario 466: Tarea Comercial si incluye Fuera de Acuerdo
             const customerName = clientDetails?.company_name || clientDetails?.contact_name || 'Cliente';
+            void triggerStagingSpaceRebalance([targetDeliveryDate]);
             if (hasOffAgreement) {
                 try {
                     await supabase.from('admin_tasks').insert({
@@ -4918,6 +4920,7 @@ function CreateOrderContent() {
                 .insert(items2WithOrderId);
 
             if (errItems2) throw new Error(`Error guardando productos de Pedido 2: ${errItems2.message}`);
+            void triggerStagingSpaceRebalance([multiOrderDate1, multiOrderDate2]);
 
             // Memorizar aprendizaje de productos
             const learningPromises = stagedItems
@@ -5670,6 +5673,7 @@ ${primaryAdminNotes}`.trim();
             }
 
             // 1. If processing a draft, update its status
+            void triggerStagingSpaceRebalance([deliveryDate]);
             const draftId = searchParams.get('draft_id');
             if (draftId) {
                 await supabase

@@ -622,11 +622,38 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
                 .from('orders')
                 .select('id, total, profile_id');
 
-            // 6. Acuerdos Activos (Semáforo)
-            const { data: agreementData } = await supabase
-                .from('quotes')
-                .select('client_id, valid_until')
-                .eq('status', 'agreement');
+            // 6. Acuerdos Activos (Camino 3 Individual + Camino 2 Listas Maestras)
+            const [{ data: agreementData }, { data: samData }, { data: samcData }] = await Promise.all([
+                supabase
+                    .from('quotes')
+                    .select('client_id, valid_until')
+                    .eq('status', 'agreement'),
+                supabase
+                    .from('special_agreement_models')
+                    .select('id, name, valid_until')
+                    .eq('is_active', true),
+                supabase
+                    .from('special_agreement_model_clients')
+                    .select('model_id, client_id')
+            ]);
+
+            const samById = new Map<string, { name: string; valid_until: string | null }>();
+            (samData || []).forEach((m: any) => {
+                samById.set(m.id, { name: m.name, valid_until: m.valid_until || null });
+            });
+            const camino2Agreements: Array<{ client_id: string; valid_until: string | null; model_name: string; is_camino2: boolean }> = [];
+            (samcData || []).forEach((row: any) => {
+                const mod = samById.get(row.model_id);
+                if (row.client_id && mod) {
+                    camino2Agreements.push({
+                        client_id: row.client_id,
+                        valid_until: mod.valid_until,
+                        model_name: mod.name,
+                        is_camino2: true
+                    });
+                }
+            });
+            setSpecialModelAgreements(camino2Agreements);
             
             // 7. SKUs Bloqueados por Escasez, Roles & Reglas Globales de Entrega
             const { data: settingsData } = await supabase
@@ -684,6 +711,7 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
     };
 
     const [allAgreements, setAllAgreements] = useState<any[]>([]);
+    const [specialModelAgreements, setSpecialModelAgreements] = useState<Array<{ client_id: string; valid_until: string | null; model_name: string; is_camino2: boolean }>>([]);
 
     const getAgreementInfo = (clientId: string, parentId?: string): {
         status: 'active' | 'warning' | 'expired' | 'none';
@@ -691,10 +719,11 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
         validUntil: string | null;
         isInherited: boolean;
     } => {
-        let clientAgreements = allAgreements.filter(a => a.client_id === clientId);
+        const combinedPool = [...allAgreements, ...specialModelAgreements];
+        let clientAgreements = combinedPool.filter(a => a.client_id === clientId);
         let isInherited = false;
         if (clientAgreements.length === 0 && parentId) {
-            clientAgreements = allAgreements.filter(a => a.client_id === parentId);
+            clientAgreements = combinedPool.filter(a => a.client_id === parentId);
             if (clientAgreements.length > 0) isInherited = true;
         }
         if (clientAgreements.length === 0) {
@@ -735,8 +764,9 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
     };
 
     const isAgreementInherited = (clientId: string, parentId?: string) => {
-        const hasOwn = allAgreements.some(a => a.client_id === clientId);
-        return !hasOwn && !!parentId && allAgreements.some(a => a.client_id === parentId);
+        const combinedPool = [...allAgreements, ...specialModelAgreements];
+        const hasOwn = combinedPool.some(a => a.client_id === clientId);
+        return !hasOwn && !!parentId && combinedPool.some(a => a.client_id === parentId);
     };
 
     const handleUpdateLeadStatus = async (id: string, newStatus: string) => {

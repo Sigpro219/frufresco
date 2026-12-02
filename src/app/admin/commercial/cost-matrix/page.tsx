@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, Fragment, memo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { applyProductUnitConversion } from '@/lib/pricingUtils';
+import { evaluateCostAndonStatus } from '@/lib/commercial/costFreshnessGuard';
 import { 
     Search, 
     X, 
@@ -637,6 +638,7 @@ export default function CostMatrixPage({ embedded = false }: { embedded?: boolea
     const [isDragging, setIsDragging] = useState(false);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [lifecycleFilter, setLifecycleFilter] = useState<'all' | 'vigente' | 'por_vencer' | 'vencido'>('all');
+    const [costFilter, setCostFilter] = useState<'critical' | 'due_soon' | null>(null);
     const [productTerciles, setProductTerciles] = useState<Record<string, ParetoTercil>>({});
     const [tercilFilter, setTercilFilter] = useState<'all' | 'T1' | 'T2' | 'T3' | 'alerts'>('all');
     
@@ -653,6 +655,22 @@ export default function CostMatrixPage({ embedded = false }: { embedded?: boolea
 
     useEffect(() => {
         fetchData();
+        const readCostFilterFromUrl = () => {
+            if (typeof window === 'undefined') return;
+            const param = new URLSearchParams(window.location.search).get('costFilter');
+            setCostFilter(param === 'critical' || param === 'due_soon' ? param : null);
+        };
+        const onCustomFilter = (e: Event) => {
+            const next = (e as CustomEvent)?.detail?.costFilter;
+            setCostFilter(next === 'critical' || next === 'due_soon' ? next : null);
+        };
+        readCostFilterFromUrl();
+        window.addEventListener('popstate', readCostFilterFromUrl);
+        window.addEventListener('commercial-cost-filter-change', onCustomFilter);
+        return () => {
+            window.removeEventListener('popstate', readCostFilterFromUrl);
+            window.removeEventListener('commercial-cost-filter-change', onCustomFilter);
+        };
     }, []);
 
     const fetchData = async () => {
@@ -1815,6 +1833,13 @@ export default function CostMatrixPage({ embedded = false }: { embedded?: boolea
             if (!cb.isTriggered) return false;
         }
 
+        if (costFilter) {
+            const eff = getEffectiveManual(p.id);
+            const andon = evaluateCostAndonStatus(eff?.manual_cost ?? 0, eff?.updated_at ?? null);
+            if (costFilter === 'critical' && !andon.isBlocked) return false;
+            if (costFilter === 'due_soon' && !andon.isWarning) return false;
+        }
+
         if (lifecycleFilter === 'all') return true;
         const lifecycle = getProductCostLifecycle(p.id);
 
@@ -2131,7 +2156,50 @@ export default function CostMatrixPage({ embedded = false }: { embedded?: boolea
                 </div>
 
                 {/* --- DASHBOARD STATS GRID (Responsive Auto-Fit) --- */}
+                {costFilter && (
+                    <div style={{
+                        marginBottom: '1rem',
+                        padding: '0.6rem 0.9rem',
+                        borderRadius: '10px',
+                        backgroundColor: costFilter === 'critical' ? '#FEF2F2' : '#FFFBEB',
+                        border: `1px solid ${costFilter === 'critical' ? '#FCA5A5' : '#FDE68A'}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.75rem'
+                    }}>
+                        <span style={{ fontSize: '0.8rem', fontWeight: 800, color: costFilter === 'critical' ? '#991B1B' : '#92400E' }}>
+                            {costFilter === 'critical'
+                                ? `Filtro Andon activo: Críticos ($0 o >15d vencidos) — ${filteredProducts.length} SKUs`
+                                : `Filtro Andon activo: Próximos a vencer (11–15d) — ${filteredProducts.length} SKUs`}
+                        </span>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setCostFilter(null);
+                                if (typeof window !== 'undefined') {
+                                    const url = new URL(window.location.href);
+                                    url.searchParams.delete('costFilter');
+                                    window.history.replaceState({}, '', url.toString());
+                                }
+                            }}
+                            style={{
+                                padding: '0.35rem 0.7rem',
+                                borderRadius: '6px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#0F172A',
+                                fontSize: '0.74rem',
+                                fontWeight: 700,
+                                cursor: 'pointer'
+                            }}
+                        >
+                            Mostrar todos
+                        </button>
+                    </div>
+                )}
                 {!loading && (
+
                     <div style={{ 
                         display: 'grid', 
                         gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', 

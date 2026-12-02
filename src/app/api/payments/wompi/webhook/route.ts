@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { isSandboxMode } from '@/lib/sandboxGuard';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
@@ -178,6 +179,14 @@ export async function POST(request: Request) {
                 .eq('id', reference);
 
             if (updateError) throw updateError;
+
+            if (nextStatus === 'pending_approval' || nextStatus === 'cancelled') {
+                try {
+                    await rebalanceStagingSpacesForDates(supabase, [order.delivery_date]);
+                } catch (rebErr) {
+                    console.warn('[Wompi Webhook] Advertencia rebalanceando espacios:', rebErr);
+                }
+            }
         }
 
         return NextResponse.json({ received: true });

@@ -77,7 +77,7 @@ export async function POST(req: Request) {
       <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400..900;1,400..900&family=Inter:wght@300;400;600;700&display=swap" rel="stylesheet">
       <div style="font-family: 'Inter', system-ui, sans-serif; color: #334155; padding: 40px; background-color: #f8fafc; max-width: 600px; margin: auto; border-radius: 24px; box-shadow: 0 10px 25px rgba(0,0,0,0.05); border: 1px solid #e2e8f0;">
         <center style="margin-bottom: 30px;">
-          <img src="https://frufresco-liard.vercel.app/logo-investments.png" width="160" style="margin-bottom: 15px;" alt="Investments Cortés Logo">
+          <img src="${(process.env.NEXT_PUBLIC_SITE_URL || 'https://www.frufresco.co').replace(/\/$/, '')}/logo-investments.png" width="160" style="margin-bottom: 15px;" alt="Investments Cortés Logo">
           <h1 style="color: #286a36; font-family: 'Playfair Display', Georgia, serif; font-size: 26px; margin: 0 0 10px 0; font-weight: 800;">Novedad en tu Solicitud de Pedido</h1>
           <p style="font-size: 13px; color: #16a34a; margin: 0; font-weight: 700; text-transform: uppercase; letter-spacing: 1.5px;">Actualización de Disponibilidad</p>
         </center>

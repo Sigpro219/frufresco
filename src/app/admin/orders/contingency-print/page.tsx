@@ -8,7 +8,7 @@ import { isOrderInvoiceRequiredForPrint } from '@/lib/orders/printDocRules';
 import { hasZombieUnpricedRemissionOverride, isOrderUnpricedOffAgreement } from '@/lib/commercial/billingOrderUtils';
 import { Printer, ShieldAlert, ArrowLeft, Download, Truck, FileSpreadsheet, FileText, Gift, CheckSquare, Search, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import Letterhead from '@/components/Letterhead';
-import { formatSpaceLabel, getOrderSpaceDisplayLabel, ensureUniversalStagingSpaces } from '@/lib/stagingSpaceAllocator';
+import { formatSpaceLabel, getOrderSpaceDisplayLabel, ensureUniversalStagingSpaces, triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { printViaNewWindow, PrintDocumentSwitcher, getBogotaDate, DirectPdfSaveButton } from '@/components/print';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import { acquireSaveFileHandle, isSavePickerAborted, saveWorkbookWithPicker } from '@/lib/fileSavePicker';
@@ -729,6 +729,11 @@ function ContingencyPrintContent() {
                     try {
                         // Escenario 299 / 461: Garantía universal de asignación de bahías aislada ante fallo de escritura
                         await ensureUniversalStagingSpaces(rawOrders, supabase);
+                        // Escenario 527: Sellar spaces_locked_at síncronamente dentro del mutex al entrar a impresión física
+                        await triggerStagingSpaceRebalance(
+                            rawOrders.map(o => o.delivery_date),
+                            { lockOrderIds: rawOrders.map(o => o.id), lockReason: 'contingency_print' }
+                        );
                     } catch (spaceErr: any) {
                         const msg = spaceErr?.message || 'Error al asignar/persistir espacios de bodega en Supabase.';
                         console.error('Error asignando espacios en impresión (lote preservado):', spaceErr);

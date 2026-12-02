@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic';
 import { THEME } from '@/lib/adminTheme';
 import ClientsModule from '@/components/ClientsModule';
 import CommercialUnifiedDashboard from '@/components/CommercialUnifiedDashboard';
+import CommercialCostAndonBanner from '@/components/CommercialCostAndonBanner';
 import { 
     LayoutDashboard, 
     Users, 
@@ -121,14 +122,20 @@ export default function CommercialPage() {
         }
     };
 
-    const handleNavigateToCostMatrix = () => {
+    const handleNavigateToCostMatrix = (costFilter?: 'critical' | 'due_soon') => {
         setActiveMainTab('operations');
         setActiveOpSubtab('cost-matrix');
         if (typeof window !== 'undefined') {
             const url = new URL(window.location.href);
             url.searchParams.set('tab', 'operations');
             url.searchParams.set('subtab', 'cost-matrix');
-            window.history.pushState({}, '', url.toString());
+            if (costFilter) {
+                url.searchParams.set('costFilter', costFilter);
+            } else {
+                url.searchParams.delete('costFilter');
+            }
+            window.history.replaceState({}, '', url.toString());
+            window.dispatchEvent(new CustomEvent('commercial-cost-filter-change', { detail: { costFilter: costFilter || null } }));
         }
     };
 
@@ -279,6 +286,9 @@ export default function CommercialPage() {
                     </button>
                 </div>
             </div>
+
+            {/* BANDA ANDON 2 NIVELES: COSTOS CRÍTICOS Y PRÓXIMOS A VENCER */}
+            <CommercialCostAndonBanner onNavigateToCostMatrix={(filter) => handleNavigateToCostMatrix(filter)} />
 
             {/* OPERATIONS SUBTABS BAR */}
             {activeMainTab === 'operations' && (

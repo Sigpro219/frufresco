@@ -4,6 +4,7 @@ import { generateOrderConfirmationHtml, generateOrderConfirmationText, OrderEmai
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { isSandboxMode, isSandboxEmailAllowed } from '@/lib/sandboxGuard';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -42,6 +43,12 @@ export async function POST(req: Request) {
         { status: auth.status }
       );
     }
+
+    const { data: prevOrderMeta } = await supabaseAdmin
+      .from('orders')
+      .select('delivery_date')
+      .eq('id', orderId)
+      .maybeSingle();
 
     // 0. Consultar estado previo de la orden para auditoría y cálculo de diff
     const { data: previousOrder } = await supabaseAdmin
@@ -169,6 +176,16 @@ export async function POST(req: Request) {
       if (auditErr) {
         console.warn('[Order Update API] Advertencia al registrar log de auditoría:', auditErr);
       }
+    }
+
+    // 4.5. Rebalancear espacios de bodega en fila viva (fecha previa y fecha nueva si cambió)
+    try {
+      await rebalanceStagingSpacesForDates(supabaseAdmin, [
+        prevOrderMeta?.delivery_date,
+        updates?.delivery_date,
+      ]);
+    } catch (rebErr) {
+      console.warn('[Order Update API] Advertencia rebalanceando espacios:', rebErr);
     }
 
     // 5. Devolver los ítems actualizados y limpios directamente desde la base de datos

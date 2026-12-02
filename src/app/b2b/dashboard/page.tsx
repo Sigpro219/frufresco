@@ -16,6 +16,8 @@ import B2BReportNoveltyModal from '@/components/B2BReportNoveltyModal';
 import { ShieldCheck, ExternalLink, ArrowRight, Percent, Award, CalendarClock, BookmarkCheck } from 'lucide-react';
 import { calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, getNextValidDeliveryDate, isValidDeliveryDate, parseStoreVacationConfig, StoreVacationConfig } from '@/lib/colombianHolidays';
 import { formatBogotaDate } from '@/lib/dateUtils';
+import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 
 interface OrderItem {
     id: string;
@@ -1154,6 +1156,15 @@ export default function B2BDashboard() {
                 return acc + (Number(item.quantity || 0) * price);
             }, 0);
 
+            const calculatedWeightKg = itemsToSubmit.reduce((acc, item) => {
+                return acc + computeLineWeightKg({
+                    quantity: item.quantity,
+                    billingUnit: item.unit || 'Kg',
+                    productUnitOfMeasure: item.unit || 'Kg',
+                    productWeightKg: (item as any).weight_kg ?? null,
+                });
+            }, 0);
+
             // Create new order
             const targetProfile = activeProfile || profile;
             const shippingAddr = targetProfile?.address || targetProfile?.address_main || 'Dirección registrada';
@@ -1169,6 +1180,7 @@ export default function B2BDashboard() {
                     shipping_address: shippingAddr,
                     subtotal: calculatedSubtotal,
                     total: calculatedSubtotal,
+                    total_weight_kg: Math.round(calculatedWeightKg * 1000) / 1000,
                     special_notes: '[ORIGIN: web_b2b]'
                 })
                 .select()
@@ -1183,6 +1195,7 @@ export default function B2BDashboard() {
                     order_id: order.id,
                     product_id: item.product_id,
                     quantity: item.quantity,
+                    unit: item.unit || 'Kg',
                     unit_price: price,
                     variant_label: item.variant_label || null,
                     nickname: item.variant_label || null
@@ -1190,6 +1203,7 @@ export default function B2BDashboard() {
             });
 
             await supabase.from('order_items').insert(itemsToInsert);
+            void triggerStagingSpaceRebalance([deliveryDate]);
 
             if (typeof window !== 'undefined' && (window as any).showToast) {
                 (window as any).showToast('' + (t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'), 'success');

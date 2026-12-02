@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef, useMemo, Suspense } from 'react';
 import { supabase } from '@/lib/supabase';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import { evaluateCostAndonStatus } from '@/lib/commercial/costFreshnessGuard';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { THEME } from '@/lib/adminTheme';
@@ -125,6 +126,7 @@ function CreateQuotePageContent() {
     const [nicknames, setNicknames] = useState<any[]>([]);
     const [conversions, setConversions] = useState<any[]>([]);
     const [matrixCosts, setMatrixCosts] = useState<Record<string, number>>({});
+    const [costMatrixUpdatedAtMap, setCostMatrixUpdatedAtMap] = useState<Record<string, string | null>>({});
     const [saving, setSaving] = useState(false);
     const [quoteNumber, setQuoteNumber] = useState<string | null>(null);
     const [originalQuoteVersion, setOriginalQuoteVersion] = useState<number>(1);
@@ -351,16 +353,19 @@ function CreateQuotePageContent() {
 
             const { data: matrixRows } = await supabase
                 .from('commercial_cost_matrix')
-                .select('product_id, manual_cost')
+                .select('product_id, manual_cost, updated_at')
                 .eq('is_active', true);
             if (matrixRows) {
                 const mMap: Record<string, number> = {};
+                const uMap: Record<string, string | null> = {};
                 matrixRows.forEach((r: any) => {
                     if (r.manual_cost && Number(r.manual_cost) > 0) {
                         mMap[r.product_id] = Number(r.manual_cost);
                     }
+                    uMap[r.product_id] = r.updated_at || null;
                 });
                 setMatrixCosts(mMap);
+                setCostMatrixUpdatedAtMap(uMap);
             }
 
             const { data: latestQuotes } = await supabase
@@ -742,7 +747,34 @@ function CreateQuotePageContent() {
     };
 
     const addProduct = async (product: any, variant?: any) => {
-        const cost = await calculateSmartAverageCost(product.id, product.unit_of_measure);
+        const directMatrixCost = matrixCosts[product.id] || 0;
+        let resolvedUpdatedAt = costMatrixUpdatedAtMap[product.id] || null;
+        let resolvedMatrixCost = directMatrixCost;
+
+        if (resolvedMatrixCost <= 0 || !resolvedUpdatedAt) {
+            const { data: freshRow } = await supabase
+                .from('commercial_cost_matrix')
+                .select('manual_cost, updated_at')
+                .eq('product_id', product.id)
+                .eq('is_active', true)
+                .maybeSingle();
+            if (freshRow) {
+                resolvedMatrixCost = Number(freshRow.manual_cost || 0);
+                resolvedUpdatedAt = freshRow.updated_at || null;
+            }
+        }
+
+        const andonEval = evaluateCostAndonStatus(resolvedMatrixCost, resolvedUpdatedAt);
+        if (andonEval.isBlocked) {
+            const skuLabel = product.accounting_id ? `#${product.accounting_id} ${product.name}` : product.name;
+            const reason = andonEval.status === 'CRITICAL_NO_COST'
+                ? 'Sin costo en Matriz ($0)'
+                : `Costo vencido hace ${andonEval.daysOld} días (>15d)`;
+            alert(`BLOQUEO DE COTIZACIÓN: ${skuLabel}\n\nMotivo: ${reason}.\nActualiza primero el costo vigente en Matriz de Costos antes de cotizar este producto.`);
+            return;
+        }
+
+        const cost = resolvedMatrixCost > 0 ? resolvedMatrixCost : await calculateSmartAverageCost(product.id, product.unit_of_measure);
         const baseMargin = getMarginForProduct(product.id, selectedModelId, rules);
         const variantAdjustment = variant?.price_adjustment_percent || 0;
         const basePrice = calculateFinalPrice(cost, baseMargin);

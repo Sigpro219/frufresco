@@ -5,6 +5,8 @@ import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import { THEME } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import {
     checkClientAgreementConflicts,
     formatAgreementConflictPrompt,
@@ -702,6 +704,14 @@ export default function QuoteDetailPage() {
         try {
             const targetClient = clientProfile || selectedExistingClient;
             const targetClientId = quote.client_id || targetClient?.id;
+            const totalWeightKg = items.reduce((acc, qi) => {
+                return acc + computeLineWeightKg({
+                    quantity: qi.quantity || 1,
+                    billingUnit: qi.products?.unit_of_measure || 'Kg',
+                    productUnitOfMeasure: qi.products?.unit_of_measure,
+                    productWeightKg: qi.products?.weight_kg,
+                });
+            }, 0);
 
             const { data: order, error: oErr } = await supabase
                 .from('orders')
@@ -713,6 +723,7 @@ export default function QuoteDetailPage() {
                     delivery_date: spotDeliveryDate,
                     subtotal: quote.subtotal_amount || 0,
                     total: quote.total_amount || 0,
+                    total_weight_kg: Math.round(totalWeightKg * 1000) / 1000,
                     type: targetClient?.role === 'b2c_client' ? 'b2c_wompi' : 'b2b_credit',
                     origin_source: 'web',
                     shipping_address: targetClient?.address || 'Dirección no especificada'
@@ -740,6 +751,8 @@ export default function QuoteDetailPage() {
 
                 const { error: iErr } = await supabase.from('order_items').insert(itemsData);
                 if (iErr) throw iErr;
+
+                void triggerStagingSpaceRebalance([spotDeliveryDate]);
 
                 // Marcar cotización como convertida a pedido
                 await supabase
