@@ -95,7 +95,8 @@ const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
     if (iconKey === 'wheat' || iconKey === '' || name.includes('grano')) return <Wheat size={size} />;
     return <Package size={size} />;
 };
-import { INVENTORY_MOVEMENT_SUBTYPES, OPERATIONAL_STATUSES } from '@/lib/constants';
+import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
+import type { DailySalesApiPayload } from '@/lib/inventory/dailySalesAggregator';
 import { getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
 import InventoryPayrollModal from '@/components/InventoryPayrollModal';
@@ -358,7 +359,7 @@ export default function InventoryDailyBalanceTab({
     onExitFullscreen,
     initialFullscreen = true
 }: InventoryDailyBalanceTabProps) {
-    const { user, profile } = useAuth();
+    const { user, profile, loading: authLoading } = useAuth();
 
     // Modo Consola Focus Fullscreen (SPEC.md §8.8.7)
     const [isFullscreen, setIsFullscreen] = useState<boolean>(initialFullscreen);
@@ -935,6 +936,9 @@ interface CommittedSaleData {
     const [movements, setMovements] = useState<RawMovement[]>([]);
     const [committedSalesMap, setCommittedSalesMap] = useState<Map<string, CommittedSaleData>>(new Map());
     const [postCutoffSalesMap, setPostCutoffSalesMap] = useState<Map<string, { pureKg: number; totalUnits: number; totalUnitWeightKg: number; details: Array<{ orderSeq: number | null; clientName: string; kg: number }> }>>(new Map());
+    const [salesLoadError, setSalesLoadError] = useState<string | null>(null);
+    const [salesLoaded, setSalesLoaded] = useState<boolean>(false);
+    const loadRequestIdRef = useRef<number>(0);
     const [costMatrixMap, setCostMatrixMap] = useState<Map<string, number>>(new Map());
 
     // Modales de apoyo
@@ -1167,8 +1171,13 @@ interface CommittedSaleData {
 
     // Carga de datos
     const loadDailyData = useCallback(async (silent = false) => {
+        if (authLoading) return;
+        const reqId = ++loadRequestIdRef.current;
+
         if (silent) setRefreshing(true);
         else setLoading(true);
+        setSalesLoadError(null);
+        setSalesLoaded(false);
 
         try {
             // 0. Cargar estado de cierre de la fecha seleccionada (Oficial vs Sandbox - SPEC.md §8.8.13)
@@ -1224,6 +1233,7 @@ interface CommittedSaleData {
                 console.warn('No se pudo cargar conteo previo del día anterior:', prevErr);
             }
 
+            if (reqId !== loadRequestIdRef.current) return;
             setPreviousClosingMap(prevClosingSnapshots);
 
             // 1. Cargar productos maestros con stock actual (ESTRICTAMENTE ACTIVOS)
@@ -1254,6 +1264,7 @@ interface CommittedSaleData {
                     hasMore = false;
                 }
             }
+            if (reqId !== loadRequestIdRef.current) return;
             setProducts(allActiveProducts);
 
             // Cargar matriz de costos para valuación real de inventario (erradicando base_price)
@@ -1308,202 +1319,98 @@ interface CommittedSaleData {
                 const isSbMov = (m.reference_type || '').startsWith('sandbox_') || (m.notes || '').includes('[SANDBOX]');
                 return isSandbox ? true : !isSbMov;
             });
+            if (reqId !== loadRequestIdRef.current) return;
             setMovements(segregatedMovs);
 
-            // 3. Cargar ventas de órdenes lanzadas a operación para esta fecha de entrega (SDD Escenarios 375 & 389 / DT-14)
+            // 3. Cargar ventas diarias desde endpoint server-side determinista (Escenario 529)
             try {
-                const [{ data: cutoffSettings }, { data: launchedOrders, error: ordersErr }] = await Promise.all([
-                    supabase.from('app_settings').select('key, value').in('key', ['cutoff_hour_admin', 'enable_cutoff_rules']),
-                    supabase
-                        .from('orders')
-                        .select('id, sequence_id, created_at, profiles(company_name, contact_name)')
-                        .eq('delivery_date', balanceDate)
-                        .in('status', [...OPERATIONAL_STATUSES])
-                        .range(0, 4999)
-                ]);
+                const fetchDailySalesWithRetry = async (): Promise<DailySalesApiPayload> => {
+                    let { data: sessionData } = await supabase.auth.getSession();
+                    let token = sessionData?.session?.access_token;
+                    if (!token) {
+                        const { data: refreshed } = await supabase.auth.refreshSession();
+                        token = refreshed?.session?.access_token;
+                    }
+                    if (!token) {
+                        throw new Error('Sesión no hidratada o expirada. Inicia sesión nuevamente para consultar las ventas del día.');
+                    }
 
-                if (ordersErr) throw ordersErr;
+                    const callEndpoint = (bearerToken: string) =>
+                        fetch(`/api/inventory/daily-sales?date=${encodeURIComponent(balanceDate)}`, {
+                            headers: { Authorization: `Bearer ${bearerToken}` },
+                            cache: 'no-store',
+                        });
 
-                const settingsMap = new Map((cutoffSettings || []).map(s => [s.key, s.value]));
-                const enableCutoffRules = settingsMap.get('enable_cutoff_rules') !== 'false';
-                const parsedHour = parseInt(String(settingsMap.get('cutoff_hour_admin') ?? '20'), 10);
-                const cutoffHour = Math.min(23, Math.max(0, Number.isNaN(parsedHour) ? 20 : parsedHour));
-                const [bYear, bMonth, bDay] = balanceDate.split('-').map(Number);
-                const dMinus1Utc = new Date(Date.UTC(bYear, bMonth - 1, bDay - 1));
-                const dMinus1Str = `${dMinus1Utc.getUTCFullYear()}-${String(dMinus1Utc.getUTCMonth() + 1).padStart(2, '0')}-${String(dMinus1Utc.getUTCDate()).padStart(2, '0')}`;
-                const cutoffTimestampMs = new Date(`${dMinus1Str}T${String(cutoffHour).padStart(2, '0')}:00:00-05:00`).getTime();
+                    let res = await callEndpoint(token);
+                    if (res.status === 401) {
+                        const { data: refreshed } = await supabase.auth.refreshSession();
+                        const newToken = refreshed?.session?.access_token;
+                        if (newToken) {
+                            res = await callEndpoint(newToken);
+                        }
+                    } else if (res.status >= 500) {
+                        await new Promise((resolve) => setTimeout(resolve, 500));
+                        res = await callEndpoint(token);
+                    }
 
-                const launchedOrderIds = (launchedOrders || []).map((o: any) => o.id);
-                const launchedOrderMeta = new Map<string, { seq: number | null; client: string }>(
-                    (launchedOrders || []).map((o: any) => {
-                        const prof = Array.isArray(o.profiles) ? o.profiles[0] : o.profiles;
-                        return [o.id, { seq: o.sequence_id ?? null, client: prof?.company_name || prof?.contact_name || 'Cliente' }];
-                    })
-                );
-                const postCutoffOrderIdsSet = new Set<string>(
-                    enableCutoffRules
-                        ? (launchedOrders || [])
-                            .filter((o: any) => o.created_at && new Date(o.created_at).getTime() > cutoffTimestampMs)
-                            .map((o: any) => o.id)
-                        : []
-                );
+                    const json = await res.json().catch(() => null);
+                    if (!res.ok || !json?.success) {
+                        throw new Error(json?.error || `Error HTTP ${res.status} cargando ventas comprometidas del día.`);
+                    }
+                    return json as DailySalesApiPayload;
+                };
+
+                const salesPayload = await fetchDailySalesWithRetry();
+                if (reqId !== loadRequestIdRef.current) return;
 
                 const salesMap = new Map<string, CommittedSaleData>();
+                Object.entries(salesPayload.committedSales || {}).forEach(([productId, item]) => {
+                    salesMap.set(productId, {
+                        pureKg: Number(item.pureKg) || 0,
+                        totalUnits: Number(item.totalUnits) || 0,
+                        totalUnitWeightKg: Number(item.totalUnitWeightKg) || 0,
+                        unitGroups: new Map(Object.entries(item.unitGroups || {})),
+                    });
+                });
+
                 const postCutoffMap = new Map<string, { pureKg: number; totalUnits: number; totalUnitWeightKg: number; details: Array<{ orderSeq: number | null; clientName: string; kg: number }> }>();
+                Object.entries(salesPayload.postCutoffSales || {}).forEach(([productId, item]) => {
+                    postCutoffMap.set(productId, {
+                        pureKg: Number(item.pureKg) || 0,
+                        totalUnits: Number(item.totalUnits) || 0,
+                        totalUnitWeightKg: Number(item.totalUnitWeightKg) || 0,
+                        details: Array.isArray(item.details) ? item.details : [],
+                    });
+                });
 
-                if (launchedOrderIds.length > 0) {
-                    const batchSize = 40;
-                    for (let i = 0; i < launchedOrderIds.length; i += batchSize) {
-                        const batch = launchedOrderIds.slice(i, i + batchSize);
-                        let fromItem = 0;
-                        const itemStep = 1000;
-                        let hasMoreItems = true;
-
-                        while (hasMoreItems) {
-                            const { data: items, error: itemsErr } = await supabase
-                                .from('order_items')
-                                .select('id, order_id, product_id, quantity, unit, variant_label, selected_options')
-                                .in('order_id', batch)
-                                .range(fromItem, fromItem + itemStep - 1);
-
-                            if (itemsErr) {
-                                console.warn('Error cargando order_items de tanda lanzada:', itemsErr);
-                                break;
-                            }
-
-                            if (!items || items.length === 0) {
-                                hasMoreItems = false;
-                                break;
-                            }
-
-                            fromItem += itemStep;
-                            if (items.length < itemStep) hasMoreItems = false;
-
-                            items.forEach(it => {
-                                if (!it.product_id) return;
-                                const rawQty = Number(it.quantity) || 0;
-                                const isPostCutoff = Boolean(it.order_id && postCutoffOrderIdsSet.has(it.order_id));
-                                const unitStr = (it.unit || '').toLowerCase();
-                                const sel: any = it.selected_options;
-                                const vl = it.variant_label ? String(it.variant_label).trim() : '';
-
-                                let isUnit = false;
-                                let extractedUnits = 0;
-                                let grammageOrDesc = '';
-
-                                // 1. Extraer unidades desde selected_options
-                                if (sel && typeof sel === 'object') {
-                                    if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
-                                        isUnit = true;
-                                        extractedUnits = Number(sel._original_qty) || 0;
-                                    } else if (sel._original_qty && (sel['Presentación'] || sel._conversion_factor)) {
-                                        isUnit = true;
-                                        extractedUnits = Number(sel._original_qty) || 0;
-                                    }
-                                    if (sel._physical_instruction) {
-                                        const m = String(sel._physical_instruction).match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-                                        if (m) grammageOrDesc = m[1];
-                                    } else if (sel['Presentación']) {
-                                        grammageOrDesc = String(sel['Presentación']).replace(/unidad\s*/i, '').trim();
-                                    }
-                                }
-
-                                // 2. Extraer unidades desde variant_label (ej: "70 Unidades 160 gr", "10 Unidades 160 gr")
-                                if (!isUnit && vl) {
-                                    const match = vl.match(/(\d+)\s*(?:unidades|unds?|und)\b/i);
-                                    if (match) {
-                                        isUnit = true;
-                                        extractedUnits = parseInt(match[1], 10);
-                                        const mGram = vl.match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-                                        if (mGram) grammageOrDesc = mGram[1];
-                                    }
-                                }
-
-                                // 3. Si la unidad del item es Unidad
-                                if (!isUnit && ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes(unitStr)) {
-                                    isUnit = true;
-                                    extractedUnits = rawQty;
-                                }
-
-                                if (vl && !grammageOrDesc) {
-                                    const mGram = vl.match(/([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-                                    if (mGram) grammageOrDesc = mGram[1];
-                                }
-
-                                if (isPostCutoff) {
-                                    const prevPost = postCutoffMap.get(it.product_id) || { pureKg: 0, totalUnits: 0, totalUnitWeightKg: 0, details: [] };
-                                    let addedKg = rawQty;
-                                    if (isUnit) {
-                                        const u = extractedUnits > 0 ? extractedUnits : rawQty;
-                                        let w = (unitStr === 'kg' && rawQty > 0) ? rawQty : 0;
-                                        if (w === 0 && grammageOrDesc) {
-                                            const gMatch = grammageOrDesc.match(/([0-9.,]+)\s*(gr|g|kg)/i);
-                                            if (gMatch) {
-                                                const gVal = parseFloat(gMatch[1].replace(',', '.')) || 0;
-                                                w = gMatch[2].toLowerCase() === 'kg' ? gVal * u : (gVal / 1000) * u;
-                                            }
-                                        }
-                                        prevPost.totalUnits += u;
-                                        prevPost.totalUnitWeightKg += w;
-                                        addedKg = w;
-                                    } else {
-                                        prevPost.pureKg += rawQty;
-                                    }
-                                    const meta = launchedOrderMeta.get(it.order_id);
-                                    if (meta) {
-                                        prevPost.details.push({ orderSeq: meta.seq, clientName: meta.client, kg: addedKg });
-                                    }
-                                    postCutoffMap.set(it.product_id, prevPost);
-                                    return;
-                                }
-
-                                const prev = salesMap.get(it.product_id) || {
-                                    pureKg: 0,
-                                    totalUnits: 0,
-                                    totalUnitWeightKg: 0,
-                                    unitGroups: new Map<string, { units: number; weightKg: number }>()
-                                };
-
-                                if (isUnit) {
-                                    const u = extractedUnits > 0 ? extractedUnits : rawQty;
-                                    const w = (unitStr === 'kg' && rawQty > 0) ? rawQty : 0;
-                                    const keyDesc = grammageOrDesc || (vl ? vl : 'und');
-
-                                    const gPrev = prev.unitGroups.get(keyDesc) || { units: 0, weightKg: 0 };
-                                    prev.unitGroups.set(keyDesc, {
-                                        units: gPrev.units + u,
-                                        weightKg: gPrev.weightKg + w
-                                    });
-
-                                    prev.totalUnits += u;
-                                    prev.totalUnitWeightKg += w;
-                                } else {
-                                    prev.pureKg += rawQty;
-                                }
-
-                                salesMap.set(it.product_id, prev);
-                            });
-                        }
-                    }
-                }
                 setCommittedSalesMap(salesMap);
                 setPostCutoffSalesMap(postCutoffMap);
-            } catch (salesErr) {
-                console.warn('Error calculando ventas comprometidas de órdenes:', salesErr);
+                setSalesLoadError(null);
+                setSalesLoaded(true);
+            } catch (salesErr: any) {
+                if (reqId !== loadRequestIdRef.current) return;
+                const msg = salesErr?.message || 'Error desconocido consultando ventas de pedidos.';
+                console.error('[Escenario 529] Error cargando ventas diarias:', salesErr);
                 setCommittedSalesMap(new Map());
                 setPostCutoffSalesMap(new Map());
+                setSalesLoaded(false);
+                setSalesLoadError(msg);
             }
         } catch (err: any) {
             console.error('Error cargando balance diario de inventario:', err);
         } finally {
-            setLoading(false);
-            setRefreshing(false);
+            if (reqId === loadRequestIdRef.current) {
+                setLoading(false);
+                setRefreshing(false);
+            }
         }
-    }, [balanceDate]);
+    }, [balanceDate, isSandbox, authLoading, user?.id]);
 
     useEffect(() => {
-        loadDailyData();
-    }, [loadDailyData]);
+        if (!authLoading) {
+            loadDailyData();
+        }
+    }, [authLoading, loadDailyData]);
 
     // Mapeo Células de Trabajo
     const cellByGroup = useMemo(() => {
@@ -1640,7 +1547,7 @@ interface CommittedSaleData {
                     }
                 }
                 // H: Venta del día KG (-) & I/J: Venta UN — Evitar doble descuento 2x cuando committedSalesMap ya leyó orders/order_items
-                else if (m.type === 'exit' && ((ref === 'order_item' && committedSalesMap.size === 0) || ref === 'sale' || ref === 'dispatch')) {
+                else if (m.type === 'exit' && ((ref === 'order_item' && !salesLoadError && salesLoaded && committedSalesMap.size === 0) || ref === 'sale' || ref === 'dispatch')) {
                     const weightMatch = (m.notes || '').match(/peso:\s*([0-9.,]+)/i);
                     const unitMatch = (m.notes || '').match(/(\d+)\s*(?:unds?|unidades?)(?:\s*de\s*([0-9.,]+\s*(?:gr|g|kg)))?/i);
 
@@ -2579,6 +2486,10 @@ interface CommittedSaleData {
 
     // Realizar Cierre Diario (Parcial Operativo o Definitivo Contable - SPEC.md Escenario 486)
     const handleOfficialClosing = async (mode: 'partial' | 'definitive' = 'definitive') => {
+        if (salesLoadError || loading || !salesLoaded) {
+            notify('Bloqueado: no se puede cerrar el día mientras las ventas de pedidos no hayan cargado al 100%.', 'error');
+            return;
+        }
         if (dailyRows.length === 0) {
             notify('No hay datos en la sábana para cerrar la jornada.', 'warning');
             return;
@@ -2810,6 +2721,10 @@ interface CommittedSaleData {
 
     // Exportador XLSX exacto de las 24 columnas con FÓRMULAS NATIVAS de Excel y Jerarquía (SPEC.md v1.5.0)
     const handleExportOfficialExcel = async () => {
+        if (salesLoadError || loading || !salesLoaded) {
+            notify('Bloqueado: no se puede exportar el Balance Diario porque las ventas de pedidos no cargaron correctamente. Pulsa «Reintentar».', 'error');
+            return;
+        }
         try {
             const XLSX = await import('xlsx');
             const rowsForExcel: any[] = [];
@@ -5229,23 +5144,23 @@ interface CommittedSaleData {
                                 {canEditSheet && sheetMode === 'manual_edit' && (
                                     <button
                                         type="button"
-                                        disabled={isFutureBalanceDate || isZeroPhysicalBlocked}
+                                        disabled={isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded}
                                         onClick={() => setIsClosingModalOpen(true)}
                                         style={{
                                             padding: '0 0.65rem',
                                             height: '32px',
                                             borderRadius: '8px',
                                             border: 'none',
-                                            backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked) ? '#94A3B8' : '#16A34A',
+                                            backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? '#94A3B8' : '#16A34A',
                                             color: '#FFFFFF',
                                             fontSize: '0.73rem',
                                             fontWeight: '800',
                                             display: 'inline-flex',
                                             alignItems: 'center',
                                             gap: '5px',
-                                            cursor: (isFutureBalanceDate || isZeroPhysicalBlocked) ? 'not-allowed' : 'pointer',
-                                            opacity: (isFutureBalanceDate || isZeroPhysicalBlocked) ? 0.7 : 1,
-                                            boxShadow: (isFutureBalanceDate || isZeroPhysicalBlocked) ? 'none' : '0 1px 3px rgba(22, 163, 74, 0.3)',
+                                            cursor: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 'not-allowed' : 'pointer',
+                                            opacity: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 0.7 : 1,
+                                            boxShadow: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 'none' : '0 1px 3px rgba(22, 163, 74, 0.3)',
                                             transition: 'all 0.15s ease'
                                         }}
                                         title="Completar Cierre Definitivo: Sellar contabilidad e inmovilizar la jornada."
@@ -5259,7 +5174,7 @@ interface CommittedSaleData {
                             canEditSheet && sheetMode === 'manual_edit' && (
                                 <button
                                     type="button"
-                                    disabled={isFutureBalanceDate || isZeroPhysicalBlocked}
+                                    disabled={isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded}
                                     onClick={() => {
                                         if (!canEditSheet) {
                                             notify('Solo la jefatura de inventarios o administradores pueden congelar el cierre oficial del día.', 'warning');
@@ -5487,20 +5402,22 @@ interface CommittedSaleData {
                                 }}>
                                     <button
                                         type="button"
+                                        disabled={Boolean(salesLoadError) || loading || !salesLoaded}
                                         onClick={handleExportOfficialExcel}
                                         style={{
                                             padding: '0 0.55rem',
                                             height: '100%',
                                             borderRadius: '4px',
                                             border: 'none',
-                                            backgroundColor: '#ECFDF5',
-                                            color: '#0D7A57',
+                                            backgroundColor: (Boolean(salesLoadError) || loading || !salesLoaded) ? '#E2E8F0' : '#ECFDF5',
+                                            color: (Boolean(salesLoadError) || loading || !salesLoaded) ? '#64748B' : '#0D7A57',
                                             fontSize: '0.70rem',
                                             fontWeight: '800',
                                             display: 'inline-flex',
                                             alignItems: 'center',
                                             gap: '4px',
-                                            cursor: 'pointer',
+                                            cursor: (Boolean(salesLoadError) || loading || !salesLoaded) ? 'not-allowed' : 'pointer',
+                                            opacity: (Boolean(salesLoadError) || loading || !salesLoaded) ? 0.7 : 1,
                                             transition: 'all 0.15s ease'
                                         }}
                                         onMouseEnter={e => (e.currentTarget.style.backgroundColor = '#D1FAE5')}
@@ -5683,6 +5600,48 @@ interface CommittedSaleData {
                 flexDirection: isFullscreen ? 'column' : undefined,
                 minHeight: 0
             }}>
+                {salesLoadError && (
+                    <div style={{
+                        backgroundColor: '#FEF2F2',
+                        borderBottom: '2px solid #DC2626',
+                        padding: '0.65rem 1rem',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '1rem',
+                        color: '#991B1B',
+                        fontSize: '0.78rem',
+                        fontWeight: 700
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <AlertTriangle size={18} color="#DC2626" style={{ flexShrink: 0 }} />
+                            <span>
+                                ERROR CRÍTICO CARGANDO VENTAS DE PEDIDOS ({balanceDate}): {salesLoadError}. Excel y Cierre de Día bloqueados para evitar faltantes falsos.
+                            </span>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => loadDailyData(true)}
+                            style={{
+                                padding: '0.4rem 0.85rem',
+                                borderRadius: '6px',
+                                border: 'none',
+                                backgroundColor: '#DC2626',
+                                color: '#FFFFFF',
+                                fontWeight: 800,
+                                fontSize: '0.74rem',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                flexShrink: 0
+                            }}
+                        >
+                            <RefreshCw size={13} />
+                            <span>Reintentar carga de ventas</span>
+                        </button>
+                    </div>
+                )}
                 <div 
                     ref={tableScrollRef}
                     onScroll={handleTableScroll}
@@ -7021,20 +6980,20 @@ interface CommittedSaleData {
                             <button
                                 type="button"
                                 onClick={() => handleOfficialClosing('partial')}
-                                disabled={isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked}
+                                disabled={isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded}
                                 style={{
                                     padding: '0.7rem 1.15rem',
                                     borderRadius: '8px',
                                     border: '1px solid #D97706',
-                                    backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked) ? '#CBD5E1' : '#FEF3C7',
-                                    color: (isFutureBalanceDate || isZeroPhysicalBlocked) ? '#64748B' : '#92400E',
+                                    backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? '#CBD5E1' : '#FEF3C7',
+                                    color: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? '#64748B' : '#92400E',
                                     fontSize: '0.8rem',
                                     fontWeight: '800',
-                                    cursor: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked) ? 'not-allowed' : 'pointer',
+                                    cursor: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 'not-allowed' : 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '6px',
-                                    opacity: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked) ? 0.7 : 1
+                                    opacity: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 0.7 : 1
                                 }}
                                 title="Avalar el Conteo Físico (Col T) para lanzar la operación sin bloquear la edición posterior de G, Q-R y X."
                             >
@@ -7045,21 +7004,21 @@ interface CommittedSaleData {
                             <button
                                 type="button"
                                 onClick={() => handleOfficialClosing('definitive')}
-                                disabled={isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked}
+                                disabled={isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded}
                                 style={{
                                     padding: '0.7rem 1.4rem',
                                     borderRadius: '8px',
                                     border: 'none',
-                                    backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked) ? '#94A3B8' : '#16A34A',
+                                    backgroundColor: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? '#94A3B8' : '#16A34A',
                                     color: '#FFFFFF',
                                     fontSize: '0.82rem',
                                     fontWeight: '800',
-                                    cursor: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked) ? 'not-allowed' : 'pointer',
+                                    cursor: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 'not-allowed' : 'pointer',
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '6px',
-                                    boxShadow: (isFutureBalanceDate || isZeroPhysicalBlocked) ? 'none' : '0 4px 6px -1px rgba(22, 163, 74, 0.3)',
-                                    opacity: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked) ? 0.7 : 1
+                                    boxShadow: (isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 'none' : '0 4px 6px -1px rgba(22, 163, 74, 0.3)',
+                                    opacity: (isSubmittingClosing || isFutureBalanceDate || isZeroPhysicalBlocked || Boolean(salesLoadError) || loading || !salesLoaded) ? 0.7 : 1
                                 }}
                             >
                                 <Lock size={15} strokeWidth={2.5} />

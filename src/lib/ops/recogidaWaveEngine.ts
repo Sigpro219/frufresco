@@ -45,8 +45,8 @@ export interface RecogidaPurchase {
   } | null;
   provider?: {
     name?: string | null;
-    warehouse_location?: string | null;
-    puesto?: string | null;
+    warehouse_location?: string | number | null;
+    puesto?: string | number | null;
     contact_phone?: string | null;
   } | null;
 }
@@ -138,9 +138,9 @@ export interface ResolvedLocation {
 }
 
 export function resolveBodegaAndPuesto(purchase: Pick<RecogidaPurchase, 'pickup_location' | 'provider'>): ResolvedLocation {
-  const loc = (purchase.pickup_location || '').trim();
-  const provBodega = (purchase.provider?.warehouse_location || '').trim();
-  const provPuesto = (purchase.provider?.puesto || '').trim();
+  const loc = String(purchase.pickup_location ?? '').trim();
+  const provBodega = String(purchase.provider?.warehouse_location ?? '').trim();
+  const provPuesto = String(purchase.provider?.puesto ?? '').trim();
 
   let bodegaRaw = '';
   const bMatch =

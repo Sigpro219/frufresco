@@ -19469,3 +19469,65 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-2` (Agrupación geográfica anti-zigzag + Ronda de Menudeo + Compra rápida): 20 paquetes de `10 kg` en bodegas vecinas `<= 250 m` se consolidan en 1 viaje lineal de `200 kg`; bodegas lejanas (`> 250 m`) no se mezclan; puchitos (`0,2 kg` Agraz) van a `Ronda de Menudeo`; compras con `estimated_pickup_time = null` NO disparan falsa urgencia.
   - `GC-3` (Candado anti-choque + Conteo a ciegas + `partial_pickup` sin colisión): Al marcar *Cargado en zorrito*, `/ops/recepcion` NO lo ve hasta **`ENTREGAR VIAJE EN BODEGA`**; un parcial pasa a `partial_pickup` exclusivo para Recepción y reabre `procurement_tasks` sin permanecer en Recogida.
   - `GC-4` (Blindaje P0): Compras con `voided_at != null` nunca aparecen ni en `/ops/recogida` ni en `/ops/recepcion`; rechazo sin foto queda bloqueado incluso tras retroceder del modal; 0 violaciones en `audit-bogota-dates.mjs`.
+
+
+---
+
+### Protocolo Operativo de Hidratación de Sandbox (`scripts/sync-prod-to-sandbox.mjs`)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y ACTIVO`
+- **Regla Inmutable de Alistamiento de Sandbox (Pruebas en Campo):**
+  - Cada vez que se aliste **Sandbox** (`https://frufresco-sandbox.vercel.app` · BD `.env.sandbox`) para pruebas operativas reales, **prohibido** inventar datos mockeados; se ejecuta `node --experimental-strip-types scripts/sync-prod-to-sandbox.mjs`, el cual lee exclusivamente de Producción (`.env.local`, solo lectura) y escribe únicamente en Sandbox (`.env.sandbox`):
+    1. **Pedidos Reales en `pending_approval`:** Copia los pedidos no cancelados de Producción con `delivery_date >= hoy Bogotá` (`getBogotaDateString()`), clonando `profiles`/`products` faltantes si aplica y sus `order_items`, forzando `orders.status = 'pending_approval'` para poder aprobarlos, asignarles bahía y lanzarlos a Compras/Recogida/Recepción en Sandbox.
+    2. **Cierre de Inventario Real:** Copia `daily_inventory_closings` (`closing_date >= ayer Bogotá`) y los movimientos `blind_count` / `blind_count_shift_close` desde ayer Bogotá, garantizando paridad matemática exacta en el neteo de Compras y Kardex.
+
+
+---
+
+### Escenario 529: Estándar Táctico "Corabastos 3 AM" (Raptor 3 + HUD Responsive `<= 52px` + Menú `☰` + WCAG AAA), Protocolo "Caso Pimentón" (100% desde `/ops/compras`) y Blindaje Compras ↔ Recogida
+- **Estado del Contrato:** `🟡 CONTRATO RECALCULADO (PENDIENTE /GOLDFISH PRE-VUELO R2)`
+- **Alcance & Contratos Tipados:**
+  1. **Arquitectura Responsive Mobile-First (`< 768px` vs `>= 768px`) + HUD `OpsMobileHudBar.tsx`:**
+     - En rutas de ejecución de campo (`/ops/compras`, `/ops/recogida`, futura `/ops/recepcion`), `OpsLayout` (`src/app/ops/layout.tsx`) aplica una clase CSS responsive (`ops-field-hide-mobile-header`, `@media (max-width: 767px) { display: none !important; }`) sobre `#ops-main-header` (`61px`), eliminando la doble barra fija en celular sin afectar desktop ni otras rutas `/ops/*`. `#ops-main-footer` mantiene `zIndex: 100`.
+     - Los headers sticky actuales (`top: 60px`) de `compras/page.tsx` y `recogida/page.tsx` se reemplazan en `< 768px` (vía `OpsMobileHudBar` con `position: sticky`, `top: 0` en móvil y `top: 60px` en `>= 768px`, altura `52px`, `zIndex: 50`, micro-barra de progreso `3px` en el borde inferior):
+       - **`/ops/compras`:** Muestra **Saldo en Mano (`$X`, `18px` bold `tabular-nums`, rojo si `< 0`, tocar abre `Mis Compras / Desglose Caja`)** + **Avance (`X/Y · Z%`)** + botón menú **`☰`** (`48×48px`). En desktop (`>= 768px`), incluye en la misma fila limpia `Hoy | Mañana` y `Mis Compras (N)`.
+       - **`/ops/recogida`:** Muestra **Carga en zorrito (`X/Y kg`)** o **`N viajes`** + **Avance (`X/Y · Z%`)** + `Refresh` (`48×48px`) + botón **`☰`** (`48×48px`).
+     - **Poda `/spacex` Raptor 3 (eliminado del lienzo principal):** se elimina la tarjeta duplicada `SIGUIENTE EN TU RUTA`, la barra de progreso duplicada en `BuyerCashBar`, la sopa de 4 píldoras por producto (reemplazada por 1 línea sobria `Piden X · Bodega Y` + 1 cifra protagonista `28px`) y el botón `Imprimir` de la vista principal.
+     - **Menú Hamburguesa `☰` (`OpsMenuSheet`, `zIndex: 1100`):** Bottom sheet en `< 768px` / modal centrado (`max-width: 520px`) en `>= 768px`, con `padding-bottom: env(safe-area-inset-bottom)`:
+       - En `/ops/compras`: `Mis Compras de Hoy (N)`, `Hoy | Mañana | Futuras (Consulta)`, `Cerrar mi Caja`, `Control de Caja`, `Consolidar`, `Planilla Imprimible`, `Tutor`, `Modo Claro/Oscuro`, `Volver al Sitio`.
+       - En `/ops/recogida`: `Ver Entregados (Todos)`, `Parámetros del Digiturno` (roles `admin`, `ceo`, `gerencia`, `supervisor`, `sys_admin` o `ops.recogida.settings`), `Modo Claro/Oscuro`, `Volver al Sitio`.
+  2. **Paleta Táctica Nocturna (WCAG AAA ≥ 7:1) & Ergonomía de Pulgar (`>= 48px` / `56px`):**
+     - Todos los CTAs `#10B981` en `/ops/compras`, `/ops/recogida`, `BuyerCashBar`, `PickupWaveCard`, `PickupValidationSheet`, `RecogidaSettingsModal` y `CancelPurchaseSheet` usan texto **`#031810`** (`7.6:1 AAA`, prohibido `#FFFFFF` sobre `#10B981`).
+     - Textos secundarios operativos en **`#CBD5E1`** (`~11:1`), tarjetas `#111927` con borde `1.5px solid #243247` y acento izquierdo `4px`.
+     - Todos los bottom sheets y modales en `/ops/*` usan **`zIndex: 1100`** (por encima de `#ops-main-footer` de `zIndex: 100`).
+     - Erradicación total de `window.alert()`, `window.confirm()` y `window.prompt()` (incluyendo `handleDisputeCashBudget` en `compras/page.tsx:1372`), reemplazados por toasts/sheets inline.
+  3. **Protocolo "Caso Pimentón" (100% desde `/ops/compras` — sin participación del zorrito):**
+     - **Puerta de entrada:** `Mis Compras de Hoy (N)` (al tocar `Saldo` en HUD o desde `☰`) lista `buyerDayPurchases` activas (`voided_at == null`, `status !== 'rejected'`) con botón **`Devolver / Anular`** que abre `CancelPurchaseSheet` (`zIndex: 1100`).
+     - **Si `payment_method === 'credit'`:** 1 botón `56px` **`ANULAR COMPRA A CRÉDITO`** → actualiza `purchases` (`voided_at = now()`, `void_reason = 'Cancelado por vendedor · Crédito anulado'`, `status = 'rejected'`), descuenta `total_purchased` en `procurement_tasks` (con conversión `product_conversions` si aplica) reabriendo en `Por Comprar`, anula la CxP y desaparece de `/ops/recogida`.
+     - **Si `payment_method === 'cash'`:** 2 botones `64px` mutuamente excluyentes:
+       1. **`SÍ, ME DEVOLVIÓ LOS $X`:** `purchases` (`voided_at = now()`, `void_reason = 'Cancelado por vendedor · Efectivo devuelto'`, `status = 'rejected'`) → `doubleEntryCashEngine` devuelve `+$X` al Saldo en Mano, desaparece de `/ops/recogida` y reabre `procurement_tasks`.
+       2. **`NO ME DEVOLVIÓ LA PLATA`:** `purchases` (`status = 'rejected'`, `voided_at = NULL`, `rejection_reason = '[COQ_ESCALADO] Cancelado por vendedor · Saldo pendiente proveedor'`) + registro en `provider_novelties` (`novelty_type: 'rejection'`) → Saldo en Mano NO se altera falsamente, desaparece de `/ops/recogida`, reabre `procurement_tasks`, y **`src/app/admin/procurement/treasury/page.tsx`** incorpora en su tabla `Reclamaciones a Proveedores CoQ` las compras con `rejection_reason LIKE '[COQ_ESCALADO]%'` y `voided_at IS NULL` (permitiendo liquidarlas agregando `[TREASURY_SETTLED]` en `rejection_reason`).
+     - **Cierre de fuga en `/ops/control-caja`:** Añadir `.is('voided_at', null)` en `src/app/ops/control-caja/page.tsx` para que compras anuladas con devolución de efectivo no sumen como gasto.
+  4. **Fixes de Interfaz `Compras ↔ Recogida`:**
+     - `resolveBodegaAndPuesto` (`src/lib/ops/recogidaWaveEngine.ts`) incluye `\u00b7` (`·`) en sus regex (`"Bodega 1 · Puesto 1102"` → `Bodega 1`, `Puesto 1102`).
+     - `canEditSettings` en `src/app/ops/recogida/page.tsx` incluye `'sys_admin'`.
+     - Lock síncrono `useRef(false)` anti-doble envío en `handleSavePurchase` y `handleConfirmQuickPurchase` en `src/app/ops/compras/page.tsx`.
+- **Criterios de Aceptación (Golden Cases):**
+  - `GC-1` (HUD Responsive): En `< 768px`, `/ops/compras` y `/ops/recogida` tienen exactamente `52px` sticky (`top: 0`) con `☰` y en `>= 768px` mantienen barra limpia bajo `OpsLayout` (`top: 60px`); `PickupValidationSheet` y `CancelPurchaseSheet` (`zIndex: 1100`) quedan visibles sobre el footer.
+  - `GC-2` (Caso Pimentón — Efectivo desde `/ops/compras`): Compra `$80.000` cancelada desde `Mis Compras de Hoy` con *"Sí me devolvió"* → `voided_at != null`, Saldo en Mano sube `+$80.000`, desaparece de Recogida y tarea vuelve a `Por Comprar`; con *"No me devolvió"* → `voided_at == null`, `rejection_reason` inicia con `[COQ_ESCALADO]`, Saldo en Mano NO cambia, tarea vuelve a `Por Comprar` y aparece en Tesorería CoQ.
+  - `GC-3` (Caso Pimentón — Crédito + `control-caja`): Cancelación desde `/ops/compras` marca `voided_at != null`, desaparece de CxP/Recogida/Control-Caja y reabre tarea.
+  - `GC-4` (Interfaz ubicación): `"Bodega 1 · Puesto 1102"` resuelve `bodegaKey: '1'`, `bodegaLabel: 'Bodega 1'`, `puestoLabel: 'Puesto 1102'`.
+
+---
+
+### Escenario 530: Blindaje Server-Side de Ventas del Balance Diario (`/api/inventory/daily-sales`) + Anticarrera + Poka-Yoke Fail-Loud
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL (tsc 0 errores + unit test 1/1 + smoke test vivo JWT Yina 200 OK + audit:dates 0 violaciones)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (Escenario 477 §1, `SPEC.md:17729`):**
+  - Se autoriza exclusivamente en [`src/components/InventoryDailyBalanceTab.tsx`](file:///c:/Projects/frufresco/src/components/InventoryDailyBalanceTab.tsx): (1) hidratación `!authLoading` desde `useAuth()`, (2) reemplazo del bloque de lectura cliente de `orders`/`order_items` (`L1314-1495`) por `GET /api/inventory/daily-sales`, (3) control anti-carrera `loadRequestIdRef` e inclusión de `isSandbox` y `user?.id` en dependencias de `loadDailyData`, (4) estados `salesLoadError` + `salesLoaded` con guarda en `L1643` (`!salesLoadError && salesLoaded`), y (5) banner rojo Andon con botón «Reintentar» y bloqueo de los 5 botones + 2 handlers de Excel y Cierre de Día mientras `salesLoadError || loading || !salesLoaded`.
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Agregador Puro & Endpoint Server-Side (`src/lib/inventory/dailySalesAggregator.ts` + `GET /api/inventory/daily-sales?date=YYYY-MM-DD`):**
+     - Validación estricta `^\d{4}-\d{2}-\d{2}$` (`400` si inválida), header `'Cache-Control': 'no-store'`, autenticación obligatoria con `verifyStaffBearer(req, createAdminClient())` (`@/lib/supabase`), consulta de `app_settings` (`cutoff_hour_admin`, `enable_cutoff_rules`), paginación completa con `fetchAllRows` (`pageSize = 1000`) tanto en `orders` como en cada lote de `order_items` (cero truncado PostgREST, cero `break` silencioso), cálculo de corte con `addBogotaDays(date, -1)` (`@/lib/dateUtils`) y fallo explícito HTTP `500` ante cualquier error de BD.
+     - Esquema JSON serializable sin `Map`: `DailySalesApiPayload` (`committedSales: Record<string, SerializedCommittedSale>`, `postCutoffSales: Record<string, SerializedPostCutoffSale>`, `meta: { date, ordersCount, itemsCount, cutoffHour, enableCutoffRules }`).
+  2. **Cliente Resiliente & Poka-Yoke Fail-Loud (`InventoryDailyBalanceTab.tsx`):**
+     - Esperar `!authLoading` antes de disparar `loadDailyData()`; obtener JWT con `supabase.auth.getSession()` y reintentar 1 vez con `supabase.auth.refreshSession()` ante token ausente o respuesta `401` (y 1 reintento con backoff `500ms` ante falla transitoria).
+     - Si la carga de ventas falla, mantener `salesLoadError` visible en banner rojo Andon, impedir fallback contaminante en `L1643`, y bloquear `handleExportOfficialExcel` + `handleOfficialClosing` (y sus 5 botones en UI).
+- **PARKING LOT:** `openOverweightModal` (`InventoryDailyBalanceTab.tsx:668-714`) continúa con consulta directa a `orders`/`order_items` fuera del alcance de este escenario.

@@ -338,3 +338,11 @@ flowchart TD
 - **Componentes Modulares OPS Unificados:** [`OpsStickyProgressBar.tsx`](file:///c:/Projects/frufresco/src/components/ops/OpsStickyProgressBar.tsx), [`PickupWaveCard.tsx`](file:///c:/Projects/frufresco/src/components/ops/PickupWaveCard.tsx), [`PickupValidationSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/PickupValidationSheet.tsx), [`RecogidaSettingsModal.tsx`](file:///c:/Projects/frufresco/src/components/ops/RecogidaSettingsModal.tsx).
 - **Terminal Recogida (`/ops/recogida`):** [`src/app/ops/recogida/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recogida/page.tsx) (Digiturno de 2 pestañas `Cola de Viajes` / `Mi Viaje`, entrega atómica por viaje hacia conteo a ciegas en `/ops/recepcion`, filtro de turno vivo `America/Bogota` y `.is('voided_at', null)`).
 - **Blindajes en Estaciones Hermanas:** [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) (modal `/spacex` "Niño de 12 años", `VendorSignaturePad.tsx` y `handleConfirmQuickPurchase` con `pickup_location` + `estimated_pickup_time`), [`src/app/ops/recepcion/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recepcion/page.tsx) (`.is('voided_at', null)`), y [`docs/FRUFRESCO_DOMINIOS_Y_PIPELINES.md`](file:///c:/Projects/frufresco/docs/FRUFRESCO_DOMINIOS_Y_PIPELINES.md) (D06 y Pipeline 3).
+
+---
+
+## Anexo Cartográfico — Escenario 530 (Blindaje Server-Side Ventas Balance Diario)
+
+- **Agregador Puro JSON:** [`src/lib/inventory/dailySalesAggregator.ts`](file:///c:/Projects/frufresco/src/lib/inventory/dailySalesAggregator.ts) (`aggregateDailyOrderSales`, `DailySalesApiPayload`).
+- **Endpoint Server-Side:** [`src/app/api/inventory/daily-sales/route.ts`](file:///c:/Projects/frufresco/src/app/api/inventory/daily-sales/route.ts) (`GET /api/inventory/daily-sales?date=YYYY-MM-DD`, `verifyStaffBearer` + `createAdminClient()` + `fetchAllRows` + `Cache-Control: no-store`).
+- **Cliente Anticarrera & Fail-Loud:** [`src/components/InventoryDailyBalanceTab.tsx`](file:///c:/Projects/frufresco/src/components/InventoryDailyBalanceTab.tsx) (`authLoading`, `loadRequestIdRef`, `salesLoadError`, `salesLoaded`, banner rojo Andon y bloqueo de Excel/Cierre de Día).
