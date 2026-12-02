@@ -172,6 +172,11 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         return true;
     })();
 
+    const isFieldExecutionRoute =
+        Boolean(pathname?.startsWith('/ops/compras')) ||
+        Boolean(pathname?.startsWith('/ops/recogida')) ||
+        Boolean(pathname?.startsWith('/ops/recepcion'));
+
     return (
         <div 
             className={`ops-theme-wrapper ${isDarkMode ? 'dark' : 'light'}`} 
@@ -189,8 +194,18 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 ['--ops-primary' as any]: '#10B981'
             }}
         >
+            <style>{`
+                @media (max-width: 767px) {
+                    .ops-field-hide-mobile-header {
+                        display: none !important;
+                    }
+                }
+            `}</style>
             {/* Simple Top Bar */}
-            <header id="ops-main-header" style={{
+            <header
+                id="ops-main-header"
+                className={isFieldExecutionRoute ? 'ops-field-hide-mobile-header' : undefined}
+                style={{
                 backgroundColor: 'var(--ops-surface)',
                 padding: '0.75rem 1rem',
                 borderBottom: '1px solid var(--ops-border)',

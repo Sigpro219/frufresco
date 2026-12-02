@@ -1,10 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
 import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
-import OpsStickyProgressBar from '@/components/ops/OpsStickyProgressBar';
+import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
+import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
 import PickupWaveCard from '@/components/ops/PickupWaveCard';
 import PickupValidationSheet from '@/components/ops/PickupValidationSheet';
 import RecogidaSettingsModal from '@/components/ops/RecogidaSettingsModal';
@@ -35,6 +37,8 @@ import {
   AlertTriangle,
   PackageCheck,
   User,
+  Home,
+  ListFilter,
 } from 'lucide-react';
 
 function generateUuid(): string {
@@ -49,6 +53,7 @@ function generateUuid(): string {
 }
 
 export default function RecogidaPage() {
+  const router = useRouter();
   const { profile } = useAuth();
   const [loading, setLoading] = useState(true);
   const [purchases, setPurchases] = useState<RecogidaPurchase[]>([]);
@@ -60,6 +65,7 @@ export default function RecogidaPage() {
   const [claimingWaveId, setClaimingWaveId] = useState<string | null>(null);
   const [deliveringTrip, setDeliveringTrip] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showMenuSheet, setShowMenuSheet] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
@@ -101,7 +107,7 @@ export default function RecogidaPage() {
   const canEditSettings = useMemo(() => {
     const role = (profile?.role || '').toLowerCase();
     return (
-      ['admin', 'ceo', 'gerencia', 'supervisor'].includes(role) ||
+      ['admin', 'ceo', 'gerencia', 'supervisor', 'sys_admin'].includes(role) ||
       customPermsNormalized.includes('*') ||
       customPermsNormalized.includes('ops.recogida.settings')
     );
@@ -595,90 +601,59 @@ export default function RecogidaPage() {
         </div>
       )}
 
-      {/* Sticky 1st Line Header — Unified OPS Standard (1:1 with /ops/compras) */}
-      <div
-        style={{
-          position: 'sticky',
-          top: '60px',
-          zIndex: 35,
-          backgroundColor: 'var(--ops-bg)',
-          borderBottom: '1px solid var(--ops-border)',
-          padding: '0.6rem 0.9rem',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '0.65rem',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-          <Truck size={18} style={{ color: 'var(--ops-primary)' }} />
-          <span style={{ fontSize: '1.05rem', fontWeight: 900, letterSpacing: '-0.01em' }}>
-            Recogida Plaza
-          </span>
-        </div>
-
-        <OpsStickyProgressBar completed={deliveredCount} total={allowedPurchases.length} compact />
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+      {/* Unified 52px Mobile-First Sticky HUD */}
+      <OpsMobileHudBar
+        primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : 'Cola'}
+        primaryValue={
+          myTripPurchases.length > 0
+            ? `${myTripLoadedKg}/${config.cart_capacity_kg} kg`
+            : `${waves.length} ${waves.length === 1 ? 'viaje' : 'viajes'}`
+        }
+        primaryAccent={myTripPurchases.length > 0 ? 'green' : waves.some((w) => w.maturity === 'urgent') ? 'amber' : 'neutral'}
+        onPrimaryClick={() => setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : 'queue')}
+        completed={deliveredCount}
+        total={allowedPurchases.length}
+        desktopExtra={
           <span
             style={{
-              fontSize: '0.72rem',
+              fontSize: '0.76rem',
               fontWeight: 700,
-              color: 'var(--ops-text-muted)',
-              padding: '0.25rem 0.5rem',
+              color: '#CBD5E1',
+              padding: '0.25rem 0.55rem',
               borderRadius: '8px',
-              backgroundColor: 'var(--ops-surface)',
-              border: '1px solid var(--ops-border)',
+              backgroundColor: '#111927',
+              border: '1px solid #243247',
               fontVariantNumeric: 'tabular-nums',
               whiteSpace: 'nowrap',
             }}
           >
             En ruta: {inRouteCount} · Pend: {pendingTotalCount}
           </span>
-
-          {canEditSettings && (
-            <button
-              type="button"
-              onClick={() => setShowSettings(true)}
-              aria-label="Configuración del Digiturno"
-              style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                border: '1px solid var(--ops-border)',
-                backgroundColor: 'var(--ops-surface)',
-                color: 'var(--ops-text)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer',
-              }}
-            >
-              <Settings size={16} />
-            </button>
-          )}
-
+        }
+        rightAction={
           <button
             type="button"
             onClick={() => fetchRecogidaData(false)}
             aria-label="Actualizar"
             style={{
-              width: '36px',
-              height: '36px',
+              width: '48px',
+              height: '48px',
               borderRadius: '10px',
-              border: '1px solid var(--ops-border)',
-              backgroundColor: 'var(--ops-surface)',
-              color: 'var(--ops-primary)',
+              border: '1px solid #243247',
+              backgroundColor: '#111927',
+              color: '#34D399',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
+              flexShrink: 0,
             }}
           >
-            <RefreshCw size={16} />
+            <RefreshCw size={18} />
           </button>
-        </div>
-      </div>
+        }
+        onOpenMenu={() => setShowMenuSheet(true)}
+      />
 
       {/* Main Content */}
       <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0.85rem 0.9rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
@@ -702,67 +677,42 @@ export default function RecogidaPage() {
           </div>
         )}
 
-        {/* 2-Tab Bar + Pendientes/Todos toggle */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', gap: '0.45rem', flex: 1 }}>
-            <button
-              type="button"
-              onClick={() => setActiveTab('queue')}
-              style={{
-                flex: 1,
-                minHeight: '44px',
-                borderRadius: '10px',
-                border: `1.5px solid ${activeTab === 'queue' ? 'var(--ops-primary)' : 'var(--ops-border)'}`,
-                backgroundColor: activeTab === 'queue' ? 'rgba(16, 185, 129, 0.14)' : 'var(--ops-surface)',
-                color: activeTab === 'queue' ? 'var(--ops-primary)' : 'var(--ops-text)',
-                fontWeight: 800,
-                fontSize: '0.88rem',
-                cursor: 'pointer',
-              }}
-            >
-              Cola de Viajes ({waves.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('my_trip')}
-              style={{
-                flex: 1,
-                minHeight: '44px',
-                borderRadius: '10px',
-                border: `1.5px solid ${activeTab === 'my_trip' ? 'var(--ops-primary)' : 'var(--ops-border)'}`,
-                backgroundColor: activeTab === 'my_trip' ? 'rgba(16, 185, 129, 0.14)' : 'var(--ops-surface)',
-                color: activeTab === 'my_trip' ? 'var(--ops-primary)' : 'var(--ops-text)',
-                fontWeight: 800,
-                fontSize: '0.88rem',
-                cursor: 'pointer',
-              }}
-            >
-              Mi Viaje ({myTripPurchases.length})
-            </button>
-          </div>
-
-          <div style={{ display: 'flex', gap: '0.3rem' }}>
-            {(['pending', 'all'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                onClick={() => setViewFilter(mode)}
-                style={{
-                  minHeight: '44px',
-                  padding: '0 0.75rem',
-                  borderRadius: '10px',
-                  border: `1px solid ${viewFilter === mode ? 'var(--ops-primary)' : 'var(--ops-border)'}`,
-                  backgroundColor: viewFilter === mode ? 'rgba(16, 185, 129, 0.14)' : 'var(--ops-surface)',
-                  color: viewFilter === mode ? 'var(--ops-primary)' : 'var(--ops-text-muted)',
-                  fontWeight: 800,
-                  fontSize: '0.78rem',
-                  cursor: 'pointer',
-                }}
-              >
-                {mode === 'pending' ? `Pendientes (${pendingTotalCount})` : `Todos (${allowedPurchases.length})`}
-              </button>
-            ))}
-          </div>
+        {/* 2-Tab Bar (clean mobile-first, secondary filters live in hamburger menu) */}
+        <div style={{ display: 'flex', gap: '0.5rem' }}>
+          <button
+            type="button"
+            onClick={() => setActiveTab('queue')}
+            style={{
+              flex: 1,
+              minHeight: '48px',
+              borderRadius: '12px',
+              border: `1.5px solid ${activeTab === 'queue' ? '#10B981' : '#243247'}`,
+              backgroundColor: activeTab === 'queue' ? 'rgba(16, 185, 129, 0.14)' : '#111927',
+              color: activeTab === 'queue' ? '#34D399' : '#FFFFFF',
+              fontWeight: 900,
+              fontSize: '0.9rem',
+              cursor: 'pointer',
+            }}
+          >
+            Cola de Viajes ({waves.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('my_trip')}
+            style={{
+              flex: 1,
+              minHeight: '48px',
+              borderRadius: '12px',
+              border: `1.5px solid ${activeTab === 'my_trip' ? '#10B981' : '#243247'}`,
+              backgroundColor: activeTab === 'my_trip' ? 'rgba(16, 185, 129, 0.14)' : '#111927',
+              color: activeTab === 'my_trip' ? '#34D399' : '#FFFFFF',
+              fontWeight: 900,
+              fontSize: '0.9rem',
+              cursor: 'pointer',
+            }}
+          >
+            Mi Viaje ({myTripPurchases.length})
+          </button>
         </div>
 
         {loading ? (
@@ -1051,13 +1001,13 @@ export default function RecogidaPage() {
                           onClick={() => setSelectedPurchase(item)}
                           style={{
                             flex: 1,
-                            minHeight: '46px',
-                            borderRadius: '10px',
+                            minHeight: '52px',
+                            borderRadius: '12px',
                             border: 'none',
-                            backgroundColor: isLoaded ? 'rgba(16, 185, 129, 0.16)' : 'var(--ops-primary)',
-                            color: isLoaded ? '#34D399' : '#FFFFFF',
+                            backgroundColor: isLoaded ? 'rgba(16, 185, 129, 0.16)' : '#10B981',
+                            color: isLoaded ? '#34D399' : '#031810',
                             fontWeight: 900,
-                            fontSize: '0.92rem',
+                            fontSize: '0.94rem',
                             cursor: 'pointer',
                           }}
                         >
@@ -1078,8 +1028,8 @@ export default function RecogidaPage() {
                     minHeight: '58px',
                     borderRadius: '14px',
                     border: 'none',
-                    backgroundColor: myTripLoadedItems.length > 0 ? '#059669' : 'rgba(148, 163, 184, 0.2)',
-                    color: myTripLoadedItems.length > 0 ? '#FFFFFF' : 'var(--ops-text-muted)',
+                    backgroundColor: myTripLoadedItems.length > 0 ? '#10B981' : 'rgba(148, 163, 184, 0.2)',
+                    color: myTripLoadedItems.length > 0 ? '#031810' : '#CBD5E1',
                     fontSize: '1.05rem',
                     fontWeight: 900,
                     display: 'flex',
@@ -1118,6 +1068,41 @@ export default function RecogidaPage() {
         saving={savingSettings}
         onClose={() => setShowSettings(false)}
         onSave={handleSaveSettings}
+      />
+
+      {/* Hamburger Menu */}
+      <OpsMenuSheet
+        isOpen={showMenuSheet}
+        title="Opciones de Recogida"
+        onClose={() => setShowMenuSheet(false)}
+        actions={[
+          {
+            id: 'toggle_history',
+            label: viewFilter === 'pending' ? 'Ver entregados del turno' : 'Ocultar entregados (Solo pendientes)',
+            sublabel: `${deliveredHistory.length} entregados/cerrados hoy · En ruta: ${inRouteCount}`,
+            icon: <ListFilter size={18} />,
+            accent: viewFilter === 'all' ? 'green' : 'default',
+            onClick: () => setViewFilter((prev) => (prev === 'pending' ? 'all' : 'pending')),
+          },
+          ...(canEditSettings
+            ? [
+                {
+                  id: 'settings',
+                  label: 'Parámetros del Digiturno',
+                  sublabel: `Capacidad zorrito: ${config.cart_capacity_kg} kg · Radio: ${config.max_cluster_radius_m} m`,
+                  icon: <Settings size={18} />,
+                  accent: 'amber' as const,
+                  onClick: () => setShowSettings(true),
+                },
+              ]
+            : []),
+          {
+            id: 'home',
+            label: 'Volver al Sitio',
+            icon: <Home size={18} />,
+            onClick: () => router.push('/'),
+          },
+        ]}
       />
     </div>
   );

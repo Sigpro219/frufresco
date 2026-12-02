@@ -144,8 +144,8 @@ export function resolveBodegaAndPuesto(purchase: Pick<RecogidaPurchase, 'pickup_
 
   let bodegaRaw = '';
   const bMatch =
-    loc.match(/\[BODEGA\]\s*#?\s*([^|\],]+)/i) ||
-    loc.match(/bodega\s*#?:?\s*([^|\],]+)/i);
+    loc.match(/\[BODEGA\]\s*#?\s*([^|\],\u00b7]+)/i) ||
+    loc.match(/bodega\s*#?:?\s*([^|\],\u00b7]+)/i);
   if (bMatch && bMatch[1]) {
     bodegaRaw = bMatch[1].trim();
   } else if (provBodega) {
@@ -154,8 +154,8 @@ export function resolveBodegaAndPuesto(purchase: Pick<RecogidaPurchase, 'pickup_
 
   let puestoRaw = '';
   const pMatch =
-    loc.match(/\[PUESTO\]\s*#?\s*([^|\],]+)/i) ||
-    loc.match(/puesto\s*#?:?\s*([^|\],]+)/i);
+    loc.match(/\[PUESTO\]\s*#?\s*([^|\],\u00b7]+)/i) ||
+    loc.match(/puesto\s*#?:?\s*([^|\],\u00b7]+)/i);
   if (pMatch && pMatch[1]) {
     puestoRaw = pMatch[1].trim();
   } else if (provPuesto) {

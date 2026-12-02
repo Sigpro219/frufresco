@@ -157,8 +157,8 @@ export default function PickupValidationSheet({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 90,
-        backgroundColor: 'rgba(2, 6, 23, 0.78)',
+        zIndex: 1100,
+        backgroundColor: 'rgba(2, 6, 23, 0.84)',
         backdropFilter: 'blur(4px)',
         display: 'flex',
         alignItems: 'flex-end',
@@ -171,11 +171,11 @@ export default function PickupValidationSheet({
           maxWidth: '520px',
           maxHeight: '92vh',
           overflowY: 'auto',
-          backgroundColor: 'var(--ops-bg)',
+          backgroundColor: '#070B12',
           borderTopLeftRadius: '20px',
           borderTopRightRadius: '20px',
-          border: '1px solid var(--ops-border)',
-          padding: '1rem 1rem 1.4rem',
+          border: '1.5px solid #243247',
+          padding: '1rem 1rem calc(1.4rem + env(safe-area-inset-bottom))',
           display: 'flex',
           flexDirection: 'column',
           gap: '0.85rem',
@@ -228,12 +228,12 @@ export default function PickupValidationSheet({
             onClick={onClose}
             aria-label="Cerrar"
             style={{
-              width: '38px',
-              height: '38px',
-              borderRadius: '10px',
-              border: '1px solid var(--ops-border)',
-              backgroundColor: 'var(--ops-surface)',
-              color: 'var(--ops-text)',
+              width: '48px',
+              height: '48px',
+              borderRadius: '12px',
+              border: '1px solid #243247',
+              backgroundColor: '#111927',
+              color: '#FFFFFF',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -241,7 +241,7 @@ export default function PickupValidationSheet({
               flexShrink: 0,
             }}
           >
-            <X size={18} />
+            <X size={20} />
           </button>
         </div>
 
@@ -417,8 +417,8 @@ export default function PickupValidationSheet({
                 minHeight: '56px',
                 borderRadius: '14px',
                 border: 'none',
-                backgroundColor: 'var(--ops-primary)',
-                color: '#FFFFFF',
+                backgroundColor: '#10B981',
+                color: '#031810',
                 fontSize: '1.05rem',
                 fontWeight: 900,
                 cursor: processing ? 'wait' : 'pointer',

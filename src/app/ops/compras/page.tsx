@@ -27,8 +27,11 @@ import {
   type BuyerRouteHistoryRow,
   type BuyerGroupSortMode
 } from '@/lib/procurement/buyerRouteLearning';
-import BuyerCashBar, { type BuyerSortMode, type NextRouteTaskInfo } from '@/components/ops/BuyerCashBar';
-import OpsStickyProgressBar from '@/components/ops/OpsStickyProgressBar';
+import { type BuyerSortMode } from '@/components/ops/BuyerCashBar';
+import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
+import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
+import TodayPurchasesSheet from '@/components/ops/TodayPurchasesSheet';
+import CancelPurchaseSheet, { type CancellablePurchase, type CancelPurchaseResolution } from '@/components/ops/CancelPurchaseSheet';
 import { captureBodegaGpsSampleSilent, resolveBodegaAndPuesto } from '@/lib/ops/recogidaWaveEngine';
 import ProcurementAccountingVoucherPrint, { type VoucherPurchaseRow } from '@/components/ops/ProcurementAccountingVoucherPrint';
 import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
@@ -72,7 +75,10 @@ import {
   Rocket,
   LayoutGrid,
   ArrowUpDown,
-  MapPin
+  MapPin,
+  Printer,
+  Home,
+  Receipt
 } from 'lucide-react';
 
 interface ProcurementTask {
@@ -295,7 +301,22 @@ export default function ProcurementPage() {
   const [routeRankMap, setRouteRankMap] = useState<Record<string, number>>({});
   const [cashBudgets, setCashBudgets] = useState<any[]>([]);
   const [showVoucherPrintModal, setShowVoucherPrintModal] = useState(false);
+  const [showMenuSheet, setShowMenuSheet] = useState(false);
+  const [showTodayPurchasesSheet, setShowTodayPurchasesSheet] = useState(false);
+  const [cancelTargetPurchase, setCancelTargetPurchase] = useState<CancellablePurchase | null>(null);
+  const [cancellingPurchase, setCancellingPurchase] = useState(false);
+  const [disputeTargetBudgetId, setDisputeTargetBudgetId] = useState<string | null>(null);
+  const [disputeNoteText, setDisputeNoteText] = useState("");
+  const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const submitLockRef = useRef(false);
   const isMounted = useRef(true);
+
+  const showToast = (text: string, type: 'success' | 'error' = 'success') => {
+    setToastMsg({ text, type });
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = setTimeout(() => setToastMsg(null), 2800);
+  };
 
   useEffect(() => {
     isMounted.current = true;
@@ -776,7 +797,7 @@ export default function ProcurementPage() {
     } catch (err: unknown) {
       if (isAbortError(err)) return;
       console.error("Error en fetchTasks:", err);
-      alert("No se pudieron cargar los productos reales.");
+      showToast("No se pudieron cargar los productos reales.", "error");
       if (isMounted.current && !signal?.aborted) {
         setLoading(false);
       }
@@ -1126,7 +1147,7 @@ export default function ProcurementPage() {
       return publicUrl;
     } catch (err: any) {
       diagnoseStorageError(err, "vouchers");
-      alert("Error subiendo la foto del vale: " + (err.message || err));
+      showToast("Error subiendo la foto del vale: " + (err.message || err), "error");
       return null;
     } finally {
       setUploadingImage(false);
@@ -1166,7 +1187,7 @@ export default function ProcurementPage() {
       );
 
       setTasks(updated);
-      alert(`Sustitución realizada con éxito por: ${newProduct.name}`);
+      showToast(`Sustitución realizada con éxito por: ${newProduct.name}`, "success");
       resetForm();
       setSelectedTask((prev) =>
         prev
@@ -1180,7 +1201,7 @@ export default function ProcurementPage() {
       );
     } catch (err: any) {
       console.error("Error substituting task:", err);
-      alert("Error al guardar la sustitución: " + err.message);
+      showToast("Error al guardar la sustitución: " + err.message, "error");
     }
   };
 
@@ -1360,33 +1381,142 @@ export default function ProcurementPage() {
         .eq("id", budgetId);
       if (error) throw error;
       if (selectedDate) await fetchCashBudgets(selectedDate);
-      (window as any).showToast?.("Efectivo aceptado. Caja habilitada.", "success");
+      showToast("Efectivo aceptado. Caja habilitada.", "success");
     } catch (err: any) {
-      alert("Error aceptando efectivo: " + (err?.message || err));
+      showToast("Error aceptando efectivo: " + (err?.message || err), "error");
     } finally {
       setCashActionLoading(false);
     }
   };
 
-  const handleDisputeCashBudget = async (budgetId: string) => {
-    const note = prompt("Describe la diferencia encontrada en el efectivo entregado:");
-    if (!note || !note.trim()) return;
+  const handleDisputeCashBudget = (budgetId: string) => {
+    setDisputeTargetBudgetId(budgetId);
+    setDisputeNoteText("");
+  };
+
+  const submitDisputeCashBudget = async () => {
+    if (!disputeTargetBudgetId || !disputeNoteText.trim()) {
+      showToast("Describe la diferencia encontrada antes de enviar.", "error");
+      return;
+    }
     setCashActionLoading(true);
     try {
       const { error } = await supabase
         .from("cash_budgets")
         .update({
           status: "disputed",
-          dispute_note: note.trim(),
+          dispute_note: disputeNoteText.trim(),
         })
-        .eq("id", budgetId);
+        .eq("id", disputeTargetBudgetId);
       if (error) throw error;
+      setDisputeTargetBudgetId(null);
+      setDisputeNoteText("");
       if (selectedDate) await fetchCashBudgets(selectedDate);
-      (window as any).showToast?.("Diferencia reportada a Tesorería.", "error");
+      showToast("Diferencia reportada a Tesorería.", "error");
     } catch (err: any) {
-      alert("Error reportando diferencia: " + (err?.message || err));
+      showToast("Error reportando diferencia: " + (err?.message || err), "error");
     } finally {
       setCashActionLoading(false);
+    }
+  };
+
+  const handleCancelPurchase = async (
+    purchase: CancellablePurchase,
+    resolution: CancelPurchaseResolution
+  ) => {
+    setCancellingPurchase(true);
+    try {
+      const nowIso = new Date().toISOString();
+      if (resolution === 'credit_voided' || resolution === 'cash_returned') {
+        const voidReason =
+          resolution === 'credit_voided'
+            ? 'Cancelado por vendedor · Crédito anulado'
+            : 'Cancelado por vendedor · Efectivo devuelto';
+        const { error: uErr } = await supabase
+          .from('purchases')
+          .update({
+            status: 'rejected',
+            voided_at: nowIso,
+            void_reason: voidReason,
+          })
+          .eq('id', purchase.id);
+        if (uErr) throw uErr;
+      } else {
+        const reasonTxt = `[COQ_ESCALADO] Cancelado por vendedor · Saldo pendiente proveedor (${purchase.providerName})`;
+        const { error: uErr } = await supabase
+          .from('purchases')
+          .update({
+            status: 'rejected',
+            rejection_reason: reasonTxt,
+          })
+          .eq('id', purchase.id);
+        if (uErr) throw uErr;
+
+        await supabase.from('provider_novelties').insert({
+          purchase_id: purchase.id,
+          task_id: purchase.task_id || null,
+          provider_id: purchase.provider_id || null,
+          product_id: purchase.product_id,
+          variant_label: purchase.variantLabel || null,
+          novelty_type: 'rejection',
+          quantity: purchase.quantity,
+          unit: purchase.unit || null,
+          reason: reasonTxt,
+          description: 'Efectivo no devuelto por el vendedor; escalado a Tesorería CoQ.',
+        });
+      }
+
+      if (purchase.task_id) {
+        const { data: taskRow } = await supabase
+          .from('procurement_tasks')
+          .select('id, total_requested, total_purchased, unit')
+          .eq('id', purchase.task_id)
+          .maybeSingle();
+
+        if (taskRow) {
+          let deductQty = purchase.quantity;
+          if (purchase.unit && taskRow.unit && purchase.unit !== taskRow.unit) {
+            const conv = conversions.find(
+              (c) =>
+                c.product_id === purchase.product_id &&
+                c.from_unit === purchase.unit &&
+                c.to_unit === taskRow.unit
+            );
+            if (conv && Number(conv.conversion_factor) > 0) {
+              deductQty = purchase.quantity * Number(conv.conversion_factor);
+            }
+          }
+          const nextPurchased = Math.max(0, Number(((taskRow.total_purchased || 0) - deductQty).toFixed(2)));
+          const nextStatus =
+            nextPurchased <= 0 ? 'pending' : nextPurchased >= taskRow.total_requested ? 'completed' : 'partial';
+
+          await supabase
+            .from('procurement_tasks')
+            .update({ total_purchased: nextPurchased, status: nextStatus })
+            .eq('id', taskRow.id);
+        }
+      }
+
+      if (typeof navigator !== 'undefined') navigator.vibrate?.(40);
+      setCancelTargetPurchase(null);
+      setShowTodayPurchasesSheet(false);
+      await Promise.all([
+        fetchTasks(undefined, filterCategory, selectedDate),
+        selectedDate ? fetchCashBudgets(selectedDate) : Promise.resolve(),
+      ]);
+
+      showToast(
+        resolution === 'cash_returned'
+          ? 'Compra anulada: efectivo sumado al Saldo y tarea reabierta.'
+          : resolution === 'credit_voided'
+            ? 'Compra a crédito anulada y tarea reabierta.'
+            : 'Saldo pendiente enviado a Tesorería CoQ y tarea reabierta.',
+        'success'
+      );
+    } catch (err: any) {
+      showToast('Error anulando compra: ' + (err?.message || err), 'error');
+    } finally {
+      setCancellingPurchase(false);
     }
   };
 
@@ -1402,7 +1532,7 @@ export default function ProcurementPage() {
       policy: rolloverPolicy,
     });
     if (!validation.allowed) {
-      alert(validation.reason || "Arrastre no permitido por política de caja.");
+      showToast(validation.reason || "Arrastre no permitido por política de caja.", "error");
       return;
     }
 
@@ -1423,7 +1553,7 @@ export default function ProcurementPage() {
       if (selectedDate) await fetchCashBudgets(selectedDate);
       (window as any).showToast?.("Cierre de caja declarado. Pendiente verificación en Tesorería.", "success");
     } catch (err: any) {
-      alert("Error declarando cierre de caja: " + (err?.message || err));
+      showToast("Error declarando cierre de caja: " + (err?.message || err), "error");
     } finally {
       setCashActionLoading(false);
     }
@@ -1450,9 +1580,9 @@ export default function ProcurementPage() {
   };
 
   const handleConfirmQuickPurchase = async () => {
-    if (!quickPurchaseModalItem) return;
+    if (!quickPurchaseModalItem || submitLockRef.current) return;
     if (isFutureReadOnlyDate) {
-      alert("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para registrar compras.");
+      showToast("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana.", "error");
       return;
     }
     let provId = selectedProvider || localStorage.getItem('last_provider_id');
@@ -1460,7 +1590,7 @@ export default function ProcurementPage() {
       provId = providers[0].id;
     }
     if (!provId) {
-      alert("Por favor selecciona un proveedor primero en el modal de compras.");
+      showToast("Selecciona un proveedor primero en el modal de compras.", "error");
       return;
     }
     const qtyToBuy = quickPurchaseTargetQty > 0
@@ -1474,17 +1604,18 @@ export default function ProcurementPage() {
 
     const realUnitPrice = parseFloat(quickPurchasePriceStr.replace(',', '.'));
     if (isNaN(realUnitPrice) || realUnitPrice <= 0) {
-      alert('Precio inválido. Debe ingresar un precio unitario real mayor a $0.');
+      showToast('Precio inválido. Ingresa un precio unitario mayor a $0.', 'error');
       return;
     }
 
+    submitLockRef.current = true;
     setIsSubmittingQuickPurchase(true);
     try {
       const cost = qtyToBuy * realUnitPrice;
       const provObj = providers.find((p) => p.id === provId);
       const quickPayMethod: 'cash' | 'credit' = provObj?.type === 'credito' ? 'credit' : 'cash';
       if (quickPayMethod === 'cash' && pendingAcceptanceBudgets.length > 0) {
-        alert("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.");
+        showToast("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.", "error");
         setIsSubmittingQuickPurchase(false);
         return;
       }
@@ -1541,14 +1672,15 @@ export default function ProcurementPage() {
       fetchTasks(undefined, filterCategory, selectedDate);
       if (selectedDate) fetchCashBudgets(selectedDate);
     } catch (err: any) {
-      alert("Error en compra rápida: " + (err?.message || err));
+      showToast("Error en compra rápida: " + (err?.message || err), "error");
     } finally {
+      submitLockRef.current = false;
       setIsSubmittingQuickPurchase(false);
     }
   };
 
   const handleSavePurchase = async () => {
-    if (!selectedTask) return;
+    if (!selectedTask || submitLockRef.current) return;
     setFormError(null);
 
     // Validación de campos obligatorios con mensajes específicos
@@ -1584,7 +1716,8 @@ export default function ProcurementPage() {
     let providerId = selectedProvider;
 
     if (isQuickProvider) {
-      setSubmitting(true);
+      submitLockRef.current = true;
+    setSubmitting(true);
       try {
         const { data: newP, error: pErr } = await supabase
           .from("providers")
@@ -1612,6 +1745,7 @@ export default function ProcurementPage() {
       }
     }
 
+    submitLockRef.current = true;
     setSubmitting(true);
 
     try {
@@ -1759,14 +1893,14 @@ export default function ProcurementPage() {
         if (selectedDate) fetchCashBudgets(selectedDate);
       }, 450);
     } catch (e: any) {
-      alert("Error: " + e.message);
+      showToast("Error: " + (e?.message || e), "error");
     } finally {
+      submitLockRef.current = false;
       setSubmitting(false);
     }
   };
 
   const handleCloseShortfall = async (item: ProcurementTask) => {
-    if (!confirm(`¿Cerrar faltante para ${item.product_name}? Se ajustará la meta a la cantidad comprada actual.`)) return;
     try {
       const taskNovs = novelties.filter(n => n.task_id === item.id);
       for (const n of taskNovs) {
@@ -1782,10 +1916,10 @@ export default function ProcurementPage() {
         .eq("id", item.id);
       if (error) throw error;
 
-      alert("Faltante cerrado con éxito!");
+      showToast("Faltante cerrado con éxito.", "success");
       fetchTasks(undefined, filterCategory, selectedDate);
     } catch (e: any) {
-      alert("Error cerrando faltante: " + e.message);
+      showToast("Error cerrando faltante: " + e.message, "error");
     }
   };
 
@@ -2153,201 +2287,97 @@ export default function ProcurementPage() {
         }}
       />
 
-      {/* Primera Línea Sticky: Título + Fechas + Barra de Progreso + Botones */}
-      <div
-        className="no-print"
-        style={{
-          position: "sticky",
-          top: "60px",
-          zIndex: 45,
-          paddingTop: "0.55rem",
-          paddingBottom: "0.55rem",
-          marginBottom: "0.65rem",
-          backgroundColor: "var(--ops-bg)",
-          borderBottom: "1px solid var(--ops-border)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "0.65rem",
-            padding: "0 0.25rem",
-          }}
-        >
-          <div>
-            <h1 
-              className="header-title-container"
-              style={{ fontSize: "clamp(1.15rem, 4.5vw, 1.5rem)", fontWeight: "900", margin: 0, display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}
-            >
-              <span style={{ whiteSpace: "nowrap" }}>Compras <span style={{ color: "var(--ops-primary)" }}>Hoy</span></span>
-              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                <button
-                  type="button"
-                  onClick={() => handleSelectOperationalDate(todayBogota)}
-                  style={{
-                    fontSize: "0.78rem",
-                    fontWeight: "800",
-                    padding: "5px 11px",
-                    borderRadius: "8px",
-                    border: selectedDate === todayBogota ? "1.5px solid var(--ops-primary)" : "1px solid var(--ops-border)",
-                    backgroundColor: selectedDate === todayBogota ? "rgba(16, 185, 129, 0.16)" : "var(--ops-bg)",
-                    color: selectedDate === todayBogota ? "var(--ops-primary)" : "var(--ops-text-muted)",
-                    cursor: "pointer",
-                  }}
-                >
-                  Hoy · {formatBogotaDate(todayBogota, { day: "numeric", month: "short" })}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSelectOperationalDate(tomorrowBogota)}
-                  style={{
-                    fontSize: "0.78rem",
-                    fontWeight: "800",
-                    padding: "5px 11px",
-                    borderRadius: "8px",
-                    border: selectedDate === tomorrowBogota ? "1.5px solid #F59E0B" : "1px solid var(--ops-border)",
-                    backgroundColor: selectedDate === tomorrowBogota ? "rgba(245, 158, 11, 0.16)" : "var(--ops-bg)",
-                    color: selectedDate === tomorrowBogota ? "#FBBF24" : "var(--ops-text-muted)",
-                    cursor: "pointer",
-                  }}
-                >
-                  Mañana · {formatBogotaDate(tomorrowBogota, { day: "numeric", month: "short" })}
-                </button>
-                {futureReadOnlyDates.length > 0 && (
-                  <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-                    <Calendar size={12} style={{ position: "absolute", left: "8px", color: isFutureReadOnlyDate ? "#38BDF8" : "var(--ops-text-muted)", pointerEvents: "none" }} />
-                    <select
-                      value={isFutureReadOnlyDate ? selectedDate : ""}
-                      onChange={(e) => {
-                        if (e.target.value) handleSelectOperationalDate(e.target.value);
-                      }}
-                      style={{
-                        fontSize: "0.75rem",
-                        color: isFutureReadOnlyDate ? "#38BDF8" : "var(--ops-text-muted)",
-                        fontWeight: "700",
-                        backgroundColor: isFutureReadOnlyDate ? "rgba(56, 189, 248, 0.14)" : "var(--ops-bg)",
-                        border: isFutureReadOnlyDate ? "1.5px solid #38BDF8" : "1px solid var(--ops-border)",
-                        padding: "5px 10px 5px 24px",
-                        borderRadius: "8px",
-                        cursor: "pointer",
-                        outline: "none",
-                        fontFamily: "inherit",
-                      }}
-                    >
-                      <option value="" style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
-                        Futuras ({futureReadOnlyDates.length}) · Consulta
-                      </option>
-                      {futureReadOnlyDates.map((d) => (
-                        <option key={d} value={d} style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
-                          {formatDateFriendly(d)} (Solo consulta)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-              </div>
-            </h1>
+      {/* Unified 52px Mobile-First Sticky HUD */}
+      {(() => {
+        const expectedHandCash = receivedCash - spentCash;
+        const activeCancellableCount = buyerDayPurchases.filter((p: any) => p.status !== 'rejected').length;
+        return (
+          <div className="no-print">
+            <OpsMobileHudBar
+              primaryLabel="Saldo"
+              primaryValue={formatMoney(expectedHandCash)}
+              primaryAccent={expectedHandCash < 0 ? 'red' : 'green'}
+              onPrimaryClick={() => setShowTodayPurchasesSheet(true)}
+              completed={completedTasks}
+              total={activeToBuyGroups.length}
+              menuBadgeCount={pendingAcceptanceBudgets.length + noveltyCount}
+              desktopExtra={
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectOperationalDate(todayBogota)}
+                    style={{
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: selectedDate === todayBogota ? '1.5px solid #10B981' : '1px solid #243247',
+                      backgroundColor: selectedDate === todayBogota ? 'rgba(16, 185, 129, 0.16)' : '#111927',
+                      color: selectedDate === todayBogota ? '#34D399' : '#CBD5E1',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Hoy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectOperationalDate(tomorrowBogota)}
+                    style={{
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: selectedDate === tomorrowBogota ? '1.5px solid #F59E0B' : '1px solid #243247',
+                      backgroundColor: selectedDate === tomorrowBogota ? 'rgba(245, 158, 11, 0.16)' : '#111927',
+                      color: selectedDate === tomorrowBogota ? '#FDE68A' : '#CBD5E1',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Mañana
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTodayPurchasesSheet(true)}
+                    style={{
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: '1px solid #243247',
+                      backgroundColor: '#111927',
+                      color: '#FFFFFF',
+                      cursor: 'pointer',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    Mis Compras ({activeCancellableCount})
+                  </button>
+                </div>
+              }
+              onOpenMenu={() => setShowMenuSheet(true)}
+            />
             {isFutureReadOnlyDate && (
               <div
                 style={{
-                  marginTop: "0.45rem",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  padding: "4px 10px",
-                  borderRadius: "6px",
-                  backgroundColor: "rgba(56, 189, 248, 0.12)",
-                  border: "1px solid rgba(56, 189, 248, 0.35)",
-                  color: "#7DD3FC",
-                  fontSize: "0.74rem",
-                  fontWeight: "700",
+                  margin: '0.5rem 0',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '0.5rem 0.75rem',
+                  borderRadius: '10px',
+                  backgroundColor: 'rgba(56, 189, 248, 0.14)',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  color: '#BAE6FD',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
                 }}
               >
-                <Info size={13} /> Modo Consulta ({formatDateFriendly(selectedDate)}) — Solo lectura para planeación; selecciona Hoy o Mañana para comprar.
+                <Info size={14} /> Modo Consulta ({formatDateFriendly(selectedDate)}) — Abre ☰ para volver a Hoy o Mañana.
               </div>
             )}
           </div>
-          {!loading && tasks.length > 0 && (
-            <OpsStickyProgressBar
-              completed={completedTasks}
-              total={activeToBuyGroups.length}
-              compact
-            />
-          )}
-          <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
-            <Link
-              href="/ops/control-caja"
-              style={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "5px",
-                padding: "0.5rem 0.75rem",
-                borderRadius: "8px",
-                backgroundColor: "rgba(16, 185, 129, 0.15)",
-                border: "1px solid #10B981",
-                color: "#10B981",
-                fontSize: "0.75rem",
-                fontWeight: "900",
-                textDecoration: "none",
-                whiteSpace: "nowrap"
-              }}
-            >
-              <Coins size={14} /> Control Caja
-            </Link>
-            <button
-              onClick={handleConsolidate}
-              disabled={isConsolidating}
-              style={{
-                backgroundColor: "var(--ops-primary)",
-                color: "white",
-                border: "none",
-                padding: "0.5rem 0.75rem",
-                borderRadius: "8px",
-                fontSize: "0.75rem",
-                fontWeight: "900",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: "4px",
-                opacity: isConsolidating ? 0.6 : 1,
-              }}
-            >
-              <RefreshCw
-                size={13}
-                style={{
-                  marginRight: '4px',
-                  verticalAlign: 'middle',
-                  animation: isConsolidating ? 'spin 1.5s linear infinite' : 'none'
-                }}
-              />
-              {isConsolidating ? "CONSOLIDANDO..." : "CONSOLIDAR"}
-            </button>
-
-            <button
-              className="header-tutor-btn"
-              onClick={() => { setShowGuide(true); setGuideStep(0); }}
-              style={{
-                backgroundColor: "var(--ops-surface)",
-                color: "var(--ops-primary)",
-                border: "1px solid var(--ops-primary)",
-                padding: "0.5rem 0.75rem",
-                borderRadius: "8px",
-                fontSize: "0.75rem",
-                fontWeight: "900",
-                cursor: "pointer",
-                display: "flex",
-                alignItems: "center",
-                gap: "4px",
-              }}
-            >
-              <BookOpen size={13} style={{ marginRight: '4px', verticalAlign: 'middle' }} /> TUTOR
-            </button>
-          </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Selector de Listas Agrupado por Comprador */}
       <div className="no-print" style={{ marginBottom: "1rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
@@ -2608,25 +2638,6 @@ export default function ProcurementPage() {
           else setPurchaseUnit("Kg");
         };
 
-        const firstPendingGroup = activeToBuyGroups.find((g) => g.status !== "completed" && g.items.some((it) => it.status !== "completed"));
-        const firstPendingItem = firstPendingGroup?.items.find((it) => it.status !== "completed") || null;
-        const matchedNextProv = firstPendingItem
-          ? providers.find((p) => getProviderMatchScore(p, firstPendingItem) > 0)
-          : null;
-
-        const nextTaskInfo: NextRouteTaskInfo | null = firstPendingItem
-          ? {
-              id: firstPendingItem.id,
-              productName: firstPendingItem.product_name.toUpperCase(),
-              accountingId: firstPendingItem.accounting_id ?? null,
-              pendingQty: Math.max(0, Number((firstPendingGroup?.netToBuy ?? 0) - (firstPendingGroup?.total_purchased ?? 0))),
-              unit: firstPendingGroup?.unit || firstPendingItem.unit,
-              warehouseLocation: null,
-              puesto: null,
-              hasAlert: !!(firstPendingItem.hasRejection || firstPendingItem.hasDeficit || firstPendingItem.hasWarning),
-            }
-          : null;
-
         const providerLocationByProductId = new Map<string, string>();
         for (const g of displayedGroups) {
           const refItem = g.items[0];
@@ -2691,13 +2702,14 @@ export default function ProcurementPage() {
                     disabled={cashActionLoading}
                     onClick={() => handleAcceptCashBudget(pendingAcceptanceBudgets[0].id)}
                     style={{
+                      minHeight: "48px",
                       padding: "0.55rem 0.95rem",
-                      borderRadius: "8px",
+                      borderRadius: "10px",
                       border: "none",
                       backgroundColor: "#10B981",
-                      color: "#FFFFFF",
-                      fontSize: "0.8rem",
-                      fontWeight: 800,
+                      color: "#031810",
+                      fontSize: "0.85rem",
+                      fontWeight: 900,
                       cursor: cashActionLoading ? "not-allowed" : "pointer",
                       display: "inline-flex",
                       alignItems: "center",
@@ -2712,13 +2724,14 @@ export default function ProcurementPage() {
                     disabled={cashActionLoading}
                     onClick={() => handleDisputeCashBudget(pendingAcceptanceBudgets[0].id)}
                     style={{
+                      minHeight: "48px",
                       padding: "0.55rem 0.85rem",
-                      borderRadius: "8px",
+                      borderRadius: "10px",
                       border: "1px solid #EF4444",
                       backgroundColor: "rgba(239, 68, 68, 0.15)",
                       color: "#FCA5A5",
-                      fontSize: "0.78rem",
-                      fontWeight: 700,
+                      fontSize: "0.8rem",
+                      fontWeight: 800,
                       cursor: cashActionLoading ? "not-allowed" : "pointer",
                     }}
                   >
@@ -2727,56 +2740,6 @@ export default function ProcurementPage() {
                 </div>
               </div>
             )}
-
-            <div className="no-print" style={{ marginBottom: "0.65rem" }}>
-              <BuyerCashBar
-                receivedCash={receivedCash}
-                spentCash={spentCash}
-                creditTotal={creditTotal}
-                hasActiveBudget={matchingBudgets.length > 0}
-                budgetStatus={budgetStatus}
-                completedCount={completedTasks}
-                totalCount={activeToBuyGroups.length}
-                noveltyCount={noveltyCount}
-                partialCount={partialTasks}
-                pendingCount={pendingTasks}
-                nextTask={nextTaskInfo}
-                onBuyNextTask={(taskId) => {
-                  const found = visibleTasks.find((t) => t.id === taskId);
-                  if (found) openTaskForPurchase(found, firstPendingGroup?.familyRemaining);
-                }}
-                onOpenPrintVoucher={() => setShowVoucherPrintModal(true)}
-                buyerName={buyerName}
-              />
-              {activeCashBudgetObj && (
-                <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "0.4rem" }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const expectedHand = Math.max(0, receivedCash - spentCash);
-                      setDeclaredReturnStr(String(expectedHand));
-                      setDeclaredRolloverStr("0");
-                      setShowCloseCashModal(true);
-                    }}
-                    style={{
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                      padding: "0.4rem 0.8rem",
-                      borderRadius: "8px",
-                      border: "1px solid rgba(16, 185, 129, 0.4)",
-                      backgroundColor: "rgba(16, 185, 129, 0.12)",
-                      color: "#34D399",
-                      fontSize: "0.75rem",
-                      fontWeight: 800,
-                      cursor: "pointer",
-                    }}
-                  >
-                    <Coins size={13} /> Cerrar mi Caja (Devolver / Arrastrar)
-                  </button>
-                </div>
-              )}
-            </div>
 
             {/* Tira Compacta: Solo Por Comprar + Orden ciclable */}
             {!loading && tasks.length > 0 && (
@@ -2893,12 +2856,12 @@ export default function ProcurementPage() {
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
                         {(!filterCategory || filterCategory === "Ver Todo" || filterCategory === "__MY_ALL__") && (
-                          <span style={{ fontSize: "10px", color: "#64748B", fontWeight: 600, opacity: 0.7, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                          <span style={{ fontSize: "11px", color: "#CBD5E1", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
                             {group.category}
                           </span>
                         )}
                         {group.accounting_id !== undefined && group.accounting_id !== null && (
-                          <span style={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#64748B" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 800, fontFamily: "monospace", color: "#CBD5E1" }}>
                             #{group.accounting_id}
                           </span>
                         )}
@@ -2932,46 +2895,11 @@ export default function ProcurementPage() {
                         {group.product_name_base.toUpperCase()}
                       </h2>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px", fontSize: "13px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-                        <span style={{
-                          padding: "3px 9px",
-                          borderRadius: "8px",
-                          backgroundColor: "rgba(56, 189, 248, 0.16)",
-                          border: "1px solid rgba(56, 189, 248, 0.4)",
-                          color: "#BAE6FD",
-                        }}>
-                          Piden: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.familyTotalDemand)}</strong>
-                        </span>
-                        {group.safetyStock > 0 && (
-                          <span style={{
-                            padding: "3px 9px",
-                            borderRadius: "8px",
-                            backgroundColor: "rgba(245, 158, 11, 0.16)",
-                            border: "1px solid rgba(245, 158, 11, 0.4)",
-                            color: "#FDE68A",
-                          }}>
-                            +Reserva: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.safetyStock)}</strong>
-                          </span>
-                        )}
-                        <span style={{
-                          padding: "3px 9px",
-                          borderRadius: "8px",
-                          backgroundColor: group.familyTotalStock > 0 ? "rgba(16, 185, 129, 0.16)" : "rgba(148, 163, 184, 0.12)",
-                          border: group.familyTotalStock > 0 ? "1px solid rgba(16, 185, 129, 0.4)" : "1px solid rgba(148, 163, 184, 0.3)",
-                          color: group.familyTotalStock > 0 ? "#A7F3D0" : "#CBD5E1",
-                        }}>
-                          En bodega: <strong style={{ color: group.familyTotalStock > 0 ? "#34D399" : "#F1F5F9" }}>{formatNumber(group.familyTotalStock)}</strong>
-                        </span>
-                        {group.total_purchased > 0 && (
-                          <span style={{
-                            padding: "3px 9px", borderRadius: "8px",
-                            backgroundColor: "rgba(16, 185, 129, 0.22)", color: "#6EE7B7",
-                            border: "1px solid rgba(16, 185, 129, 0.5)",
-                            fontSize: "13px", fontWeight: 800,
-                          }}>
-                            Comprado: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.total_purchased)} {group.unit}</strong>
-                          </span>
-                        )}
+                      <div style={{ marginTop: "6px", fontSize: "13px", fontWeight: 700, color: "#CBD5E1", fontVariantNumeric: "tabular-nums" }}>
+                        Piden {formatNumber(group.familyTotalDemand)}
+                        {group.safetyStock > 0 ? ` (+${formatNumber(group.safetyStock)} res)` : ""}
+                        {` · Bodega ${formatNumber(group.familyTotalStock)}`}
+                        {group.total_purchased > 0 ? ` · Comprado ${formatNumber(group.total_purchased)} ${group.unit}` : ""}
                       </div>
                     </div>
 
@@ -3197,7 +3125,7 @@ export default function ProcurementPage() {
                                       provId = providers[0].id;
                                     }
                                     if (!provId) {
-                                      alert("Por favor selecciona un proveedor primero en el modal de compras.");
+                                      showToast("Selecciona un proveedor primero en el modal de compras.", "error");
                                       return;
                                     }
                                     const qtyToBuy = group.familyRemaining;
@@ -3545,10 +3473,9 @@ export default function ProcurementPage() {
                           const firstNov = novelties.find(n => n.task_id === selectedTask.id);
                           if (!firstNov) return;
                           if (isFutureReadOnlyDate) {
-                            alert("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para operar.");
+                            showToast("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana.", "error");
                             return;
                           }
-                          if (!confirm("¿Deseas reprogramar la recogida con este proveedor?")) return;
                           
                           // Resolve all novelties for this task
                           const taskNovs = novelties.filter(n => n.task_id === selectedTask.id);
@@ -3563,7 +3490,7 @@ export default function ProcurementPage() {
                           
                           await supabase.from("procurement_tasks").update({ status: 'pending' }).eq("id", selectedTask.id);
                           
-                          alert("Novedad resuelta como Reprogramada. El formulario se ha prellenado para re-intentar.");
+                          showToast("Novedad reprogramada. Formulario prellenado.", "success");
                           fetchTasks(undefined, filterCategory, selectedDate);
                         }}
                         style={{
@@ -3577,13 +3504,12 @@ export default function ProcurementPage() {
 
                       <button
                         onClick={async () => {
-                          if (!confirm("¿Deseas resolver comprando a otro proveedor?")) return;
                           const taskNovs = novelties.filter(n => n.task_id === selectedTask.id);
                           for (const nov of taskNovs) {
                             await resolvePurchaseNovelty({ id: nov.purchase_id, task_id: selectedTask.id, ...nov }, 'purchased_elsewhere');
                           }
                           
-                          alert("Novedad resuelta. Procediendo a registrar compra con otro proveedor.");
+                          showToast("Novedad resuelta. Registra compra con otro proveedor.", "success");
                           fetchTasks(undefined, filterCategory, selectedDate);
                         }}
                         style={{
@@ -4348,13 +4274,13 @@ export default function ProcurementPage() {
                       disabled={submitting}
                       style={{
                         width: "100%",
-                        minHeight: "54px",
+                        minHeight: "56px",
                         padding: "1rem",
                         borderRadius: "12px",
-                        backgroundColor: "var(--ops-primary)",
-                        color: "white",
+                        backgroundColor: "#10B981",
+                        color: "#031810",
                         border: "none",
-                        fontWeight: "bold",
+                        fontWeight: 900,
                         fontSize: "1.05rem",
                         fontVariantNumeric: "tabular-nums",
                         marginTop: "0.5rem",
@@ -5144,6 +5070,263 @@ export default function ProcurementPage() {
           };
         })}
       />
+
+      {/* Hamburger Menu Sheet */}
+      <OpsMenuSheet
+        isOpen={showMenuSheet}
+        title="Opciones de Compras"
+        onClose={() => setShowMenuSheet(false)}
+        topSlot={
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                handleSelectOperationalDate(todayBogota);
+                setShowMenuSheet(false);
+              }}
+              style={{
+                flex: 1,
+                minHeight: '48px',
+                borderRadius: '10px',
+                border: selectedDate === todayBogota ? '1.5px solid #10B981' : '1px solid #243247',
+                backgroundColor: selectedDate === todayBogota ? 'rgba(16, 185, 129, 0.16)' : '#111927',
+                color: selectedDate === todayBogota ? '#34D399' : '#FFFFFF',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+              }}
+            >
+              Hoy · {formatBogotaDate(todayBogota, { day: 'numeric', month: 'short' })}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                handleSelectOperationalDate(tomorrowBogota);
+                setShowMenuSheet(false);
+              }}
+              style={{
+                flex: 1,
+                minHeight: '48px',
+                borderRadius: '10px',
+                border: selectedDate === tomorrowBogota ? '1.5px solid #F59E0B' : '1px solid #243247',
+                backgroundColor: selectedDate === tomorrowBogota ? 'rgba(245, 158, 11, 0.16)' : '#111927',
+                color: selectedDate === tomorrowBogota ? '#FDE68A' : '#FFFFFF',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+              }}
+            >
+              Mañana · {formatBogotaDate(tomorrowBogota, { day: 'numeric', month: 'short' })}
+            </button>
+          </div>
+        }
+        actions={[
+          {
+            id: 'my_purchases',
+            label: 'Mis Compras de Hoy (Devoluciones)',
+            sublabel: 'Anular compra cancelada por vendedor (Caso Pimentón)',
+            icon: <Receipt size={18} />,
+            accent: 'green',
+            badge: buyerDayPurchases.filter((p: any) => p.status !== 'rejected').length,
+            onClick: () => setShowTodayPurchasesSheet(true),
+          },
+          ...(activeCashBudgetObj
+            ? [
+                {
+                  id: 'close_cash',
+                  label: 'Cerrar mi Caja (Devolver / Arrastrar)',
+                  sublabel: `Saldo esperado en mano: ${formatMoney(receivedCash - spentCash)}`,
+                  icon: <Coins size={18} />,
+                  accent: 'amber' as const,
+                  onClick: () => {
+                    const expectedHand = Math.max(0, receivedCash - spentCash);
+                    setDeclaredReturnStr(String(expectedHand));
+                    setDeclaredRolloverStr('0');
+                    setShowCloseCashModal(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            id: 'control_caja',
+            label: 'Control de Caja',
+            sublabel: 'Ver detalle de entregas y gastos',
+            icon: <Coins size={18} />,
+            onClick: () => {
+              window.location.href = '/ops/control-caja';
+            },
+          },
+          {
+            id: 'consolidar',
+            label: isConsolidating ? 'Consolidando...' : 'Consolidar Pedidos',
+            sublabel: 'Recalcular demanda neteada contra bodega',
+            icon: <RefreshCw size={18} />,
+            onClick: () => handleConsolidate(),
+          },
+          {
+            id: 'print_voucher',
+            label: 'Comprobante Imprimible',
+            sublabel: 'Planilla de respaldo contable',
+            icon: <Printer size={18} />,
+            onClick: () => setShowVoucherPrintModal(true),
+          },
+          {
+            id: 'tutor',
+            label: 'Tutor Operativo',
+            icon: <BookOpen size={18} />,
+            onClick: () => {
+              setShowGuide(true);
+              setGuideStep(0);
+            },
+          },
+          {
+            id: 'home',
+            label: 'Volver al Sitio',
+            icon: <Home size={18} />,
+            onClick: () => {
+              window.location.href = '/';
+            },
+          },
+        ]}
+      />
+
+      {/* Today Purchases & Cancel / Return Sheet */}
+      <TodayPurchasesSheet
+        isOpen={showTodayPurchasesSheet}
+        cashBalance={receivedCash - spentCash}
+        creditTotal={creditTotal}
+        purchases={buyerDayPurchases
+          .filter((p: any) => p.status !== 'rejected')
+          .map((p: any): CancellablePurchase => {
+            const catProd = catalogById[p.product_id];
+            const taskMatch = tasks.find((t) => t.id === p.task_id || t.product_id === p.product_id);
+            return {
+              id: p.id,
+              task_id: p.task_id ?? null,
+              product_id: p.product_id,
+              provider_id: p.provider_id ?? null,
+              productName: catProd?.name || taskMatch?.product_name || 'Producto',
+              accountingId: catProd?.accounting_id ?? taskMatch?.accounting_id ?? null,
+              providerName: p.provider?.name || 'Proveedor',
+              quantity: Number(p.quantity) || 0,
+              unit: p.purchase_unit || taskMatch?.unit || 'Kg',
+              totalCost: Number(p.total_cost) || 0,
+              paymentMethod: p.payment_method === 'credit' ? 'credit' : 'cash',
+              variantLabel: p.variant_label ?? null,
+            };
+          })}
+        onClose={() => setShowTodayPurchasesSheet(false)}
+        onSelectCancel={(p) => {
+          setShowTodayPurchasesSheet(false);
+          setCancelTargetPurchase(p);
+        }}
+      />
+
+      <CancelPurchaseSheet
+        purchase={cancelTargetPurchase}
+        submitting={cancellingPurchase}
+        onClose={() => setCancelTargetPurchase(null)}
+        onConfirm={handleCancelPurchase}
+      />
+
+      {/* Inline Dispute Modal (replaces window.prompt) */}
+      {disputeTargetBudgetId && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1100,
+            backgroundColor: 'rgba(2, 6, 23, 0.84)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '420px',
+              backgroundColor: '#070B12',
+              border: '1.5px solid #243247',
+              borderRadius: '16px',
+              padding: '1.1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontWeight: 900, fontSize: '1rem', color: '#FCA5A5' }}>
+                Reportar Diferencia de Efectivo
+              </span>
+              <button
+                type="button"
+                onClick={() => setDisputeTargetBudgetId(null)}
+                style={{ width: '40px', height: '40px', borderRadius: '10px', border: '1px solid #243247', backgroundColor: '#111927', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <textarea
+              rows={3}
+              value={disputeNoteText}
+              onChange={(e) => setDisputeNoteText(e.target.value)}
+              placeholder="Describe la diferencia encontrada en el efectivo entregado..."
+              style={{
+                width: '100%',
+                padding: '0.75rem',
+                borderRadius: '10px',
+                border: '1px solid #243247',
+                backgroundColor: '#111927',
+                color: '#FFFFFF',
+                fontSize: '0.9rem',
+              }}
+            />
+            <button
+              type="button"
+              disabled={cashActionLoading}
+              onClick={submitDisputeCashBudget}
+              style={{
+                width: '100%',
+                minHeight: '52px',
+                borderRadius: '12px',
+                border: 'none',
+                backgroundColor: '#DC2626',
+                color: '#FFFFFF',
+                fontWeight: 900,
+                cursor: cashActionLoading ? 'wait' : 'pointer',
+              }}
+            >
+              {cashActionLoading ? 'ENVIANDO...' : 'ENVIAR REPORTE A TESORERÍA'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Non-blocking Toast */}
+      {toastMsg && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '5.5rem',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 1200,
+            padding: '0.75rem 1.15rem',
+            borderRadius: '12px',
+            backgroundColor: toastMsg.type === 'error' ? '#DC2626' : '#10B981',
+            color: toastMsg.type === 'error' ? '#FFFFFF' : '#031810',
+            fontWeight: 900,
+            fontSize: '0.88rem',
+            boxShadow: '0 10px 25px rgba(0,0,0,0.45)',
+            maxWidth: '90vw',
+            textAlign: 'center',
+          }}
+        >
+          {toastMsg.text}
+        </div>
+      )}
     </div>
   );
 }

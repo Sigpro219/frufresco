@@ -226,11 +226,11 @@ export default function PickupWaveCard({
         onClick={() => onClaimWave(wave)}
         style={{
           width: '100%',
-          minHeight: '52px',
+          minHeight: '56px',
           borderRadius: '12px',
           border: 'none',
-          backgroundColor: hasActiveTrip ? 'rgba(148, 163, 184, 0.2)' : 'var(--ops-primary)',
-          color: hasActiveTrip ? 'var(--ops-text-muted)' : '#FFFFFF',
+          backgroundColor: hasActiveTrip ? 'rgba(148, 163, 184, 0.2)' : '#10B981',
+          color: hasActiveTrip ? '#CBD5E1' : '#031810',
           fontSize: '1rem',
           fontWeight: 900,
           letterSpacing: '0.02em',

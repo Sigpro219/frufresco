@@ -346,3 +346,12 @@ flowchart TD
 - **Agregador Puro JSON:** [`src/lib/inventory/dailySalesAggregator.ts`](file:///c:/Projects/frufresco/src/lib/inventory/dailySalesAggregator.ts) (`aggregateDailyOrderSales`, `DailySalesApiPayload`).
 - **Endpoint Server-Side:** [`src/app/api/inventory/daily-sales/route.ts`](file:///c:/Projects/frufresco/src/app/api/inventory/daily-sales/route.ts) (`GET /api/inventory/daily-sales?date=YYYY-MM-DD`, `verifyStaffBearer` + `createAdminClient()` + `fetchAllRows` + `Cache-Control: no-store`).
 - **Cliente Anticarrera & Fail-Loud:** [`src/components/InventoryDailyBalanceTab.tsx`](file:///c:/Projects/frufresco/src/components/InventoryDailyBalanceTab.tsx) (`authLoading`, `loadRequestIdRef`, `salesLoadError`, `salesLoaded`, banner rojo Andon y bloqueo de Excel/Cierre de Día).
+
+
+---
+
+## Anexo Cartográfico — Estándar Táctico "Corabastos 3 AM" & Caso Pimentón (Escenario 529)
+
+- **HUD Móvil `<= 52px` & Menú Hamburguesa:** [`OpsMobileHudBar.tsx`](file:///c:/Projects/frufresco/src/components/ops/OpsMobileHudBar.tsx), [`OpsMenuSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/OpsMenuSheet.tsx), y [`src/app/ops/layout.tsx`](file:///c:/Projects/frufresco/src/app/ops/layout.tsx) (`.ops-field-hide-mobile-header` en `< 768px`, `#ops-main-footer` `zIndex: 100`, modales/sheets `zIndex: 1100`, contraste WCAG AAA `#031810` sobre `#10B981`).
+- **Protocolo "Caso Pimentón" (100% desde `/ops/compras`):** [`TodayPurchasesSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/TodayPurchasesSheet.tsx) + [`CancelPurchaseSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/CancelPurchaseSheet.tsx) en [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) (crédito anulado, efectivo devuelto `voided_at`, efectivo no devuelto `[COQ_ESCALADO]` + `provider_novelties`), conectado con [`src/app/admin/procurement/treasury/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/procurement/treasury/page.tsx) y cierre `.is('voided_at', null)` en [`src/app/ops/control-caja/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/control-caja/page.tsx).
+- **Blindaje Interfaz Compras ↔ Recogida:** Separador `\u00b7` (`·`) en `resolveBodegaAndPuesto` ([`recogidaWaveEngine.ts`](file:///c:/Projects/frufresco/src/lib/ops/recogidaWaveEngine.ts)), `'sys_admin'` en `canEditSettings` ([`src/app/ops/recogida/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recogida/page.tsx)), y lock síncrono `submitLockRef` anti-doble clic en `/ops/compras`.

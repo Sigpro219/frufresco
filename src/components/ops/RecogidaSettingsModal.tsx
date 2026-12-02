@@ -109,8 +109,8 @@ export default function RecogidaSettingsModal({
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 95,
-        backgroundColor: 'rgba(2, 6, 23, 0.78)',
+        zIndex: 1100,
+        backgroundColor: 'rgba(2, 6, 23, 0.84)',
         backdropFilter: 'blur(4px)',
         display: 'flex',
         alignItems: 'center',
@@ -193,11 +193,11 @@ export default function RecogidaSettingsModal({
           onClick={handleSave}
           style={{
             width: '100%',
-            minHeight: '48px',
+            minHeight: '52px',
             borderRadius: '12px',
             border: 'none',
-            backgroundColor: 'var(--ops-primary)',
-            color: '#FFFFFF',
+            backgroundColor: '#10B981',
+            color: '#031810',
             fontWeight: 900,
             fontSize: '0.95rem',
             display: 'flex',

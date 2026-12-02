@@ -19484,7 +19484,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 529: Estándar Táctico "Corabastos 3 AM" (Raptor 3 + HUD Responsive `<= 52px` + Menú `☰` + WCAG AAA), Protocolo "Caso Pimentón" (100% desde `/ops/compras`) y Blindaje Compras ↔ Recogida
-- **Estado del Contrato:** `🟡 CONTRATO RECALCULADO (PENDIENTE /GOLDFISH PRE-VUELO R2)`
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL + SANDBOX (tsc 0 errores + audit:dates 0 violaciones + Golden Cases 529)`
 - **Alcance & Contratos Tipados:**
   1. **Arquitectura Responsive Mobile-First (`< 768px` vs `>= 768px`) + HUD `OpsMobileHudBar.tsx`:**
      - En rutas de ejecución de campo (`/ops/compras`, `/ops/recogida`, futura `/ops/recepcion`), `OpsLayout` (`src/app/ops/layout.tsx`) aplica una clase CSS responsive (`ops-field-hide-mobile-header`, `@media (max-width: 767px) { display: none !important; }`) sobre `#ops-main-header` (`61px`), eliminando la doble barra fija en celular sin afectar desktop ni otras rutas `/ops/*`. `#ops-main-footer` mantiene `zIndex: 100`.

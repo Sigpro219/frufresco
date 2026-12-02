@@ -76,6 +76,7 @@ interface BudgetRecord {
 
 export interface ProviderClaimRecord {
     id: string;
+    source?: 'pqr' | 'purchase';
     pqrId: string;
     subject: string;
     description: string;
@@ -341,6 +342,7 @@ export default function TreasuryPage() {
 
                     parsedClaims.push({
                         id: p.id,
+                        source: 'pqr',
                         pqrId: p.id.substring(0, 8).toUpperCase(),
                         subject: p.subject || 'Reclamación de Calidad',
                         description: p.description || '',
@@ -363,6 +365,67 @@ export default function TreasuryPage() {
                 });
 
                 setClaims(parsedClaims);
+            }
+
+            // 3b. Fetch [COQ_ESCALADO] cash unreturned purchases from Plaza (/ops/compras Escenario 529)
+            const { data: coqPurchases, error: coqErr } = await supabase
+                .from('purchases')
+                .select(`
+                    id, quantity, purchase_unit, total_cost, rejection_reason, created_at, voucher_image_url, notes,
+                    product:products(name),
+                    provider:providers(name)
+                `)
+                .ilike('rejection_reason', '%[COQ_ESCALADO]%')
+                .is('voided_at', null)
+                .order('created_at', { ascending: false });
+
+            if (!coqErr && coqPurchases && coqPurchases.length > 0) {
+                const purchaseClaims: ProviderClaimRecord[] = coqPurchases.map((cp: any) => {
+                    const reasonStr = cp.rejection_reason || '';
+                    let isSettled = false;
+                    let settlementData = null;
+                    const settleMatch = reasonStr.match(/\[TREASURY_SETTLED:\s*(\{[^\]]+\})\]/i);
+                    if (settleMatch) {
+                        try {
+                            settlementData = JSON.parse(settleMatch[1]);
+                            isSettled = true;
+                        } catch {
+                            isSettled = true;
+                        }
+                    }
+                    const prodObj = Array.isArray(cp.product) ? cp.product[0] : cp.product;
+                    const provObj = Array.isArray(cp.provider) ? cp.provider[0] : cp.provider;
+                    let buyerName = 'Comprador Plaza';
+                    try {
+                        const parsedNotes = cp.notes ? JSON.parse(cp.notes) : {};
+                        if (parsedNotes?.buyer_name) buyerName = parsedNotes.buyer_name;
+                    } catch {
+                        // ignore
+                    }
+                    return {
+                        id: cp.id,
+                        source: 'purchase',
+                        pqrId: `PLAZA-${String(cp.id).substring(0, 6).toUpperCase()}`,
+                        subject: `Efectivo no devuelto · ${provObj?.name || 'Proveedor'}`,
+                        description: reasonStr.replace(/\[TREASURY_SETTLED:[^\]]+\]/gi, '').trim(),
+                        primaryPhotoUrl: cp.voucher_image_url || null,
+                        createdAt: cp.created_at,
+                        resolvedAt: cp.created_at,
+                        orderSequence: 'PLAZA',
+                        clientName: provObj?.name || 'Proveedor Plaza',
+                        productName: prodObj?.name || 'Producto Plaza',
+                        quantityReturned: Number(cp.quantity) || 0,
+                        unit: cp.purchase_unit || 'Kg',
+                        coqAmount: Number(cp.total_cost) || 0,
+                        rcaCategoryL1: 'efectivo_no_devuelto',
+                        rcaSubtypeL2: 'cancelacion_vendedor',
+                        auditorName: buyerName,
+                        qcJustification: 'Compra cancelada en plaza sin devolución de efectivo; pendiente cobro o cruce a proveedor.',
+                        isSettled,
+                        settlementData,
+                    };
+                });
+                setClaims((prev) => [...purchaseClaims, ...prev]);
             }
 
         } catch (err: any) {
@@ -426,36 +489,67 @@ export default function TreasuryPage() {
         }
         setSettlingClaim(true);
         try {
-            const [{ data: pqr }, { data: authData }] = await Promise.all([
-                supabase
+            if (selectedClaimForSettlement.source === 'purchase') {
+                const [{ data: pur }, { data: authData }] = await Promise.all([
+                    supabase
+                        .from('purchases')
+                        .select('rejection_reason')
+                        .eq('id', selectedClaimForSettlement.id)
+                        .single(),
+                    supabase.auth.getUser(),
+                ]);
+
+                const actorName =
+                    authData?.user?.user_metadata?.contact_name ||
+                    authData?.user?.email ||
+                    'Tesorería & Compras';
+
+                const oldReason = pur?.rejection_reason || '[COQ_ESCALADO]';
+                const settlementPayload = {
+                    settledAt: new Date().toISOString(),
+                    settledBy: actorName,
+                    purchaseRef: settlementPurchaseRef.trim(),
+                    notes: settlementNotes.trim() || 'Compensado / cruzado contra liquidación de proveedor.'
+                };
+                const updatedReason = `${oldReason} [TREASURY_SETTLED: ${JSON.stringify(settlementPayload)}]`;
+
+                const { error: updErr } = await supabase
+                    .from('purchases')
+                    .update({ rejection_reason: updatedReason })
+                    .eq('id', selectedClaimForSettlement.id);
+                if (updErr) throw updErr;
+            } else {
+                const [{ data: pqr }, { data: authData }] = await Promise.all([
+                    supabase
+                        .from('customer_service_pqrs')
+                        .select('resolution_notes')
+                        .eq('id', selectedClaimForSettlement.id)
+                        .single(),
+                    supabase.auth.getUser(),
+                ]);
+
+                const actorName =
+                    authData?.user?.user_metadata?.contact_name ||
+                    authData?.user?.email ||
+                    'Tesorería & Compras';
+
+                const oldNotes = pqr?.resolution_notes || '';
+                const settlementPayload = {
+                    settledAt: new Date().toISOString(),
+                    settledBy: actorName,
+                    purchaseRef: settlementPurchaseRef.trim(),
+                    notes: settlementNotes.trim() || 'Compensado / cruzado contra liquidación de proveedor.'
+                };
+
+                const updatedNotes = `${oldNotes}\n\n[TREASURY_SETTLED: ${JSON.stringify(settlementPayload)}]`;
+
+                const { error: updErr } = await supabase
                     .from('customer_service_pqrs')
-                    .select('resolution_notes')
-                    .eq('id', selectedClaimForSettlement.id)
-                    .single(),
-                supabase.auth.getUser(),
-            ]);
+                    .update({ resolution_notes: updatedNotes })
+                    .eq('id', selectedClaimForSettlement.id);
 
-            const actorName =
-                authData?.user?.user_metadata?.contact_name ||
-                authData?.user?.email ||
-                'Tesorería & Compras';
-
-            const oldNotes = pqr?.resolution_notes || '';
-            const settlementPayload = {
-                settledAt: new Date().toISOString(),
-                settledBy: actorName,
-                purchaseRef: settlementPurchaseRef.trim(),
-                notes: settlementNotes.trim() || 'Compensado / cruzado contra liquidación de proveedor.'
-            };
-
-            const updatedNotes = `${oldNotes}\n\n[TREASURY_SETTLED: ${JSON.stringify(settlementPayload)}]`;
-
-            const { error: updErr } = await supabase
-                .from('customer_service_pqrs')
-                .update({ resolution_notes: updatedNotes })
-                .eq('id', selectedClaimForSettlement.id);
-
-            if (updErr) throw updErr;
+                if (updErr) throw updErr;
+            }
 
             setSettlementSuccessMsg(`Reclamación ${selectedClaimForSettlement.pqrId} cruzada exitosamente.`);
             setSelectedClaimForSettlement(null);
