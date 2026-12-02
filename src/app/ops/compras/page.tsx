@@ -47,7 +47,6 @@ import {
   Pencil,
   Coins,
   Sparkles,
-  Trophy,
   Flag,
   Zap,
   X,
@@ -59,7 +58,9 @@ import {
   CreditCard,
   Banknote,
   Rocket,
-  LayoutGrid
+  LayoutGrid,
+  ArrowUpDown,
+  MapPin
 } from 'lucide-react';
 
 interface ProcurementTask {
@@ -2003,220 +2004,6 @@ export default function ProcurementPage() {
         </div>
       </div>
 
-      {/* STICKY CONTAINER (Barra de progreso + Dashboard de estados) */}
-      <div
-        className="no-print"
-        style={{
-          position: "sticky",
-          top: "57px",
-          zIndex: 50,
-          backgroundColor: "var(--ops-bg)",
-          paddingBottom: "0.8rem",
-          marginBottom: "1rem",
-          borderBottom: "1px solid var(--ops-border)",
-        }}
-      >
-        {/* Barra de Progreso Lineal (General) */}
-        {tasks.length > 0 && (
-          <div
-            style={{ width: "100%", marginTop: "0.4rem", marginBottom: "1rem", padding: "0 0.5rem" }}
-          >
-            <div
-              style={{
-                width: "100%",
-                height: "8px",
-                backgroundColor: "var(--ops-surface)",
-                borderRadius: "4px",
-                overflow: "hidden",
-                border: "1px solid var(--ops-border)",
-              }}
-            >
-              <div
-                style={{
-                  width: `${totalProgress}%`,
-                  height: "100%",
-                  backgroundImage:
-                    totalProgress === 100
-                      ? "linear-gradient(90deg, #059669, #10B981)"
-                      : "linear-gradient(90deg, #3B82F6, #06B6D4)",
-                  transition: "width 1s cubic-bezier(0.4, 0, 0.2, 1)",
-                  borderRadius: "4px",
-                }}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* Dashboard de Estados (Semáforo) */}
-        {tasks.length > 0 && (
-          <div
-            style={{
-              backgroundColor: "var(--ops-surface)",
-              borderRadius: "16px",
-              border: "1px solid var(--ops-border)",
-              boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-              display: "flex",
-              justifyContent: "space-evenly",
-              alignItems: "center",
-              padding: "0.6rem 0.8rem",
-            }}
-          >
-            {/* Pendientes (Gris/Rojo Suave) */}
-            <div style={{ textAlign: "center" }}>
-              <div
-                style={{
-                  fontSize: "1.1rem",
-                  fontWeight: "900",
-                  color: "var(--ops-text-muted)",
-                }}
-              >
-                {pendingTasks}
-              </div>
-              <div
-                style={{
-                  fontSize: "0.75rem",
-                  fontWeight: "bold",
-                  color: "var(--ops-text-muted)",
-                  textTransform: "uppercase",
-                }}
-              >
-                Pendientes
-              </div>
-            </div>
-
-            {/* En Proceso (Amarillo) */}
-            <div style={{ textAlign: "center", position: "relative" }}>
-              <div
-                style={{
-                  fontSize: "1.1rem",
-                  fontWeight: "900",
-                  color: "#F59E0B",
-                }}
-              >
-                {partialTasks}
-              </div>
-              <div
-                style={{
-                  fontSize: "0.75rem",
-                  fontWeight: "bold",
-                  color: "#F59E0B",
-                  textTransform: "uppercase",
-                }}
-              >
-                En Proceso
-              </div>
-              {partialTasks > 0 && (
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -4,
-                    right: -4,
-                    width: "5px",
-                    height: "5px",
-                    borderRadius: "50%",
-                    background: "#F59E0B",
-                  }}
-                />
-              )}
-            </div>
-
-            {/* Completados (Verde) */}
-            <div style={{ textAlign: "center" }}>
-              <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "var(--ops-primary)" }}>
-                {completedTasks}
-              </div>
-              <div style={{ fontSize: "0.75rem", fontWeight: "bold", color: "var(--ops-primary)", textTransform: "uppercase" }}>
-                Listos
-              </div>
-            </div>
-
-            {/* Novedades (Rojo) — solo si hay */}
-            {noveltyCount > 0 && (
-              <div
-                style={{
-                  textAlign: "center",
-                  borderLeft: "1px solid rgba(239,68,68,0.3)",
-                  paddingLeft: "0.8rem",
-                  position: "relative",
-                  animation: "pulse-red 2s infinite",
-                }}
-              >
-                <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "#EF4444" }}>
-                  {noveltyCount}
-                </div>
-                <div style={{ fontSize: "0.75rem", fontWeight: "900", color: "#EF4444", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                  Novedad
-                </div>
-                <div
-                  style={{
-                    position: "absolute",
-                    top: -3, right: -3,
-                    width: "6px", height: "6px",
-                    borderRadius: "50%",
-                    background: "#EF4444",
-                    animation: "pulse-red 1.5s infinite",
-                  }}
-                />
-              </div>
-            )}
-
-            {/* Total Avance */}
-            <div
-              style={{
-                textAlign: "center",
-                borderLeft: "1px solid var(--ops-border)",
-                paddingLeft: "0.8rem",
-                marginLeft: "0.2rem",
-                display: "flex",
-                alignItems: "center",
-                gap: "0.4rem"
-              }}
-            >
-              <div
-                style={{
-                  backgroundColor: totalProgress === 100 ? "var(--ops-primary)" : "rgba(59, 130, 246, 0.15)",
-                  padding: "0.4rem 0.6rem",
-                  borderRadius: "10px",
-                  border: `1px solid ${totalProgress === 100 ? "var(--ops-primary)" : "rgba(59, 130, 246, 0.3)"}`,
-                  boxShadow: totalProgress > 0 ? "0 0 15px rgba(59, 130, 246, 0.2)" : "none",
-                  transition: "all 0.4s ease",
-                }}
-              >
-                <div style={{ fontSize: "1.2rem", fontWeight: "900", color: totalProgress === 100 ? "white" : "var(--ops-text)", lineHeight: "1" }}>
-                  {Math.round(totalProgress)}%
-                </div>
-                <div style={{ fontSize: "0.75rem", fontWeight: "900", color: totalProgress === 100 ? "white" : "var(--ops-text)", opacity: 0.85, marginTop: "2px", textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                  AVANCE
-                </div>
-              </div>
-              <button
-                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                style={{
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid var(--ops-border)',
-                  color: 'var(--ops-text)',
-                  borderRadius: '8px',
-                  width: '28px',
-                  height: '28px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  fontSize: '0.8rem',
-                  transition: 'all 0.2s',
-                  flexShrink: 0
-                }}
-                title="Subir al inicio"
-                onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.1)'}
-                onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.05)'}
-              >
-                ▲
-              </button>
-            </div>
-          </div>
-        )}
-      </div>
-
       {/* Category Filter — Colapsable */}
       <div style={{ marginBottom: "1.5rem" }}>
 
@@ -2439,9 +2226,36 @@ export default function ProcurementPage() {
             }
           : null;
 
+        const providerLocationByProductId = new Map<string, string>();
+        for (const g of displayedGroups) {
+          const refItem = g.items[0];
+          if (!refItem) continue;
+          const matchedProv = providers.find((p) => getProviderMatchScore(p, refItem) > 0);
+          if (matchedProv) {
+            const loc = [
+              matchedProv.warehouse_location ? `B${matchedProv.warehouse_location}` : null,
+              matchedProv.puesto ? `P${matchedProv.puesto}` : null,
+            ]
+              .filter(Boolean)
+              .join(" · ");
+            if (loc) providerLocationByProductId.set(g.product_id, loc);
+          }
+        }
+
+        const nextSortMode: Record<BuyerSortMode, BuyerSortMode> = {
+          route: "alerts",
+          alerts: "alpha",
+          alpha: "route",
+        };
+        const sortLabelMap: Record<BuyerSortMode, string> = {
+          route: "Mi Ruta",
+          alerts: "Alertas",
+          alpha: "A-Z",
+        };
+
         return (
           <>
-            <div className="no-print" style={{ marginBottom: "0.75rem" }}>
+            <div className="no-print" style={{ marginBottom: "0.65rem" }}>
               <BuyerCashBar
                 receivedCash={receivedCash}
                 spentCash={spentCash}
@@ -2450,25 +2264,36 @@ export default function ProcurementPage() {
                 budgetStatus={budgetStatus}
                 completedCount={completedTasks}
                 totalCount={activeToBuyGroups.length}
+                noveltyCount={noveltyCount}
+                partialCount={partialTasks}
+                pendingCount={pendingTasks}
                 nextTask={nextTaskInfo}
                 onBuyNextTask={(taskId) => {
                   const found = visibleTasks.find((t) => t.id === taskId);
                   if (found) openTaskForPurchase(found, firstPendingGroup?.familyRemaining);
                 }}
-                sortMode={sortMode}
-                onSortModeChange={setSortMode}
                 onOpenPrintVoucher={() => setShowVoucherPrintModal(true)}
                 buyerName={buyerName}
               />
             </div>
 
-            {/* Filtro rápido de cobertura: Por Comprar | Cubiertos Bodega | Todos */}
+            {/* Tira Única Horizontal: Cobertura + Orden ciclable (Mobile-First >= 48px) */}
             {!loading && tasks.length > 0 && (
-              <div className="no-print" style={{ display: "flex", gap: "0.5rem", marginBottom: "0.85rem", flexWrap: "wrap" }}>
+              <div
+                className="no-print"
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  marginBottom: "0.85rem",
+                  overflowX: "auto",
+                  paddingBottom: "2px",
+                }}
+              >
                 {(
                   [
                     { id: "to_buy", label: "Por Comprar", count: activeToBuyGroups.length },
-                    { id: "covered", label: "Cubiertos Bodega", count: coveredGroups.length },
+                    { id: "covered", label: "Bodega", count: coveredGroups.length },
                     { id: "all", label: "Todos", count: sortedGroups.length },
                   ] as const
                 ).map((tab) => {
@@ -2479,17 +2304,20 @@ export default function ProcurementPage() {
                       type="button"
                       onClick={() => setCoverageFilter(tab.id)}
                       style={{
-                        padding: "0.45rem 0.9rem",
-                        borderRadius: "9999px",
-                        border: active ? "1px solid var(--ops-primary)" : "1px solid var(--ops-border)",
-                        backgroundColor: active ? "rgba(16, 185, 129, 0.14)" : "var(--ops-surface)",
-                        color: active ? "var(--ops-primary)" : "var(--ops-text-muted)",
-                        fontSize: "0.78rem",
-                        fontWeight: "800",
+                        minHeight: "48px",
+                        padding: "0 14px",
+                        borderRadius: "12px",
+                        border: active ? "1.5px solid #10B981" : "1px solid #1E2D45",
+                        backgroundColor: active ? "rgba(16, 185, 129, 0.16)" : "#111A2B",
+                        color: active ? "#34D399" : "#94A3B8",
+                        fontSize: "13px",
+                        fontWeight: 800,
                         cursor: "pointer",
                         display: "inline-flex",
                         alignItems: "center",
-                        gap: "0.4rem",
+                        gap: "6px",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
                       }}
                     >
                       <span>{tab.label}</span>
@@ -2497,6 +2325,32 @@ export default function ProcurementPage() {
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => setSortMode(nextSortMode[sortMode])}
+                  title="Cambiar orden de la lista"
+                  style={{
+                    minHeight: "48px",
+                    padding: "0 14px",
+                    marginLeft: "auto",
+                    borderRadius: "12px",
+                    border: "1px solid #1E2D45",
+                    backgroundColor: "#111A2B",
+                    color: "#E2E8F0",
+                    fontSize: "13px",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                  }}
+                >
+                  <ArrowUpDown size={15} color="#34D399" />
+                  <span>{sortLabelMap[sortMode]}</span>
+                </button>
               </div>
             )}
 
@@ -2527,54 +2381,39 @@ export default function ProcurementPage() {
           </p>
         </div>
       ) : (
-        <div style={{ display: "grid", gap: "1rem" }}>
-          {currentProgress === 100 && tasks.length > 0 && (
-            <div style={{
-              textAlign: "center",
-              padding: "1.5rem",
-              backgroundColor: "rgba(16, 185, 129, 0.15)",
-              border: "2px solid #10B981",
-              borderRadius: "16px",
-              boxShadow: "0 0 20px rgba(16, 185, 129, 0.2)",
-              animation: "popIn 0.5s cubic-bezier(0.175, 0.885, 0.32, 1.275)"
-            }}>
-              <div className="flex justify-center mb-2"><Trophy size={40} className="text-amber-500" /></div>
-              <h2 style={{ margin: 0, color: "#10B981", fontSize: "1.4rem", fontWeight: "900" }}>
-                ¡Misión Cumplida!
-              </h2>
-              <p style={{ margin: "0.25rem 0 0 0", color: "var(--ops-text-muted)", fontSize: "0.9rem" }}>
-                Has completado todas las compras de esta categoría por hoy.
-              </p>
-            </div>
-          )}
+        <div style={{ display: "grid", gap: "10px" }}>
           {displayedGroups.map((group) => {
               const isHierarchical = !!group.familyRow || group.childRows.length > 1 || (group.items[0] && group.items[0].variant_label);
               const isDone = group.status === "completed";
               const isCovered = group.isCoveredByStock;
+              const isPartial = group.total_purchased > 0 && !isDone && !isCovered;
+              const heroQty = isPartial ? group.familyRemaining : group.netToBuy;
+              const locLabel = providerLocationByProductId.get(group.product_id);
 
-              let groupBorderColor = "var(--ops-border)";
+              let groupBorderColor = "#334155";
               if (group.hasRejection) groupBorderColor = "#EF4444";
               else if (group.hasDeficit) groupBorderColor = "#F59E0B";
               else if (group.hasWarning) groupBorderColor = "#FBBF24";
-              else if (isCovered || isDone) groupBorderColor = "var(--ops-primary)";
+              else if (isCovered || isDone) groupBorderColor = "#10B981";
               else if (group.status === "partial") groupBorderColor = "#F59E0B";
 
               return (
                 <div
                   key={group.product_id}
-                  className="card-op"
                   style={{
                     display: "flex",
                     flexDirection: "column",
-                    gap: "0.75rem",
-                    borderLeft: `6px solid ${groupBorderColor}`,
-                    opacity: isDone ? 0.8 : 1,
+                    gap: "10px",
+                    borderRadius: "14px",
+                    border: "1px solid #1E2D45",
+                    borderLeft: `4px solid ${groupBorderColor}`,
+                    opacity: isDone ? 0.78 : 1,
                     transition: "all 0.2s ease",
-                    padding: "1rem 1.15rem",
+                    padding: "14px 16px",
                     position: "relative",
-                    backgroundColor: group.hasRejection ? "rgba(239, 68, 68, 0.07)" : undefined,
-                    boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.15), inset 0 0 0 1px rgba(239, 68, 68, 0.18)" : undefined,
-                    animation: group.hasRejection ? "pulse-rejection-soft 4s ease-in-out infinite" : undefined,
+                    cursor: !isHierarchical ? "pointer" : "default",
+                    backgroundColor: group.hasRejection ? "rgba(239, 68, 68, 0.08)" : "#111A2B",
+                    boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.15)" : "0 2px 8px rgba(2, 6, 23, 0.25)",
                   }}
                   onClick={() => {
                     if (!isHierarchical && group.items[0]) {
@@ -2582,134 +2421,111 @@ export default function ProcurementPage() {
                     }
                   }}
                 >
-                  {/* Card Header: Padre en MAYÚSCULA + #ID + UM + Estado */}
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "0.75rem" }}>
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: "0.45rem", flexWrap: "wrap" }}>
-                        <span style={{ fontSize: "0.68rem", color: "var(--ops-text-muted)", fontWeight: "900", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                          {group.category} • {formatDateFriendly(group.delivery_date)}
+                  {/* Cockpit Card: Producto + Micro-línea + Neto a Comprar Protagonista */}
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
+                        <span style={{ fontSize: "12px", color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                          {group.category}
                         </span>
-                        <span style={{
-                          padding: "0.1rem 0.45rem",
-                          borderRadius: "6px",
-                          backgroundColor: "rgba(100, 116, 139, 0.14)",
-                          color: "var(--ops-text)",
-                          fontSize: "0.68rem",
-                          fontWeight: "900",
-                          letterSpacing: "0.04em"
-                        }}>
-                          {group.unit}
-                        </span>
-                      </div>
-                      <h2 style={{ margin: "0.25rem 0 0 0", fontSize: "1.1rem", fontWeight: "900", color: isDone ? "var(--ops-text-muted)" : "var(--ops-text)", display: "flex", alignItems: "baseline", gap: "0.45rem", flexWrap: "wrap" }}>
-                        <span>{group.product_name_base.toLocaleUpperCase("es-CO")}</span>
                         {group.accounting_id !== undefined && group.accounting_id !== null && (
-                          <span style={{ fontSize: "0.75rem", fontWeight: "700", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#64748B" }}>
                             #{group.accounting_id}
                           </span>
                         )}
-                      </h2>
-                    </div>
-
-                    {/* Novelty & Status Badges */}
-                    <div style={{ display: "flex", flexDirection: "column", gap: "0.3rem", alignItems: "flex-end", flexShrink: 0 }}>
-                      {group.hasRejection && (
-                        <span className="badge-pulse-red" style={{
-                          padding: "0.25rem 0.6rem", borderRadius: "20px", fontSize: "0.65rem", fontWeight: "900",
-                          backgroundColor: "rgba(239, 68, 68, 0.15)", color: "#EF4444", border: "1px solid #EF4444",
-                          animation: "pulse-red 2s infinite", display: "flex", alignItems: "center", gap: "3px"
-                        }}>
-                          DEVOLUCIÓN
-                        </span>
-                      )}
-                      {group.hasDeficit && (
-                        <span className="badge-pulse-orange" style={{
-                          padding: "0.25rem 0.6rem", borderRadius: "20px", fontSize: "0.65rem", fontWeight: "900",
-                          backgroundColor: "rgba(245, 158, 11, 0.15)", color: "#F59E0B", border: "1px solid #F59E0B",
-                          animation: "pulse-orange 2s infinite", display: "flex", alignItems: "center", gap: "3px"
-                        }}>
-                          FALTANTE
-                        </span>
-                      )}
-                      {group.hasWarning && (
-                        <span className="badge-pulse-yellow" style={{
-                          padding: "0.25rem 0.6rem", borderRadius: "20px", fontSize: "0.65rem", fontWeight: "900",
-                          backgroundColor: "rgba(234, 179, 8, 0.15)", color: "#EAB308", border: "1px solid #EAB308",
-                          animation: "pulse-yellow 2s infinite", display: "flex", alignItems: "center", gap: "3px"
-                        }}>
-                          ALERTA CALIDAD
-                        </span>
-                      )}
-                      {!group.hasRejection && !group.hasDeficit && !group.hasWarning && (
-                        isCovered ? (
+                        {group.hasRejection && (
                           <span style={{
-                            display: "inline-flex", alignItems: "center", gap: "4px",
-                            padding: "0.2rem 0.55rem", borderRadius: "9999px",
-                            backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#10B981",
-                            border: "1px solid rgba(16, 185, 129, 0.35)",
-                            fontSize: "0.68rem", fontWeight: "900"
+                            padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
+                            backgroundColor: "rgba(239, 68, 68, 0.18)", color: "#FCA5A5", border: "1px solid #EF4444",
                           }}>
-                            <CheckCircle2 size={12} /> CUBIERTO EN BODEGA
+                            DEVOLUCIÓN
                           </span>
-                        ) : (
-                          <span style={{ fontSize: "0.7rem", fontWeight: "800", color: isDone ? "var(--ops-primary)" : "var(--ops-text-muted)" }}>
-                            {isDone ? "LISTO" : group.status === "partial" ? "EN PROCESO" : "PENDIENTE"}
+                        )}
+                        {group.hasDeficit && (
+                          <span style={{
+                            padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
+                            backgroundColor: "rgba(245, 158, 11, 0.18)", color: "#FCD34D", border: "1px solid #F59E0B",
+                          }}>
+                            FALTANTE
                           </span>
-                        )
+                        )}
+                        {group.hasWarning && (
+                          <span style={{
+                            padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
+                            backgroundColor: "rgba(234, 179, 8, 0.18)", color: "#FDE047", border: "1px solid #EAB308",
+                          }}>
+                            ALERTA CALIDAD
+                          </span>
+                        )}
+                      </div>
+
+                      <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 800, lineHeight: 1.25, color: isDone ? "#94A3B8" : "#F8FAFC" }}>
+                        {group.product_name_base}
+                      </h2>
+
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "6px", fontSize: "12px", fontWeight: 600, color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
+                        <span>Dem {formatNumber(group.familyTotalDemand)}</span>
+                        {group.safetyStock > 0 && (
+                          <span style={{ color: "#FBBF24", fontWeight: 700 }}>· +Seg {formatNumber(group.safetyStock)}</span>
+                        )}
+                        <span>· Stock {formatNumber(group.familyTotalStock)}</span>
+                        {locLabel && (
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", color: "#34D399" }}>
+                            · <MapPin size={12} /> {locLabel}
+                          </span>
+                        )}
+                        {group.total_purchased > 0 && (
+                          <span style={{
+                            padding: "2px 8px", borderRadius: "6px",
+                            backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                            border: "1px solid rgba(16, 185, 129, 0.3)",
+                            fontSize: "12px", fontWeight: 800,
+                          }}>
+                            Comprado: {formatNumber(group.total_purchased)} {group.unit}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bloque Derecho Protagonista: Neto a Comprar / Falta / Cubierto */}
+                    <div style={{ flexShrink: 0, textAlign: "right", minWidth: "88px" }}>
+                      {isCovered ? (
+                        <span style={{
+                          display: "inline-flex", alignItems: "center", gap: "5px",
+                          padding: "6px 10px", borderRadius: "10px",
+                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                          border: "1px solid rgba(16, 185, 129, 0.35)",
+                          fontSize: "12px", fontWeight: 900,
+                        }}>
+                          <CheckCircle2 size={14} /> CUBIERTO EN BODEGA
+                        </span>
+                      ) : isDone ? (
+                        <span style={{
+                          display: "inline-flex", alignItems: "center", gap: "5px",
+                          padding: "6px 10px", borderRadius: "10px",
+                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                          border: "1px solid rgba(16, 185, 129, 0.35)",
+                          fontSize: "12px", fontWeight: 900,
+                        }}>
+                          <CheckCircle2 size={14} /> LISTO
+                        </span>
+                      ) : (
+                        <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 800, color: isPartial ? "#FBBF24" : "#34D399", letterSpacing: "0.04em" }}>
+                            {isPartial ? "FALTA" : "COMPRAR"}
+                          </span>
+                          <div style={{ display: "flex", alignItems: "baseline", gap: "4px", marginTop: "2px" }}>
+                            <span style={{ fontSize: "28px", fontWeight: 900, lineHeight: 1, color: "#F8FAFC", fontVariantNumeric: "tabular-nums" }}>
+                              {formatNumber(heroQty)}
+                            </span>
+                            <span style={{ fontSize: "12px", fontWeight: 800, color: "#94A3B8" }}>
+                              {group.unit}
+                            </span>
+                          </div>
+                        </div>
                       )}
                     </div>
                   </div>
-
-                  {/* Espejo 1:1 Minimalista: Solo STOCK INV vs DEMANDA (+Seg si > 0, Comprado si > 0) */}
-                  <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.6rem" }}>
-                    <div style={{
-                      padding: "0.55rem 0.75rem",
-                      borderRadius: "10px",
-                      backgroundColor: "rgba(13, 148, 136, 0.08)",
-                      border: "1px solid rgba(13, 148, 136, 0.22)"
-                    }}>
-                      <div style={{ fontSize: "0.65rem", fontWeight: "800", color: "#0D9488", letterSpacing: "0.05em" }}>STOCK INV</div>
-                      <div style={{ fontSize: "1.15rem", fontWeight: "900", color: "var(--ops-text)", fontVariantNumeric: "tabular-nums" }}>
-                        {formatNumber(group.familyTotalStock)} <span style={{ fontSize: "0.78rem", fontWeight: "700", color: "var(--ops-text-muted)" }}>{group.unit}</span>
-                      </div>
-                    </div>
-                    <div style={{
-                      padding: "0.55rem 0.75rem",
-                      borderRadius: "10px",
-                      backgroundColor: "rgba(59, 130, 246, 0.08)",
-                      border: "1px solid rgba(59, 130, 246, 0.22)"
-                    }}>
-                      <div style={{ fontSize: "0.65rem", fontWeight: "800", color: "#3B82F6", letterSpacing: "0.05em" }}>DEMANDA</div>
-                      <div style={{ fontSize: "1.15rem", fontWeight: "900", color: "var(--ops-text)", fontVariantNumeric: "tabular-nums" }}>
-                        {formatNumber(group.familyTotalDemand)} <span style={{ fontSize: "0.78rem", fontWeight: "700", color: "var(--ops-text-muted)" }}>{group.unit}</span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {(group.safetyStock > 0 || group.total_purchased > 0) && (
-                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", alignItems: "center" }}>
-                      {group.safetyStock > 0 && (
-                        <span style={{
-                          padding: "0.18rem 0.5rem", borderRadius: "6px",
-                          backgroundColor: "rgba(245, 158, 11, 0.12)", color: "#F59E0B",
-                          border: "1px solid rgba(245, 158, 11, 0.3)",
-                          fontSize: "0.7rem", fontWeight: "800", fontVariantNumeric: "tabular-nums"
-                        }}>
-                          +Seg: {formatNumber(group.safetyStock)} {group.unit}
-                        </span>
-                      )}
-                      {group.total_purchased > 0 && (
-                        <span style={{
-                          padding: "0.18rem 0.5rem", borderRadius: "6px",
-                          backgroundColor: "rgba(16, 185, 129, 0.12)", color: "#10B981",
-                          border: "1px solid rgba(16, 185, 129, 0.3)",
-                          fontSize: "0.7rem", fontWeight: "800", fontVariantNumeric: "tabular-nums"
-                        }}>
-                          Comprado: {formatNumber(group.total_purchased)} {group.unit}
-                        </span>
-                      )}
-                    </div>
-                  )}
 
                   {/* Children / Variants List Section */}
                   {isHierarchical && (
@@ -2740,20 +2556,20 @@ export default function ProcurementPage() {
                             >
                               <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                                  <span style={{ fontWeight: "700", fontSize: "0.84rem", color: "var(--ops-text-muted)" }}>
+                                  <span style={{ fontWeight: "700", fontSize: "13px", color: "#94A3B8" }}>
                                     ↳ {childRow.product_name}
                                   </span>
                                   {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                    <span style={{ fontSize: "0.7rem", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                                    <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#64748B" }}>
                                       #{childRow.accounting_id}
                                     </span>
                                   )}
-                                  <span style={{ padding: "0.05rem 0.35rem", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "0.65rem", fontWeight: "800", color: "var(--ops-text-muted)" }}>
+                                  <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "12px", fontWeight: "800", color: "#94A3B8" }}>
                                     {childRow.unit}
                                   </span>
                                 </div>
-                                <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                                  STOCK INV: <strong style={{ color: "#0D9488" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · DEMANDA: <strong>—</strong>
+                                <div style={{ fontSize: "12px", color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
+                                  Stock <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Demanda <strong>—</strong>
                                 </div>
                               </div>
                               <span
@@ -2762,15 +2578,15 @@ export default function ProcurementPage() {
                                   display: "inline-flex",
                                   alignItems: "center",
                                   gap: "4px",
-                                  padding: "0.2rem 0.5rem",
+                                  padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(100, 116, 139, 0.18)",
-                                  color: "var(--ops-text-muted)",
-                                  fontSize: "0.68rem",
+                                  color: "#94A3B8",
+                                  fontSize: "12px",
                                   fontWeight: "900",
                                 }}
                               >
-                                <X size={12} /> SOLO STOCK
+                                <X size={13} /> SOLO STOCK
                               </span>
                             </div>
                           );
@@ -2819,20 +2635,20 @@ export default function ProcurementPage() {
                                     boxShadow: `0 0 6px ${itemStatusColor}`
                                   }} />
                                 )}
-                                <span style={{ fontWeight: "700", fontSize: "0.84rem", color: "var(--ops-text)" }}>
+                                <span style={{ fontWeight: "700", fontSize: "13px", color: "#F8FAFC" }}>
                                   ↳ {item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")}
                                 </span>
                                 {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                  <span style={{ fontSize: "0.7rem", fontFamily: "monospace", color: "var(--ops-text-muted)" }}>
+                                  <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#94A3B8" }}>
                                     #{childRow.accounting_id}
                                   </span>
                                 )}
-                                <span style={{ padding: "0.05rem 0.35rem", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "0.65rem", fontWeight: "800", color: "var(--ops-text)" }}>
+                                <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "12px", fontWeight: "800", color: "#CBD5E1" }}>
                                   {childRow.unit}
                                 </span>
                               </div>
-                              <div style={{ fontSize: "0.75rem", color: "var(--ops-text-muted)", fontVariantNumeric: "tabular-nums" }}>
-                                STOCK INV: <strong style={{ color: "#0D9488" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · DEMANDA: <strong style={{ color: "var(--ops-text)" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong>
+                              <div style={{ fontSize: "12px", color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
+                                Stock <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Demanda <strong style={{ color: "#F8FAFC" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong>
                                 {item.total_purchased > 0 && (
                                   <> · Comprado: <strong style={{ color: "#10B981" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
                                 )}
@@ -2843,11 +2659,11 @@ export default function ProcurementPage() {
                             <div style={{ display: "flex", gap: "0.45rem", alignItems: "center" }} onClick={(e) => e.stopPropagation()}>
                               {itemDone && (
                                 <span style={{
-                                  padding: "0.2rem 0.5rem",
+                                  padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(16, 185, 129, 0.15)",
-                                  color: "var(--ops-primary)",
-                                  fontSize: "0.7rem",
+                                  color: "#34D399",
+                                  fontSize: "12px",
                                   fontWeight: "800",
                                   border: "1px solid rgba(16, 185, 129, 0.3)"
                                 }}>
@@ -2856,11 +2672,11 @@ export default function ProcurementPage() {
                               )}
                               {coveredByFamily && (
                                 <span style={{
-                                  padding: "0.2rem 0.5rem",
+                                  padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(16, 185, 129, 0.12)",
-                                  color: "#10B981",
-                                  fontSize: "0.68rem",
+                                  color: "#34D399",
+                                  fontSize: "12px",
                                   fontWeight: "800",
                                   border: "1px solid rgba(16, 185, 129, 0.25)"
                                 }}>
@@ -2869,19 +2685,24 @@ export default function ProcurementPage() {
                               )}
                               {item.status === "partial" && !isDone && (
                                 <button
+                                  type="button"
                                   onClick={() => handleCloseShortfall(item)}
                                   title="Cerrar faltante"
+                                  aria-label="Cerrar faltante"
                                   style={{
-                                    padding: "0.3rem 0.5rem", borderRadius: "6px", border: "1px solid #F59E0B",
-                                    backgroundColor: "rgba(245, 158, 11, 0.1)", color: "#F59E0B",
-                                    fontSize: "0.7rem", fontWeight: "bold", cursor: "pointer"
+                                    minWidth: "44px", minHeight: "44px",
+                                    display: "inline-flex", alignItems: "center", justifyContent: "center",
+                                    borderRadius: "10px", border: "1px solid #F59E0B",
+                                    backgroundColor: "rgba(245, 158, 11, 0.12)", color: "#FBBF24",
+                                    fontSize: "12px", fontWeight: "bold", cursor: "pointer"
                                   }}
                                 >
-                                  <Flag size={14} />
+                                  <Flag size={16} />
                                 </button>
                               )}
                               {!itemDone && !isDone && (
                                 <button
+                                  type="button"
                                   onClick={() => {
                                     let provId = selectedProvider || localStorage.getItem('last_provider_id');
                                     if (!provId && providers.length > 0) {
@@ -2898,13 +2719,16 @@ export default function ProcurementPage() {
                                     setQuickPurchasePriceStr("");
                                   }}
                                   title="Compra rápida"
+                                  aria-label="Compra rápida"
                                   style={{
-                                    padding: "0.3rem 0.5rem", borderRadius: "6px", border: "1px solid var(--ops-primary)",
-                                    backgroundColor: "rgba(16, 185, 129, 0.1)", color: "var(--ops-primary)",
-                                    fontSize: "0.7rem", fontWeight: "bold", cursor: "pointer"
+                                    minWidth: "44px", minHeight: "44px",
+                                    display: "inline-flex", alignItems: "center", justifyContent: "center",
+                                    borderRadius: "10px", border: "1px solid #10B981",
+                                    backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                                    fontSize: "12px", fontWeight: "bold", cursor: "pointer"
                                   }}
                                 >
-                                  <Zap size={14} />
+                                  <Zap size={16} />
                                 </button>
                               )}
                             </div>

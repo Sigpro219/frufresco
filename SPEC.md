@@ -19292,6 +19292,81 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+---
+
+### Escenario 525: Rediseño Mobile-First "Cockpit Nocturno" de `/ops/compras` (Enmienda Visual sobre Escenario 499 y Escenario 518 §4 — SDD v1.9.459)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO EN LOCAL / SANDBOX`
+- **Archivos en Alcance (libres de `READ-ONLY LOCK`):**
+  1. [`src/components/ops/BuyerCashBar.tsx`](file:///c:/Projects/frufresco/src/components/ops/BuyerCashBar.tsx)
+  2. [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx)
+- **Reglas de Negocio & Contratos Tipados (Cierre de Veto Goldfish Modo 1):**
+  1. **HUD Superior Único Colapsable (`~54px`, paleta oscura `#0B1220` / `#111A2B`, cero cajas blancas):**
+     - Muestra en una línea compacta: `Saldo en Mano` (borde rojo `#EF4444` si `< 0`), progreso `completedCount/totalCount` (`%`) con micro-barra integrada, badge rojo pulsante `Novedad (N)` si `noveltyCount > 0`, botón `Printer` (`>= 48px`) y chevron expandible con el detalle de `Caja Efectivo` (`Autorizada` / `Sin base hoy`, `Recibido`, `Gastado`), `Crédito Hoy (CxP)`, conteo `Pendientes / En Proceso / Listos` y botón `Comprobante Imprimible` (`minHeight: 48px`).
+     - Se elimina el contenedor sticky duplicado de `ops/compras/page.tsx` (`L2006-2218`, incluyendo el símbolo unicode `▲`).
+  2. **Tarjetas "Siguiente en tu Ruta" y "Cierre de Turno 100%" en Dark Cockpit:**
+     - Ambas migran a fondo oscuro `#0F261F` con borde `#10B981`, mini-tarjetas en `#111A2B` (`#1E2D45`), texto `#F8FAFC` y CTA `#10B981` con texto `#042F1E` (`minHeight: 52px`, contraste WCAG AAA). Se elimina el banner duplicado `"¡Misión Cumplida!"` de `ops/compras/page.tsx`.
+  3. **Tira Única Horizontal (`coverageFilter` + `sortMode` en `ops/compras/page.tsx`):**
+     - Fusiona `Por Comprar`, `Cubiertos Bodega`, `Todos` y un botón ciclable de orden (`Mi Ruta ⇅` → `Alertas ⇅` → `A-Z ⇅`) en una sola fila con `minHeight: 48px` y `fontSize >= 13px`.
+  4. **Tarjeta de Producto (Enmienda Formal sobre `Escenario 518 §4`):**
+     - Elimina la fecha repetitiva por fila y las dos cajas separadas `STOCK INV` / `DEMANDA`.
+     - Promueve el dato protagonista (`28px`, `fontWeight: 900`, `tabular-nums`) según 3 estados:
+       - **Pendiente:** `group.netToBuy` (fórmula intacta `max(0, Demanda Familia + Stock Seguridad − Stock Total Familia)`).
+       - **Parcial (`total_purchased > 0 && !isDone`):** `group.familyRemaining` + pill `Comprado: X UM`.
+       - **Cubierto (`isCoveredByStock`):** badge `CUBIERTO EN BODEGA` (sin `0` gigante).
+     - Micro-línea secundaria (`12–13px`, `tabular-nums`): `Dem X` + (`· +Seg Z` siempre que `group.safetyStock > 0`) + `· Stock Y` + ubicación habitual desde mapa O(1) `providerLocationByProductId`.
+  5. **Filas Hijo (`isHierarchical`) y Ergonomía "Modo Lluvia":**
+     - Preserva bloqueo `X SOLO STOCK`, `Cubierto por familia`, `Flag` y `Zap` (`minWidth: 44px`, `minHeight: 44px`), suelo tipográfico `>= 12px` en todas las etiquetas/badges, cero `<input type="number">`, cero emojis unicode (solo `lucide-react`) y cero `SKU` nuevos.
+
+---
+
+### Escenario 526: Gobernanza CEO de Compras & Caja Partida Doble (Tab en `/admin/transport`), Asignación Persistente de Sublistas (Julio/Camilo/Nelson), Regla Editable de Arrastre, Ubicación Inline + Firma Táctil Opcional en `/ops/compras`
+- **Estado del Contrato:** `🟢 CONTRATO BLINDADO TRAS /goldfish — LISTO PARA EJECUCIÓN`
+- **Archivos en Alcance (Lista Cerrada — 8 archivos, libres de `READ-ONLY LOCK`):**
+  1. [`supabase/migrations/20261201_double_entry_cash_and_signature.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261201_double_entry_cash_and_signature.sql) *(migración aditiva Zero-Downtime)*
+  2. [`src/lib/procurement/doubleEntryCashEngine.ts`](file:///c:/Projects/frufresco/src/lib/procurement/doubleEntryCashEngine.ts) *(nuevo módulo puro: máquina de estados partida doble, validación arrastre, detección anomalías antifraude con filtro `voided_at == null`)*
+  3. [`src/components/transport/CeoProcurementCashTab.tsx`](file:///c:/Projects/frufresco/src/components/transport/CeoProcurementCashTab.tsx) *(nuevo submódulo modular para el Tab `Compras & Caja` en `/admin/transport`)*
+  4. [`src/components/ops/VendorSignaturePad.tsx`](file:///c:/Projects/frufresco/src/components/ops/VendorSignaturePad.tsx) *(nuevo componente ligero `<canvas>` Mobile-First opcional)*
+  5. [`src/app/admin/transport/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/transport/page.tsx) *(añadir tab `'procurement_cash'` a la derecha de `Canastillas`)*
+  6. [`src/app/admin/procurement/treasury/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/procurement/treasury/page.tsx) *(entrega en `pending_acceptance` por comprador + lectura activa `['authorized', 'accepted']` + verificación física `closed_verified`)*
+  7. [`src/app/admin/procurement/cash/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/procurement/cash/page.tsx) *(ampliar filtro de presupuesto activo de `.eq('status', 'authorized')` a `.in('status', ['authorized', 'accepted'])`)*
+  8. [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) *(filtro por sublistas asignadas respetando precedencia de `custom_permissions` + compuerta de aceptación `pending_acceptance` + lectura activa `['authorized', 'accepted']` + corrección `buyerDayPurchases` sin `return true` cruzado + filtro `voided_at == null` + cierre de caja comprador + ubicación inline junto a proveedor + firma táctil opcional)*
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Identidad Canónica `buyer_id` & Persistencia en `app_settings`:**
+     - **Identidad Soberana (`profiles.id`):** `buyer_id` referencia estrictamente a `profiles.id` del personal operativo activo en `profiles` (roles `'COMPRADOR'`, `'COORDINADOR DE OPERACIONES'`, `'LIDER DE INVENTARIO'`, `'operations'`, `'admin'`, `'sys_admin'`, `'web_admin'`, `'TESORERO'`), **NUNCA** a `collaborators.id`.
+     - `procurement_sublist_assignments`: JSON `{ [sublistName: string]: { buyer_id: string | null; buyer_name: string } }` — asigna de forma persistente las sublistas activas (`products.purchase_sublist`) entre los compradores operativos (Julio, Camilo, Nelson y demás staff operativo). La pertenencia de cada SKU a su sublista permanece soberana en Maestro SKU (`products.purchase_sublist`).
+     - `procurement_cash_rollover_policy`: JSON `{ max_consecutive_days: number; max_rollover_amount: number; price_alert_threshold_pct: number }` (default `{ max_consecutive_days: 2, max_rollover_amount: 500000, price_alert_threshold_pct: 15 }`), editable directamente por el CEO en el tab `Compras & Caja`.
+  2. **Migración Aditiva Zero-Downtime & Blindaje SQL (`20261201_double_entry_cash_and_signature.sql`):**
+     - **Drop Dinámico de `CHECK` sobre `cash_budgets.status`:** antes de ampliar estados, ejecutar bloque `DO $$` que busque en `pg_constraint` cualquier `CHECK` existente sobre `cash_budgets.status` y haga `DROP CONSTRAINT`, recreando el `CHECK` con `('authorized', 'pending', 'closed', 'pending_acceptance', 'accepted', 'pending_close', 'closed_verified', 'disputed')`.
+     - En `public.cash_budgets`: agregar columnas `IF NOT EXISTS` (`buyer_id UUID`, `buyer_name TEXT`, `rollover_in_amount NUMERIC DEFAULT 0`, `rollover_streak_days INTEGER DEFAULT 0`, `accepted_at TIMESTAMPTZ`, `accepted_by UUID`, `dispute_note TEXT`, `declared_return_amount NUMERIC DEFAULT 0`, `declared_rollover_amount NUMERIC DEFAULT 0`, `closed_verified_at TIMESTAMPTZ`, `closed_verified_by UUID`).
+     - **Trigger de Inmutabilidad (`BEFORE UPDATE`):** impedir que roles operativos/compradores muten `amount`, `rollover_in_amount`, `rollover_streak_days`, `buyer_id` o `target_date`, y restringir sus transiciones de estado exclusivamente a `pending_acceptance -> accepted | disputed` y `accepted -> pending_close`.
+     - **RLS de `cash_budgets`:** incluir rol `'TESORERO'` en políticas de `INSERT`/`UPDATE` y rol `'COMPRADOR'` en `SELECT` (además de `UPDATE` acotado por comprador).
+     - En `public.purchases`: agregar `IF NOT EXISTS vendor_signature_data TEXT` (PNG base64 ligero opcional del canvas táctil), `voided_at TIMESTAMPTZ` y `void_reason TEXT` (contra-asiento inmutable sin borrado físico).
+  3. **Motor Puro Partida Doble & Antifraude (`src/lib/procurement/doubleEntryCashEngine.ts`):**
+     - `evaluateCashBalance({ rolloverIn, delivered, cashSpent, creditSpent })` → `{ totalAvailable, expectedCashInHand, creditTotal }` (filtrando estrictamente compras vivas con `voided_at == null`).
+     - `validateRolloverRequest({ declaredRollover, currentStreakDays, policy })` → `{ allowed: boolean; reason?: string }`: bloquea arrastre si `declaredRollover > policy.max_rollover_amount` o `currentStreakDays >= policy.max_consecutive_days`.
+     - `detectPurchaseAnomalies({ purchases, receptionByProduct, referencePriceByProduct, providerTypeById, priceAlertPct })`: excluye compras anuladas (`p.voided_at == null`) y genera alertas rojas/ámbar automáticas para: (a) **sobreprecio `> +priceAlertPct%`** vs referencia, (b) **desfase de cantidad** contra recepción en báscula, y (c) **proveedor de crédito pagado en efectivo**.
+  4. **Tab `Compras & Caja` en `/admin/transport` (`CeoProcurementCashTab.tsx`):**
+     - Ubicado a la derecha de `Canastillas` (`activeTab === 'procurement_cash'`, icono Lucide `Wallet`).
+     - Muestra: (a) matriz persistente de las sublistas activas asignadas a Julio / Camilo / Nelson (poblados desde `profiles.id`), (b) editor compacto de la política de arrastre (`max_consecutive_days`, `max_rollover_amount`, `price_alert_threshold_pct`), y (c) tablero en vivo por comprador con `Arrastre + Entregado Tesorería − Gastado Efectivo = Saldo en Mano`, `Créditos (CxP)`, estado de partida doble y alertas antifraude.
+  5. **Tesorería (`/admin/procurement/treasury/page.tsx`) & Caja (`/admin/procurement/cash/page.tsx`):**
+     - Selector de comprador (`profiles.id`) al asignar efectivo → crea `cash_budgets` en `status = 'pending_acceptance'` (sumando automáticamente el `declared_rollover_amount` del último cierre verificado del comprador como `rollover_in_amount` e incrementando `rollover_streak_days`).
+     - Consultas de caja activa en `treasury/page.tsx` y `procurement/cash/page.tsx` deben aceptar tanto `'authorized'` (legado) como `'accepted'` (nuevo flujo).
+     - Botón **«Verificar Billete y Sellar Cierre»** en Tesorería para presupuestos en `pending_close` → pasa a `closed_verified` con `closed_verified_at` y `closed_verified_by`.
+  6. **Terminal del Comprador (`/ops/compras/page.tsx` + `VendorSignaturePad.tsx`):**
+     - **Precedencia de Seguridad:** `custom_permissions` (`ops.compras.category:*`) conserva prioridad absoluta sobre `procurement_sublist_assignments` (solo filtra dentro del universo permitido al usuario; admins/supervisores conservan `VER TODO`).
+     - **Aislamiento de Caja por Comprador (`buyerDayPurchases`):** corregir el fallback para que **NO** retorne `true` cuando `parsed.buyer_id` difiere del comprador logueado (debe retornar `false` si la compra pertenece a otro comprador o no coincide con su caja activa) y excluir compras con `voided_at != null`. Reconocer presupuestos activos en `['authorized', 'accepted']`.
+     - Compuerta bloqueante para compras en efectivo si existe un `cash_budgets` en `pending_acceptance` hasta que el comprador pulse **«Acepto haber recibido $X»** (o reporte diferencia → `disputed`).
+     - Botón **«Cerrar mi Caja»** para declarar devolución física y/o arrastre (validado con `validateRolloverRequest`).
+     - **Ubicación Inline:** mover `UBICACIÓN DE RECOGIDA` como chip compacto inline dentro de la barra del proveedor seleccionado (`Puesto 71 · Cambiar`), ahorrando 1 fila vertical en móvil.
+     - **Firma Táctil Opcional (`VendorSignaturePad.tsx`):** colapsada por defecto detrás de `+ Firma vendedor (opcional)` (icono Lucide `PenTool`); `<canvas>` con `touch-action: none`, botón `Limpiar`, guarda PNG ligero en `purchases.vendor_signature_data` sin frenar el flujo cuando no firman.
+- **Criterios de Aceptación (Golden Cases):**
+  - `GC-1` (Partida doble): Arrastre `$100.000` + Entrega Tesorería `$1.000.000` − Compras Efectivo `$769.000` (y Crédito `$300.000` separado) → `totalAvailable === 1100000`, `expectedCashInHand === 331000`, `creditTotal === 300000`.
+  - `GC-2` (Regla editable de arrastre): Con `max_consecutive_days = 2, max_rollover_amount = 500000`, arrastre de `$400.000` en día `1` → `allowed: true`; en día `2` (`currentStreakDays = 2`) → `allowed: false` (exige devolución física a `$0`); arrastre de `$600.000` en día `0` → `allowed: false`.
+  - `GC-3` (Antifraude): Compra en efectivo a proveedor `type: 'credito'`, o precio `+22%` sobre referencia (`threshold = 15%`), o `20 kg` comprados vs `17 kg` recibidos en báscula → dispara las 3 alertas tipadas en `detectPurchaseAnomalies`.
+  - `GC-4` (Ergonomía `/ops/compras`): Sin firma capturada (`vendor_signature_data: null`), el registro de compra fluye en 3 toques sin bloqueo; con firma capturada, se persiste `data:image/png;base64,...` y la ubicación aparece inline junto al proveedor.
+
+---
+
 ### Hoja de Ruta Fase 2 — Red de Nodos B2C Cross-Docking, Última Milla & Posicionamiento Agresivo (Sin Impacto en Código Fase 1)
 - **Fase 1 (Vigente — Operación Central B2B & Cimiento Único):**
   - Se conserva intacto el SEO base higiénico actual (`src/app/robots.ts`, `src/app/sitemap.ts` con 5 URLs estáticas, `src/app/layout.tsx`) y `$0` en pauta paga Hogar (Google Ads / SEM) para proteger la capacidad logística mientras se consolida la operación B2B.
