@@ -527,17 +527,132 @@ export interface RemissionPaymentSealResult {
 /**
  * Evalúa qué sello de cobro debe imprimirse en la remisión (Escenario 519).
  * Fuente única compartida entre contingency-print/page.tsx y los Golden Cases.
+ * Órdenes institucionales B2B (isB2B === true) nunca imprimen sello B2C de cobro en puerta.
  */
 export function resolveRemissionPaymentSeal(params: {
   paymentMethod?: string | null;
   paymentStatus?: string | null;
   originSource?: string | null;
   isObsequio: boolean;
+  isB2B?: boolean;
 }): RemissionPaymentSealResult {
+  if (params.isB2B) {
+    return {
+      showPorCobrar: false,
+      showPagadoOnline: false,
+    };
+  }
   const statusLower = (params.paymentStatus || '').trim().toLowerCase();
   const isPaid = statusLower === 'pagado';
   return {
     showPorCobrar: params.paymentMethod === 'contra_entrega' && !isPaid && !params.isObsequio,
     showPagadoOnline: params.originSource === 'web_b2c' && isPaid && !params.isObsequio,
   };
+}
+
+const REMISSION_INTERNAL_NOTE_KEYS = new Set([
+  'nota_alistamiento',
+  'picking_note',
+  'nota_picking',
+  'nota_entrega',
+  'delivery_note',
+  'observacion',
+  'observación',
+  'observaciones',
+  'nota',
+  'notas',
+]);
+
+const REMISSION_SUBSTITUTION_KEYS = new Set([
+  'sustitucion',
+  'sustitución',
+  'substituted_from',
+  'substitution',
+]);
+
+function sanitizeRemissionSpecText(raw: string): string {
+  const cleaned = raw
+    .replace(/\s*\((?:Nota|Entr|Sustituye)[^)]*\)/gi, ' ')
+    .replace(/\best[áa]ndar\b\s*/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned || /^sustitu/i.test(cleaned)) return '';
+  const lower = cleaned.toLowerCase();
+  if (lower === '— n/a —' || lower === 'n/a' || lower === 'na') return '';
+  return cleaned;
+}
+
+function normalizeSpecTokens(text: string): string[] {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\bunidades\b/g, 'unidad')
+    .replace(/\bbandejas\b/g, 'bandeja')
+    .replace(/\bgramos\b/g, 'gr')
+    .replace(/\bkilos\b/g, 'kg')
+    .replace(/\bkilogramos\b/g, 'kg')
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 0);
+}
+
+function isValueCoveredByPrimary(primaryTokens: Set<string>, candidateValue: string): boolean {
+  if (primaryTokens.size === 0) return false;
+  const candidateTokens = normalizeSpecTokens(candidateValue);
+  if (candidateTokens.length === 0) return true;
+  return candidateTokens.every((token) => primaryTokens.has(token));
+}
+
+/**
+ * Construye la micro-línea de especificación estructurada Tipo 2 para Remisiones
+ * (Escenario 366 Enmienda 2026-12-02), censurando Tipo 1 (Sustitución) y Tipo 3 (Notas internas).
+ * Fuente única compartida entre el render de la tabla y el cálculo de peso Golden Print.
+ */
+export function buildRemissionItemSpecLine(item: {
+  variant_label?: string | null;
+  selected_options?: Record<string, unknown> | null;
+}): string | null {
+  if (!item) return null;
+  const opts =
+    item.selected_options && typeof item.selected_options === 'object'
+      ? item.selected_options
+      : {};
+
+  const rawPhys =
+    typeof opts._physical_instruction === 'string' ? opts._physical_instruction.trim() : '';
+  const rawVariant = typeof item.variant_label === 'string' ? item.variant_label.trim() : '';
+
+  const primary = sanitizeRemissionSpecText(rawPhys) || sanitizeRemissionSpecText(rawVariant);
+  const parts: string[] = [];
+  if (primary) {
+    parts.push(primary);
+  }
+
+  const primaryTokens = new Set(primary ? normalizeSpecTokens(primary) : []);
+
+  for (const [rawKey, rawVal] of Object.entries(opts)) {
+    const key = rawKey.trim();
+    if (!key || key.startsWith('_')) continue;
+
+    const keyNorm = key
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+
+    if (REMISSION_INTERNAL_NOTE_KEYS.has(keyNorm) || REMISSION_INTERNAL_NOTE_KEYS.has(key.toLowerCase())) {
+      continue;
+    }
+    if (REMISSION_SUBSTITUTION_KEYS.has(keyNorm) || REMISSION_SUBSTITUTION_KEYS.has(key.toLowerCase())) {
+      continue;
+    }
+
+    if (typeof rawVal !== 'string' && typeof rawVal !== 'number') continue;
+    const cleanVal = sanitizeRemissionSpecText(String(rawVal));
+    if (!cleanVal) continue;
+    if (isValueCoveredByPrimary(primaryTokens, cleanVal)) continue;
+
+    parts.push(`${key}: ${cleanVal}`);
+  }
+
+  return parts.length > 0 ? parts.join(' · ') : null;
 }

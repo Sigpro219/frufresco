@@ -17,7 +17,7 @@ import { calculateProcurementNetting, NettingOrderItem } from '@/lib/procurement
 import { QRCodeSVG } from 'qrcode.react';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
-import { resolveRemissionPaymentSeal } from '@/lib/storefront/storefrontEngine';
+import { resolveRemissionPaymentSeal, buildRemissionItemSpecLine } from '@/lib/storefront/storefrontEngine';
 
 interface OrderItem {
     id: string;
@@ -521,7 +521,10 @@ function paginateRemissionItems(items: OrderItem[]): OrderItem[][] {
 
     const getItemWeight = (itm: OrderItem) => {
         const nameLen = (itm.products?.name || itm.nickname || '').length;
-        return nameLen > 34 ? 1.4 : 1.0;
+        const baseWeight = nameLen > 34 ? 1.4 : 1.0;
+        const specLine = buildRemissionItemSpecLine(itm);
+        if (!specLine) return baseWeight;
+        return baseWeight + (specLine.length > 45 ? 1.25 : 0.75);
     };
 
     const totalWeight = items.reduce((acc, itm) => acc + getItemWeight(itm), 0);
@@ -1909,11 +1912,20 @@ function ContingencyPrintContent() {
 
                                     {/* Escenario 519: Sello Alto Contraste POR COBRAR — CONTRA ENTREGA / PAGADO ONLINE */}
                                     {(() => {
+                                        const isB2BOrder = Boolean(
+                                            (order.type || '').toLowerCase().startsWith('b2b') ||
+                                            prof?.role === 'b2b_client' ||
+                                            prof?.role === 'b2b' ||
+                                            prof?.parent_id ||
+                                            order.origin_source === 'web_b2b' ||
+                                            order.origin_source === 'b2b_portal'
+                                        );
                                         const paymentSeal = resolveRemissionPaymentSeal({
                                             paymentMethod: order.payment_method,
                                             paymentStatus: order.payment_status,
                                             originSource: order.origin_source,
-                                            isObsequio,
+                                            isObsequio: isObsequio || isReposicion,
+                                            isB2B: isB2BOrder,
                                         });
                                         return (
                                             <>
@@ -2063,6 +2075,7 @@ function ContingencyPrintContent() {
                                                         const ivaVal = lineSubtotal * (ivaPct / 100);
                                                         const lineTotal = lineSubtotal + ivaVal;
                                                         const bg = itemIdx % 2 === 0 ? '#FFFFFF' : '#F8FAFC';
+                                                        const itemSpecLine = buildRemissionItemSpecLine(itm);
 
                                                         return (
                                                             <tr key={globalIdx} style={{ backgroundColor: bg }}>
@@ -2085,6 +2098,11 @@ function ContingencyPrintContent() {
                                                                             {pName}
                                                                         </strong>
                                                                     </div>
+                                                                    {itemSpecLine && (
+                                                                        <div style={{ fontSize: smallFontSize, color: '#334155', fontWeight: 600, marginTop: '1px', lineHeight: 1.15 }}>
+                                                                            {itemSpecLine}
+                                                                        </div>
+                                                                    )}
                                                                 </td>
                                                                 <td style={{ textAlign: 'right', fontWeight: 'bold', fontSize: bodyFontSize, color: '#0F172A', fontVariantNumeric: 'tabular-nums', padding: rowPad, lineHeight: lineH }}>
                                                                     {displayQty.toLocaleString('es-CO')}

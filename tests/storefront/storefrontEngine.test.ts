@@ -11,6 +11,8 @@ import {
   resolveStorefrontPrice,
   buildStorefrontCartItem,
   resolveRecipeBundleProducts,
+  resolveRemissionPaymentSeal,
+  buildRemissionItemSpecLine,
 } from '../../src/lib/storefront/storefrontEngine';
 import { validateLeadExpressPayload } from '../../src/lib/storefront/storefrontContracts';
 import { getParsedWeight } from '../../src/lib/orderUtils';
@@ -255,6 +257,137 @@ describe('storefrontEngine — Core Domain & Friogan FSM', () => {
     assert.strictEqual(
       validateLeadExpressPayload({ channel: 'B2B_EXPRESS', contact_name: 'Ana Ruiz', phone: '3105551234', nit: '900123; DROP TABLE leads' }).ok,
       false
+    );
+  });
+
+  it('7. resolveRemissionPaymentSeal suppresses COD/online seals for B2B while preserving B2C behavior', () => {
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'contra_entrega',
+        paymentStatus: 'Pendiente',
+        originSource: 'email',
+        isObsequio: false,
+        isB2B: true,
+      }),
+      { showPorCobrar: false, showPagadoOnline: false }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'online',
+        paymentStatus: 'Pagado',
+        originSource: 'web_b2c',
+        isObsequio: false,
+        isB2B: true,
+      }),
+      { showPorCobrar: false, showPagadoOnline: false }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'contra_entrega',
+        paymentStatus: 'Pendiente',
+        originSource: 'web_b2c',
+        isObsequio: false,
+        isB2B: false,
+      }),
+      { showPorCobrar: true, showPagadoOnline: false }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'contra_entrega',
+        paymentStatus: 'Pendiente',
+        originSource: 'web_b2c',
+        isObsequio: false,
+      }),
+      { showPorCobrar: true, showPagadoOnline: false }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'wompi',
+        paymentStatus: 'Pagado',
+        originSource: 'web_b2c',
+        isObsequio: false,
+        isB2B: false,
+      }),
+      { showPorCobrar: false, showPagadoOnline: true }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'contra_entrega',
+        paymentStatus: 'Pendiente',
+        originSource: 'web_b2c',
+        isObsequio: true,
+        isB2B: false,
+      }),
+      { showPorCobrar: false, showPagadoOnline: false }
+    );
+
+    assert.deepStrictEqual(
+      resolveRemissionPaymentSeal({
+        paymentMethod: 'contra_entrega',
+        paymentStatus: 'Pagado',
+        originSource: 'whatsapp',
+        isObsequio: false,
+        isB2B: false,
+      }),
+      { showPorCobrar: false, showPagadoOnline: false }
+    );
+  });
+
+  it('8. buildRemissionItemSpecLine renders Tipo 2 structured specs, deduplicates presentation, and censors Tipo 1/Tipo 3', () => {
+    assert.strictEqual(
+      buildRemissionItemSpecLine({
+        variant_label: '1700 Unidades 200 gr',
+        selected_options: {
+          'Presentación': 'Unidad 200 gr',
+          _original_qty: 1700,
+          _original_unit: 'Unidad',
+          _unit_weight_gr: 200,
+          nota_alistamiento: 'seleccionada',
+          _conversion_factor: 0.2,
+          _physical_instruction: '1700 Unidades 200 gr',
+          _substituted_from: 'Manzana roja',
+        },
+      }),
+      '1700 Unidades 200 gr'
+    );
+
+    assert.strictEqual(
+      buildRemissionItemSpecLine({
+        variant_label: null,
+        selected_options: {
+          'Maduración': 'Pintón',
+          'Tamaño': 'Grande',
+          nota_alistamiento: 'sin golpe',
+        },
+      }),
+      'Maduración: Pintón · Tamaño: Grande'
+    );
+
+    assert.strictEqual(
+      buildRemissionItemSpecLine({
+        variant_label: '1700 Unidades 200 gr',
+        selected_options: {
+          'Maduración': 'Pintón',
+          nota_alistamiento: 'seleccionada',
+        },
+      }),
+      '1700 Unidades 200 gr · Maduración: Pintón'
+    );
+
+    assert.strictEqual(
+      buildRemissionItemSpecLine({
+        variant_label: null,
+        selected_options: {
+          nota_alistamiento: 'revisar',
+          _substituted_from: 'Papa sabanera',
+        },
+      }),
+      null
     );
   });
 });
