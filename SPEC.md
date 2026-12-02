@@ -19533,3 +19533,31 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Esperar `!authLoading` antes de disparar `loadDailyData()`; obtener JWT con `supabase.auth.getSession()` y reintentar 1 vez con `supabase.auth.refreshSession()` ante token ausente o respuesta `401` (y 1 reintento con backoff `500ms` ante falla transitoria).
      - Si la carga de ventas falla, mantener `salesLoadError` visible en banner rojo Andon, impedir fallback contaminante en `L1643`, y bloquear `handleExportOfficialExcel` + `handleOfficialClosing` (y sus 5 botones en UI).
 - **PARKING LOT:** `openOverweightModal` (`InventoryDailyBalanceTab.tsx:668-714`) continúa con consulta directa a `orders`/`order_items` fuera del alcance de este escenario.
+
+---
+
+### Escenario 531: Paridad de Identidad de Cliente en Búsqueda Global (`/admin/orders/loading`)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL (tsc 0 errores)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (Escenario 477 §1):** Se autoriza exclusivamente la edición de `src/app/admin/orders/loading/page.tsx:2173-2180`.
+- **Regla:** El normalizador de Búsqueda Global (`globalSearchOrders`) debe poblar obligatoriamente `customer_name: customerName`, `customer_nit: order.profiles?.nit || order.customer_nit || ''` y `customer_phone: order.profiles?.contact_phone || order.customer_phone || ''` en paridad con la carga diaria (`L2031`), erradicando falsos `Cliente Sin Nombre`.
+
+---
+
+### Escenario 532: Aislamiento de Devoluciones (`billing_returns`) por PQRS en Pedidos Multi-PQRS (`filterCaseBillingReturns`)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL`
+- **Archivos en Alcance (sin `READ-ONLY LOCK`):**
+  1. [`src/lib/pqrs/caseReturnsFilter.ts`](file:///c:/Projects/frufresco/src/lib/pqrs/caseReturnsFilter.ts) *(nuevo helper puro)*
+  2. [`src/app/admin/customer-service/components/PqrAuditModal.tsx`](file:///c:/Projects/frufresco/src/app/admin/customer-service/components/PqrAuditModal.tsx)
+  3. [`src/app/admin/customer-service/rnc/[id]/print/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/customer-service/rnc/%5Bid%5D/print/page.tsx)
+  4. [`src/app/admin/customer-service/components/PqrDailyShiftReport.tsx`](file:///c:/Projects/frufresco/src/app/admin/customer-service/components/PqrDailyShiftReport.tsx)
+  5. [`src/app/admin/customer-service/components/PqrLeanDashboard.tsx`](file:///c:/Projects/frufresco/src/app/admin/customer-service/components/PqrLeanDashboard.tsx)
+  6. [`tests/pqrs/caseReturnsFilter.test.ts`](file:///c:/Projects/frufresco/tests/pqrs/caseReturnsFilter.test.ts)
+- **Reglas de Negocio & Contratos Tipados:**
+  1. **Helper Puro `filterCaseBillingReturns(novelties, pqr)`:**
+     - **PQRS abierto (`status` distinto de `'resolved'` y `'rejected'`):** incluye filas etiquetadas con `PQR #<shortId>`, excluye cualquier fila etiquetada explícitamente con otro `PQR #<otroId>`, y para filas sin etiqueta acepta **únicamente** `status === 'pending_review'` (excluyendo `approved` y `rejected` previos de otro PQRS del mismo pedido, mientras preserva novedades creadas por conductor/muelle antes de `pqr.created_at`).
+     - **PQRS cerrado (`resolved` o `rejected`):** si existen filas etiquetadas con `PQR #<shortId>`, retorna exclusivamente esas; en fallback histórico sin etiqueta, excluye filas de otro `PQR #`, excluye `pending_review` y descarta registros creados más de 60s después de `pqr.resolved_at`.
+  2. **Estampado `[PQR #<shortId>]` y Acotamiento de Mutaciones en `PqrAuditModal.tsx`:**
+     - `caseReturns` (`L320-323`) y `anyPhysicalReturnInNovelties` (`L601-603`) consumen `filterCaseBillingReturns(novelties, pqr)`.
+     - `handleCreateNovelty` estampa `[PQR #${shortId}]` en `notes`; `opt2` (reposición) estampa `[PQR #${shortId}]` en `reason` y filtra `pendingReturns` con `filterCaseBillingReturns`.
+     - Las mutaciones de cierre/rechazo/rectificación (`opt1`, `rejected`) se acotan estrictamente a los IDs de `caseReturns` en `pending_review` (`.in('id', pendingCaseReturnIds)`), nunca por `.eq('order_id', pqr.order_id)` abierto.
+  3. **Consistencia en RNC y Reportes:** `rnc/[id]/print/page.tsx`, `PqrDailyShiftReport.tsx` y `PqrLeanDashboard.tsx` aplican `filterCaseBillingReturns` para evitar mezclar o duplicar montos entre múltiples PQRS del mismo pedido.

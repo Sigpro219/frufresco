@@ -19,6 +19,7 @@ import {
 import { PQR, formatDateFriendly } from '../utils';
 import PqrCapaPlanModal, { CapaPlan } from './PqrCapaPlanModal';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
 
 interface PqrLeanDashboardProps {
     pqrs: PQR[];
@@ -544,7 +545,7 @@ export default function PqrLeanDashboard({
 
             map[key].count += 1;
 
-            const associatedNovs = periodNovelties.filter(n => n.order_id === p.order_id);
+            const associatedNovs = filterCaseBillingReturns(periodNovelties, p);
             if (associatedNovs.length > 0) {
                 associatedNovs.forEach(n => {
                     const oi = n.orders?.order_items?.find((item: any) => item.product_id === n.product_id);

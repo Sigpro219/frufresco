@@ -13,6 +13,7 @@ import {
 } from '@/lib/rcaTaxonomy';
 import { getPqrAuthorInfo, formatPqrFolio } from '@/app/admin/customer-service/utils';
 import { formatBogotaDate } from '@/lib/dateUtils';
+import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
 import { INVESTMENTS_CORTES_BRAND } from '@/components/print/presets';
 import { 
     Printer, ArrowLeft, ShieldAlert, CheckCircle2, FileText, 
@@ -76,7 +77,7 @@ export default function RncPrintPage() {
                         `)
                         .eq('order_id', pqrData.order_id);
                     
-                    setNovelties(returnsData || []);
+                    setNovelties(filterCaseBillingReturns(returnsData || [], pqrData));
                 }
             } catch (err) {
                 console.error('Error cargando datos oficiales del RNC:', err);

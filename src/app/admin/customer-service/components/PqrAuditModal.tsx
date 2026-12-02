@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
 import {
     X, Check, AlertTriangle, ShieldCheck, ShieldAlert, FileText, Camera,
     Truck, Store, Warehouse, Layers, User, Building2, HelpCircle,
@@ -319,8 +320,8 @@ export default function PqrAuditModal({
 
     const caseReturns = useMemo(() => {
         if (!pqr?.order_id) return [];
-        return novelties.filter(n => n.order_id === pqr.order_id);
-    }, [pqr?.order_id, novelties]);
+        return filterCaseBillingReturns(novelties, pqr);
+    }, [pqr?.id, pqr?.order_id, pqr?.status, pqr?.resolved_at, novelties]);
 
     // Valor nominal total de las novedades físicas declaradas (independiente de la resolución)
     const nominalNoveltiesCoQ = useMemo(() => {
@@ -598,8 +599,7 @@ export default function PqrAuditModal({
         }
 
         const rawNotes = pqr.resolution_notes || '';
-        const anyPhysicalReturnInNovelties = novelties
-            .filter(n => n.order_id && n.order_id === pqr.order_id)
+        const anyPhysicalReturnInNovelties = filterCaseBillingReturns(novelties, pqr)
             .some(n => n.has_physical_return || (n.notes || '').includes('RETORNO_FISICO: SI'));
         setHasPhysicalReturn(anyPhysicalReturnInNovelties);
 
@@ -2563,7 +2563,8 @@ export default function PqrAuditModal({
 
         setActionLoading(true);
         try {
-            const compositeNotes = `[RETORNO_FISICO: ${hasPhysicalReturn ? 'SI' : 'NO'}] ${rcaEvidenceNotes || ''}`.trim();
+            const pqrTag = pqr?.id ? `[PQR #${pqr.id.substring(0, 8)}]` : '';
+            const compositeNotes = `[RETORNO_FISICO: ${hasPhysicalReturn ? 'SI' : 'NO'}] ${pqrTag} ${rcaEvidenceNotes || ''}`.trim();
             const getNoveltyPrefix = (type: string) => {
                 switch (type) {
                     case 'faltante': return 'Faltante en Báscula';
@@ -2808,16 +2809,20 @@ export default function PqrAuditModal({
             if (status === 'resolved') {
                 if (resolutionOption === 'opt1') {
                     conceptBlock = `[CONCEPTO: Opción 1 - Cerrado conforme sin impacto económico ($0 COP)]`;
-                    if (pqr.order_id) {
+                    const pendingCaseReturnIds = caseReturns
+                        .filter((r: any) => r.status === 'pending_review')
+                        .map((r: any) => r.id)
+                        .filter(Boolean);
+                    if (pqr.order_id && pendingCaseReturnIds.length > 0) {
+                        const shortPqrId = pqr.id.substring(0, 8);
                         await supabase
                             .from('billing_returns')
                             .update({
                                 status: 'rejected',
-                                reason: `[CERRADO CONFORME - SIN COSTO] Reclamo aclarado con cliente / cerrado en RNC #${pqr.orders?.sequence_id || pqr.id.substring(0, 8)}. Se factura 100% original.`,
-                                notes: `Cerrado sin costo comercial. RNC #${pqr.orders?.sequence_id || pqr.id.substring(0, 8)}`
+                                reason: `[CERRADO CONFORME - SIN COSTO] [PQR #${shortPqrId}] Reclamo aclarado con cliente / cerrado en RNC #${pqr.orders?.sequence_id || shortPqrId}. Se factura 100% original.`,
+                                notes: `Cerrado sin costo comercial. PQR #${shortPqrId} / RNC #${pqr.orders?.sequence_id || shortPqrId}`
                             })
-                            .eq('order_id', pqr.order_id)
-                            .eq('status', 'pending_review');
+                            .in('id', pendingCaseReturnIds);
                     }
                 } else if (resolutionOption === 'opt2') {
                     if (!pqr.order_id) {
@@ -2834,11 +2839,12 @@ export default function PqrAuditModal({
 
                     if (orderErr || !originalOrder) throw new Error('No se pudo cargar el pedido original.');
 
-                    const { data: pendingReturns } = await supabase
+                    const { data: rawPendingReturns } = await supabase
                         .from('billing_returns')
                         .select('*')
                         .eq('order_id', pqr.order_id)
                         .eq('status', 'pending_review');
+                    const pendingReturns = filterCaseBillingReturns(rawPendingReturns || [], pqr);
 
                     const { data: originalItems, error: itemsErr } = await supabase
                         .from('order_items')
@@ -3012,6 +3018,7 @@ export default function PqrAuditModal({
                     if (insertItemsErr) throw new Error(`Error insertando artículos de reposición: ${insertItemsErr.message}`);
 
                     if (pendingReturns && pendingReturns.length > 0) {
+                        const shortPqrId = pqr.id.substring(0, 8);
                         for (const novelty of pendingReturns) {
                             await supabase
                                 .from('billing_returns')
@@ -3019,7 +3026,7 @@ export default function PqrAuditModal({
                                     status: 'approved',
                                     source: 'driver_app',
                                     calculated_amount: 0,
-                                    reason: `[REPOSICIÓN #${newOrder.sequence_id}] ${novelty.reason} - Reprogramado en Pedido #${newOrder.sequence_id} (${scheduledDate} ${branchWindowLabel})${swapDescriptions.length > 0 ? ` [${swapDescriptions.join('; ')}]` : ''}`
+                                    reason: `[REPOSICIÓN #${newOrder.sequence_id}] [PQR #${shortPqrId}] ${novelty.reason} - Reprogramado en Pedido #${newOrder.sequence_id} (${scheduledDate} ${branchWindowLabel})${swapDescriptions.length > 0 ? ` [${swapDescriptions.join('; ')}]` : ''}`
                                 })
                                 .eq('id', novelty.id);
                         }
@@ -3057,7 +3064,11 @@ export default function PqrAuditModal({
                 }
             } else {
                 conceptBlock = `[CASO RECHAZADO / ARCHIVADO SIN COSTO]`;
-                if (pqr.order_id) {
+                const pendingCaseReturnIds = caseReturns
+                    .filter((r: any) => r.status === 'pending_review')
+                    .map((r: any) => r.id)
+                    .filter(Boolean);
+                if (pqr.order_id && pendingCaseReturnIds.length > 0) {
                     await supabase
                         .from('billing_returns')
                         .update({
@@ -3065,8 +3076,7 @@ export default function PqrAuditModal({
                             reason: `[RECLAMO RECHAZADO] Caso archivado sin costo en PQR #${pqr.id.substring(0, 8)}. Se factura 100% original.`,
                             notes: `Rechazado por Calidad. PQR #${pqr.id.substring(0, 8)}`
                         })
-                        .eq('order_id', pqr.order_id)
-                        .eq('status', 'pending_review');
+                        .in('id', pendingCaseReturnIds);
                 }
             }
 
@@ -3185,16 +3195,20 @@ export default function PqrAuditModal({
             // Re-apply concept tag if not present
             if (resolutionOption === 'opt1' && !cleanNotes.includes('[CONCEPTO:')) {
                 cleanNotes = `${cleanNotes}\n\n[CONCEPTO: Opción 1 - Cerrado conforme sin impacto económico ($0 COP)]`;
-                if (pqr.order_id) {
+                const pendingCaseReturnIds = caseReturns
+                    .filter((r: any) => r.status === 'pending_review')
+                    .map((r: any) => r.id)
+                    .filter(Boolean);
+                if (pqr.order_id && pendingCaseReturnIds.length > 0) {
+                    const shortPqrId = pqr.id.substring(0, 8);
                     await supabase
                         .from('billing_returns')
                         .update({
                             status: 'rejected',
-                            reason: `[CERRADO CONFORME - SIN COSTO] Reclamo aclarado con cliente / cerrado en RNC #${pqr.orders?.sequence_id || pqr.id.substring(0, 8)}. Se factura 100% original.`,
-                            notes: `Cerrado sin costo comercial. RNC #${pqr.orders?.sequence_id || pqr.id.substring(0, 8)}`
+                            reason: `[CERRADO CONFORME - SIN COSTO] [PQR #${shortPqrId}] Reclamo aclarado con cliente / cerrado en RNC #${pqr.orders?.sequence_id || shortPqrId}. Se factura 100% original.`,
+                            notes: `Cerrado sin costo comercial. PQR #${shortPqrId} / RNC #${pqr.orders?.sequence_id || shortPqrId}`
                         })
-                        .eq('order_id', pqr.order_id)
-                        .eq('status', 'pending_review');
+                        .in('id', pendingCaseReturnIds);
                 }
             } else if (resolutionOption === 'opt2' && !cleanNotes.includes('[CONCEPTO:')) {
                 cleanNotes = `${cleanNotes}\n\n[CONCEPTO: Opción 2 - Reponer Físicamente ($0 COP)]`;

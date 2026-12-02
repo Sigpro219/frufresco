@@ -13,6 +13,7 @@ import { PQR, formatPqrFolio, getPqrPhotos } from '../utils';
 import { parseRcaFromRecord, RCA_CATEGORIES_L1, RESPONSIBLE_PARTIES } from '@/lib/rcaTaxonomy';
 import { printViaNewWindow } from '@/components/print/printViaNewWindow';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
 
 interface PqrDailyShiftReportProps {
     pqrs: PQR[];
@@ -95,7 +96,7 @@ export default function PqrDailyShiftReport({
             const orderTotal = p.orders?.total || 0;
             
             // Associated novelties
-            const orderNovelties = p.order_id ? (noveltiesByOrderId.get(p.order_id) || []) : [];
+            const orderNovelties = p.order_id ? filterCaseBillingReturns(noveltiesByOrderId.get(p.order_id) || [], p) : [];
             
             // Format time
             let timeStr = '';
