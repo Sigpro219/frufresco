@@ -229,6 +229,7 @@ export default function ReceptionPage() {
                         name
                     )
                 `)
+                .is('voided_at', null)
                 .or(`status.in.(picked_up,partial_pickup,receiving),and(status.in.(received_ok,received_review,received_rejected,received_partial),created_at.gte.${shiftStartISO})`)
                 .order('created_at', { ascending: false });
 

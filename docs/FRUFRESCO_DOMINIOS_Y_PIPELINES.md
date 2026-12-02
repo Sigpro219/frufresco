@@ -13,7 +13,7 @@
 | **D03: Ingesta Omnicanal de Pedidos** | `/api/orders/email-ingest`, `EmailDraftsModule`, `orders/create` | `order_drafts`, IMAP, OCR Gemini, WhatsApp |
 | **D04: Hub Comercial & Pricing Engine** | `/admin/commercial/cost-matrix`, `agreements`, `settings` | `commercial_cost_matrix`, `pricing_rules`, Sipsa |
 | **D05: Torre de Control de Pedidos & Carga** | `/admin/orders/loading`, `create`, `contingency-print` | `orders`, `order_items`, `warehouse_spaces` |
-| **D06: Abastecimiento & Compras Corabastos** | `/ops/compras`, `/admin/procurement`, Cuadrillas | `purchases`, `purchase_items`, Efectivo Corabastos |
+| **D06: Abastecimiento, Compras & Recogida Corabastos** | `/ops/compras`, `/ops/recogida` (Digiturno Zorritos), `/admin/procurement`, Cuadrillas | `purchases`, `purchase_items`, `app_settings.recogida_config`, Efectivo Corabastos |
 | **D07: WMS Recepción & Control de Calidad** | `/ops/recepcion`, báscula de entrada, mermas iniciales | `inventory_movements` (Entradas), tara, báscula |
 | **D08: WMS Células de Alistamiento & Picking** | `/ops/picking`, `/ops/procesados`, Células 1 a 6 | Bahías de consolidación, pesaje de despacho |
 | **D09: WMS Rectificación, Auditoría & Rótulos** | `/ops/rectificacion`, Rótulos QR, Kit de Contingencia | Remisiones, Rótulos térmicos, Control Canastillas |
@@ -43,8 +43,9 @@ flowchart TD
 
     subgraph P3["Pipeline 3: Demanda & Abastecimiento"]
         CONF --> NET["Neteo de Demanda"]
-        NET --> PLAZA["Planilla Compras Corabastos"]
-        PLAZA --> REC["Recepción en Bodega & Báscula"]
+        NET --> PLAZA["Planilla Compras Corabastos (/ops/compras)"]
+        PLAZA --> RECOG["Recogida en Plaza · Digiturno Zorritos (/ops/recogida)"]
+        RECOG --> REC["Recepción en Bodega & Báscula (/ops/recepcion)"]
     end
 
     subgraph P4["Pipeline 4: WMS Alistamiento"]

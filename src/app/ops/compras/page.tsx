@@ -8,7 +8,7 @@ import { isAbortError, diagnoseStorageError } from "@/lib/errorUtils";
 import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
-import { formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
+import { formatBogotaDate, getBogotaDateString, parseBogotaDate, addBogotaDays } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { resolveInitialInventory } from '@/lib/inventory/resolveInitialInventory';
 import {
@@ -28,6 +28,8 @@ import {
   type BuyerGroupSortMode
 } from '@/lib/procurement/buyerRouteLearning';
 import BuyerCashBar, { type BuyerSortMode, type NextRouteTaskInfo } from '@/components/ops/BuyerCashBar';
+import OpsStickyProgressBar from '@/components/ops/OpsStickyProgressBar';
+import { captureBodegaGpsSampleSilent, resolveBodegaAndPuesto } from '@/lib/ops/recogidaWaveEngine';
 import ProcurementAccountingVoucherPrint, { type VoucherPurchaseRow } from '@/components/ops/ProcurementAccountingVoucherPrint';
 import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
 import {
@@ -257,6 +259,7 @@ export default function ProcurementPage() {
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
   const [vendorSignatureData, setVendorSignatureData] = useState<string | null>(null);
   const [sublistAssignments, setSublistAssignments] = useState<SublistAssignmentMap>({});
+  const [selectedBuyerFilter, setSelectedBuyerFilter] = useState<string>('ALL');
   const [rolloverPolicy, setRolloverPolicy] = useState<CashRolloverPolicy>(DEFAULT_CASH_ROLLOVER_POLICY);
   const [showCloseCashModal, setShowCloseCashModal] = useState(false);
   const [declaredReturnStr, setDeclaredReturnStr] = useState("");
@@ -274,6 +277,8 @@ export default function ProcurementPage() {
   // Logistics states
   const [purchaseUnit, setPurchaseUnit] = useState("Kg");
   const [pickupTimeMinutes, setPickupTimeMinutes] = useState<number | null>(0);
+  const [modalTargetQty, setModalTargetQty] = useState<number | null>(null);
+  const [showPickupTimeOptions, setShowPickupTimeOptions] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [targetDateLabel, setTargetDateLabel] = useState("");
   const [purchaseSuccess, setPurchaseSuccess] = useState(false);
@@ -330,28 +335,31 @@ export default function ProcurementPage() {
         if (isMounted.current && !signal.aborted) {
           setIsConsolidating(false);
 
-          // Fetch available dates from DB to populate selector
+          // Fetch available dates >= todayBogota in ascending order (never historical dates)
+          const todayBogotaInit = getBogotaDateString();
+          const tomorrowBogotaInit = addBogotaDays(todayBogotaInit, 1);
           let uniqueDates: string[] = [];
           try {
             const { data } = await supabase
               .from("procurement_tasks")
-              .select("delivery_date");
+              .select("delivery_date")
+              .gte("delivery_date", todayBogotaInit);
             if (data) {
               uniqueDates = Array.from(new Set(data.map((d: any) => d.delivery_date as string)))
-                .filter(Boolean)
-                .sort()
-                .reverse() as string[];
+                .filter((d): d is string => Boolean(d) && d >= todayBogotaInit)
+                .sort();
               setAvailableDates(uniqueDates);
             }
           } catch (err) {
             console.error("Error loading available dates:", err);
           }
 
-          // Decide target date: default cutoff date or fallback to first available date
+          // Decide target date: cutoff default, else today, else tomorrow (never jump to distant future)
           const defaultDate = await getTargetDeliveryDate(signal);
           let dateToUse = defaultDate;
-          if (uniqueDates.length > 0 && !uniqueDates.includes(defaultDate)) {
-            dateToUse = uniqueDates[0];
+          if (!uniqueDates.includes(defaultDate)) {
+            if (uniqueDates.includes(todayBogotaInit)) dateToUse = todayBogotaInit;
+            else if (uniqueDates.includes(tomorrowBogotaInit)) dateToUse = tomorrowBogotaInit;
           }
 
           setSelectedDate(dateToUse);
@@ -727,11 +735,8 @@ export default function ProcurementPage() {
           }
         });
 
-        // 7. Filter Category
-        const finalCategory = categoryFilter !== undefined ? categoryFilter : filterCategory;
-        if (finalCategory && finalCategory !== "Ver Todo" && finalCategory !== "") {
-          formatted = formatted.filter(t => t.category === finalCategory);
-        }
+        // 7. Universo completo de la fecha en memoria (el filtrado por Comprador / Sublista opera sobre visibleTasks)
+        void categoryFilter;
 
         // 8. Sorting by Alert Severity (Rechazo > Faltante > Calidad > partial > pending > completed)
         formatted.sort((a, b) => {
@@ -1079,6 +1084,8 @@ export default function ProcurementPage() {
     setNewProviderEmail("");
     setPurchaseUnit("Kg");
     setPickupTimeMinutes(0); // Default to 'YA' for convenience
+    setModalTargetQty(null);
+    setShowPickupTimeOptions(false);
     setPaymentMethod("cash");
     setVendorSignatureData(null);
     setFormError(null);
@@ -1430,8 +1437,24 @@ export default function ProcurementPage() {
     .filter((p: any) => p.payment_method === 'credit')
     .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0);
 
+  const todayBogota = getBogotaDateString();
+  const tomorrowBogota = addBogotaDays(todayBogota, 1);
+  const futureReadOnlyDates = availableDates.filter((d) => d > tomorrowBogota);
+  const isFutureReadOnlyDate = Boolean(selectedDate && selectedDate > tomorrowBogota);
+
+  const handleSelectOperationalDate = (nextDate: string) => {
+    setSelectedDate(nextDate);
+    setTargetDateLabel(nextDate);
+    fetchTasks(undefined, filterCategory, nextDate);
+    fetchCashBudgets(nextDate);
+  };
+
   const handleConfirmQuickPurchase = async () => {
     if (!quickPurchaseModalItem) return;
+    if (isFutureReadOnlyDate) {
+      alert("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para registrar compras.");
+      return;
+    }
     let provId = selectedProvider || localStorage.getItem('last_provider_id');
     if (!provId && providers.length > 0) {
       provId = providers[0].id;
@@ -1466,6 +1489,10 @@ export default function ProcurementPage() {
         return;
       }
       const notesPayload = JSON.stringify({ buyer_id: buyerId, buyer_name: buyerName });
+      const quickLocationParts: string[] = [];
+      if (provObj?.warehouse_location) quickLocationParts.push(`Bodega ${provObj.warehouse_location}`);
+      if (provObj?.puesto) quickLocationParts.push(`Puesto ${provObj.puesto}`);
+      const quickPickupLocation = quickLocationParts.join(' | ') || provObj?.location || null;
 
       const { error: pErr } = await supabase.from("purchases").insert({
         task_id: quickPurchaseModalItem.id,
@@ -1477,12 +1504,20 @@ export default function ProcurementPage() {
         total_cost: cost,
         voucher_image_url: null,
         purchase_unit: quickPurchaseModalItem.unit || "Kg",
+        estimated_pickup_time: new Date().toISOString(),
+        pickup_location: quickPickupLocation,
         status: "pending_pickup",
         budget_id: activeAuthorizedBudgetId,
         payment_method: quickPayMethod,
         notes: notesPayload,
       });
       if (pErr) throw pErr;
+
+      const resolvedQuickLoc = resolveBodegaAndPuesto({
+        pickup_location: quickPickupLocation,
+        provider: provObj ? { warehouse_location: provObj.warehouse_location, puesto: provObj.puesto } : null,
+      });
+      captureBodegaGpsSampleSilent(supabase, resolvedQuickLoc.bodegaKey);
 
       const nextTotalPurchased = Number(((quickPurchaseModalItem.total_purchased || 0) + qtyToBuy).toFixed(2));
       const { error: tErr } = await supabase
@@ -1541,6 +1576,10 @@ export default function ProcurementPage() {
       setFormError("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.");
       return;
     }
+    if (isFutureReadOnlyDate) {
+      setFormError("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para registrar compras.");
+      return;
+    }
 
     let providerId = selectedProvider;
 
@@ -1564,6 +1603,7 @@ export default function ProcurementPage() {
           .single();
 
         if (pErr) throw pErr;
+
         if (newP) providerId = newP.id;
       } catch (err: any) {
         setFormError("Error creando proveedor: " + err.message);
@@ -1611,6 +1651,15 @@ export default function ProcurementPage() {
       });
 
       if (pErr) throw pErr;
+
+      const selectedProvObj = providers.find((p) => p.id === providerId);
+      const resolvedSaveLoc = resolveBodegaAndPuesto({
+        pickup_location: location || newProviderLoc || selectedProvObj?.location || null,
+        provider: selectedProvObj
+          ? { warehouse_location: selectedProvObj.warehouse_location, puesto: selectedProvObj.puesto }
+          : null,
+      });
+      captureBodegaGpsSampleSilent(supabase, resolvedSaveLoc.bodegaKey);
 
       // 2. Actualizar la tarea (Progreso acumulado con equivalencias)
       let baseQtyToAdd = parseFloat(qty);
@@ -1778,13 +1827,132 @@ export default function ProcurementPage() {
     });
   };
 
-  const visibleTasks = useMemo(
-    () =>
-      tasks.filter(
-        (t) => !filterCategory || filterCategory === "Ver Todo" || t.category === filterCategory
-      ),
-    [tasks, filterCategory]
-  );
+  const normBuyerStr = (s: string) =>
+    s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+
+  // Estadísticas y universo dinámico de Sublistas de Compra
+  const dynamicCategories = useMemo(() => {
+    const base = [
+      "DESPENSA",
+      "FRUTA SELECCIONADA",
+      "HORTALIZA SELECCIONADA",
+      "PEDIDOS GINGER",
+      "PEDIDOS JULIO",
+      "PEDIDOS NELSON",
+      "PLATANOS",
+      "TOMATE",
+      "TUBERCULOS - PAPA",
+      "VERDURAS",
+    ];
+    const set = new Set<string>(base);
+    Object.keys(sublistAssignments).forEach((k) => {
+      if (k && k.trim()) set.add(k.trim());
+    });
+    tasks.forEach((t) => {
+      if (t.category && t.category.trim()) set.add(t.category.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "es"));
+  }, [sublistAssignments, tasks]);
+
+  const customPerms = profile?.custom_permissions || [];
+  const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
+  const customPermsAllowedCategories = useMemo(() => {
+    if (!hasCategoryRestrictions) return dynamicCategories;
+    return dynamicCategories.filter(cat =>
+      customPerms.includes(`ops.compras.category:${cat}`) ||
+      customPerms.includes(`ops.compras.category:${cat.toUpperCase()}`) ||
+      customPerms.includes(`ops.compras.category:${cat.toLowerCase()}`) ||
+      customPerms.includes('*') ||
+      customPerms.includes('ops.compras') ||
+      customPerms.includes('ops.compras.*')
+    );
+  }, [dynamicCategories, hasCategoryRestrictions, customPerms]);
+
+  const assignedSublistsForBuyer = useMemo(() => {
+    if (!buyerId && !buyerName) return [] as string[];
+    const normName = normBuyerStr(buyerName);
+    const matched = Object.entries(sublistAssignments)
+      .filter(([, v]) =>
+        (buyerId && v?.buyer_id === buyerId) ||
+        (normName && normBuyerStr(v?.buyer_name || '') === normName)
+      )
+      .map(([k]) => k);
+    return hasCategoryRestrictions
+      ? matched.filter((c) => customPermsAllowedCategories.includes(c))
+      : matched;
+  }, [sublistAssignments, buyerId, buyerName, hasCategoryRestrictions, customPermsAllowedCategories]);
+
+  const isSupervisorOrAdmin =
+    ['admin', 'sys_admin', 'web_admin'].includes(profile?.role || '') ||
+    (['COORDINADOR DE OPERACIONES', 'LIDER DE INVENTARIO', 'operations'].includes(profile?.role || '') &&
+      assignedSublistsForBuyer.length === 0);
+
+  const allowedCategories = useMemo(() => {
+    if (hasCategoryRestrictions) return customPermsAllowedCategories;
+    if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
+      return dynamicCategories.filter((cat) => assignedSublistsForBuyer.includes(cat));
+    }
+    return dynamicCategories;
+  }, [hasCategoryRestrictions, customPermsAllowedCategories, isSupervisorOrAdmin, assignedSublistsForBuyer, dynamicCategories]);
+
+  const buyerGroupsForSelector = useMemo(() => {
+    const groups = new Map<string, { key: string; label: string; shortName: string; sublists: string[] }>();
+    const unassignedSublists: string[] = [];
+
+    allowedCategories.forEach((cat) => {
+      const entry = sublistAssignments[cat];
+      const bName = (entry?.buyer_name || '').trim();
+      const bId = entry?.buyer_id || null;
+      if (!bId && (!bName || bName === 'Sin asignar')) {
+        unassignedSublists.push(cat);
+        return;
+      }
+      const key = bId || `name:${normBuyerStr(bName)}`;
+      const tokens = bName.split(/\s+/).filter(Boolean);
+      const shortName = tokens.length >= 3 ? tokens.slice(2).join(' ') : (tokens[0] || bName);
+      if (!groups.has(key)) {
+        groups.set(key, { key, label: bName || 'Comprador', shortName, sublists: [cat] });
+      } else {
+        groups.get(key)!.sublists.push(cat);
+      }
+    });
+
+    const out = Array.from(groups.values()).sort((a, b) => a.shortName.localeCompare(b.shortName, 'es'));
+    if (unassignedSublists.length > 0) {
+      out.push({
+        key: 'UNASSIGNED',
+        label: 'Sin asignar',
+        shortName: 'Sin asignar',
+        sublists: unassignedSublists,
+      });
+    }
+    return out;
+  }, [allowedCategories, sublistAssignments]);
+
+  const visibleTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (!allowedCategories.includes(t.category)) return false;
+
+      if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
+        if (filterCategory === '__MY_ALL__' || filterCategory === '' || filterCategory === 'Ver Todo') {
+          return assignedSublistsForBuyer.includes(t.category);
+        }
+        return t.category === filterCategory;
+      }
+
+      if (isSupervisorOrAdmin && selectedBuyerFilter !== 'ALL') {
+        const activeBuyerGroup = buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter);
+        if (activeBuyerGroup && !activeBuyerGroup.sublists.includes(t.category)) {
+          return false;
+        }
+      }
+
+      if (filterCategory && filterCategory !== 'Ver Todo' && filterCategory !== '__MY_ALL__') {
+        return t.category === filterCategory;
+      }
+      return true;
+    });
+  }, [tasks, allowedCategories, isSupervisorOrAdmin, assignedSublistsForBuyer, filterCategory, selectedBuyerFilter, buyerGroupsForSelector]);
 
   const sortedGroups = useMemo(
     () => buildGroupsForTasks(visibleTasks),
@@ -1821,70 +1989,29 @@ export default function ProcurementPage() {
   const noveltyCount = novelties.length;
   const rejectionCount = novelties.filter(n => n.novelty_type === 'rejection').length;
 
-  // Estadísticas por Sublista de Compra
-  const dynamicCategories = [
-    "DESPENSA",
-    "FRUTA SELECCIONADA",
-    "HORTALIZA SELECCIONADA",
-    "PEDIDOS GINGER",
-    "PEDIDOS JULIO",
-    "PEDIDOS NELSON",
-    "PLATANOS",
-    "TOMATE",
-    "TUBERCULOS - PAPA",
-    "VERDURAS"
-  ];
-  
-  const customPerms = profile?.custom_permissions || [];
-  const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
-  const isSupervisorOrAdmin = ['admin', 'sys_admin', 'web_admin'].includes(profile?.role || '');
-  const assignedSublistsForBuyer = useMemo(() => {
-    if (!buyerId) return [] as string[];
-    return Object.entries(sublistAssignments)
-      .filter(([, v]) => v?.buyer_id === buyerId)
-      .map(([k]) => k);
-  }, [sublistAssignments, buyerId]);
-
-  const allowedCategories = dynamicCategories.filter(cat => {
-    if (hasCategoryRestrictions) {
-      return customPerms.includes(`ops.compras.category:${cat}`) || 
-             customPerms.includes(`ops.compras.category:${cat.toUpperCase()}`) || 
-             customPerms.includes(`ops.compras.category:${cat.toLowerCase()}`) ||
-             customPerms.includes('*') || 
-             customPerms.includes('ops.compras') || 
-             customPerms.includes('ops.compras.*');
-    }
-    if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
-      return assignedSublistsForBuyer.includes(cat);
-    }
-    return true;
-  });
-
-  // Enforce category restrictions (custom_permissions first, then CEO sublist assignments)
+  // Enforce category restrictions (custom_permissions first, then CEO sublist assignments with __MY_ALL__ support)
   useEffect(() => {
     if (!profile) return;
-    const customPerms = profile.custom_permissions || [];
-    const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
-    if (hasCategoryRestrictions) {
-      const allowed = ["DESPENSA", "FRUTA SELECCIONADA", "HORTALIZA SELECCIONADA", "PEDIDOS GINGER", "PEDIDOS JULIO", "PEDIDOS NELSON", "PLATANOS", "TOMATE", "TUBERCULOS - PAPA", "VERDURAS"].filter(cat => 
-        customPerms.includes(`ops.compras.category:${cat}`) || 
-        customPerms.includes(`ops.compras.category:${cat.toUpperCase()}`) || 
-        customPerms.includes(`ops.compras.category:${cat.toLowerCase()}`) ||
-        customPerms.includes('*') || 
-        customPerms.includes('ops.compras') || 
-        customPerms.includes('ops.compras.*')
-      );
-      if (allowed.length > 0 && (!filterCategory || filterCategory === "Ver Todo" || !allowed.includes(filterCategory))) {
-        setFilterCategory(allowed[0]);
-        fetchTasks(undefined, allowed[0], selectedDate);
+    if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
+      if (
+        !filterCategory ||
+        filterCategory === 'Ver Todo' ||
+        (filterCategory !== '__MY_ALL__' && !assignedSublistsForBuyer.includes(filterCategory))
+      ) {
+        setFilterCategory('__MY_ALL__');
       }
-    } else if (!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0) {
-      if (!filterCategory || filterCategory === "Ver Todo" || !assignedSublistsForBuyer.includes(filterCategory)) {
-        setFilterCategory(assignedSublistsForBuyer[0]);
-        fetchTasks(undefined, assignedSublistsForBuyer[0], selectedDate);
+      return;
+    }
+    if (hasCategoryRestrictions && customPermsAllowedCategories.length > 0) {
+      if (
+        !filterCategory ||
+        filterCategory === 'Ver Todo' ||
+        (filterCategory !== '__MY_ALL__' && !customPermsAllowedCategories.includes(filterCategory))
+      ) {
+        setFilterCategory(customPermsAllowedCategories[0]);
       }
     }
-  }, [profile, filterCategory, selectedDate, assignedSublistsForBuyer, isSupervisorOrAdmin]);
+  }, [profile, filterCategory, assignedSublistsForBuyer, isSupervisorOrAdmin, hasCategoryRestrictions, customPermsAllowedCategories]);
 
   const categoryStats = allowedCategories.map((cat) => {
     const catGroups = allSortedGroups.filter((g) => g.category === cat && !g.isCoveredByStock);
@@ -1893,9 +2020,10 @@ export default function ProcurementPage() {
       catGroups.length > 0 ? Math.round((completed / catGroups.length) * 100) : 0;
     return { name: cat as string, percentage, count: catGroups.length };
   });
-  const currentCategoryStat = filterCategory && filterCategory !== "Ver Todo"
-    ? categoryStats.find(s => s.name === filterCategory)
-    : { percentage: Math.round(totalProgress), count: activeToBuyGroups.length };
+  const currentCategoryStat =
+    filterCategory && filterCategory !== "Ver Todo" && filterCategory !== "__MY_ALL__"
+      ? categoryStats.find(s => s.name === filterCategory)
+      : { percentage: Math.round(totalProgress), count: activeToBuyGroups.length };
     
   const currentProgress = currentCategoryStat ? currentCategoryStat.percentage : 0;
   
@@ -2025,13 +2153,18 @@ export default function ProcurementPage() {
         }}
       />
 
-      {/* Título y Botón (No pegajosos, se ocultan al hacer scroll) */}
+      {/* Primera Línea Sticky: Título + Fechas + Barra de Progreso + Botones */}
       <div
         className="no-print"
         style={{
-          paddingTop: "0.5rem",
-          paddingBottom: "0.5rem",
+          position: "sticky",
+          top: "60px",
+          zIndex: 45,
+          paddingTop: "0.55rem",
+          paddingBottom: "0.55rem",
+          marginBottom: "0.65rem",
           backgroundColor: "var(--ops-bg)",
+          borderBottom: "1px solid var(--ops-border)",
         }}
       >
         <div
@@ -2040,9 +2173,8 @@ export default function ProcurementPage() {
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
-            gap: "0.5rem",
-            marginBottom: "0.5rem",
-            padding: "0 0.5rem",
+            gap: "0.65rem",
+            padding: "0 0.25rem",
           }}
         >
           <div>
@@ -2051,46 +2183,100 @@ export default function ProcurementPage() {
               style={{ fontSize: "clamp(1.15rem, 4.5vw, 1.5rem)", fontWeight: "900", margin: 0, display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "wrap" }}
             >
               <span style={{ whiteSpace: "nowrap" }}>Compras <span style={{ color: "var(--ops-primary)" }}>Hoy</span></span>
-              <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
-                <Calendar size={13} style={{ position: "absolute", left: "10px", color: "#F59E0B", pointerEvents: "none" }} />
-                <select
-                  value={selectedDate}
-                  onChange={(e) => {
-                    const nextDate = e.target.value;
-                    setSelectedDate(nextDate);
-                    setTargetDateLabel(nextDate);
-                    fetchTasks(undefined, filterCategory, nextDate);
-                    fetchCashBudgets(nextDate);
-                  }}
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  onClick={() => handleSelectOperationalDate(todayBogota)}
                   style={{
-                    fontSize: "0.8rem",
-                    color: "#F59E0B",
+                    fontSize: "0.78rem",
                     fontWeight: "800",
-                    backgroundColor: "rgba(245, 158, 11, 0.12)",
-                    border: "1px solid rgba(245, 158, 11, 0.25)",
-                    padding: "4px 24px 4px 28px",
-                    borderRadius: "6px",
+                    padding: "5px 11px",
+                    borderRadius: "8px",
+                    border: selectedDate === todayBogota ? "1.5px solid var(--ops-primary)" : "1px solid var(--ops-border)",
+                    backgroundColor: selectedDate === todayBogota ? "rgba(16, 185, 129, 0.16)" : "var(--ops-bg)",
+                    color: selectedDate === todayBogota ? "var(--ops-primary)" : "var(--ops-text-muted)",
                     cursor: "pointer",
-                    outline: "none",
-                    appearance: "none",
-                    WebkitAppearance: "none",
-                    fontFamily: "inherit",
                   }}
                 >
-                  {availableDates.map((d) => (
-                    <option key={d} value={d} style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
-                      {formatDateFriendly(d)}
-                    </option>
-                  ))}
-                  {!availableDates.includes(selectedDate) && selectedDate && (
-                    <option value={selectedDate} style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
-                      {formatDateFriendly(selectedDate)}
-                    </option>
-                  )}
-                </select>
+                  Hoy · {formatBogotaDate(todayBogota, { day: "numeric", month: "short" })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectOperationalDate(tomorrowBogota)}
+                  style={{
+                    fontSize: "0.78rem",
+                    fontWeight: "800",
+                    padding: "5px 11px",
+                    borderRadius: "8px",
+                    border: selectedDate === tomorrowBogota ? "1.5px solid #F59E0B" : "1px solid var(--ops-border)",
+                    backgroundColor: selectedDate === tomorrowBogota ? "rgba(245, 158, 11, 0.16)" : "var(--ops-bg)",
+                    color: selectedDate === tomorrowBogota ? "#FBBF24" : "var(--ops-text-muted)",
+                    cursor: "pointer",
+                  }}
+                >
+                  Mañana · {formatBogotaDate(tomorrowBogota, { day: "numeric", month: "short" })}
+                </button>
+                {futureReadOnlyDates.length > 0 && (
+                  <div style={{ position: "relative", display: "inline-flex", alignItems: "center" }}>
+                    <Calendar size={12} style={{ position: "absolute", left: "8px", color: isFutureReadOnlyDate ? "#38BDF8" : "var(--ops-text-muted)", pointerEvents: "none" }} />
+                    <select
+                      value={isFutureReadOnlyDate ? selectedDate : ""}
+                      onChange={(e) => {
+                        if (e.target.value) handleSelectOperationalDate(e.target.value);
+                      }}
+                      style={{
+                        fontSize: "0.75rem",
+                        color: isFutureReadOnlyDate ? "#38BDF8" : "var(--ops-text-muted)",
+                        fontWeight: "700",
+                        backgroundColor: isFutureReadOnlyDate ? "rgba(56, 189, 248, 0.14)" : "var(--ops-bg)",
+                        border: isFutureReadOnlyDate ? "1.5px solid #38BDF8" : "1px solid var(--ops-border)",
+                        padding: "5px 10px 5px 24px",
+                        borderRadius: "8px",
+                        cursor: "pointer",
+                        outline: "none",
+                        fontFamily: "inherit",
+                      }}
+                    >
+                      <option value="" style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
+                        Futuras ({futureReadOnlyDates.length}) · Consulta
+                      </option>
+                      {futureReadOnlyDates.map((d) => (
+                        <option key={d} value={d} style={{ backgroundColor: "var(--ops-bg)", color: "var(--ops-text)" }}>
+                          {formatDateFriendly(d)} (Solo consulta)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
               </div>
             </h1>
+            {isFutureReadOnlyDate && (
+              <div
+                style={{
+                  marginTop: "0.45rem",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "4px 10px",
+                  borderRadius: "6px",
+                  backgroundColor: "rgba(56, 189, 248, 0.12)",
+                  border: "1px solid rgba(56, 189, 248, 0.35)",
+                  color: "#7DD3FC",
+                  fontSize: "0.74rem",
+                  fontWeight: "700",
+                }}
+              >
+                <Info size={13} /> Modo Consulta ({formatDateFriendly(selectedDate)}) — Solo lectura para planeación; selecciona Hoy o Mañana para comprar.
+              </div>
+            )}
           </div>
+          {!loading && tasks.length > 0 && (
+            <OpsStickyProgressBar
+              completed={completedTasks}
+              total={activeToBuyGroups.length}
+              compact
+            />
+          )}
           <div style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
             <Link
               href="/ops/control-caja"
@@ -2163,150 +2349,205 @@ export default function ProcurementPage() {
         </div>
       </div>
 
-      {/* Category Filter — Colapsable */}
-      <div style={{ marginBottom: "1.5rem" }}>
-
-        {/* Barra activa: siempre visible */}
-        <div style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}>
-          {/* Pill de categoría activa */}
-          <div
-            style={{
-              flex: 1,
-              padding: "0.5rem 1rem",
-              borderRadius: "12px",
-              backgroundColor: "rgba(16, 185, 129, 0.12)",
-              border: "1px solid var(--ops-primary)",
-              color: "var(--ops-text)",
-              fontSize: "0.75rem",
-              fontWeight: "800",
-              textTransform: "uppercase",
-              letterSpacing: "0.05em",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-            }}
-          >
-            <span>
-              {filterCategory === "" || filterCategory === "Ver Todo"
-                ? <span><List size={13} style={{ marginRight: "4px", verticalAlign: "middle" }} /> Ver Todo</span>
-                : (() => {
-                    const s = categoryStats.find(s => s.name === filterCategory);
-                    return `${filterCategory}${s ? ` · ${s.percentage}%` : ""}`;
-                  })()}
-            </span>
-            {(filterCategory !== "" && filterCategory !== "Ver Todo") && (
-              <span style={{ opacity: 0.7, fontSize: "0.65rem" }}>activo</span>
-            )}
-          </div>
-
-          {/* Botón toggle del grid */}
-          {allowedCategories.length > 1 && (
+      {/* Selector de Listas Agrupado por Comprador */}
+      <div className="no-print" style={{ marginBottom: "1rem", display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+        {!isSupervisorOrAdmin && assignedSublistsForBuyer.length > 0 ? (
+          /* Vista Comprador: Mis Listas (Todas) + píldoras solo de sus sublistas asignadas */
+          <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", overflowX: "auto", paddingBottom: "2px" }}>
             <button
-              onClick={() => setShowFilterGrid(v => !v)}
-              title={showFilterGrid ? "Ocultar filtros" : "Cambiar categoría"}
+              type="button"
+              onClick={() => setFilterCategory('__MY_ALL__')}
               style={{
-                width: "40px",
-                height: "40px",
-                borderRadius: "12px",
-                border: `1px solid ${showFilterGrid ? "var(--ops-primary)" : "var(--ops-border)"}`,
-                backgroundColor: showFilterGrid ? "rgba(16,185,129,0.15)" : "var(--ops-surface)",
-                color: showFilterGrid ? "var(--ops-primary)" : "var(--ops-text-muted)",
-                fontSize: "1rem",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
+                padding: "0.48rem 0.85rem",
+                borderRadius: "10px",
+                border: filterCategory === '__MY_ALL__' || filterCategory === '' || filterCategory === 'Ver Todo'
+                  ? "1.5px solid var(--ops-primary)"
+                  : "1px solid var(--ops-border)",
+                backgroundColor: filterCategory === '__MY_ALL__' || filterCategory === '' || filterCategory === 'Ver Todo'
+                  ? "rgba(16, 185, 129, 0.16)"
+                  : "var(--ops-surface)",
+                color: filterCategory === '__MY_ALL__' || filterCategory === '' || filterCategory === 'Ver Todo'
+                  ? "var(--ops-primary)"
+                  : "var(--ops-text-muted)",
+                fontSize: "0.76rem",
+                fontWeight: "800",
                 cursor: "pointer",
+                whiteSpace: "nowrap",
                 flexShrink: 0,
-                transition: "all 0.2s ease",
               }}
             >
-              {showFilterGrid ? <X size={16} /> : <LayoutGrid size={16} />}
+              Mis Listas ({assignedSublistsForBuyer.length})
             </button>
-          )}
-        </div>
-
-        {/* Grid 2×4 — se muestra/oculta */}
-        {showFilterGrid && allowedCategories.length > 1 && (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "0.4rem",
-              marginTop: "0.5rem",
-              animation: "fadeSlideDown 0.18s ease-out",
-            }}
-          >
-            <style dangerouslySetInnerHTML={{ __html: `
-              @keyframes fadeSlideDown {
-                from { opacity: 0; transform: translateY(-6px); }
-                to   { opacity: 1; transform: translateY(0); }
-              }
-            `}} />
-            {(hasCategoryRestrictions ? categoryStats.map(s => s.name) : ["Ver Todo", ...categoryStats.map(s => s.name)]).map((cat) => {
-              const stat = categoryStats.find(s => s.name === cat);
-              const isActive = filterCategory === cat || (cat === "Ver Todo" && (filterCategory === "" || filterCategory === "Ver Todo"));
-              const pct = stat?.percentage ?? null;
+            {assignedSublistsForBuyer.map((cat) => {
+              const stat = categoryStats.find((s) => s.name === cat);
+              const isActive = filterCategory === cat;
+              const pct = stat?.percentage ?? 0;
               return (
                 <button
                   key={cat}
-                  onClick={() => {
-                    setFilterCategory(cat);
-                    fetchTasks(undefined, cat, selectedDate);
-                    setShowFilterGrid(false);
-                  }}
-
+                  type="button"
+                  onClick={() => setFilterCategory(cat)}
                   style={{
-                    padding: "0.55rem 0.75rem",
+                    padding: "0.48rem 0.8rem",
                     borderRadius: "10px",
-                    border: isActive 
-                      ? "1px solid var(--ops-primary)" 
-                      : pct === 100 
-                        ? "1px solid rgba(16, 185, 129, 0.6)" 
+                    border: isActive
+                      ? "1.5px solid var(--ops-primary)"
+                      : pct === 100
+                        ? "1px solid rgba(16, 185, 129, 0.5)"
                         : "1px solid var(--ops-border)",
-                    backgroundColor: isActive
-                      ? "rgba(16, 185, 129, 0.12)"
-                      : pct === 100 
-                        ? "rgba(16, 185, 129, 0.15)"
-                        : "var(--ops-surface)",
-                    color: isActive ? "var(--ops-text)" : pct === 100 ? "#059669" : "var(--ops-text-muted)",
-                    fontSize: "0.7rem",
+                    backgroundColor: isActive ? "rgba(16, 185, 129, 0.16)" : "var(--ops-surface)",
+                    color: isActive ? "var(--ops-text)" : pct === 100 ? "#10B981" : "var(--ops-text-muted)",
+                    fontSize: "0.74rem",
                     fontWeight: "700",
-                    textAlign: "left",
                     cursor: "pointer",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: "2px",
-                    transition: "all 0.15s ease",
-                    boxShadow: pct === 100 && !isActive ? "0 0 12px rgba(16, 185, 129, 0.25)" : "none",
-                    transform: pct === 100 && !isActive ? "scale(1.02)" : "scale(1)",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
                   }}
                 >
-                  <span style={{ textTransform: "uppercase", letterSpacing: "0.03em", lineHeight: 1.2, display: "flex", alignItems: "center", gap: "4px" }}>
-                    {cat === "Ver Todo" ? <span style={{ display: "inline-flex", alignItems: "center" }}><List size={13} style={{ marginRight: "4px" }} /> Ver Todo</span> : (
-                      <>
-                        {cat} {pct === 100 && <Sparkles size={14} className="inline-block text-emerald-500 ml-1" />}
-                      </>
-                    )}
+                  <span>{cat}</span>
+                  <span style={{ fontSize: "0.68rem", fontWeight: "900", opacity: 0.85 }}>
+                    {pct}%
                   </span>
-                  {pct !== null && (
-                    <span
-                      style={{
-                        fontSize: "0.65rem",
-                        fontWeight: "900",
-                        opacity: isActive ? 0.85 : 0.9,
-                        color: isActive
-                          ? "white"
-                          : pct === 100 ? "#10B981" : pct > 0 ? "#F59E0B" : "inherit",
-                        textShadow: pct === 100 && !isActive ? "0 0 8px rgba(16, 185, 129, 0.4)" : "none",
-                      }}
-                    >
-                      {pct === 100 ? "100% LISTO" : `${pct}% listo`}
-                    </span>
-                  )}
                 </button>
               );
             })}
           </div>
+        ) : (
+          /* Vista Admin / Supervisor: Nivel 1 por Comprador + Nivel 2 Sublistas del comprador activo */
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", overflowX: "auto", paddingBottom: "2px" }}>
+              {!hasCategoryRestrictions && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedBuyerFilter('ALL');
+                    setFilterCategory('Ver Todo');
+                  }}
+                  style={{
+                    padding: "0.46rem 0.85rem",
+                    borderRadius: "10px",
+                    border: selectedBuyerFilter === 'ALL' ? "1.5px solid var(--ops-primary)" : "1px solid var(--ops-border)",
+                    backgroundColor: selectedBuyerFilter === 'ALL' ? "rgba(16, 185, 129, 0.16)" : "var(--ops-surface)",
+                    color: selectedBuyerFilter === 'ALL' ? "var(--ops-primary)" : "var(--ops-text-muted)",
+                    fontSize: "0.75rem",
+                    fontWeight: "800",
+                    cursor: "pointer",
+                    whiteSpace: "nowrap",
+                    flexShrink: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  <List size={13} /> Ver Todo ({allowedCategories.length})
+                </button>
+              )}
+              {buyerGroupsForSelector.map((bg) => {
+                const isActive = selectedBuyerFilter === bg.key;
+                return (
+                  <button
+                    key={bg.key}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBuyerFilter(bg.key);
+                      setFilterCategory('Ver Todo');
+                    }}
+                    title={bg.label}
+                    style={{
+                      padding: "0.46rem 0.85rem",
+                      borderRadius: "10px",
+                      border: isActive ? "1.5px solid var(--ops-primary)" : "1px solid var(--ops-border)",
+                      backgroundColor: isActive ? "rgba(16, 185, 129, 0.16)" : "var(--ops-surface)",
+                      color: isActive ? "var(--ops-text)" : "var(--ops-text-muted)",
+                      fontSize: "0.75rem",
+                      fontWeight: "800",
+                      cursor: "pointer",
+                      whiteSpace: "nowrap",
+                      flexShrink: 0,
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "5px",
+                    }}
+                  >
+                    <User size={12} />
+                    <span>{bg.shortName}</span>
+                    <span style={{ fontSize: "0.68rem", opacity: 0.75 }}>({bg.sublists.length})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {(() => {
+              const sublistsInScope = selectedBuyerFilter === 'ALL'
+                ? allowedCategories
+                : (buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter)?.sublists || allowedCategories);
+              if (sublistsInScope.length <= 1 && selectedBuyerFilter !== 'ALL') return null;
+              return (
+                <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", overflowX: "auto", paddingBottom: "2px" }}>
+                  {selectedBuyerFilter !== 'ALL' && (
+                    <button
+                      type="button"
+                      onClick={() => setFilterCategory('Ver Todo')}
+                      style={{
+                        padding: "0.35rem 0.65rem",
+                        borderRadius: "8px",
+                        border: !filterCategory || filterCategory === 'Ver Todo' ? "1px solid var(--ops-primary)" : "1px solid var(--ops-border)",
+                        backgroundColor: !filterCategory || filterCategory === 'Ver Todo' ? "rgba(16, 185, 129, 0.14)" : "transparent",
+                        color: !filterCategory || filterCategory === 'Ver Todo' ? "var(--ops-primary)" : "var(--ops-text-muted)",
+                        fontSize: "0.7rem",
+                        fontWeight: "800",
+                        cursor: "pointer",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Todas ({sublistsInScope.length})
+                    </button>
+                  )}
+                  {sublistsInScope.map((cat) => {
+                    const stat = categoryStats.find((s) => s.name === cat);
+                    const isActive = filterCategory === cat;
+                    const pct = stat?.percentage ?? 0;
+                    const count = stat?.count ?? 0;
+                    return (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setFilterCategory(cat)}
+                        style={{
+                          padding: "0.35rem 0.68rem",
+                          borderRadius: "8px",
+                          border: isActive
+                            ? "1px solid var(--ops-primary)"
+                            : pct === 100
+                              ? "1px solid rgba(16, 185, 129, 0.45)"
+                              : "1px solid var(--ops-border)",
+                          backgroundColor: isActive ? "rgba(16, 185, 129, 0.14)" : "transparent",
+                          color: isActive ? "var(--ops-text)" : pct === 100 ? "#10B981" : "var(--ops-text-muted)",
+                          fontSize: "0.7rem",
+                          fontWeight: "700",
+                          cursor: "pointer",
+                          whiteSpace: "nowrap",
+                          flexShrink: 0,
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "4px",
+                        }}
+                      >
+                        <span>{cat}</span>
+                        <span style={{ fontSize: "0.65rem", opacity: 0.8 }}>
+                          {count > 0 ? `${pct}%` : "0"}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+          </>
         )}
       </div>
 
@@ -2328,14 +2569,7 @@ export default function ProcurementPage() {
             </tr>
           </thead>
           <tbody>
-            {tasks
-              .filter(
-                (t) =>
-                  !filterCategory ||
-                  filterCategory === "Ver Todo" ||
-                  t.category === filterCategory,
-              )
-              .map((task) => (
+            {visibleTasks.map((task) => (
                 <tr key={task.id}>
                   <td></td>
                   <td>{task.accounting_id ? `#${task.accounting_id} ` : ""}{task.product_name}</td>
@@ -2353,10 +2587,18 @@ export default function ProcurementPage() {
 
       {(() => {
         const openTaskForPurchase = (task: ProcurementTask, familyRemaining?: number) => {
+          const targetRemaining =
+            familyRemaining !== undefined
+              ? familyRemaining
+              : Math.max(0, (task.meta_neteo ?? task.total_requested) - (task.total_purchased || 0));
           setSelectedTask(task);
           setPickupTimeMinutes(0);
+          setModalTargetQty(targetRemaining);
+          setShowPickupTimeOptions(false);
           if (familyRemaining !== undefined) {
             setQty(familyRemaining > 0 ? String(familyRemaining) : "");
+          } else {
+            setQty(targetRemaining > 0 ? String(targetRemaining) : "");
           }
           const u = (task.unit || "").toLowerCase();
           if (u === "unidad" || u === "und") setPurchaseUnit("Unidad");
@@ -2375,12 +2617,12 @@ export default function ProcurementPage() {
         const nextTaskInfo: NextRouteTaskInfo | null = firstPendingItem
           ? {
               id: firstPendingItem.id,
-              productName: firstPendingItem.product_name,
+              productName: firstPendingItem.product_name.toUpperCase(),
               accountingId: firstPendingItem.accounting_id ?? null,
               pendingQty: Math.max(0, Number((firstPendingGroup?.netToBuy ?? 0) - (firstPendingGroup?.total_purchased ?? 0))),
               unit: firstPendingGroup?.unit || firstPendingItem.unit,
-              warehouseLocation: matchedNextProv?.warehouse_location ?? null,
-              puesto: matchedNextProv?.puesto ?? null,
+              warehouseLocation: null,
+              puesto: null,
               hasAlert: !!(firstPendingItem.hasRejection || firstPendingItem.hasDeficit || firstPendingItem.hasWarning),
             }
           : null;
@@ -2536,68 +2778,34 @@ export default function ProcurementPage() {
               )}
             </div>
 
-            {/* Tira Única Horizontal: Cobertura + Orden ciclable (Mobile-First >= 48px) */}
+            {/* Tira Compacta: Solo Por Comprar + Orden ciclable */}
             {!loading && tasks.length > 0 && (
               <div
                 className="no-print"
                 style={{
                   display: "flex",
                   alignItems: "center",
+                  justifyContent: "space-between",
                   gap: "8px",
-                  marginBottom: "0.85rem",
-                  overflowX: "auto",
-                  paddingBottom: "2px",
+                  marginBottom: "0.75rem",
                 }}
               >
-                {(
-                  [
-                    { id: "to_buy", label: "Por Comprar", count: activeToBuyGroups.length },
-                    { id: "covered", label: "Bodega", count: coveredGroups.length },
-                    { id: "all", label: "Todos", count: sortedGroups.length },
-                  ] as const
-                ).map((tab) => {
-                  const active = coverageFilter === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      type="button"
-                      onClick={() => setCoverageFilter(tab.id)}
-                      style={{
-                        minHeight: "48px",
-                        padding: "0 14px",
-                        borderRadius: "12px",
-                        border: active ? "1.5px solid #10B981" : "1px solid #1E2D45",
-                        backgroundColor: active ? "rgba(16, 185, 129, 0.16)" : "#111A2B",
-                        color: active ? "#34D399" : "#94A3B8",
-                        fontSize: "13px",
-                        fontWeight: 800,
-                        cursor: "pointer",
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        whiteSpace: "nowrap",
-                        flexShrink: 0,
-                      }}
-                    >
-                      <span>{tab.label}</span>
-                      <span style={{ fontVariantNumeric: "tabular-nums", opacity: 0.9 }}>({tab.count})</span>
-                    </button>
-                  );
-                })}
+                <span style={{ fontSize: "12px", fontWeight: 800, color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
+                  Por Comprar: <strong style={{ color: "#34D399" }}>{activeToBuyGroups.length}</strong>
+                </span>
 
                 <button
                   type="button"
                   onClick={() => setSortMode(nextSortMode[sortMode])}
                   title="Cambiar orden de la lista"
                   style={{
-                    minHeight: "48px",
-                    padding: "0 14px",
-                    marginLeft: "auto",
-                    borderRadius: "12px",
+                    minHeight: "40px",
+                    padding: "0 12px",
+                    borderRadius: "10px",
                     border: "1px solid #1E2D45",
                     backgroundColor: "#111A2B",
                     color: "#E2E8F0",
-                    fontSize: "13px",
+                    fontSize: "12px",
                     fontWeight: 800,
                     cursor: "pointer",
                     display: "inline-flex",
@@ -2607,7 +2815,7 @@ export default function ProcurementPage() {
                     flexShrink: 0,
                   }}
                 >
-                  <ArrowUpDown size={15} color="#34D399" />
+                  <ArrowUpDown size={14} color="#34D399" />
                   <span>{sortLabelMap[sortMode]}</span>
                 </button>
               </div>
@@ -2684,9 +2892,11 @@ export default function ProcurementPage() {
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
-                        <span style={{ fontSize: "12px", color: "#94A3B8", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
-                          {group.category}
-                        </span>
+                        {(!filterCategory || filterCategory === "Ver Todo" || filterCategory === "__MY_ALL__") && (
+                          <span style={{ fontSize: "10px", color: "#64748B", fontWeight: 600, opacity: 0.7, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                            {group.category}
+                          </span>
+                        )}
                         {group.accounting_id !== undefined && group.accounting_id !== null && (
                           <span style={{ fontSize: "12px", fontWeight: 700, fontFamily: "monospace", color: "#64748B" }}>
                             #{group.accounting_id}
@@ -2718,29 +2928,48 @@ export default function ProcurementPage() {
                         )}
                       </div>
 
-                      <h2 style={{ margin: 0, fontSize: "16px", fontWeight: 800, lineHeight: 1.25, color: isDone ? "#94A3B8" : "#F8FAFC" }}>
-                        {group.product_name_base}
+                      <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 900, lineHeight: 1.25, letterSpacing: "0.01em", color: isDone ? "#94A3B8" : "#FFFFFF" }}>
+                        {group.product_name_base.toUpperCase()}
                       </h2>
 
-                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "6px", fontSize: "12px", fontWeight: 600, color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
-                        <span>Dem {formatNumber(group.familyTotalDemand)}</span>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "8px", fontSize: "13px", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                        <span style={{
+                          padding: "3px 9px",
+                          borderRadius: "8px",
+                          backgroundColor: "rgba(56, 189, 248, 0.16)",
+                          border: "1px solid rgba(56, 189, 248, 0.4)",
+                          color: "#BAE6FD",
+                        }}>
+                          Piden: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.familyTotalDemand)}</strong>
+                        </span>
                         {group.safetyStock > 0 && (
-                          <span style={{ color: "#FBBF24", fontWeight: 700 }}>· +Seg {formatNumber(group.safetyStock)}</span>
-                        )}
-                        <span>· Stock {formatNumber(group.familyTotalStock)}</span>
-                        {locLabel && (
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: "3px", color: "#34D399" }}>
-                            · <MapPin size={12} /> {locLabel}
+                          <span style={{
+                            padding: "3px 9px",
+                            borderRadius: "8px",
+                            backgroundColor: "rgba(245, 158, 11, 0.16)",
+                            border: "1px solid rgba(245, 158, 11, 0.4)",
+                            color: "#FDE68A",
+                          }}>
+                            +Reserva: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.safetyStock)}</strong>
                           </span>
                         )}
+                        <span style={{
+                          padding: "3px 9px",
+                          borderRadius: "8px",
+                          backgroundColor: group.familyTotalStock > 0 ? "rgba(16, 185, 129, 0.16)" : "rgba(148, 163, 184, 0.12)",
+                          border: group.familyTotalStock > 0 ? "1px solid rgba(16, 185, 129, 0.4)" : "1px solid rgba(148, 163, 184, 0.3)",
+                          color: group.familyTotalStock > 0 ? "#A7F3D0" : "#CBD5E1",
+                        }}>
+                          En bodega: <strong style={{ color: group.familyTotalStock > 0 ? "#34D399" : "#F1F5F9" }}>{formatNumber(group.familyTotalStock)}</strong>
+                        </span>
                         {group.total_purchased > 0 && (
                           <span style={{
-                            padding: "2px 8px", borderRadius: "6px",
-                            backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
-                            border: "1px solid rgba(16, 185, 129, 0.3)",
-                            fontSize: "12px", fontWeight: 800,
+                            padding: "3px 9px", borderRadius: "8px",
+                            backgroundColor: "rgba(16, 185, 129, 0.22)", color: "#6EE7B7",
+                            border: "1px solid rgba(16, 185, 129, 0.5)",
+                            fontSize: "13px", fontWeight: 800,
                           }}>
-                            Comprado: {formatNumber(group.total_purchased)} {group.unit}
+                            Comprado: <strong style={{ color: "#FFFFFF" }}>{formatNumber(group.total_purchased)} {group.unit}</strong>
                           </span>
                         )}
                       </div>
@@ -2815,20 +3044,20 @@ export default function ProcurementPage() {
                             >
                               <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                                  <span style={{ fontWeight: "700", fontSize: "13px", color: "#94A3B8" }}>
-                                    ↳ {childRow.product_name}
+                                  <span style={{ fontWeight: "700", fontSize: "14px", color: "#E2E8F0" }}>
+                                    ↳ {childRow.product_name.toLowerCase()}
                                   </span>
                                   {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                    <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#64748B" }}>
+                                    <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#94A3B8" }}>
                                       #{childRow.accounting_id}
                                     </span>
                                   )}
-                                  <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "12px", fontWeight: "800", color: "#94A3B8" }}>
+                                  <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.18)", fontSize: "12px", fontWeight: "800", color: "#E2E8F0" }}>
                                     {childRow.unit}
                                   </span>
                                 </div>
-                                <div style={{ fontSize: "12px", color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
-                                  Stock <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Demanda <strong>—</strong>
+                                <div style={{ fontSize: "13px", color: "#CBD5E1", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
+                                  En bodega: <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Piden: <strong style={{ color: "#F8FAFC" }}>—</strong>
                                 </div>
                               </div>
                               <span
@@ -2894,22 +3123,22 @@ export default function ProcurementPage() {
                                     boxShadow: `0 0 6px ${itemStatusColor}`
                                   }} />
                                 )}
-                                <span style={{ fontWeight: "700", fontSize: "13px", color: "#F8FAFC" }}>
-                                  ↳ {item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")}
+                                <span style={{ fontWeight: "700", fontSize: "14px", color: "#FFFFFF" }}>
+                                  ↳ {(item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")).toLowerCase()}
                                 </span>
                                 {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                  <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#94A3B8" }}>
+                                  <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#CBD5E1" }}>
                                     #{childRow.accounting_id}
                                   </span>
                                 )}
-                                <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(100,116,139,0.16)", fontSize: "12px", fontWeight: "800", color: "#CBD5E1" }}>
+                                <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.2)", fontSize: "12px", fontWeight: "800", color: "#F1F5F9" }}>
                                   {childRow.unit}
                                 </span>
                               </div>
-                              <div style={{ fontSize: "12px", color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
-                                Stock <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Demanda <strong style={{ color: "#F8FAFC" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong>
+                              <div style={{ fontSize: "13px", color: "#CBD5E1", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
+                                Piden: <strong style={{ color: "#BAE6FD" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong> · En bodega: <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong>
                                 {item.total_purchased > 0 && (
-                                  <> · Comprado: <strong style={{ color: "#10B981" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
+                                  <> · Comprado: <strong style={{ color: "#6EE7B7" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
                                 )}
                               </div>
                             </div>
@@ -3043,72 +3272,33 @@ export default function ProcurementPage() {
                 <h3 style={{ margin: 0, fontSize: "1.25rem" }}>
                   {selectedTask.accounting_id ? `#${selectedTask.accounting_id} ` : ""}{selectedTask.product_name}
                 </h3>
-                <div
-                  style={{ display: "flex", gap: "1rem", marginTop: "0.2rem" }}
-                >
-                  <p
-                    style={{
-                      margin: 0,
-                      color: "var(--ops-text-muted)",
-                      fontSize: "0.85rem",
-                    }}
-                  >
-                    Pedido:{" "}
-                    <span
-                      style={{ fontWeight: "800", color: "var(--ops-text)" }}
-                    >
-                      {formatNumber(selectedTask.total_requested)} {selectedTask.unit}
-                    </span>
-                  </p>
-                  {selectedTask.total_requested -
-                    (selectedTask.total_purchased || 0) >
-                  0 ? (
-                    <p
-                      style={{
-                        margin: 0,
-                        color: "#F59E0B",
-                        fontSize: "0.85rem",
-                      }}
-                    >
-                      Faltan:{" "}
-                      <span style={{ fontWeight: "800" }}>
-                        {formatNumber(selectedTask.total_requested -
-                          (selectedTask.total_purchased || 0))}{" "}
-                        {selectedTask.unit}
+                {(() => {
+                  const modalRemainingQty =
+                    modalTargetQty !== null
+                      ? modalTargetQty
+                      : Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
+                  return (
+                    <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginTop: "0.35rem" }}>
+                      <span
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "0.4rem",
+                          padding: "0.3rem 0.75rem",
+                          borderRadius: "999px",
+                          backgroundColor: modalRemainingQty > 0 ? "rgba(245, 158, 11, 0.14)" : "rgba(16, 185, 129, 0.14)",
+                          border: `1px solid ${modalRemainingQty > 0 ? "rgba(245, 158, 11, 0.4)" : "rgba(16, 185, 129, 0.4)"}`,
+                          color: modalRemainingQty > 0 ? "#F59E0B" : "#10B981",
+                          fontSize: "0.9rem",
+                          fontWeight: 800,
+                          fontVariantNumeric: "tabular-nums",
+                        }}
+                      >
+                        Te falta comprar: {formatNumber(modalRemainingQty)} {selectedTask.unit}
                       </span>
-                    </p>
-                  ) : (
-                    <p
-                      style={{
-                        margin: 0,
-                        color: "#EF4444",
-                        fontSize: "0.85rem",
-                      }}
-                    >
-                      Extra:{" "}
-                      <span style={{ fontWeight: "800" }}>
-                        +
-                        {formatNumber((selectedTask.total_purchased || 0) -
-                          selectedTask.total_requested)}{" "}
-                        {selectedTask.unit}
-                      </span>
-                    </p>
-                  )}
-                  {/* Netting formula badge */}
-                  <div style={{
-                    fontSize: "0.72rem",
-                    color: "var(--ops-text-muted)",
-                    fontFamily: "monospace",
-                    backgroundColor: "rgba(255, 255, 255, 0.05)",
-                    padding: "0.15rem 0.5rem",
-                    borderRadius: "6px",
-                    border: "1px solid var(--ops-border)",
-                    display: "flex",
-                    alignItems: "center"
-                  }}>
-                    Ped: {formatNumber(selectedTask.raw_order_qty)} | Stock: -{formatNumber(selectedTask.applied_stock)} | Seg: +{formatNumber(selectedTask.min_inventory_level)} → Meta: {formatNumber(selectedTask.meta_neteo)}
-                  </div>
-                </div>
+                    </div>
+                  );
+                })()}
               </div>
               <button
                 onClick={() => {
@@ -3354,6 +3544,10 @@ export default function ProcurementPage() {
                         onClick={async () => {
                           const firstNov = novelties.find(n => n.task_id === selectedTask.id);
                           if (!firstNov) return;
+                          if (isFutureReadOnlyDate) {
+                            alert("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para operar.");
+                            return;
+                          }
                           if (!confirm("¿Deseas reprogramar la recogida con este proveedor?")) return;
                           
                           // Resolve all novelties for this task
@@ -3409,52 +3603,6 @@ export default function ProcurementPage() {
                 {/* Main purchase fields (Only show if no unresolved novelties OR in reprogramming/alternative purchase mode) */}
                 {(novelties.filter(n => n.task_id === selectedTask.id).length === 0 || isReprogramming) && (
                   <>
-                  <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap", marginTop: "0.2rem" }}>
-                    <button
-                      onClick={() => setIsSubstituting(true)}
-                      style={{
-                        padding: "0.4rem 0.8rem",
-                        border: "1px solid var(--ops-border)",
-                        borderRadius: "6px",
-                        backgroundColor: "rgba(0,0,0,0.03)",
-                        color: "var(--ops-text-muted)",
-                        fontSize: "0.75rem",
-                        fontWeight: "600",
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "0.4rem",
-                      }}
-                    >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}><RefreshCw size={12} /> Sustituir Producto</span>
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        const missing = Math.max(0, (selectedTask.meta_neteo || selectedTask.total_requested) - (selectedTask.total_purchased || 0));
-                        setShortageQty(String(missing));
-                        setIsShortageModalOpen(true);
-                      }}
-                      style={{
-                        padding: "0.4rem 0.8rem",
-                        border: "1px solid #F59E0B",
-                        borderRadius: "6px",
-                        backgroundColor: "rgba(245, 158, 11, 0.08)",
-                        color: "#D97706",
-                        fontSize: "0.75rem",
-                        fontWeight: "700",
-                        cursor: "pointer",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "0.4rem",
-                      }}
-                    >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                        <AlertTriangle size={12} /> Declarar Escaso ("No lo hay")
-                      </span>
-                    </button>
-                  </div>
-
                 <div>
                   <div
                     style={{
@@ -3946,59 +4094,83 @@ export default function ProcurementPage() {
                   </div>
                 </div>
 
-                <div>
-                  <label
-                    style={{
-                      display: "block",
-                      fontSize: "0.8rem",
-                      fontWeight: "bold",
-                      marginBottom: "0.5rem",
-                      color: "var(--ops-primary)",
-                    }}
-                  >
-                    HORA DE RECOGIDA *
-                  </label>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(auto-fit, minmax(58px, 1fr))",
-                      gap: "0.5rem",
-                    }}
-                  >
-                    {[
-                      { label: "Ya mismo", value: 0 },
-                      { label: "30m", value: 30 },
-                      { label: "1h", value: 60 },
-                      { label: "2h", value: 120 },
-                      { label: "+2h", value: 240 },
-                    ].map((time) => (
-                      <button
-                        key={time.label}
-                        type="button"
-                        style={{
-                          minHeight: "52px",
-                          padding: "0.8rem 0.25rem",
-                          borderRadius: "10px",
-                          border: `2px solid ${pickupTimeMinutes === time.value ? "var(--ops-primary)" : "var(--ops-border)"}`,
-                          backgroundColor:
-                            pickupTimeMinutes === time.value
-                              ? "rgba(16, 185, 129, 0.14)"
-                              : "transparent",
-                          color:
-                            pickupTimeMinutes === time.value
-                              ? "var(--ops-primary)"
-                              : "var(--ops-text)",
-                          fontSize: "0.82rem",
-                          fontWeight: "800",
-                          cursor: "pointer",
-                        }}
-                        onClick={() => setPickupTimeMinutes(time.value)}
-                      >
-                        {time.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {(() => {
+                  const pickupOptions = [
+                    { label: "Ya mismo", activeLabel: "Ya mismo", value: 0 },
+                    { label: "30m", activeLabel: "En 30m", value: 30 },
+                    { label: "1h", activeLabel: "En 1h", value: 60 },
+                    { label: "2h", activeLabel: "En 2h", value: 120 },
+                    { label: "+2h", activeLabel: "En +2h", value: 240 },
+                  ];
+                  const activeOpt = pickupOptions.find((t) => t.value === pickupTimeMinutes) || pickupOptions[0];
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                        <button
+                          type="button"
+                          onClick={() => setShowPickupTimeOptions((prev) => !prev)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: "0.45rem",
+                            padding: "0.45rem 0.75rem",
+                            borderRadius: "10px",
+                            border: "1px solid var(--ops-border)",
+                            backgroundColor: "var(--ops-surface)",
+                            color: "var(--ops-text)",
+                            fontSize: "0.8rem",
+                            fontWeight: 700,
+                            cursor: "pointer",
+                          }}
+                        >
+                          <Clock size={14} style={{ color: "var(--ops-primary)" }} />
+                          <span>Recogida: {activeOpt.activeLabel}</span>
+                          <span style={{ color: "var(--ops-primary)", fontWeight: 800 }}>· Cambiar</span>
+                        </button>
+                      </div>
+
+                      {showPickupTimeOptions && (
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(auto-fit, minmax(58px, 1fr))",
+                            gap: "0.5rem",
+                          }}
+                        >
+                          {pickupOptions.map((time) => (
+                            <button
+                              key={time.label}
+                              type="button"
+                              style={{
+                                minHeight: "48px",
+                                padding: "0.65rem 0.25rem",
+                                borderRadius: "10px",
+                                border: `2px solid ${pickupTimeMinutes === time.value ? "var(--ops-primary)" : "var(--ops-border)"}`,
+                                backgroundColor:
+                                  pickupTimeMinutes === time.value
+                                    ? "rgba(16, 185, 129, 0.14)"
+                                    : "transparent",
+                                color:
+                                  pickupTimeMinutes === time.value
+                                    ? "var(--ops-primary)"
+                                    : "var(--ops-text)",
+                                fontSize: "0.82rem",
+                                fontWeight: "800",
+                                cursor: "pointer",
+                              }}
+                              onClick={() => {
+                                setPickupTimeMinutes(time.value);
+                                setShowPickupTimeOptions(false);
+                              }}
+                            >
+                              {time.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {showLocationContingency && (
                     <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem", padding: "0.75rem", backgroundColor: "var(--ops-surface)", borderRadius: "12px", border: "1px dashed var(--ops-border)" }}>
@@ -4168,27 +4340,93 @@ export default function ProcurementPage() {
                   </div>
                 )}
 
-                <button
-                  onClick={handleSavePurchase}
-                  disabled={submitting}
+                {(() => {
+                  const liveTotal = (parseFloat(qty) || 0) * (parseFloat(price) || 0);
+                  return (
+                    <button
+                      onClick={handleSavePurchase}
+                      disabled={submitting}
+                      style={{
+                        width: "100%",
+                        minHeight: "54px",
+                        padding: "1rem",
+                        borderRadius: "12px",
+                        backgroundColor: "var(--ops-primary)",
+                        color: "white",
+                        border: "none",
+                        fontWeight: "bold",
+                        fontSize: "1.05rem",
+                        fontVariantNumeric: "tabular-nums",
+                        marginTop: "0.5rem",
+                        boxShadow: "0 4px 6px rgba(16, 185, 129, 0.2)",
+                        opacity: submitting ? 0.6 : 1,
+                        cursor: "pointer",
+                      }}
+                    >
+                      {submitting
+                        ? "GUARDANDO..."
+                        : liveTotal > 0
+                          ? `REGISTRAR COMPRA · ${formatMoney(liveTotal)}`
+                          : "REGISTRAR COMPRA"}
+                    </button>
+                  );
+                })()}
+
+                <div
                   style={{
-                    width: "100%",
-                    minHeight: "54px",
-                    padding: "1rem",
-                    borderRadius: "12px",
-                    backgroundColor: "var(--ops-primary)",
-                    color: "white",
-                    border: "none",
-                    fontWeight: "bold",
-                    fontSize: "1.1rem",
-                    marginTop: "0.5rem",
-                    boxShadow: "0 4px 6px rgba(16, 185, 129, 0.2)",
-                    opacity: submitting ? 0.6 : 1,
-                    cursor: "pointer",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: "0.5rem",
+                    flexWrap: "wrap",
+                    marginTop: "0.25rem",
+                    paddingTop: "0.5rem",
+                    borderTop: "1px dashed var(--ops-border)",
                   }}
                 >
-                  {submitting ? "GUARDANDO..." : "REGISTRAR COMPRA"}
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsSubstituting(true)}
+                    style={{
+                      padding: "0.4rem 0.75rem",
+                      border: "1px solid var(--ops-border)",
+                      borderRadius: "8px",
+                      backgroundColor: "transparent",
+                      color: "var(--ops-text-muted)",
+                      fontSize: "0.74rem",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                    }}
+                  >
+                    <RefreshCw size={12} /> Sustituir Producto
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const missing = Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
+                      setShortageQty(String(missing));
+                      setIsShortageModalOpen(true);
+                    }}
+                    style={{
+                      padding: "0.4rem 0.75rem",
+                      border: "1px solid rgba(245, 158, 11, 0.45)",
+                      borderRadius: "8px",
+                      backgroundColor: "rgba(245, 158, 11, 0.08)",
+                      color: "#F59E0B",
+                      fontSize: "0.74rem",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "4px",
+                    }}
+                  >
+                    <AlertTriangle size={12} /> Declarar Escaso ("No lo hay")
+                  </button>
+                </div>
                 </>
                 )}
               </div>

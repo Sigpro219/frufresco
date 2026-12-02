@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useRef, useState, useEffect } from 'react';
-import { PenTool, RotateCcw, Check, CheckCircle2, X } from 'lucide-react';
+import { PenTool, RotateCcw, CheckCircle2, X } from 'lucide-react';
 
 interface VendorSignaturePadProps {
   value: string | null;
@@ -18,6 +18,7 @@ export default function VendorSignaturePad({
   const [hasStroke, setHasStroke] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
+  const movedRef = useRef(false);
 
   const initCanvasSurface = () => {
     const canvas = canvasRef.current;
@@ -27,17 +28,29 @@ export default function VendorSignaturePad({
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
   };
 
   useEffect(() => {
-    if (isOpen) {
-      initCanvasSurface();
+    if (!isOpen) return;
+    initCanvasSurface();
+    if (value) {
+      setHasStroke(true);
+      const canvas = canvasRef.current;
+      const ctx = canvas?.getContext('2d');
+      if (canvas && ctx) {
+        const img = new Image();
+        img.onload = () => {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        };
+        img.src = value;
+      }
+    } else {
       setHasStroke(false);
     }
-  }, [isOpen]);
+  }, [isOpen]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const getPointerPos = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -61,7 +74,7 @@ export default function VendorSignaturePad({
     ctx.beginPath();
     ctx.moveTo(pos.x, pos.y);
     drawingRef.current = true;
-    setHasStroke(true);
+    movedRef.current = false;
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -71,6 +84,8 @@ export default function VendorSignaturePad({
     const pos = getPointerPos(e);
     ctx.lineTo(pos.x, pos.y);
     ctx.stroke();
+    movedRef.current = true;
+    if (!hasStroke) setHasStroke(true);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -81,20 +96,27 @@ export default function VendorSignaturePad({
     } catch {
       // Ignore if pointer capture already released
     }
+    if (movedRef.current && canvasRef.current) {
+      onChange(canvasRef.current.toDataURL('image/png'));
+    }
+    movedRef.current = false;
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    drawingRef.current = false;
+    movedRef.current = false;
+    try {
+      canvasRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
   };
 
   const handleClear = () => {
     initCanvasSurface();
     setHasStroke(false);
+    movedRef.current = false;
     onChange(null);
-  };
-
-  const handleSave = () => {
-    const canvas = canvasRef.current;
-    if (!canvas || !hasStroke) return;
-    const dataUrl = canvas.toDataURL('image/png');
-    onChange(dataUrl);
-    setIsOpen(false);
   };
 
   return (
@@ -179,25 +201,58 @@ export default function VendorSignaturePad({
             </button>
           </div>
 
-          <canvas
-            ref={canvasRef}
-            width={320}
-            height={120}
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            style={{
-              touchAction: 'none',
-              width: '100%',
-              height: '120px',
-              borderRadius: '8px',
-              border: '1px solid #CBD5E1',
-              backgroundColor: '#FFFFFF',
-              cursor: 'crosshair',
-              display: 'block',
-            }}
-          />
+          <div style={{ position: 'relative', width: '100%' }}>
+            <canvas
+              ref={canvasRef}
+              width={320}
+              height={180}
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              style={{
+                touchAction: 'none',
+                width: '100%',
+                height: '180px',
+                borderRadius: '8px',
+                border: '1px solid #CBD5E1',
+                backgroundColor: '#FFFFFF',
+                cursor: 'crosshair',
+                display: 'block',
+              }}
+            />
+            <div
+              style={{
+                position: 'absolute',
+                inset: 0,
+                pointerEvents: 'none',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'flex-end',
+                padding: '0 1.25rem 30px',
+              }}
+            >
+              {!hasStroke && !value && (
+                <span
+                  style={{
+                    fontSize: '0.72rem',
+                    fontWeight: 600,
+                    color: '#94A3B8',
+                    textAlign: 'center',
+                    marginBottom: '6px',
+                  }}
+                >
+                  Firma del vendedor aquí
+                </span>
+              )}
+              <div
+                style={{
+                  borderBottom: '1.5px dashed #CBD5E1',
+                  width: '100%',
+                }}
+              />
+            </div>
+          </div>
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
             <button
@@ -219,26 +274,9 @@ export default function VendorSignaturePad({
             >
               <RotateCcw size={13} /> Limpiar
             </button>
-            <button
-              type="button"
-              disabled={!hasStroke}
-              onClick={handleSave}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '0.45rem 0.9rem',
-                borderRadius: '8px',
-                border: 'none',
-                backgroundColor: hasStroke ? '#10B981' : '#334155',
-                color: '#FFFFFF',
-                fontSize: '0.76rem',
-                fontWeight: 800,
-                cursor: hasStroke ? 'pointer' : 'not-allowed',
-              }}
-            >
-              <Check size={14} /> Guardar firma
-            </button>
+            <span style={{ fontSize: '0.72rem', fontWeight: 600, color: 'var(--ops-text-muted)' }}>
+              {hasStroke || value ? 'Firma guardada automáticamente' : 'Dibuja con el dedo'}
+            </span>
           </div>
         </div>
       )}

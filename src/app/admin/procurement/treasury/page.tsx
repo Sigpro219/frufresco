@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useMemo } from 'react';
-import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { getBogotaDateString, getBogotaDayRangeUtcIso, addBogotaDays } from '@/lib/dateUtils';
 import { 
     Wallet, 
     Plus, 
@@ -30,7 +30,8 @@ import {
     Info,
     Check,
     Tag,
-    Scale
+    Scale,
+    AlertTriangle
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
@@ -38,8 +39,9 @@ import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { cleanHumanResolutionNotes, parseRcaFromRecord } from '@/lib/rcaTaxonomy';
 import {
     CashBudgetStatus,
-    OPERATIONAL_BUYER_ROLES,
+    SublistAssignmentMap,
     isActiveCashBudgetStatus,
+    parseAppSettingJson,
 } from '@/lib/procurement/doubleEntryCashEngine';
 
 interface BuyerOption {
@@ -48,6 +50,8 @@ interface BuyerOption {
     company_name: string | null;
     email: string | null;
     role: string | null;
+    isProfile?: boolean;
+    sublists?: string[];
 }
 
 interface BudgetRecord {
@@ -97,6 +101,22 @@ export interface ProviderClaimRecord {
     } | null;
 }
 
+function extractBudgetHumanNote(notes: string | null): string {
+    if (!notes) return '';
+    const trimmed = notes.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('{')) {
+        try {
+            const parsed = JSON.parse(trimmed);
+            if (typeof parsed?.text === 'string') return parsed.text.trim();
+            return '';
+        } catch {
+            return notes;
+        }
+    }
+    return notes;
+}
+
 export default function TreasuryPage() {
     const [mounted, setMounted] = useState(false);
     const [activeTab, setActiveTab] = useState<'budgets' | 'claims'>('budgets');
@@ -107,6 +127,9 @@ export default function TreasuryPage() {
     const [submitting, setSubmitting] = useState(false);
     const [showModal, setShowModal] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
+    const [budgetDatePreset, setBudgetDatePreset] = useState<'all' | 'today' | '7d' | '30d' | 'custom'>('all');
+    const [budgetDateFrom, setBudgetDateFrom] = useState('');
+    const [budgetDateTo, setBudgetDateTo] = useState('');
 
     // Operational Metrics from Real DB
     const [todayExecuted, setTodayExecuted] = useState<number>(0);
@@ -115,6 +138,7 @@ export default function TreasuryPage() {
     const [claims, setClaims] = useState<ProviderClaimRecord[]>([]);
     const [claimsSearchQuery, setClaimsSearchQuery] = useState('');
     const [claimsStatusFilter, setClaimsStatusFilter] = useState<'all' | 'pending' | 'settled'>('all');
+    const [claimsOnlyWithBalance, setClaimsOnlyWithBalance] = useState(false);
     const [selectedClaimForSettlement, setSelectedClaimForSettlement] = useState<ProviderClaimRecord | null>(null);
     const [settlementPurchaseRef, setSettlementPurchaseRef] = useState('');
     const [settlementNotes, setSettlementNotes] = useState('');
@@ -124,10 +148,13 @@ export default function TreasuryPage() {
     // Form State for Budgets
     const [buyers, setBuyers] = useState<BuyerOption[]>([]);
     const [selectedBuyerId, setSelectedBuyerId] = useState('');
+    const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
+    const [showBuyerDropdown, setShowBuyerDropdown] = useState(false);
+    const [buyerActiveIdx, setBuyerActiveIdx] = useState(-1);
     const [budgetAmount, setBudgetAmount] = useState('');
     const [budgetDate, setBudgetDate] = useState(getBogotaDateString());
     const [budgetNotes, setBudgetNotes] = useState('');
-    const [budgetStatus, setBudgetStatus] = useState<CashBudgetStatus>('authorized');
+    const [budgetStatus, setBudgetStatus] = useState<CashBudgetStatus>('pending_acceptance');
     const [modalError, setModalError] = useState<string | null>(null);
 
     useEffect(() => {
@@ -140,21 +167,98 @@ export default function TreasuryPage() {
             setLoading(true);
             const { startUtcIso: todayIso } = getBogotaDayRangeUtcIso(getBogotaDateString());
 
-            // 1. Fetch budgets & operational buyers
-            const [bRes, buyersRes] = await Promise.all([
+            // 1. Fetch budgets, sublist assignments from Transporte & staff (only buyers designated by Camilo)
+            const [bRes, settingsRes, profBuyersRes, collabBuyersRes] = await Promise.all([
                 supabase
                     .from('cash_budgets')
                     .select('*')
-                    .order('target_date', { ascending: false }),
+                    .order('target_date', { ascending: false })
+                    .order('created_at', { ascending: false }),
+                supabase
+                    .from('app_settings')
+                    .select('value')
+                    .eq('key', 'procurement_sublist_assignments')
+                    .maybeSingle(),
                 supabase
                     .from('profiles')
                     .select('id, contact_name, company_name, email, role')
-                    .in('role', [...OPERATIONAL_BUYER_ROLES])
+                    .not('role', 'in', '("b2b_client","b2c_client","client","customer")'),
+                supabase
+                    .from('collaborators')
+                    .select('id, contact_name, role, is_active')
+                    .eq('is_active', true)
             ]);
 
             if (bRes.error) throw bRes.error;
             setBudgets(bRes.data || []);
-            setBuyers(buyersRes.data || []);
+
+            const normStaff = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+            const assignmentMap = parseAppSettingJson<SublistAssignmentMap>(settingsRes.data?.value, {});
+
+            const profStaff: BuyerOption[] = (profBuyersRes.data || [])
+                .filter((p: any) => !['b2b_client', 'b2c_client', 'client', 'customer'].includes((p.role || '').toLowerCase()))
+                .map((p: any) => ({ ...p, isProfile: true }));
+            const existingNames = new Set(
+                profStaff.map((p) => normStaff(p.contact_name || p.company_name || p.email || ''))
+            );
+            const collabStaff: BuyerOption[] = (collabBuyersRes.data || [])
+                .filter((c: any) => {
+                    const nm = normStaff(c.contact_name || '');
+                    return nm && !existingNames.has(nm);
+                })
+                .map((c: any) => ({
+                    id: c.id,
+                    contact_name: c.contact_name,
+                    company_name: null,
+                    email: null,
+                    role: c.role || 'Colaborador',
+                    isProfile: false,
+                }));
+            const allStaff = [...profStaff, ...collabStaff];
+
+            // Agrupar exclusivamente los funcionarios designados como compradores en Transporte -> Compras & Caja
+            const designatedMap = new Map<string, BuyerOption>();
+            Object.entries(assignmentMap).forEach(([sublistName, entry]) => {
+                if (!entry) return;
+                const eId = entry.buyer_id || null;
+                const eName = (entry.buyer_name || '').trim();
+                if (!eId && (!eName || eName === 'Sin asignar')) return;
+
+                const matchedStaff = allStaff.find(
+                    (s) =>
+                        (eId && s.id === eId) ||
+                        (eName && normStaff(s.contact_name || s.company_name || s.email || '') === normStaff(eName))
+                );
+                const key = matchedStaff ? matchedStaff.id : (eId || `name:${normStaff(eName)}`);
+                if (!designatedMap.has(key)) {
+                    designatedMap.set(
+                        key,
+                        matchedStaff
+                            ? { ...matchedStaff, sublists: [sublistName] }
+                            : {
+                                id: key,
+                                contact_name: eName || 'Comprador',
+                                company_name: null,
+                                email: null,
+                                role: 'Comprador',
+                                isProfile: Boolean(eId),
+                                sublists: [sublistName],
+                            }
+                    );
+                } else {
+                    const existing = designatedMap.get(key)!;
+                    existing.sublists = [...(existing.sublists || []), sublistName];
+                }
+            });
+
+            setBuyers(
+                Array.from(designatedMap.values()).sort((a, b) =>
+                    (a.contact_name || a.company_name || a.email || '').localeCompare(
+                        b.contact_name || b.company_name || b.email || '',
+                        'es'
+                    )
+                )
+            );
 
             // 2. Fetch today's executed purchases & expenses to calculate real execution
             const [purchasesRes, expensesRes] = await Promise.all([
@@ -268,58 +372,83 @@ export default function TreasuryPage() {
         }
     };
 
-    // Filtered budgets
+    // Filtered budgets (por rango de fechas + búsqueda de comprador/notas)
     const filteredBudgets = useMemo(() => {
-        if (!searchQuery.trim()) return budgets;
-        const q = searchQuery.toLowerCase();
+        const q = searchQuery.trim().toLowerCase();
         return budgets.filter(b => {
+            if (budgetDateFrom && (b.target_date || '') < budgetDateFrom) return false;
+            if (budgetDateTo && (b.target_date || '') > budgetDateTo) return false;
+            if (!q) return true;
             const dateMatch = (b.target_date || '').includes(q);
-            const notesMatch = (b.notes || '').toLowerCase().includes(q);
+            const buyerMatch = (b.buyer_name || '').toLowerCase().includes(q);
+            const notesMatch = extractBudgetHumanNote(b.notes).toLowerCase().includes(q);
             const userMatch = (b.authorized_by || '').toLowerCase().includes(q);
-            return dateMatch || notesMatch || userMatch;
+            return dateMatch || buyerMatch || notesMatch || userMatch;
         });
-    }, [budgets, searchQuery]);
+    }, [budgets, searchQuery, budgetDateFrom, budgetDateTo]);
 
-    // Filtered Provider Claims (Escenario 256)
+    const filteredBudgetsTotal = useMemo(
+        () => filteredBudgets.reduce((sum, b) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0), 0),
+        [filteredBudgets]
+    );
+
+    // Filtered Provider Claims (Escenario 256) - Pareto ordenado por monto CoQ DESC
     const filteredClaims = useMemo(() => {
-        return claims.filter(c => {
-            // Status filter
-            if (claimsStatusFilter === 'pending' && c.isSettled) return false;
-            if (claimsStatusFilter === 'settled' && !c.isSettled) return false;
+        return claims
+            .filter(c => {
+                if (claimsStatusFilter === 'pending' && c.isSettled) return false;
+                if (claimsStatusFilter === 'settled' && !c.isSettled) return false;
+                if (claimsOnlyWithBalance && (Number(c.coqAmount) || 0) <= 0) return false;
 
-            // Search filter
-            if (!claimsSearchQuery.trim()) return true;
-            const q = claimsSearchQuery.toLowerCase();
-            return (
-                c.productName.toLowerCase().includes(q) ||
-                c.pqrId.toLowerCase().includes(q) ||
-                String(c.orderSequence).includes(q) ||
-                c.clientName.toLowerCase().includes(q) ||
-                c.qcJustification.toLowerCase().includes(q)
-            );
-        });
-    }, [claims, claimsSearchQuery, claimsStatusFilter]);
+                if (!claimsSearchQuery.trim()) return true;
+                const q = claimsSearchQuery.toLowerCase();
+                return (
+                    c.productName.toLowerCase().includes(q) ||
+                    c.pqrId.toLowerCase().includes(q) ||
+                    String(c.orderSequence).includes(q) ||
+                    c.clientName.toLowerCase().includes(q) ||
+                    c.qcJustification.toLowerCase().includes(q)
+                );
+            })
+            .sort((a, b) => {
+                const diff = (Number(b.coqAmount) || 0) - (Number(a.coqAmount) || 0);
+                if (diff !== 0) return diff;
+                return new Date(b.resolvedAt).getTime() - new Date(a.resolvedAt).getTime();
+            });
+    }, [claims, claimsSearchQuery, claimsStatusFilter, claimsOnlyWithBalance]);
 
     // Handle Settlement of Provider Claim
     const handleConfirmSettlement = async () => {
         if (!selectedClaimForSettlement) return;
+        if (!settlementPurchaseRef.trim()) {
+            alert('Por favor ingresa la Referencia de Compra o Pago en Plaza.');
+            return;
+        }
         setSettlingClaim(true);
         try {
-            const { data: pqr } = await supabase
-                .from('customer_service_pqrs')
-                .select('resolution_notes')
-                .eq('id', selectedClaimForSettlement.id)
-                .single();
+            const [{ data: pqr }, { data: authData }] = await Promise.all([
+                supabase
+                    .from('customer_service_pqrs')
+                    .select('resolution_notes')
+                    .eq('id', selectedClaimForSettlement.id)
+                    .single(),
+                supabase.auth.getUser(),
+            ]);
+
+            const actorName =
+                authData?.user?.user_metadata?.contact_name ||
+                authData?.user?.email ||
+                'Tesorería & Compras';
 
             const oldNotes = pqr?.resolution_notes || '';
             const settlementPayload = {
                 settledAt: new Date().toISOString(),
-                settledBy: 'Tesorería & Compras',
-                purchaseRef: settlementPurchaseRef.trim() || 'Descuento en compra de plaza',
+                settledBy: actorName,
+                purchaseRef: settlementPurchaseRef.trim(),
                 notes: settlementNotes.trim() || 'Compensado / cruzado contra liquidación de proveedor.'
             };
 
-            const updatedNotes = `${oldNotes}\\n\\n[TREASURY_SETTLED: ${JSON.stringify(settlementPayload)}]`;
+            const updatedNotes = `${oldNotes}\n\n[TREASURY_SETTLED: ${JSON.stringify(settlementPayload)}]`;
 
             const { error: updErr } = await supabase
                 .from('customer_service_pqrs')
@@ -344,6 +473,10 @@ export default function TreasuryPage() {
     const handleCreateBudget = async (e: React.FormEvent) => {
         e.preventDefault();
         setModalError(null);
+        if (!selectedBuyerId) {
+            setModalError('Selecciona un comprador habilitado desde Transporte → Compras & Caja.');
+            return;
+        }
         const amountNum = parseFloat(budgetAmount);
         if (isNaN(amountNum) || amountNum <= 0) {
             setModalError('Por favor ingrese un monto válido mayor a 0');
@@ -353,20 +486,28 @@ export default function TreasuryPage() {
         try {
             setSubmitting(true);
             const buyerObj = buyers.find((b) => b.id === selectedBuyerId);
-            const buyerDisplayName = buyerObj
-                ? (buyerObj.contact_name || buyerObj.company_name || buyerObj.email || 'Comprador').trim()
-                : null;
+            if (!buyerObj) {
+                setModalError('El comprador seleccionado no está habilitado en Transporte → Compras & Caja.');
+                return;
+            }
+            const buyerDisplayName = (buyerObj.contact_name || buyerObj.company_name || buyerObj.email || 'Comprador').trim();
+
+            const buyerProfileId = buyerObj.isProfile !== false ? selectedBuyerId : null;
+            if (!buyerProfileId) {
+                setModalError('Este comprador aún no tiene cuenta activa en onFRU (profiles) para aceptar efectivo en Partida Doble.');
+                return;
+            }
 
             let rolloverInAmount = 0;
             let rolloverStreakDays = 0;
 
-            if (selectedBuyerId) {
+            if (buyerProfileId) {
                 const lastVerified = budgets.find(
-                    (b) => b.buyer_id === selectedBuyerId && b.status === 'closed_verified'
+                    (b) => b.buyer_id === buyerProfileId && b.status === 'closed_verified'
                 );
                 const alreadyLoadedRolloverToday = budgets.some(
                     (b) =>
-                        b.buyer_id === selectedBuyerId &&
+                        b.buyer_id === buyerProfileId &&
                         b.target_date === budgetDate &&
                         (Number(b.rollover_in_amount) || 0) > 0
                 );
@@ -382,7 +523,8 @@ export default function TreasuryPage() {
 
             const notesPayload = selectedBuyerId && buyerDisplayName
                 ? JSON.stringify({
-                    buyer_id: selectedBuyerId,
+                    buyer_id: buyerProfileId,
+                    collaborator_id: buyerObj?.isProfile === false ? selectedBuyerId : undefined,
                     buyer_name: buyerDisplayName,
                     text: budgetNotes.trim() || null,
                 })
@@ -395,7 +537,7 @@ export default function TreasuryPage() {
                 notes: notesPayload,
                 ...(selectedBuyerId
                     ? {
-                        buyer_id: selectedBuyerId,
+                        buyer_id: buyerProfileId,
                         buyer_name: buyerDisplayName,
                         rollover_in_amount: rolloverInAmount,
                         rollover_streak_days: rolloverStreakDays,
@@ -468,8 +610,8 @@ export default function TreasuryPage() {
     const remanentePlaza = presupuestoHoy - todayExecuted;
 
     const pendientesAutorizar = budgets
-        .filter(b => b.status === 'pending')
-        .reduce((sum, b) => sum + (Number(b.amount) || 0), 0);
+        .filter(b => b.status === 'pending' || b.status === 'pending_acceptance')
+        .reduce((sum, b) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0), 0);
 
     // Provider Claims Metrics (Escenario 256)
     const pendingClaims = claims.filter(c => !c.isSettled);
@@ -489,7 +631,7 @@ export default function TreasuryPage() {
             value: formatMoney(todayExecuted), 
             icon: <Banknote size={18} strokeWidth={1.5} style={{ color: THEME.colors.textMain }} />, 
             color: THEME.colors.textMain,
-            helper: 'Compras SKU + Gastos Ops'
+            helper: 'Compras Plaza + Gastos Ops'
         },
         { 
             label: 'Saldo Remanente', 
@@ -503,10 +645,10 @@ export default function TreasuryPage() {
             value: formatMoney(pendientesAutorizar), 
             icon: <Clock size={18} strokeWidth={1.5} style={{ color: '#D97706' }} />, 
             color: '#D97706',
-            helper: `${budgets.filter(b => b.status === 'pending').length} solicitudes por aprobar`
+            helper: `${budgets.filter(b => b.status === 'pending' || b.status === 'pending_acceptance').length} bolsas por aceptar / aprobar`
         },
         { 
-            label: 'Por Cobrar Proveedor (CoQ)', 
+            label: 'Por Cobrar Proveedores (CoQ)', 
             value: formatMoney(totalPendingClaimsCoQ), 
             icon: <ShieldAlert size={18} strokeWidth={1.5} style={{ color: totalPendingClaimsCoQ > 0 ? '#D97706' : THEME.colors.primary }} />, 
             color: totalPendingClaimsCoQ > 0 ? '#D97706' : THEME.colors.primary,
@@ -514,13 +656,17 @@ export default function TreasuryPage() {
         }
     ];
 
+    const actionRequiredBudgets = budgets.filter(
+        (b) => b.status === 'pending_close' || b.status === 'disputed'
+    );
+
     return (
         <main style={{ minHeight: '100vh', backgroundColor: THEME.colors.background, fontFamily: THEME.typography?.fontFamilyMain || 'var(--font-outfit), sans-serif' }}>
             
-            <div style={{ padding: '2rem', maxWidth: '1440px', margin: '0 auto' }}>
+            <div style={{ padding: '1.25rem 1.75rem 2.5rem', maxWidth: '1600px', margin: '0 auto' }}>
                 
-                {/* Header with Switcher Tabs */}
-                <header style={{ marginBottom: '1.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                {/* Sticky Header with Switcher Tabs */}
+                <header style={{ position: 'sticky', top: '85px', zIndex: 25, backgroundColor: THEME.colors.background, paddingTop: '0.5rem', paddingBottom: '0.9rem', marginBottom: '1.15rem', borderBottom: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
                     <div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: THEME.colors.textSecondary, fontSize: '0.85rem', fontWeight: '600', marginBottom: '0.5rem' }}>
                             <Link href="/admin/procurement" style={{ color: THEME.colors.textSecondary, textDecoration: 'none' }}>Compras 360</Link>
@@ -644,44 +790,155 @@ export default function TreasuryPage() {
                     </div>
                 )}
 
-                {/* Stats Dashboard (5 Cards) */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '1rem', marginBottom: '2rem' }}>
+                {/* Banda Financiera Única (Sin truncamiento, tabular-nums) */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '0.85rem', marginBottom: '1.35rem' }}>
                     {stats.map((stat, i) => (
                         <div key={i} style={{ 
-                            backgroundColor: THEME.colors.surface, padding: '1.1rem 1.25rem', borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`,
+                            backgroundColor: THEME.colors.surface, padding: '1rem 1.15rem', borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`,
                             display: 'flex', alignItems: 'center', gap: '0.85rem', boxShadow: THEME.shadow.sm
                         }}>
-                            <div style={{ backgroundColor: THEME.colors.background, width: '42px', height: '42px', borderRadius: THEME.radius.sm, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                            <div style={{ backgroundColor: THEME.colors.background, width: '40px', height: '40px', borderRadius: THEME.radius.sm, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                                 {stat.icon}
                             </div>
                             <div style={{ minWidth: 0 }}>
-                                <div style={{ fontSize: '0.68rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.04em', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{stat.label}</div>
-                                <div style={{ fontSize: '1.2rem', fontWeight: '800', color: stat.color, margin: '2px 0' }}>{stat.value}</div>
-                                <div style={{ fontSize: '0.68rem', color: THEME.colors.textSecondary, fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{stat.helper}</div>
+                                <div style={{ fontSize: '0.68rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.03em' }}>{stat.label}</div>
+                                <div style={{ fontSize: '1.22rem', fontWeight: '800', color: stat.color, margin: '2px 0', fontVariantNumeric: 'tabular-nums' }}>{stat.value}</div>
+                                <div style={{ fontSize: '0.70rem', color: THEME.colors.textSecondary, fontWeight: '500' }}>{stat.helper}</div>
                             </div>
                         </div>
                     ))}
                 </div>
 
-                {/* TAB 1: Budgets & Plaza Cash Management */}
+                {/* TAB 1: Budgets & Plaza Cash Management (100% ancho) */}
                 {activeTab === 'budgets' && (
-                    <div style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: '2rem' }}>
-                        
-                        {/* Activity List */}
-                        <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`, overflow: 'hidden', boxShadow: THEME.shadow.sm }}>
-                            <div style={{ padding: '1.25rem 1.5rem', borderBottom: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
-                                <div>
-                                    <h2 style={{ fontSize: '1.1rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>Historial de Presupuestos de Plaza</h2>
-                                    <p style={{ fontSize: '0.75rem', color: THEME.colors.textSecondary, margin: '2px 0 0 0' }}>Bolsas de efectivo asignadas a cuadrillas operativas.</p>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+
+                        {actionRequiredBudgets.length > 0 && (
+                            <div style={{
+                                padding: '0.85rem 1.15rem',
+                                borderRadius: THEME.radius.md,
+                                backgroundColor: '#FFFBEB',
+                                border: '1px solid #FDE68A',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: '0.75rem'
+                            }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: '#92400E', fontSize: '0.84rem', fontWeight: '800' }}>
+                                    <AlertTriangle size={17} color="#D97706" />
+                                    <span>
+                                        Requiere Acción de Tesorería Hoy: {actionRequiredBudgets.filter(b => b.status === 'pending_close').length} cierres por contar billete y {actionRequiredBudgets.filter(b => b.status === 'disputed').length} diferencias reportadas.
+                                    </span>
                                 </div>
-                                <div style={{ position: 'relative', minWidth: '220px' }}>
-                                    <Search size={14} strokeWidth={1.5} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary }} />
-                                    <input 
-                                        placeholder="Buscar por fecha o notas..." 
-                                        value={searchQuery}
-                                        onChange={(e) => setSearchQuery(e.target.value)}
-                                        style={{ width: '100%', padding: '0.45rem 0.75rem 0.45rem 2rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.85rem', color: THEME.colors.textMain, outline: 'none' }} 
-                                    />
+                            </div>
+                        )}
+
+                        <div style={{
+                            padding: '0.6rem 1rem',
+                            borderRadius: THEME.radius.sm,
+                            backgroundColor: '#ECFDF5',
+                            border: '1px solid #A7F3D0',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '0.75rem',
+                            fontSize: '0.76rem',
+                            color: '#065F46'
+                        }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: '600' }}>
+                                <Banknote size={15} color="#0D7A57" />
+                                <span><strong>Circuito de Efectivo & Regla D+0:</strong> Todo presupuesto autorizado habilita la terminal /ops/compras y exige conciliación física al cierre de plaza (05:00 AM).</span>
+                            </div>
+                            <Link href="/admin/procurement/cash" style={{ color: '#047857', fontWeight: '800', textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                <span>Ir a Caja Menor & Gastos</span>
+                                <ArrowRight size={13} />
+                            </Link>
+                        </div>
+                        
+                        {/* Activity List 100% Width */}
+                        <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`, overflow: 'hidden', boxShadow: THEME.shadow.sm }}>
+                            <div style={{ padding: '1.1rem 1.5rem', borderBottom: `1px solid ${THEME.colors.border}`, display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+                                    <div>
+                                        <h2 style={{ fontSize: '1.08rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>Historial de Presupuestos de Plaza (Partida Doble)</h2>
+                                        <p style={{ fontSize: '0.75rem', color: THEME.colors.textSecondary, margin: '2px 0 0 0' }}>Bolsas de efectivo asignadas por comprador con trazabilidad de arrastre y cierre físico.</p>
+                                    </div>
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '0.35rem 0.75rem', borderRadius: '99px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', fontSize: '0.76rem', fontWeight: '800', color: '#065F46', fontVariantNumeric: 'tabular-nums' }}>
+                                        <span>{filteredBudgets.length} bolsas</span>
+                                        <span>·</span>
+                                        <span>{formatMoney(filteredBudgetsTotal)}</span>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.65rem' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                        {([
+                                            { id: 'today', label: 'Hoy', from: todayStr, to: todayStr },
+                                            { id: '7d', label: '7 días', from: addBogotaDays(todayStr, -6), to: todayStr },
+                                            { id: '30d', label: '30 días', from: addBogotaDays(todayStr, -29), to: todayStr },
+                                            { id: 'all', label: 'Todo', from: '', to: '' },
+                                        ] as const).map((preset) => {
+                                            const active = budgetDatePreset === preset.id;
+                                            return (
+                                                <button
+                                                    key={preset.id}
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setBudgetDatePreset(preset.id);
+                                                        setBudgetDateFrom(preset.from);
+                                                        setBudgetDateTo(preset.to);
+                                                    }}
+                                                    style={{
+                                                        padding: '0.35rem 0.7rem',
+                                                        borderRadius: '8px',
+                                                        fontSize: '0.74rem',
+                                                        fontWeight: '800',
+                                                        border: active ? `1.5px solid ${THEME.colors.primary}` : `1px solid ${THEME.colors.border}`,
+                                                        backgroundColor: active ? '#ECFDF5' : 'white',
+                                                        color: active ? THEME.colors.primary : THEME.colors.textSecondary,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    {preset.label}
+                                                </button>
+                                            );
+                                        })}
+
+                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', marginLeft: '4px' }}>
+                                            <span style={{ fontSize: '0.72rem', fontWeight: '700', color: THEME.colors.textSecondary }}>Desde</span>
+                                            <input
+                                                type="date"
+                                                value={budgetDateFrom}
+                                                onChange={(e) => {
+                                                    setBudgetDatePreset('custom');
+                                                    setBudgetDateFrom(e.target.value);
+                                                }}
+                                                style={{ padding: '0.32rem 0.5rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.76rem', fontWeight: '600', color: THEME.colors.textMain }}
+                                            />
+                                            <span style={{ fontSize: '0.72rem', fontWeight: '700', color: THEME.colors.textSecondary }}>Hasta</span>
+                                            <input
+                                                type="date"
+                                                value={budgetDateTo}
+                                                onChange={(e) => {
+                                                    setBudgetDatePreset('custom');
+                                                    setBudgetDateTo(e.target.value);
+                                                }}
+                                                style={{ padding: '0.32rem 0.5rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.76rem', fontWeight: '600', color: THEME.colors.textMain }}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div style={{ position: 'relative', minWidth: '280px', flex: '0 1 340px' }}>
+                                        <Search size={14} strokeWidth={1.5} style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary }} />
+                                        <input 
+                                            placeholder="Buscar por fecha, comprador o notas..." 
+                                            value={searchQuery}
+                                            onChange={(e) => setSearchQuery(e.target.value)}
+                                            style={{ width: '100%', padding: '0.45rem 0.75rem 0.45rem 2rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.82rem', color: THEME.colors.textMain, outline: 'none' }} 
+                                        />
+                                    </div>
                                 </div>
                             </div>
 
@@ -699,10 +956,11 @@ export default function TreasuryPage() {
                                     </div>
                                 </div>
                             ) : (
+                                <div style={{ overflowX: 'auto', maxHeight: '62vh' }}>
                                 <table style={{ width: '100%', borderCollapse: 'collapse' }}>
-                                    <thead>
-                                        <tr style={{ borderBottom: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background }}>
-                                            <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>FECHA DESTINO</th>
+                                    <thead style={{ position: 'sticky', top: 0, zIndex: 5, backgroundColor: THEME.colors.background }}>
+                                        <tr style={{ borderBottom: `1px solid ${THEME.colors.border}` }}>
+                                            <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>FECHA & COMPRADOR</th>
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>ESTADO</th>
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>OBSERVACIONES</th>
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'right', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>MONTO ASIGNADO</th>
@@ -751,12 +1009,12 @@ export default function TreasuryPage() {
                                                         </span>
                                                     )}
                                                 </td>
-                                                <td style={{ padding: '1rem 1.5rem', fontSize: '0.8rem', color: THEME.colors.textSecondary, maxWidth: '220px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                <td style={{ padding: '1rem 1.5rem', fontSize: '0.8rem', color: THEME.colors.textSecondary, maxWidth: '260px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                     {b.dispute_note
                                                         ? `Disputa: ${b.dispute_note}`
                                                         : b.status === 'pending_close'
                                                             ? `Devuelve: ${formatMoney(Number(b.declared_return_amount) || 0)} · Arrastre: ${formatMoney(Number(b.declared_rollover_amount) || 0)}`
-                                                            : (b.notes || <span style={{ color: '#CBD5E1' }}>Sin notas</span>)}
+                                                            : (extractBudgetHumanNote(b.notes) || <span style={{ color: '#CBD5E1' }}>Sin notas</span>)}
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontSize: '0.95rem', fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums' }}>
                                                     {formatMoney(b.amount)}
@@ -802,47 +1060,9 @@ export default function TreasuryPage() {
                                         ))}
                                     </tbody>
                                 </table>
+                                </div>
                             )}
                         </div>
-
-                        {/* Operational Guidance Card */}
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
-                            <div style={{ backgroundColor: THEME.colors.surface, padding: '1.5rem', borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
-                                    <Banknote size={20} strokeWidth={1.5} style={{ color: THEME.colors.primary }} />
-                                    <h3 style={{ fontSize: '1rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>Circuito de Efectivo</h3>
-                                </div>
-                                <p style={{ fontSize: '0.82rem', color: THEME.colors.textSecondary, lineHeight: '1.5', margin: 0 }}>
-                                    Todo presupuesto autorizado se refleja automáticamente como fondo disponible en la terminal de compras de Corabastos.
-                                </p>
-                                <div style={{ marginTop: '1.25rem', paddingTop: '1.25rem', borderTop: `1px solid ${THEME.colors.border}` }}>
-                                    <Link 
-                                        href="/admin/procurement/cash"
-                                        style={{ 
-                                            display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-                                            padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, backgroundColor: THEME.colors.background,
-                                            color: THEME.colors.textMain, textDecoration: 'none', fontWeight: '700', fontSize: '0.85rem'
-                                        }}
-                                    >
-                                        <span>Ir a Caja Menor & Gastos</span>
-                                        <ArrowRight size={14} />
-                                    </Link>
-                                </div>
-                            </div>
-
-                            <div style={{ backgroundColor: '#F0FDF4', padding: '1.25rem', borderRadius: THEME.radius.md, border: '1px solid #BBF7D0' }}>
-                                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <CheckCircle2 size={18} style={{ color: '#16A34A', flexShrink: 0, marginTop: '2px' }} />
-                                    <div>
-                                        <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#166534', marginBottom: '2px' }}>Regla de Liquidación D+0</div>
-                                        <div style={{ fontSize: '0.78rem', color: '#15803D', lineHeight: '1.4' }}>
-                                            Las cuadrillas deben conciliar las compras en plaza contra los recibos físicos al finalizar la jornada de descargue (05:00 AM).
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
                     </div>
                 )}
 
@@ -892,10 +1112,13 @@ export default function TreasuryPage() {
                                         border: claimsStatusFilter === 'pending' ? '2px solid #D97706' : '1px solid #E2E8F0',
                                         backgroundColor: claimsStatusFilter === 'pending' ? '#FEF3C7' : 'white',
                                         color: claimsStatusFilter === 'pending' ? '#92400E' : '#64748B',
-                                        cursor: 'pointer'
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px'
                                     }}
                                 >
-                                    ⚠️ Pendientes de Cruce ({countPendingClaims})
+                                    <AlertTriangle size={13} /> Pendientes de Cruce ({countPendingClaims})
                                 </button>
                                 <button
                                     type="button"
@@ -908,10 +1131,32 @@ export default function TreasuryPage() {
                                         border: claimsStatusFilter === 'settled' ? '2px solid #0D7A57' : '1px solid #E2E8F0',
                                         backgroundColor: claimsStatusFilter === 'settled' ? '#F0FDF4' : 'white',
                                         color: claimsStatusFilter === 'settled' ? '#047857' : '#64748B',
-                                        cursor: 'pointer'
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px'
                                     }}
                                 >
-                                    ✅ Compensados ({claims.length - countPendingClaims})
+                                    <CheckCircle2 size={13} /> Compensados ({claims.length - countPendingClaims})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setClaimsOnlyWithBalance((v) => !v)}
+                                    style={{
+                                        padding: '5px 12px',
+                                        borderRadius: '8px',
+                                        fontSize: '0.74rem',
+                                        fontWeight: '800',
+                                        border: claimsOnlyWithBalance ? '2px solid #BE123C' : '1px solid #E2E8F0',
+                                        backgroundColor: claimsOnlyWithBalance ? '#FFF1F2' : 'white',
+                                        color: claimsOnlyWithBalance ? '#BE123C' : '#64748B',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '5px'
+                                    }}
+                                >
+                                    <Coins size={13} /> Solo con saldo &gt; $0
                                 </button>
                             </div>
 
@@ -920,7 +1165,7 @@ export default function TreasuryPage() {
                                 <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
                                 <input
                                     type="text"
-                                    placeholder="Buscar por SKU, folio, pedido, cliente o dictamen..."
+                                    placeholder="Buscar por producto, folio, pedido, cliente o dictamen..."
                                     value={claimsSearchQuery}
                                     onChange={(e) => setClaimsSearchQuery(e.target.value)}
                                     style={{
@@ -962,216 +1207,162 @@ export default function TreasuryPage() {
                                 </p>
                             </div>
                         ) : (
-                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: '1.25rem' }}>
-                                {filteredClaims.map((claim) => (
-                                    <div
-                                        key={claim.id}
-                                        style={{
-                                            backgroundColor: 'white',
-                                            borderRadius: '12px',
-                                            border: claim.isSettled ? '1px solid #E2E8F0' : '1.5px solid #FCD34D',
-                                            boxShadow: claim.isSettled ? '0 1px 3px rgba(0,0,0,0.03)' : '0 4px 12px rgba(217, 119, 6, 0.08)',
-                                            overflow: 'hidden',
-                                            display: 'flex',
-                                            flexDirection: 'column'
-                                        }}
-                                    >
-                                        {/* Card Header */}
-                                        <div style={{
-                                            padding: '10px 14px',
-                                            backgroundColor: claim.isSettled ? '#F8FAFC' : '#FFFBEB',
-                                            borderBottom: `1px solid ${claim.isSettled ? '#E2E8F0' : '#FDE68A'}`,
-                                            display: 'flex',
-                                            justifyContent: 'space-between',
-                                            alignItems: 'center'
-                                        }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                <span style={{ fontSize: '0.70rem', fontWeight: '900', color: '#1E293B', backgroundColor: 'white', padding: '2px 6px', borderRadius: '4px', border: '1px solid #CBD5E1' }}>
-                                                    RNC #{claim.pqrId}
-                                                </span>
-                                                <span style={{ fontSize: '0.72rem', fontWeight: '700', color: '#475569' }}>
-                                                    Pedido #{claim.orderSequence}
-                                                </span>
-                                            </div>
-
-                                            {claim.isSettled ? (
-                                                <span style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px',
-                                                    fontSize: '0.66rem',
-                                                    fontWeight: '800',
-                                                    color: '#065F46',
-                                                    backgroundColor: '#ECFDF5',
-                                                    border: '1px solid #A7F3D0',
-                                                    padding: '2px 8px',
-                                                    borderRadius: '99px'
-                                                }}>
-                                                    <CheckCircle2 size={12} /> COMPENSADO
-                                                </span>
-                                            ) : (
-                                                <span style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px',
-                                                    fontSize: '0.66rem',
-                                                    fontWeight: '900',
-                                                    color: '#92400E',
-                                                    backgroundColor: '#FEF3C7',
-                                                    border: '1px solid #FDE68A',
-                                                    padding: '2px 8px',
-                                                    borderRadius: '99px'
-                                                }}>
-                                                    <Clock size={12} /> PENDIENTE DE CRUCE
-                                                </span>
-                                            )}
-                                        </div>
-
-                                        {/* Card Body */}
-                                        <div style={{ padding: '12px 14px', display: 'flex', flexDirection: 'column', gap: '10px', flex: 1 }}>
-                                            
-                                            {/* Product Info & Money Row */}
-                                            <div style={{ display: 'flex', gap: '12px', alignItems: 'center' }}>
-                                                {claim.primaryPhotoUrl && (
-                                                    <a
-                                                        href={claim.primaryPhotoUrl}
-                                                        target="_blank"
-                                                        rel="noopener noreferrer"
-                                                        style={{ display: 'block', position: 'relative', width: '64px', height: '64px', borderRadius: '8px', overflow: 'hidden', border: '1px solid #CBD5E1', flexShrink: 0 }}
-                                                        title="Ver evidencia fotográfica"
-                                                    >
-                                                        <img src={claim.primaryPhotoUrl} alt={claim.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                                        <span style={{ position: 'absolute', bottom: 1, right: 1, backgroundColor: 'rgba(0,0,0,0.65)', color: 'white', fontSize: '0.50rem', padding: '1px 3px', borderRadius: '2px' }}>
-                                                            Zoom
-                                                        </span>
-                                                    </a>
-                                                )}
-
-                                                <div style={{ flex: 1, minWidth: 0 }}>
-                                                    <div style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: '600' }}>
-                                                        {claim.clientName}
-                                                    </div>
-                                                    <h4 style={{ margin: '2px 0', fontSize: '0.92rem', fontWeight: '800', color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                                        {claim.productName}
-                                                    </h4>
-                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.72rem', color: '#334155' }}>
-                                                        <span style={{ fontWeight: '700' }}>{claim.quantityReturned} {claim.unit} afectados</span>
-                                                        <span>•</span>
-                                                        <span style={{ color: '#0D7A57', fontWeight: '700' }}>{claim.rcaSubtypeL2.replace(/_/g, ' ')}</span>
-                                                    </div>
-                                                </div>
-
-                                                <div style={{ textAlign: 'right', flexShrink: 0, paddingLeft: '8px' }}>
-                                                    <div style={{ fontSize: '0.64rem', color: '#64748B', fontWeight: '700', textTransform: 'uppercase' }}>
-                                                        Monto CoQ
-                                                    </div>
-                                                    <div style={{ fontSize: '1.15rem', fontWeight: '900', color: claim.coqAmount > 0 ? '#BE123C' : '#059669' }}>
-                                                        {claim.coqAmount > 0 ? formatMoney(claim.coqAmount) : '$0 COP (Exonerado)'}
-                                                    </div>
-                                                </div>
-                                            </div>
-
-                                            {/* QC Technical Justification Box */}
-                                            <div style={{
-                                                backgroundColor: '#F8FAFC',
-                                                border: '1px solid #E2E8F0',
-                                                borderLeft: '3px solid #0D7A57',
-                                                borderRadius: '6px',
-                                                padding: '6px 8px',
-                                                fontSize: '0.70rem',
-                                                color: '#334155',
-                                                lineHeight: '1.35',
-                                                maxHeight: '65px',
-                                                overflowY: 'auto'
-                                            }}>
-                                                <div style={{ fontSize: '0.60rem', fontWeight: '800', color: '#0D7A57', textTransform: 'uppercase', marginBottom: '2px', display: 'flex', justifyContent: 'space-between' }}>
-                                                    <span>Dictamen Técnico QC</span>
-                                                    <span>Auditor: {claim.auditorName}</span>
-                                                </div>
-                                                {claim.qcJustification}
-                                            </div>
-
-                                            {/* Settlement Details if Settled */}
-                                            {claim.isSettled && claim.settlementData && (
-                                                <div style={{
-                                                    backgroundColor: '#ECFDF5',
-                                                    border: '1px solid #A7F3D0',
-                                                    borderRadius: '6px',
-                                                    padding: '6px 8px',
-                                                    fontSize: '0.68rem',
-                                                    color: '#065F46'
-                                                }}>
-                                                    <strong>Compensado:</strong> {claim.settlementData.purchaseRef} • {claim.settlementData.notes}
-                                                </div>
-                                            )}
-
-                                        </div>
-
-                                        {/* Card Footer Actions */}
-                                        <div style={{
-                                            padding: '8px 14px',
-                                            backgroundColor: '#F8FAFC',
-                                            borderTop: '1px solid #E2E8F0',
-                                            display: 'flex',
-                                            justifyContent: 'space-between',
-                                            alignItems: 'center'
-                                        }}>
-                                            <Link
-                                                href={`/admin/customer-service/rnc/${claim.id}/print`}
-                                                target="_blank"
-                                                style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px',
-                                                    fontSize: '0.70rem',
-                                                    fontWeight: '700',
-                                                    color: '#475569',
-                                                    textDecoration: 'none',
-                                                    padding: '4px 8px',
-                                                    borderRadius: '6px',
-                                                    border: '1px solid #CBD5E1',
-                                                    backgroundColor: 'white'
-                                                }}
-                                                title="Ver Reporte Oficial RNC con firmas"
-                                            >
-                                                <FileText size={12} />
-                                                <span>Ver RNC (PDF)</span>
-                                            </Link>
-
-                                            {!claim.isSettled ? (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => {
-                                                        setSelectedClaimForSettlement(claim);
-                                                        setSettlementPurchaseRef('');
-                                                        setSettlementNotes('');
-                                                    }}
+                            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`, overflow: 'hidden', boxShadow: THEME.shadow.sm }}>
+                                <div style={{ overflowX: 'auto', maxHeight: '62vh' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse' }}>
+                                        <thead style={{ position: 'sticky', top: 0, zIndex: 5, backgroundColor: THEME.colors.background }}>
+                                            <tr style={{ borderBottom: `1px solid ${THEME.colors.border}` }}>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>RNC / PEDIDO</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary }}>CLIENTE</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary }}>PRODUCTO & DICTAMEN QC</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>AUDITOR</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'right', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>MONTO COQ</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>ESTADO</th>
+                                                <th style={{ padding: '0.75rem 1rem', textAlign: 'right', fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>ACCIONES</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {filteredClaims.map((claim) => (
+                                                <tr
+                                                    key={claim.id}
                                                     style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: '800',
-                                                        color: 'white',
-                                                        backgroundColor: '#0D7A57',
-                                                        border: 'none',
-                                                        padding: '5px 12px',
-                                                        borderRadius: '6px',
-                                                        cursor: 'pointer',
-                                                        boxShadow: '0 1px 3px rgba(13, 122, 87, 0.25)'
+                                                        borderBottom: `1px solid ${THEME.colors.border}`,
+                                                        backgroundColor: !claim.isSettled && claim.coqAmount > 0 ? '#FFFDF7' : 'white',
                                                     }}
                                                 >
-                                                    <Check size={12} />
-                                                    <span>Aplicar Cruce / Descuento</span>
-                                                </button>
-                                            ) : (
-                                                <span style={{ fontSize: '0.68rem', color: '#059669', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                    <CheckCircle2 size={12} /> Liquidado en Tesorería
-                                                </span>
-                                            )}
-                                        </div>
-                                    </div>
-                                ))}
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', whiteSpace: 'nowrap' }}>
+                                                        <div style={{ fontSize: '0.78rem', fontWeight: '900', color: '#0F172A' }}>
+                                                            RNC #{claim.pqrId}
+                                                        </div>
+                                                        <div style={{ fontSize: '0.72rem', fontWeight: '600', color: '#64748B' }}>
+                                                            Pedido #{claim.orderSequence}
+                                                        </div>
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', maxWidth: '220px' }}>
+                                                        <div style={{ fontSize: '0.78rem', fontWeight: '700', color: '#1E293B', lineHeight: '1.3' }}>
+                                                            {claim.clientName}
+                                                        </div>
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', maxWidth: '420px' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                                                            {claim.primaryPhotoUrl && (
+                                                                <a
+                                                                    href={claim.primaryPhotoUrl}
+                                                                    target="_blank"
+                                                                    rel="noopener noreferrer"
+                                                                    style={{ width: '36px', height: '36px', borderRadius: '6px', overflow: 'hidden', border: '1px solid #CBD5E1', flexShrink: 0, display: 'block' }}
+                                                                    title="Ver evidencia fotográfica"
+                                                                >
+                                                                    <img src={claim.primaryPhotoUrl} alt={claim.productName} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                                                </a>
+                                                            )}
+                                                            <div style={{ minWidth: 0 }}>
+                                                                <div style={{ fontSize: '0.80rem', fontWeight: '800', color: '#0F172A' }}>
+                                                                    {claim.productName}
+                                                                    {claim.quantityReturned > 0 && (
+                                                                        <span style={{ marginLeft: '6px', fontSize: '0.70rem', fontWeight: '700', color: '#0D7A57' }}>
+                                                                            ({claim.quantityReturned} {claim.unit})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                                <div
+                                                                    title={claim.qcJustification}
+                                                                    style={{
+                                                                        fontSize: '0.72rem',
+                                                                        color: '#475569',
+                                                                        lineHeight: '1.35',
+                                                                        marginTop: '2px',
+                                                                        display: '-webkit-box',
+                                                                        WebkitLineClamp: 2,
+                                                                        WebkitBoxOrient: 'vertical',
+                                                                        overflow: 'hidden',
+                                                                    }}
+                                                                >
+                                                                    {claim.qcJustification}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', fontSize: '0.74rem', fontWeight: '600', color: '#475569', whiteSpace: 'nowrap' }}>
+                                                        {claim.auditorName}
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
+                                                        <span style={{ fontSize: '0.88rem', fontWeight: '900', color: claim.coqAmount > 0 ? '#BE123C' : '#64748B' }}>
+                                                            {claim.coqAmount > 0 ? formatMoney(claim.coqAmount) : '$0 Exonerado'}
+                                                        </span>
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top' }}>
+                                                        {claim.isSettled ? (
+                                                            <div>
+                                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.68rem', fontWeight: '800', color: '#065F46', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', padding: '2px 8px', borderRadius: '99px' }}>
+                                                                    <CheckCircle2 size={11} /> Compensado
+                                                                </span>
+                                                                {claim.settlementData?.purchaseRef && (
+                                                                    <div style={{ fontSize: '0.68rem', color: '#047857', marginTop: '3px', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={claim.settlementData.purchaseRef}>
+                                                                        {claim.settlementData.purchaseRef}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        ) : (
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.68rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', border: '1px solid #FDE68A', padding: '2px 8px', borderRadius: '99px', whiteSpace: 'nowrap' }}>
+                                                                <Clock size={11} /> Pendiente
+                                                            </span>
+                                                        )}
+                                                    </td>
+                                                    <td style={{ padding: '0.75rem 1rem', verticalAlign: 'top', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                            <Link
+                                                                href={`/admin/customer-service/rnc/${claim.id}/print`}
+                                                                target="_blank"
+                                                                style={{
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '4px',
+                                                                    fontSize: '0.72rem',
+                                                                    fontWeight: '700',
+                                                                    color: '#475569',
+                                                                    textDecoration: 'none',
+                                                                    padding: '4px 8px',
+                                                                    borderRadius: '6px',
+                                                                    border: '1px solid #CBD5E1',
+                                                                    backgroundColor: 'white'
+                                                                }}
+                                                                title="Ver Reporte Oficial RNC con firmas"
+                                                            >
+                                                                <FileText size={12} /> PDF
+                                                            </Link>
+                                                            {!claim.isSettled && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setSelectedClaimForSettlement(claim);
+                                                                        setSettlementPurchaseRef('');
+                                                                        setSettlementNotes('');
+                                                                    }}
+                                                                    style={{
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: '4px',
+                                                                        fontSize: '0.72rem',
+                                                                        fontWeight: '800',
+                                                                        color: 'white',
+                                                                        backgroundColor: '#0D7A57',
+                                                                        border: 'none',
+                                                                        padding: '5px 10px',
+                                                                        borderRadius: '6px',
+                                                                        cursor: 'pointer'
+                                                                    }}
+                                                                >
+                                                                    <Check size={12} /> Aplicar Cruce
+                                                                </button>
+                                                            )}
+                                                        </div>
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
                             </div>
                         )}
 
@@ -1344,136 +1535,373 @@ export default function TreasuryPage() {
                     </div>
                 )}
 
-                {/* MODAL: CREAR PRESUPUESTO */}
+                {/* MODAL: ASIGNAR PRESUPUESTO (PARTIDA DOBLE - SOLO COMPRADORES DE TRANSPORTE) */}
                 {showModal && (
-                    <div style={{ 
-                        position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.5)', zIndex: 1000, 
-                        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' 
-                    }}>
-                        <div style={{ backgroundColor: THEME.colors.surface, width: '100%', maxWidth: '480px', borderRadius: THEME.radius.lg, padding: '2rem', boxShadow: THEME.shadow.lg, border: `1px solid ${THEME.colors.border}` }}>
-                            
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                                    <div style={{ padding: '0.5rem', backgroundColor: THEME.colors.background, borderRadius: THEME.radius.sm }}>
+                    <div
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            backgroundColor: 'rgba(15, 23, 42, 0.58)',
+                            backdropFilter: 'blur(3px)',
+                            zIndex: 1000,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '1rem',
+                        }}
+                        onClick={() => setShowModal(false)}
+                    >
+                        <div
+                            style={{
+                                backgroundColor: THEME.colors.surface,
+                                width: '100%',
+                                maxWidth: '580px',
+                                borderRadius: '16px',
+                                boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
+                                border: `1px solid ${THEME.colors.border}`,
+                                overflow: 'visible',
+                            }}
+                            onClick={(e) => e.stopPropagation()}
+                        >
+                            {/* Modal Header */}
+                            <div
+                                style={{
+                                    padding: '1.1rem 1.5rem',
+                                    borderBottom: `1px solid ${THEME.colors.border}`,
+                                    backgroundColor: '#F8FAFC',
+                                    borderTopLeftRadius: '16px',
+                                    borderTopRightRadius: '16px',
+                                    display: 'flex',
+                                    justifyContent: 'space-between',
+                                    alignItems: 'center',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                                    <div
+                                        style={{
+                                            width: '36px',
+                                            height: '36px',
+                                            borderRadius: '10px',
+                                            backgroundColor: '#ECFDF5',
+                                            border: '1px solid #A7F3D0',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'center',
+                                        }}
+                                    >
                                         <Wallet size={18} style={{ color: THEME.colors.primary }} />
                                     </div>
-                                    <h3 style={{ fontSize: '1.25rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>Asignar Presupuesto</h3>
+                                    <div>
+                                        <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>
+                                            Asignar Efectivo a Comprador
+                                        </h3>
+                                        <div style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
+                                            Partida doble · Solo compradores designados en Transporte
+                                        </div>
+                                    </div>
                                 </div>
-                                <button onClick={() => setShowModal(false)} style={{ background: 'none', border: 'none', color: THEME.colors.textSecondary, cursor: 'pointer', padding: '0.25rem' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowModal(false)}
+                                    style={{ background: 'none', border: 'none', color: THEME.colors.textSecondary, cursor: 'pointer', padding: '0.25rem' }}
+                                >
                                     <X size={18} />
                                 </button>
                             </div>
 
-                            {modalError && (
-                                <div style={{ padding: '0.75rem 1rem', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: THEME.radius.sm, color: '#DC2626', fontSize: '0.82rem', marginBottom: '1rem', fontWeight: '500' }}>
-                                    {modalError}
-                                </div>
-                            )}
+                            <form onSubmit={handleCreateBudget} style={{ padding: '1.35rem 1.5rem' }}>
+                                {modalError && (
+                                    <div style={{ padding: '0.75rem 1rem', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: THEME.radius.sm, color: '#DC2626', fontSize: '0.82rem', marginBottom: '1rem', fontWeight: '600' }}>
+                                        {modalError}
+                                    </div>
+                                )}
 
-                            <form onSubmit={handleCreateBudget}>
-                                <div style={{ marginBottom: '1.25rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                        Comprador Asignado (Partida Doble)
-                                    </label>
-                                    <select
-                                        value={selectedBuyerId}
-                                        onChange={(e) => {
-                                            const val = e.target.value;
-                                            setSelectedBuyerId(val);
-                                            if (val) setBudgetStatus('pending_acceptance');
-                                            else setBudgetStatus('authorized');
+                                {buyers.length === 0 ? (
+                                    <div
+                                        style={{
+                                            padding: '1rem',
+                                            borderRadius: '10px',
+                                            backgroundColor: '#FFFBEB',
+                                            border: '1px solid #FDE68A',
+                                            color: '#92400E',
+                                            fontSize: '0.82rem',
+                                            marginBottom: '1.25rem',
                                         }}
-                                        style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none', fontWeight: '600' }}
                                     >
-                                        <option value="">Bolsa General Plaza (Sin comprador específico)</option>
-                                        {buyers.map((b) => (
-                                            <option key={b.id} value={b.id}>
-                                                {(b.contact_name || b.company_name || b.email || 'Comprador').trim()} ({b.role})
-                                            </option>
-                                        ))}
-                                    </select>
-                                </div>
+                                        <div style={{ fontWeight: '800', marginBottom: '4px' }}>
+                                            No hay compradores asignados todavía
+                                        </div>
+                                        <div style={{ marginBottom: '0.65rem' }}>
+                                            Primero designa quién compra cada lista en <strong>Transporte → Compras & Caja</strong> para habilitar entregas de efectivo.
+                                        </div>
+                                        <Link
+                                            href="/admin/transport?tab=procurement_cash"
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                padding: '0.45rem 0.85rem',
+                                                borderRadius: '8px',
+                                                backgroundColor: THEME.colors.primary,
+                                                color: 'white',
+                                                fontWeight: '700',
+                                                fontSize: '0.78rem',
+                                                textDecoration: 'none',
+                                            }}
+                                        >
+                                            <ExternalLink size={13} /> Ir a Transporte → Compras & Caja
+                                        </Link>
+                                    </div>
+                                ) : (
+                                    <div style={{ marginBottom: '1.15rem', position: 'relative' }}>
+                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
+                                            Comprador Habilitado *
+                                        </label>
+                                        {(() => {
+                                            const selectedBuyerObj = buyers.find((b) => b.id === selectedBuyerId) || null;
+                                            const selectedLabel = selectedBuyerObj
+                                                ? `${(selectedBuyerObj.contact_name || selectedBuyerObj.company_name || selectedBuyerObj.email || 'Comprador').trim()} (${selectedBuyerObj.role || 'Comprador'})`
+                                                : '';
+                                            const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+                                            const filteredBuyers = buyers.filter((b) => {
+                                                const q = norm(buyerSearchQuery);
+                                                if (!q) return true;
+                                                const hay = norm(`${b.contact_name || ''} ${b.company_name || ''} ${b.email || ''} ${b.role || ''} ${(b.sublists || []).join(' ')}`);
+                                                return hay.includes(q);
+                                            });
+                                            return (
+                                                <div style={{ position: 'relative' }}>
+                                                    <Search size={15} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary, pointerEvents: 'none' }} />
+                                                    <input
+                                                        type="text"
+                                                        value={showBuyerDropdown ? buyerSearchQuery : selectedLabel}
+                                                        placeholder="Buscar comprador o sublista..."
+                                                        onFocus={() => {
+                                                            setBuyerSearchQuery('');
+                                                            setShowBuyerDropdown(true);
+                                                            setBuyerActiveIdx(0);
+                                                        }}
+                                                        onBlur={() => setTimeout(() => {
+                                                            setShowBuyerDropdown(false);
+                                                            setBuyerActiveIdx(-1);
+                                                        }, 180)}
+                                                        onChange={(e) => {
+                                                            setBuyerSearchQuery(e.target.value);
+                                                            setShowBuyerDropdown(true);
+                                                            setBuyerActiveIdx(0);
+                                                        }}
+                                                        onKeyDown={(e) => {
+                                                            if (!showBuyerDropdown) {
+                                                                if (e.key === 'ArrowDown') {
+                                                                    setShowBuyerDropdown(true);
+                                                                    setBuyerActiveIdx(0);
+                                                                }
+                                                                return;
+                                                            }
+                                                            if (filteredBuyers.length === 0) return;
+                                                            if (e.key === 'ArrowDown') {
+                                                                e.preventDefault();
+                                                                setBuyerActiveIdx((prev) => (prev + 1) % filteredBuyers.length);
+                                                            } else if (e.key === 'ArrowUp') {
+                                                                e.preventDefault();
+                                                                setBuyerActiveIdx((prev) => (prev - 1 + filteredBuyers.length) % filteredBuyers.length);
+                                                            } else if (e.key === 'Enter' && buyerActiveIdx >= 0 && filteredBuyers[buyerActiveIdx]) {
+                                                                e.preventDefault();
+                                                                setSelectedBuyerId(filteredBuyers[buyerActiveIdx].id);
+                                                                setBuyerSearchQuery('');
+                                                                setBudgetStatus('pending_acceptance');
+                                                                setShowBuyerDropdown(false);
+                                                            } else if (e.key === 'Escape') {
+                                                                setShowBuyerDropdown(false);
+                                                            }
+                                                        }}
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '0.72rem 2.2rem 0.72rem 2.3rem',
+                                                            borderRadius: '10px',
+                                                            border: `1.5px solid ${showBuyerDropdown ? THEME.colors.primary : THEME.colors.border}`,
+                                                            backgroundColor: 'white',
+                                                            fontSize: '0.88rem',
+                                                            color: THEME.colors.textMain,
+                                                            outline: 'none',
+                                                            fontWeight: '600',
+                                                        }}
+                                                    />
+                                                    {selectedBuyerId && (
+                                                        <button
+                                                            type="button"
+                                                            onMouseDown={(e) => {
+                                                                e.preventDefault();
+                                                                setSelectedBuyerId('');
+                                                                setBuyerSearchQuery('');
+                                                                setShowBuyerDropdown(false);
+                                                            }}
+                                                            style={{ position: 'absolute', right: '0.65rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: THEME.colors.textSecondary }}
+                                                            title="Limpiar comprador"
+                                                        >
+                                                            <X size={15} />
+                                                        </button>
+                                                    )}
+                                                    {showBuyerDropdown && (
+                                                        <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, backgroundColor: 'white', border: `1px solid ${THEME.colors.border}`, borderRadius: '10px', boxShadow: '0 12px 28px rgba(15, 23, 42, 0.16)', zIndex: 60, maxHeight: '230px', overflowY: 'auto' }}>
+                                                            {filteredBuyers.length === 0 ? (
+                                                                <div style={{ padding: '0.75rem 0.9rem', fontSize: '0.8rem', color: THEME.colors.textSecondary }}>
+                                                                    Ningún comprador habilitado coincide con "{buyerSearchQuery}".
+                                                                </div>
+                                                            ) : (
+                                                                filteredBuyers.map((b, idx) => (
+                                                                    <div
+                                                                        key={b.id}
+                                                                        onMouseDown={(e) => {
+                                                                            e.preventDefault();
+                                                                            setSelectedBuyerId(b.id);
+                                                                            setBuyerSearchQuery('');
+                                                                            setBudgetStatus('pending_acceptance');
+                                                                            setShowBuyerDropdown(false);
+                                                                        }}
+                                                                        style={{
+                                                                            padding: '0.65rem 0.9rem',
+                                                                            fontSize: '0.84rem',
+                                                                            cursor: 'pointer',
+                                                                            backgroundColor: b.id === selectedBuyerId ? '#ECFDF5' : buyerActiveIdx === idx ? '#F8FAFC' : 'white',
+                                                                            fontWeight: b.id === selectedBuyerId ? '800' : '600',
+                                                                            color: THEME.colors.textMain,
+                                                                            borderBottom: '1px solid #F1F5F9',
+                                                                        }}
+                                                                    >
+                                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                                                            <span>{(b.contact_name || b.company_name || b.email || 'Comprador').trim()}</span>
+                                                                            {b.isProfile === false && (
+                                                                                <span style={{ fontSize: '0.66rem', fontWeight: '700', padding: '1px 6px', borderRadius: '99px', backgroundColor: '#FEF3C7', color: '#92400E' }}>
+                                                                                    Sin cuenta onFRU
+                                                                                </span>
+                                                                            )}
+                                                                        </div>
+                                                                        {b.sublists && b.sublists.length > 0 && (
+                                                                            <div style={{ fontSize: '0.7rem', color: '#047857', fontWeight: '700', marginTop: '2px' }}>
+                                                                                Listas: {b.sublists.join(' · ')}
+                                                                            </div>
+                                                                        )}
+                                                                    </div>
+                                                                ))
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
+                                )}
 
-                                <div style={{ marginBottom: '1.25rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                        Monto Asignado (COP) *
-                                    </label>
-                                    <div style={{ position: 'relative' }}>
-                                        <span style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', fontWeight: '700', color: THEME.colors.textSecondary }}>$</span>
-                                        <input 
-                                            type="number" 
-                                            step="1000"
+                                {(() => {
+                                    const selectedBuyerObj = buyers.find((b) => b.id === selectedBuyerId);
+                                    if (!selectedBuyerObj) return null;
+                                    const buyerProfileId = selectedBuyerObj.isProfile !== false ? selectedBuyerId : null;
+                                    const lastVerified = buyerProfileId
+                                        ? budgets.find((b) => b.buyer_id === buyerProfileId && b.status === 'closed_verified')
+                                        : null;
+                                    const alreadyLoadedToday = buyerProfileId
+                                        ? budgets.some((b) => b.buyer_id === buyerProfileId && b.target_date === budgetDate && (Number(b.rollover_in_amount) || 0) > 0)
+                                        : false;
+                                    const previewRollover =
+                                        lastVerified && (Number(lastVerified.declared_rollover_amount) || 0) > 0 && !alreadyLoadedToday
+                                            ? Number(lastVerified.declared_rollover_amount) || 0
+                                            : 0;
+                                    const previewDelivered = parseFloat(budgetAmount) || 0;
+                                    return (
+                                        <div
+                                            style={{
+                                                marginBottom: '1.1rem',
+                                                padding: '0.75rem 0.95rem',
+                                                borderRadius: '10px',
+                                                backgroundColor: '#F0FDF4',
+                                                border: '1px solid #BBF7D0',
+                                                display: 'flex',
+                                                justifyContent: 'space-between',
+                                                alignItems: 'center',
+                                                flexWrap: 'wrap',
+                                                gap: '0.5rem',
+                                                fontSize: '0.78rem',
+                                                color: '#065F46',
+                                            }}
+                                        >
+                                            <div>
+                                                Arrastre previo: <strong>{formatMoney(previewRollover)}</strong> + Entrega hoy: <strong>{formatMoney(previewDelivered)}</strong>
+                                            </div>
+                                            <div style={{ fontWeight: '900', fontSize: '0.86rem', fontVariantNumeric: 'tabular-nums' }}>
+                                                Saldo inicial: {formatMoney(previewRollover + previewDelivered)}
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.9rem', marginBottom: '1.1rem' }}>
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
+                                            Monto a Entregar (COP) *
+                                        </label>
+                                        <div style={{ position: 'relative' }}>
+                                            <span style={{ position: 'absolute', left: '0.9rem', top: '50%', transform: 'translateY(-50%)', fontWeight: '700', color: THEME.colors.textSecondary }}>$</span>
+                                            <input
+                                                type="number"
+                                                step="1000"
+                                                required
+                                                placeholder="Ej: 5000000"
+                                                value={budgetAmount}
+                                                onChange={(e) => setBudgetAmount(e.target.value)}
+                                                style={{ width: '100%', padding: '0.7rem 0.9rem 0.7rem 2rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.98rem', fontWeight: '800', color: THEME.colors.textMain, outline: 'none', fontVariantNumeric: 'tabular-nums' }}
+                                            />
+                                        </div>
+                                    </div>
+
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
+                                            Fecha Operativa *
+                                        </label>
+                                        <input
+                                            type="date"
                                             required
-                                            placeholder="Ej: 5000000"
-                                            value={budgetAmount}
-                                            onChange={(e) => setBudgetAmount(e.target.value)}
-                                            style={{ width: '100%', padding: '0.75rem 1rem 0.75rem 2.2rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '1rem', fontWeight: '700', color: THEME.colors.textMain, outline: 'none' }}
+                                            value={budgetDate}
+                                            onChange={(e) => setBudgetDate(e.target.value)}
+                                            style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', fontWeight: '700', color: THEME.colors.textMain, outline: 'none' }}
                                         />
                                     </div>
                                 </div>
 
                                 <div style={{ marginBottom: '1.25rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                        Fecha Destino Operativo *
-                                    </label>
-                                    <input 
-                                        type="date" 
-                                        required
-                                        value={budgetDate}
-                                        onChange={(e) => setBudgetDate(e.target.value)}
-                                        style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none' }}
-                                    />
-                                </div>
-
-                                <div style={{ marginBottom: '1.25rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                        Estado de Autorización
-                                    </label>
-                                    <select 
-                                        value={budgetStatus}
-                                        onChange={(e) => setBudgetStatus(e.target.value as CashBudgetStatus)}
-                                        style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none', fontWeight: '600' }}
-                                    >
-                                        {selectedBuyerId ? (
-                                            <option value="pending_acceptance">Pendiente Aceptación Comprador (Partida Doble)</option>
-                                        ) : (
-                                            <>
-                                                <option value="authorized">Autorizado Inmediato (Disponible en Plaza)</option>
-                                                <option value="pending">Pendiente de Aprobación Gerencial</option>
-                                            </>
-                                        )}
-                                    </select>
-                                </div>
-
-                                <div style={{ marginBottom: '1.5rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
+                                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
                                         Observaciones de Asignación
                                     </label>
-                                    <textarea 
+                                    <textarea
                                         rows={2}
-                                        placeholder="Ej: Bolsa compras pesadas madrugada cuadrilla 1"
+                                        placeholder="Ej: Entrega en efectivo madrugada Corabastos"
                                         value={budgetNotes}
                                         onChange={(e) => setBudgetNotes(e.target.value)}
-                                        style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', color: THEME.colors.textMain, outline: 'none', resize: 'none' }}
+                                        style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.85rem', color: THEME.colors.textMain, outline: 'none', resize: 'none' }}
                                     />
                                 </div>
 
-                                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end' }}>
-                                    <button 
-                                        type="button"
-                                        onClick={() => setShowModal(false)}
-                                        style={{ padding: '0.65rem 1.25rem', borderRadius: THEME.radius.sm, backgroundColor: 'transparent', color: THEME.colors.textSecondary, border: `1px solid ${THEME.colors.border}`, fontWeight: '600', cursor: 'pointer', fontSize: '0.88rem' }}
-                                    >
-                                        Cancelar
-                                    </button>
-                                    <button 
-                                        type="submit"
-                                        disabled={submitting}
-                                        style={{ padding: '0.65rem 1.5rem', borderRadius: THEME.radius.sm, backgroundColor: THEME.colors.primary, color: 'white', border: 'none', fontWeight: '700', cursor: submitting ? 'not-allowed' : 'pointer', fontSize: '0.88rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
-                                    >
-                                        {submitting ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-                                        Crear Presupuesto
-                                    </button>
+                                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.85rem', borderTop: `1px solid ${THEME.colors.border}` }}>
+                                    <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary, fontWeight: '600' }}>
+                                        Se crea en estado: <strong>Por Aceptar (Partida Doble)</strong>
+                                    </span>
+                                    <div style={{ display: 'flex', gap: '0.65rem' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowModal(false)}
+                                            style={{ padding: '0.65rem 1.15rem', borderRadius: '10px', backgroundColor: 'transparent', color: THEME.colors.textSecondary, border: `1px solid ${THEME.colors.border}`, fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }}
+                                        >
+                                            Cancelar
+                                        </button>
+                                        <button
+                                            type="submit"
+                                            disabled={submitting || buyers.length === 0}
+                                            style={{ padding: '0.65rem 1.35rem', borderRadius: '10px', backgroundColor: THEME.colors.primary, color: 'white', border: 'none', fontWeight: '800', cursor: submitting || buyers.length === 0 ? 'not-allowed' : 'pointer', opacity: buyers.length === 0 ? 0.5 : 1, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}
+                                        >
+                                            {submitting ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
+                                            Entregar Efectivo
+                                        </button>
+                                    </div>
                                 </div>
                             </form>
 

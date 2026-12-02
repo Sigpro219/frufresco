@@ -16,6 +16,8 @@ import {
   Banknote,
   CreditCard,
   Loader2,
+  Search,
+  X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME, formatMoney } from '@/lib/adminTheme';
@@ -39,6 +41,7 @@ interface BuyerProfile {
   company_name: string | null;
   role: string | null;
   email: string | null;
+  isProfile?: boolean;
 }
 
 interface CashBudgetRow {
@@ -143,6 +146,235 @@ const STATUS_BADGE_MAP: Record<
   },
 };
 
+function normalizeSearchText(str: string): string {
+  return str
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function BuyerSearchCombobox({
+  buyers,
+  value,
+  onSelect,
+}: {
+  buyers: BuyerProfile[];
+  value: string;
+  onSelect: (buyerId: string) => void;
+}) {
+  const selectedBuyer = useMemo(() => buyers.find((b) => b.id === value) || null, [buyers, value]);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [activeIdx, setActiveIdx] = useState(-1);
+
+  const filteredBuyers = useMemo(() => {
+    const q = normalizeSearchText(query);
+    if (!q) return buyers;
+    return buyers.filter((b) => {
+      const hay = normalizeSearchText(
+        `${getBuyerDisplayName(b)} ${b.role || ''} ${b.email || ''}`
+      );
+      return hay.includes(q);
+    });
+  }, [buyers, query]);
+
+  const displayText = open
+    ? query
+    : selectedBuyer
+      ? `${getBuyerDisplayName(selectedBuyer)} (${selectedBuyer.role || ''})`
+      : '';
+
+  return (
+    <div style={{ position: 'relative', minWidth: '320px', flex: '1 1 360px', maxWidth: '520px' }}>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+        <Search
+          size={13}
+          style={{
+            position: 'absolute',
+            left: '0.6rem',
+            color: THEME.colors.textSecondary,
+            pointerEvents: 'none',
+          }}
+        />
+        <input
+          type="text"
+          value={displayText}
+          placeholder="Buscar comprador..."
+          onFocus={() => {
+            setQuery('');
+            setOpen(true);
+            setActiveIdx(-1);
+          }}
+          onBlur={() => {
+            setTimeout(() => {
+              setOpen(false);
+              setQuery('');
+              setActiveIdx(-1);
+            }, 180);
+          }}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+            setActiveIdx(0);
+          }}
+          onKeyDown={(e) => {
+            if (!open) {
+              if (e.key === 'ArrowDown') {
+                setOpen(true);
+                setActiveIdx(0);
+              }
+              return;
+            }
+            const total = filteredBuyers.length + 1;
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setActiveIdx((prev) => (prev + 1) % total);
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setActiveIdx((prev) => (prev - 1 + total) % total);
+            } else if (e.key === 'Enter') {
+              e.preventDefault();
+              if (activeIdx === 0) {
+                onSelect('');
+                setOpen(false);
+                setQuery('');
+              } else if (activeIdx > 0 && filteredBuyers[activeIdx - 1]) {
+                onSelect(filteredBuyers[activeIdx - 1].id);
+                setOpen(false);
+                setQuery('');
+              }
+            } else if (e.key === 'Escape') {
+              setOpen(false);
+              setQuery('');
+            }
+          }}
+          style={{
+            width: '100%',
+            padding: '0.38rem 1.7rem 0.38rem 1.75rem',
+            borderRadius: '6px',
+            border: `1px solid ${open ? THEME.colors.primary : THEME.colors.border}`,
+            backgroundColor: 'white',
+            fontSize: '0.78rem',
+            fontWeight: selectedBuyer ? 700 : 500,
+            color: THEME.colors.textMain,
+            outline: 'none',
+          }}
+        />
+        {value && (
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onSelect('');
+              setQuery('');
+              setOpen(false);
+            }}
+            title="Quitar asignación"
+            style={{
+              position: 'absolute',
+              right: '0.4rem',
+              background: 'none',
+              border: 'none',
+              cursor: 'pointer',
+              color: THEME.colors.textSecondary,
+              padding: '2px',
+              display: 'inline-flex',
+              alignItems: 'center',
+            }}
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+
+      {open && (
+        <div
+          style={{
+            position: 'absolute',
+            top: 'calc(100% + 4px)',
+            left: 0,
+            right: 0,
+            backgroundColor: 'white',
+            border: `1px solid ${THEME.colors.border}`,
+            borderRadius: '8px',
+            boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+            zIndex: 50,
+            maxHeight: '220px',
+            overflowY: 'auto',
+          }}
+        >
+          <div
+            onMouseDown={(e) => {
+              e.preventDefault();
+              onSelect('');
+              setOpen(false);
+              setQuery('');
+            }}
+            style={{
+              padding: '0.45rem 0.7rem',
+              fontSize: '0.76rem',
+              fontWeight: 700,
+              color: THEME.colors.textSecondary,
+              backgroundColor: activeIdx === 0 ? '#F1F5F9' : 'white',
+              borderBottom: `1px solid ${THEME.colors.border}`,
+              cursor: 'pointer',
+            }}
+          >
+            -- Sin asignar (Todos) --
+          </div>
+          {filteredBuyers.length === 0 ? (
+            <div style={{ padding: '0.6rem 0.7rem', fontSize: '0.75rem', color: THEME.colors.textSecondary }}>
+              Sin coincidencias
+            </div>
+          ) : (
+            filteredBuyers.map((b, i) => {
+              const isSelected = b.id === value;
+              const isHighlighted = activeIdx === i + 1;
+              return (
+                <div
+                  key={b.id}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    onSelect(b.id);
+                    setOpen(false);
+                    setQuery('');
+                  }}
+                  style={{
+                    padding: '0.45rem 0.7rem',
+                    fontSize: '0.77rem',
+                    cursor: 'pointer',
+                    backgroundColor: isSelected
+                      ? '#ECFDF5'
+                      : isHighlighted
+                        ? '#F8FAFC'
+                        : 'white',
+                    color: isSelected ? '#065F46' : THEME.colors.textMain,
+                    fontWeight: isSelected ? 800 : 600,
+                    borderBottom: '1px solid #F1F5F9',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <span>{getBuyerDisplayName(b)}</span>
+                    {b.isProfile === false && (
+                      <span style={{ fontSize: '0.64rem', fontWeight: 700, padding: '1px 6px', borderRadius: '99px', backgroundColor: '#FEF3C7', color: '#92400E' }}>
+                        Sin usuario onFRU
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: '0.68rem', color: THEME.colors.textSecondary, fontWeight: 500 }}>
+                    {b.role}
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CeoProcurementCashTab() {
   const [selectedDate, setSelectedDate] = useState<string>(getBogotaDateString());
   const [loading, setLoading] = useState(true);
@@ -169,6 +401,7 @@ export default function CeoProcurementCashTab() {
 
       const [
         profilesRes,
+        collabsRes,
         productsRes,
         settingsRes,
         budgetsRes,
@@ -179,7 +412,11 @@ export default function CeoProcurementCashTab() {
         supabase
           .from('profiles')
           .select('id, contact_name, company_name, role, email')
-          .in('role', [...OPERATIONAL_BUYER_ROLES]),
+          .not('role', 'in', '("b2b_client","b2c_client","client","customer")'),
+        supabase
+          .from('collaborators')
+          .select('id, contact_name, role, is_active')
+          .eq('is_active', true),
         supabase
           .from('products')
           .select('id, name, purchase_sublist')
@@ -206,9 +443,28 @@ export default function CeoProcurementCashTab() {
           .eq('is_active', true),
       ]);
 
-      // 1. Buyers sorted with Julio, Camilo, Nelson first
-      const rawProfiles: BuyerProfile[] = profilesRes.data || [];
-      const sortedBuyers = [...rawProfiles].sort((a, b) => {
+      // 1. Todos los colaboradores de FruFresco (profiles + collaborators deduplicados), Julio/Camilo/Nelson arriba
+      const rawProfiles: BuyerProfile[] = (profilesRes.data || [])
+        .filter((p: any) => !['b2b_client', 'b2c_client', 'client', 'customer'].includes((p.role || '').toLowerCase()))
+        .map((p: any) => ({ ...p, isProfile: true }));
+      const existingNames = new Set(
+        rawProfiles.map((p) => normalizeSearchText(getBuyerDisplayName(p)))
+      );
+      const extraCollabs: BuyerProfile[] = (collabsRes.data || [])
+        .filter((c: any) => {
+          const nm = normalizeSearchText(c.contact_name || '');
+          return nm && !existingNames.has(nm);
+        })
+        .map((c: any) => ({
+          id: c.id,
+          contact_name: c.contact_name,
+          company_name: null,
+          role: c.role || 'Colaborador',
+          email: null,
+          isProfile: false,
+        }));
+      const unifiedStaff = [...rawProfiles, ...extraCollabs];
+      const sortedBuyers = [...unifiedStaff].sort((a, b) => {
         const na = getBuyerDisplayName(a).toLowerCase();
         const nb = getBuyerDisplayName(b).toLowerCase();
         const ia = PRIORITY_BUYER_TOKENS.findIndex((t) => na.includes(t));
@@ -316,10 +572,11 @@ export default function CeoProcurementCashTab() {
 
   const handleAssignSublist = async (sublistName: string, buyerId: string) => {
     const selectedBuyer = buyers.find((b) => b.id === buyerId);
+    const canonicalProfileId = selectedBuyer?.isProfile !== false ? (buyerId || null) : null;
     const nextMap: SublistAssignmentMap = {
       ...assignments,
       [sublistName]: {
-        buyer_id: buyerId || null,
+        buyer_id: canonicalProfileId,
         buyer_name: selectedBuyer ? getBuyerDisplayName(selectedBuyer) : 'Sin asignar',
       },
     };
@@ -404,10 +661,10 @@ export default function CeoProcurementCashTab() {
 
     budgets.forEach((b) => {
       const meta = parseNotesMeta(b.notes);
-      const id = b.buyer_id || meta.buyer_id || 'general';
+      const rawName = b.buyer_name || meta.buyer_name || '';
+      const id = b.buyer_id || meta.buyer_id || (rawName ? `name:${rawName.toLowerCase().trim()}` : 'general');
       const name =
-        b.buyer_name ||
-        meta.buyer_name ||
+        rawName ||
         (id === 'general' ? 'Bolsa General Plaza' : 'Comprador');
       const entry = ensureEntry(id, name);
       entry.rolloverIn += Number(b.rollover_in_amount) || 0;
@@ -607,7 +864,7 @@ export default function CeoProcurementCashTab() {
               Permanece activa día tras día hasta que hagas un nuevo cambio. Los productos se agrupan desde el Maestro de Productos.
             </p>
 
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '360px', overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
               {sublists.length === 0 ? (
                 <div style={{ fontSize: '0.8rem', color: THEME.colors.textSecondary, padding: '1rem 0' }}>
                   No hay sublistas activas configuradas en productos.
@@ -622,39 +879,24 @@ export default function CeoProcurementCashTab() {
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
+                        flexWrap: 'wrap',
                         gap: '0.65rem',
-                        padding: '0.5rem 0.65rem',
+                        padding: '0.55rem 0.75rem',
                         borderRadius: '8px',
                         border: `1px solid ${THEME.colors.border}`,
                         backgroundColor: THEME.colors.background,
                       }}
                     >
-                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: THEME.colors.textMain }}>
+                      <span style={{ fontSize: '0.8rem', fontWeight: 700, color: THEME.colors.textMain, minWidth: '150px' }}>
                         {sl}
                       </span>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: '1 1 340px', justifyContent: 'flex-end' }}>
                         {savingAssignment === sl && <Loader2 size={13} className="animate-spin" color={THEME.colors.primary} />}
-                        <select
+                        <BuyerSearchCombobox
+                          buyers={buyers}
                           value={currentBuyerId}
-                          onChange={(e) => handleAssignSublist(sl, e.target.value)}
-                          style={{
-                            padding: '0.35rem 0.55rem',
-                            borderRadius: '6px',
-                            border: `1px solid ${THEME.colors.border}`,
-                            backgroundColor: 'white',
-                            fontSize: '0.78rem',
-                            fontWeight: 600,
-                            color: THEME.colors.textMain,
-                            minWidth: '170px',
-                          }}
-                        >
-                          <option value="">-- Sin asignar (Todos) --</option>
-                          {buyers.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {getBuyerDisplayName(b)} ({b.role})
-                            </option>
-                          ))}
-                        </select>
+                          onSelect={(buyerId) => handleAssignSublist(sl, buyerId)}
+                        />
                       </div>
                     </div>
                   );

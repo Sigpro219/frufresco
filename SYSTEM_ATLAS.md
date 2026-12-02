@@ -315,3 +315,26 @@ flowchart TD
 - **Serialización & Endpoint:** [`src/lib/server/rebalanceStagingSpacesServer.ts`](file:///c:/Projects/frufresco/src/lib/server/rebalanceStagingSpacesServer.ts) + [`src/app/api/orders/rebalance-staging-spaces/route.ts`](file:///c:/Projects/frufresco/src/app/api/orders/rebalance-staging-spaces/route.ts).
 - **Candados de Impresión:** `ManualDispatchWizardModal.tsx`, `contingency-print/page.tsx`, `alistamiento-print/page.tsx`.
 - **Disparadores Server/Client:** `api/orders/{update,delete,public,email-drafts/approve}`, `api/payments/wompi/webhook`, `orders/create`, `EmailDraftsModule`, `b2b/dashboard`, `quotes/[id]`.
+
+
+---
+
+## Anexo Cartográfico — Dominio D4: Tesorería, Caja Partida Doble & Escenario 526
+
+- **Motor Puro Partida Doble & Antifraude:** [`src/lib/procurement/doubleEntryCashEngine.ts`](file:///c:/Projects/frufresco/src/lib/procurement/doubleEntryCashEngine.ts) (`evaluateCashBalance`, `validateRolloverRequest`, `detectPurchaseAnomalies`, `isActiveCashBudgetStatus`, `filterLivePurchases`).
+- **Migración SQL & Seguridad:** [`supabase/migrations/20261201_double_entry_cash_and_signature.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261201_double_entry_cash_and_signature.sql) (`cash_budgets` con identidad `buyer_id -> profiles.id`, trigger `BEFORE UPDATE` `guard_cash_budget_buyer_update`, RLS `COMPRADOR`/`TESORERO`; `purchases.vendor_signature_data`, `voided_at`, `void_reason`).
+- **Gestión de Tesorería (`1600px` Sticky):** [`src/app/admin/procurement/treasury/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/procurement/treasury/page.tsx) (asignación por colaborador en `pending_acceptance`, arrastre desde último `closed_verified`, verificación física `closed_verified`, bandeja CoQ `[TREASURY_SETTLED]` sobre `customer_service_pqrs`, y acceso directo en `Navbar.tsx`).
+- **Caja Menor:** [`src/app/admin/procurement/cash/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/procurement/cash/page.tsx) (presupuesto activo dual `['authorized', 'accepted']`).
+- **Tab CEO `Compras & Caja`:** [`src/components/transport/CeoProcurementCashTab.tsx`](file:///c:/Projects/frufresco/src/components/transport/CeoProcurementCashTab.tsx) en [`src/app/admin/transport/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/transport/page.tsx) (asignación persistente de sublistas y política editable de arrastre en `app_settings`, partida doble en vivo y alertas con cruce `inventory_movements` `purchase_reception`).
+- **Terminal Comprador:** [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) + [`src/components/ops/VendorSignaturePad.tsx`](file:///c:/Projects/frufresco/src/components/ops/VendorSignaturePad.tsx) (compuerta `pending_acceptance`, cierre de caja con arrastre, ubicación inline y firma táctil opcional).
+
+
+---
+
+## Anexo Cartográfico — Dominio D06: Recogida en Plaza (Digiturno Capacitado) & Escenario 528
+
+- **Motor Puro & Calibración GPS:** [`src/lib/ops/recogidaWaveEngine.ts`](file:///c:/Projects/frufresco/src/lib/ops/recogidaWaveEngine.ts) (`buildPickupWaves`, `findNearbyStepInPurchases`, `sortPurchasesByPhysicalRoute`, `estimatePurchaseWeightKg`, `resolveBodegaAndPuesto`, `captureBodegaGpsSampleSilent`).
+- **Migración SQL & RPC GPS Atómico:** [`supabase/migrations/20261202_recogida_trips_and_bodega_gps.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261202_recogida_trips_and_bodega_gps.sql) (`purchases.pickup_trip_id`, `pickup_claimed_by`, `pickup_claimed_at`, `pickup_loaded_at`, semilla `app_settings.recogida_config` y RPC `merge_recogida_bodega_gps`).
+- **Componentes Modulares OPS Unificados:** [`OpsStickyProgressBar.tsx`](file:///c:/Projects/frufresco/src/components/ops/OpsStickyProgressBar.tsx), [`PickupWaveCard.tsx`](file:///c:/Projects/frufresco/src/components/ops/PickupWaveCard.tsx), [`PickupValidationSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/PickupValidationSheet.tsx), [`RecogidaSettingsModal.tsx`](file:///c:/Projects/frufresco/src/components/ops/RecogidaSettingsModal.tsx).
+- **Terminal Recogida (`/ops/recogida`):** [`src/app/ops/recogida/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recogida/page.tsx) (Digiturno de 2 pestañas `Cola de Viajes` / `Mi Viaje`, entrega atómica por viaje hacia conteo a ciegas en `/ops/recepcion`, filtro de turno vivo `America/Bogota` y `.is('voided_at', null)`).
+- **Blindajes en Estaciones Hermanas:** [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) (modal `/spacex` "Niño de 12 años", `VendorSignaturePad.tsx` y `handleConfirmQuickPurchase` con `pickup_location` + `estimated_pickup_time`), [`src/app/ops/recepcion/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recepcion/page.tsx) (`.is('voided_at', null)`), y [`docs/FRUFRESCO_DOMINIOS_Y_PIPELINES.md`](file:///c:/Projects/frufresco/docs/FRUFRESCO_DOMINIOS_Y_PIPELINES.md) (D06 y Pipeline 3).

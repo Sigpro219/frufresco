@@ -132,14 +132,14 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                 .select(`
                     id,
                     delivery_date,
-                    total_amount,
+                    total,
                     status,
                     billing_cut_id,
                     invoice_id,
                     logistics_data,
-                    client:profiles!client_id (
+                    client:profiles!profile_id (
                         id,
-                        full_name,
+                        contact_name,
                         company_name,
                         nit,
                         phone
@@ -156,6 +156,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                 .from('billing_invoices')
                 .select('*')
                 .or('is_credit_note.is.null,is_credit_note.eq.false')
+                .order('created_at', { ascending: false })
                 .limit(1000);
 
             if (invErr) throw invErr;
@@ -169,15 +170,25 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
 
             const mappedOrders: OrderRecord[] = (ordersData || []).map((o: any) => {
                 const associatedInv = o.invoice_id ? map[o.invoice_id] : (map[o.id] || null);
+                const rawClient = Array.isArray(o.client) ? o.client[0] : o.client;
+                const normalizedClient = rawClient
+                    ? {
+                        id: rawClient.id,
+                        full_name: rawClient.contact_name || rawClient.company_name || '',
+                        company_name: rawClient.company_name,
+                        nit: rawClient.nit,
+                        phone: rawClient.phone,
+                    }
+                    : undefined;
                 return {
                     id: o.id,
                     delivery_date: o.delivery_date,
-                    total_amount: Number(o.total_amount || 0),
+                    total_amount: Number(o.total || 0),
                     status: o.status,
                     billing_cut_id: o.billing_cut_id,
                     invoice_id: o.invoice_id,
                     logistics_data: o.logistics_data,
-                    client: Array.isArray(o.client) ? o.client[0] : o.client,
+                    client: normalizedClient,
                     invoice_number: associatedInv?.invoice_number || (o.logistics_data?.cadena_reconciliation?.invoice_number || undefined)
                 };
             });
@@ -201,7 +212,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             }
 
         } catch (err: any) {
-            console.error('Error cargando universo para conciliación:', err);
+            console.error('Error cargando universo para conciliación:', err?.message || JSON.stringify(err));
         } finally {
             setLoadingOrders(false);
         }
