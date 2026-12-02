@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { GoogleGenerativeAI } from '@google/generative-ai';
+import { GoogleGenerativeAI, type Content, type FunctionResponsePart } from '@google/generative-ai';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildOrdersCopilotContext } from '@/lib/orders/ordersCopilotContextBuilder';
@@ -143,15 +143,27 @@ ${ctx.promptText}`;
     });
 
     const todayBogota = getBogotaDateString();
-    const chat = model.startChat({ history });
-    let result = await chat.sendMessage(lastUserMsg);
+    const contents: Content[] = [
+      ...history,
+      { role: 'user', parts: [{ text: lastUserMsg }] },
+    ];
+    let result = await model.generateContent({ contents });
     const toolsUsed: string[] = [];
 
     for (let round = 0; round < 5; round++) {
       const calls = result.response.functionCalls();
       if (!calls || calls.length === 0) break;
 
-      const responses = await Promise.all(
+      const modelParts = result.response.candidates?.[0]?.content?.parts;
+      contents.push({
+        role: 'model',
+        parts:
+          modelParts && modelParts.length > 0
+            ? modelParts
+            : calls.map(call => ({ functionCall: call })),
+      });
+
+      const responses: FunctionResponsePart[] = await Promise.all(
         calls.map(async call => {
           toolsUsed.push(call.name);
           let output: unknown;
@@ -179,10 +191,13 @@ ${ctx.promptText}`;
         })
       );
 
-      result = await chat.sendMessage(responses);
+      contents.push({ role: 'user', parts: responses });
+      result = await model.generateContent({ contents });
     }
 
-    const reply = result.response.text();
+    const reply =
+      result.response.text().trim() ||
+      'No pude completar la síntesis tras múltiples consultas; por favor especifica el cliente, producto o fecha.';
 
     return NextResponse.json({
       success: true,
