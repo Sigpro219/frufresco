@@ -1869,14 +1869,21 @@ export default function CommercialAgreementsModule() {
             const newIvaAmount = newPrice * (ivaRate / 100);
             const newTotalPrice = newPrice + newIvaAmount;
 
-            // 1. Update quote_items in Supabase
+            // 1. Update quote_items in Supabase (Escenario 521 F11: persistir autoría en quote_items)
+            const nowIso = new Date().toISOString();
+            const collaboratorName = (profile as any)?.contact_name || user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
+            const collaboratorId = (profile as any)?.collaborator_id || null;
+
             const { error: itemErr } = await supabase
                 .from('quote_items')
                 .update({
                     unit_price: newPrice,
                     margin_percent: newMarginPercent,
                     iva_amount: newIvaAmount,
-                    total_price: newTotalPrice
+                    total_price: newTotalPrice,
+                    updated_by: user?.id || null,
+                    updated_by_name: collaboratorName,
+                    updated_at: nowIso
                 })
                 .eq('id', item.id);
 
@@ -1902,33 +1909,31 @@ export default function CommercialAgreementsModule() {
 
             if (quoteErr) console.warn('Could not update quote totals:', quoteErr);
 
-            // 3. Register audit trail in audit_logs
-            const collaboratorName = user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
-            const collaboratorId = user?.id || null;
+            // 3. Register audit trail in audit_logs (Escenario 521 F11: validar { error } sin silenciar)
             const effectiveJustification = editingJustification.trim() || 'Ajuste periódico de cosecha / mercado';
 
-            try {
-                await supabase.from('audit_logs').insert({
-                    action: 'UPDATE_quote_item_price',
-                    module: 'COMMERCIAL',
-                    collaborator_id: collaboratorId,
-                    collaborator_name: collaboratorName,
-                    details: {
-                        quote_id: selectedAgreement.id,
-                        quote_item_id: item.id,
-                        product_id: item.product_id,
-                        product_name: item.product_name,
-                        old_price: oldPrice,
-                        new_price: newPrice,
-                        old_margin: item.margin_percent,
-                        new_margin: newMarginPercent,
-                        cost_basis: costBasis,
-                        justification: effectiveJustification,
-                        changed_at: new Date().toISOString()
-                    }
-                });
-            } catch (auditErr) {
-                console.warn('Audit log insert warning:', auditErr);
+            const { error: auditErr } = await supabase.from('audit_logs').insert({
+                action: 'UPDATE_quote_item_price',
+                module: 'COMMERCIAL',
+                collaborator_id: collaboratorId,
+                collaborator_name: collaboratorName,
+                details: {
+                    quote_id: selectedAgreement.id,
+                    quote_item_id: item.id,
+                    product_id: item.product_id,
+                    product_name: item.product_name,
+                    old_price: oldPrice,
+                    new_price: newPrice,
+                    old_margin: item.margin_percent,
+                    new_margin: newMarginPercent,
+                    cost_basis: costBasis,
+                    justification: effectiveJustification,
+                    changed_at: nowIso
+                }
+            });
+            if (auditErr) {
+                console.error('Error registrando auditoría UPDATE_quote_item_price:', auditErr);
+                showToast('Precio guardado, pero falló el registro en audit_logs: ' + auditErr.message, 'warning');
             }
 
             // Save justification in memory
@@ -2008,8 +2013,8 @@ export default function CommercialAgreementsModule() {
                 return;
             }
 
-            const collaboratorName = user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
-            const collaboratorId = user?.id || null;
+            const collaboratorName = (profile as any)?.contact_name || user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
+            const collaboratorId = (profile as any)?.collaborator_id || null;
             let subtotalDelta = 0;
             const newJustifications: Record<string, string> = {};
             const auditPayload: any[] = [];
@@ -2048,7 +2053,10 @@ export default function CommercialAgreementsModule() {
                 return () => supabase.from('quote_items').update({
                     unit_price: newPriceNum,
                     margin_percent: newMarginPercent,
-                    total_price: newPriceNum
+                    total_price: newPriceNum,
+                    updated_by: user?.id || null,
+                    updated_by_name: collaboratorName,
+                    updated_at: nowIso
                 }).eq('id', mod.itemId);
             });
 
@@ -2060,7 +2068,11 @@ export default function CommercialAgreementsModule() {
             setItemJustifications(prev => ({ ...prev, ...newJustifications }));
 
             if (auditPayload.length > 0) {
-                await supabase.from('audit_logs').insert(auditPayload);
+                const { error: batchAuditErr } = await supabase.from('audit_logs').insert(auditPayload);
+                if (batchAuditErr) {
+                    console.error('Error registrando auditoría en adenda parcial:', batchAuditErr);
+                    showToast('Adenda aplicada, pero falló audit_logs: ' + batchAuditErr.message, 'warning');
+                }
             }
 
             const updatedSubtotal = Math.max(0, (selectedAgreement.subtotal_amount || 0) + subtotalDelta);
@@ -2555,8 +2567,8 @@ export default function CommercialAgreementsModule() {
             fetchAgreementAuditLogs(selectedAgreement.id);
 
             // Audit log
-            const collaboratorName = user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
-            const collaboratorId = user?.id || null;
+            const collaboratorName = (profile as any)?.contact_name || user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
+            const collaboratorId = (profile as any)?.collaborator_id || null;
             try {
                 await supabase.from('audit_logs').insert({
                     action: existingItem ? 'UPDATE_quote_item_price' : 'INSERT_quote_item',

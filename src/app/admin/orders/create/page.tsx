@@ -1472,7 +1472,7 @@ function CreateOrderContent() {
                 const isOffItem = clientType === 'B2B' && agreementProductIds.size > 0 && !agreementProductIds.has(item.product.id);
                 const resolvedPrice = (contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null)
                     ? contractPrices[item.product.id]
-                    : (isOffItem ? 0 : (Number(item.product?.base_price) || 0));
+                    : 0;
                 return {
                     ...item,
                     price: resolvedPrice
@@ -4211,7 +4211,7 @@ function CreateOrderContent() {
                 const isOffAgreementItem = hasActiveB2BAgreement && !agreementProductIds.has(prodId);
                 const resolvedContractPrice = (prodId && contractPrices[prodId] !== undefined && contractPrices[prodId] !== null && Number(contractPrices[prodId]) > 0)
                     ? Number(contractPrices[prodId])
-                    : (Number(prod.base_price) || Number(item.price) || 0);
+                    : (Number(item.price) || 0);
                 // Escenario 466: Todo SKU fuera de acuerdo con convenio vigente nace estrictamente en $0 COP
                 const unitPrice = isOffAgreementItem ? 0 : resolvedContractPrice;
 
@@ -5385,7 +5385,7 @@ function CreateOrderContent() {
                     const isItemOff = hasActiveAgreementSplit && !agreementProductIds.has(item.product.id);
                     const resolvedContractPrice = (item.product?.id && contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null && Number(contractPrices[item.product.id]) > 0)
                         ? Number(contractPrices[item.product.id])
-                        : (Number(item.price) || Number(item.product?.base_price) || 0);
+                        : (Number(item.price) || 0);
                     const rawPrice = (forceZero || isItemOff) ? 0 : resolvedContractPrice;
                     const uPrice = Math.round(rawPrice * discountMultiplier);
                     const lineSub = qtyNum * uPrice;
@@ -5507,7 +5507,7 @@ ${primaryAdminNotes}`.trim();
                 const isItemOff = hasActiveAgreementSplit && !agreementProductIds.has(item.product.id);
                 const resolvedContractPrice = (item.product?.id && contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null && Number(contractPrices[item.product.id]) > 0)
                     ? Number(contractPrices[item.product.id])
-                    : (Number(item.price) || Number(item.product?.base_price) || 0);
+                    : (Number(item.price) || 0);
                 const rawPrice = (primaryForceZero || isItemOff) ? 0 : resolvedContractPrice;
                 const unitPrice = (clientType === 'B2C' && isCollaboratorOrder) ? Math.round(rawPrice * collabDiscountMultiplier) : rawPrice;
                 const cleanAlias = (item.nickname || '').trim();
@@ -5550,7 +5550,7 @@ ${primaryAdminNotes}`.trim();
                         // Escenario 437 SDD: Soberanía del Acuerdo Comercial sobre tarifas de memoria al persistir
                 const resolvedContractPrice = (item.product?.id && contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null && Number(contractPrices[item.product.id]) > 0)
                     ? Number(contractPrices[item.product.id])
-                    : (Number(item.price) || Number(item.product?.base_price) || 0);
+                    : (Number(item.price) || 0);
                 const rawPrice = primaryForceZero ? 0 : resolvedContractPrice;
                         const unitPrice = Math.round(rawPrice * collabDiscountMultiplier);
                         const lineTotal = Math.round(qtyNum * unitPrice);

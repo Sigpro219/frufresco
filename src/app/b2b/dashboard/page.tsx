@@ -1173,7 +1173,7 @@ export default function B2BDashboard() {
                 .from('orders')
                 .insert({
                     profile_id: targetProfile?.id,
-                    type: 'b2b_credit',
+                    type: 'b2b',
                     status: 'pending_approval',
                     origin_source: 'web_b2b',
                     delivery_date: deliveryDate,

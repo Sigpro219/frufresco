@@ -59,25 +59,23 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
             agreementStartDate = activeAgreement.start_date;
             agreementValidUntil = activeAgreement.valid_until;
         } else {
-            let masterQuoteId = profile?.logistics_data?.active_master_agreement_id;
-            if (!masterQuoteId) {
-                const { data: modelRow } = await serverSupabase
-                    .from('special_agreement_model_clients')
-                    .select('model_id')
-                    .in('client_id', [userId, profile?.parent_id].filter(Boolean))
-                    .limit(1)
+            let masterQuoteId: string | undefined;
+            const { data: modelRow } = await serverSupabase
+                .from('special_agreement_model_clients')
+                .select('model_id')
+                .in('client_id', [userId, profile?.parent_id].filter(Boolean))
+                .limit(1)
+                .maybeSingle();
+            if (modelRow?.model_id) {
+                const { data: sam } = await serverSupabase
+                    .from('special_agreement_models')
+                    .select('master_quote_id, start_date, valid_until')
+                    .eq('id', modelRow.model_id)
                     .maybeSingle();
-                if (modelRow?.model_id) {
-                    const { data: sam } = await serverSupabase
-                        .from('special_agreement_models')
-                        .select('master_quote_id, start_date, valid_until')
-                        .eq('id', modelRow.model_id)
-                        .maybeSingle();
-                    if (sam?.master_quote_id) {
-                        masterQuoteId = sam.master_quote_id;
-                        agreementStartDate = sam.start_date;
-                        agreementValidUntil = sam.valid_until;
-                    }
+                if (sam?.master_quote_id) {
+                    masterQuoteId = sam.master_quote_id;
+                    agreementStartDate = sam.start_date;
+                    agreementValidUntil = sam.valid_until;
                 }
             }
             if (masterQuoteId) {

@@ -1292,7 +1292,7 @@ function OrderLoadingContent() {
                             const matchedPrice = contractPrices[it.product_id];
                             const unitPrice = (matchedPrice !== undefined && Number(matchedPrice) > 0)
                                 ? Number(matchedPrice)
-                                : Number(it.unit_price || 0);
+                                : 0;
                             const itemQty = Number(it.quantity || 0);
                             newSubtotal += Math.round(unitPrice * itemQty);
                             itemUpdates.push({
@@ -1315,6 +1315,15 @@ function OrderLoadingContent() {
                         recalculatedSubtotal = newSubtotal;
                         const prevTax = Number(selectedOrder.tax || 0);
                         recalculatedTotal = newSubtotal + prevTax;
+                    } else if (currentItems.length > 0) {
+                        updatedItemsList = currentItems.map((it: any) => ({ ...it, unit_price: 0 }));
+                        await Promise.all(
+                            currentItems.map((it: any) =>
+                                supabase.from('order_items').update({ unit_price: 0 }).eq('id', it.id)
+                            )
+                        );
+                        recalculatedSubtotal = 0;
+                        recalculatedTotal = Number(selectedOrder.tax || 0);
                     }
                 } catch (priceErr) {
                     console.warn('Error resolviendo precios de acuerdo en reasignación:', priceErr);
@@ -2173,6 +2182,9 @@ useEffect(() => {
                         return {
                             ...order,
                             customer: customerName,
+                            customer_name: customerName,
+                            customer_nit: order.profiles?.nit || order.customer_nit || '',
+                            customer_phone: order.profiles?.contact_phone || order.customer_phone || '',
                             totalKg: totalWeight,
                             isComplete: Boolean((order.shipping_address || order.profiles?.address) && hasGPS),
                             shipping_address: order.shipping_address || order.profiles?.address || 'Sin dirección',

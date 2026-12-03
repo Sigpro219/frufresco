@@ -3986,8 +3986,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           if (loadedPrices[p.id] === undefined || loadedPrices[p.id] === null || loadedPrices[p.id] <= 0) {
             if (genPrices && genPrices[p.id] !== undefined && genPrices[p.id] > 0) {
               loadedPrices[p.id] = genPrices[p.id];
-            } else if (p.base_price && Number(p.base_price) > 0) {
-              loadedPrices[p.id] = Number(p.base_price);
             }
           }
         });
@@ -4607,15 +4605,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           foundBase = true;
           break;
         }
-      }
-    }
-
-    if (!foundBase) {
-      // Fallback final al precio base del catálogo de productos
-      const prod = products.find(p => p.id === productId);
-      if (prod?.base_price && Number(prod.base_price) > 0) {
-        basePrice = Number(prod.base_price);
-        foundBase = true;
       }
     }
 

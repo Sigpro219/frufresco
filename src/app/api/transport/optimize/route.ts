@@ -80,6 +80,7 @@ export async function POST(request: Request) {
         let b2b_default_window_end = parameters?.b2b_default_window_end || '10:00';
         let b2c_default_window_start = parameters?.b2c_default_window_start || '10:00';
         let b2c_default_window_end = parameters?.b2c_default_window_end || '14:00';
+        let rawColdChain: any = parameters?.enable_cold_chain_routing;
 
         const { data: dbParams } = await supabase.from('logistic_parameters').select('*');
         if (dbParams) {
@@ -97,7 +98,11 @@ export async function POST(request: Request) {
             b2b_default_window_end = dbParams.find(p => p.id === 'b2b_default_window_end')?.value || b2b_default_window_end;
             b2c_default_window_start = dbParams.find(p => p.id === 'b2c_default_window_start')?.value || b2c_default_window_start;
             b2c_default_window_end = dbParams.find(p => p.id === 'b2c_default_window_end')?.value || b2c_default_window_end;
+            const dbColdChain = dbParams.find(p => p.id === 'enable_cold_chain_routing')?.value;
+            if (dbColdChain !== undefined) rawColdChain = dbColdChain;
         }
+
+        const enableColdChainRouting = rawColdChain === true || String(rawColdChain ?? '').trim().toLowerCase() === 'true';
 
         const windowParams = {
             b2b_default_window_start,
@@ -107,14 +112,16 @@ export async function POST(request: Request) {
         };
 
         let ownVehicleFixedCost = 500; // default balanced
-        let thirdPartyVehicleFixedCost = 20000;
+        let thirdPartyVehicleFixedCost = 100000;
         if (optimization_strategy === 'minimize_vehicles') {
             ownVehicleFixedCost = 10000;
-            thirdPartyVehicleFixedCost = 30000;
+            thirdPartyVehicleFixedCost = 100000;
         } else if (optimization_strategy === 'minimize_time') {
             ownVehicleFixedCost = 50;
-            thirdPartyVehicleFixedCost = 20000;
+            thirdPartyVehicleFixedCost = 100000;
         }
+        const minThirdPartyFixedCost = Math.max(100000, ownVehicleFixedCost * 10);
+        thirdPartyVehicleFixedCost = Math.min(239999, Math.max(minThirdPartyFixedCost, thirdPartyVehicleFixedCost));
 
         // Helper to compare HH:MM times
         const parseTimeStr = (t: string) => {
@@ -274,8 +281,10 @@ export async function POST(request: Request) {
             }
         };
 
-        // Check if fleet actually has certified refrigerated vehicles
-        const hasRefrigeratedFleet = vehicles.some((v: any) => v.is_refrigerated === true || v.refrigerated === true);
+        // Check if cold chain routing is explicitly enabled (future Protein scenario) AND own fleet has certified refrigerated vehicles
+        const hasRefrigeratedFleet = enableColdChainRouting && vehicles.some(
+            (v: any) => !v.is_virtual_support && !isThirdPartyVehicle(v.vehicle_type) && (v.is_refrigerated === true || v.refrigerated === true)
+        );
 
         // --- CONSOLIDACIÓN EN 2 FASES (Goldfish Escenario 477 §1.8) ---
         // Fase 1: Co-asignación atómica de parejas 10A/10B (is_off_agreement_split) en RoutingUnits
@@ -733,9 +742,9 @@ export async function POST(request: Request) {
                     }
 
                     const thisVehicleFixedCost = v.is_virtual_support && Number(v.support_fixed_cost) > 0
-                        ? Math.max(thirdPartyVehicleFixedCost, Number(v.support_fixed_cost))
+                        ? Math.min(239999, Math.max(thirdPartyVehicleFixedCost, Number(v.support_fixed_cost)))
                         : isThirdPartyVehicle(v.vehicle_type)
-                            ? thirdPartyVehicleFixedCost
+                            ? Math.min(239999, thirdPartyVehicleFixedCost)
                             : ownVehicleFixedCost;
 
                     const vehicleObj: any = {

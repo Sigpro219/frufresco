@@ -112,24 +112,20 @@ export async function POST(request: Request) {
                     if (activeAgreement?.id) {
                         targetAgreementId = activeAgreement.id;
                     } else {
-                        let masterQuoteId = (profile.logistics_data as Record<string, unknown> | null)?.active_master_agreement_id as string | undefined;
-                        if (!masterQuoteId) {
-                            const { data: modelRow } = await supabase
-                                .from('special_agreement_model_clients')
-                                .select('model_id')
-                                .in('client_id', [userId, profile.parent_id].filter(Boolean))
-                                .limit(1)
+                        const { data: modelRow } = await supabase
+                            .from('special_agreement_model_clients')
+                            .select('model_id')
+                            .in('client_id', [userId, profile.parent_id].filter(Boolean))
+                            .limit(1)
+                            .maybeSingle();
+                        if (modelRow?.model_id) {
+                            const { data: sam } = await supabase
+                                .from('special_agreement_models')
+                                .select('master_quote_id')
+                                .eq('id', modelRow.model_id)
                                 .maybeSingle();
-                            if (modelRow?.model_id) {
-                                const { data: sam } = await supabase
-                                    .from('special_agreement_models')
-                                    .select('master_quote_id')
-                                    .eq('id', modelRow.model_id)
-                                    .maybeSingle();
-                                masterQuoteId = sam?.master_quote_id;
-                            }
+                            if (sam?.master_quote_id) targetAgreementId = sam.master_quote_id;
                         }
-                        if (masterQuoteId) targetAgreementId = masterQuoteId;
                     }
 
                     if (targetAgreementId) {
@@ -158,7 +154,7 @@ export async function POST(request: Request) {
             const productIds = items.map((item: { product_id: string }) => item.product_id);
             const { data: dbProducts, error: dbErr } = await supabase
                 .from('products')
-                .select('id, base_price, category, inventory_group, tags, web_unit, web_conversion_factor, weight_kg, unit_of_measure, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
+                .select('id, category, inventory_group, tags, web_unit, web_conversion_factor, weight_kg, unit_of_measure, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
                 .in('id', productIds);
 
             if (dbErr) {
@@ -184,16 +180,15 @@ export async function POST(request: Request) {
                     });
 
                     const basePrices: number[] = [];
-                    if (isCrateDepositItem && dbProd.base_price && Number(dbProd.base_price) > 0) {
-                        basePrices.push(Number(dbProd.base_price));
-                    }
                     const agreedUnitPrice = agreementPricesMap.get(item.product_id);
                     if (agreedUnitPrice && agreedUnitPrice > 0) {
                         basePrices.push(agreedUnitPrice);
                     }
                     if (dbProd.pricing_model_prices) {
                         for (const p of dbProd.pricing_model_prices) {
-                            if (p.price > 0) basePrices.push(p.price);
+                            if (p.price > 0 && !(agreementPricesMap.size > 0 && p.model_id === GENERAL_INSTITUCIONAL_ID)) {
+                                basePrices.push(p.price);
+                            }
                         }
                     }
 

@@ -419,11 +419,31 @@ export default function OrderDetailPage() {
         setSelectedProductForModal(null);
     };
 
-    const addProductToEditList = (product: any, qty: number, options: any, label: any) => {
-        const modelPrice = product.pricing_model_prices?.find((pmp: any) => pmp.model_id === 'd90a91e5-827c-473d-9d4f-3e28c7c91e15')?.price
-            || product.pricing_model_prices?.[0]?.price
-            || 0;
-        const price = Number(modelPrice) || 0;
+    const addProductToEditList = async (product: any, qty: number, options: any, label: any) => {
+        let price = 0;
+        const clientId = (order as any)?.profile_id || (order as any)?.profile?.id;
+        if (clientId) {
+            try {
+                const res = await fetch('/api/orders/resolve-agreement-pricing', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        client_id: clientId,
+                        delivery_date: order?.delivery_date,
+                        client_type: (order as any)?.type === 'b2c' ? 'B2C' : 'B2B'
+                    })
+                });
+                if (res.ok) {
+                    const pricingJson = await res.json();
+                    const resolved = pricingJson?.contractPrices?.[product.id];
+                    if (resolved !== undefined && resolved !== null && Number(resolved) > 0) {
+                        price = Number(resolved);
+                    }
+                }
+            } catch (err) {
+                console.warn('Error resolviendo tarifa en addProductToEditList (fail-closed $0):', err);
+            }
+        }
 
         const newItem: OrderItem = {
             id: null, // New items don't have an ID yet

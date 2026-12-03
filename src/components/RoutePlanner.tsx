@@ -18,9 +18,11 @@ import {
     SupportVehicleTierId,
     SupportFleetMix,
     VirtualSupportVehicle,
+    ELASTIC_SUPPORT_ID_PREFIX,
     recommendSupportFleet,
     createInitialSupportMix,
     buildVirtualSupportFleetFromMix,
+    buildElasticSupportPool,
     summarizeSupportMix
 } from '@/lib/transport/supportFleetAdvisor';
 import { RouteSpaghettiMapModal } from '@/components/RouteSpaghettiMapModal';
@@ -289,6 +291,8 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             loadedDraftScopeRef.current = null;
             lastSavedJsonRef.current = '';
             setAssignments({});
+            setVirtualSupportVehicles([]);
+            setSupportMix(createInitialSupportMix());
             setIsOptimized(false);
             setOptimizationSource(null);
             setStopEtas({});
@@ -496,6 +500,18 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                         }
                     });
                     setAssignments(filteredAssignments);
+                    const rehydratedVirtuals: VirtualSupportVehicle[] = Array.isArray(savedData.virtualSupportVehicles)
+                        ? savedData.virtualSupportVehicles.filter((v: any) =>
+                            v &&
+                            v.id &&
+                            v.is_virtual_support &&
+                            (
+                                (Array.isArray(filteredAssignments[v.id]) && filteredAssignments[v.id].length > 0) ||
+                                !String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX)
+                            )
+                        )
+                        : [];
+                    setVirtualSupportVehicles(rehydratedVirtuals);
                     const isGoogleSaved = savedData.optimizationSource === 'google';
                     setIsOptimized(isGoogleSaved && Boolean(savedData.isOptimized));
                     setOptimizationSource(isGoogleSaved ? 'google' : null);
@@ -558,9 +574,21 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
 
                     if (winningDraft) {
                         const hydratedAssignments = applyDraftState(winningDraft);
+                        const hydratedVirtuals: VirtualSupportVehicle[] = Array.isArray(winningDraft.virtualSupportVehicles)
+                            ? winningDraft.virtualSupportVehicles.filter((v: any) =>
+                                v &&
+                                v.id &&
+                                v.is_virtual_support &&
+                                (
+                                    (Array.isArray(hydratedAssignments[v.id]) && hydratedAssignments[v.id].length > 0) ||
+                                    !String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX)
+                                )
+                            )
+                            : [];
                         const canonicalHydrated = {
                             targetDate: scopeForFetch,
                             assignments: hydratedAssignments,
+                            virtualSupportVehicles: hydratedVirtuals,
                             isOptimized: (winningDraft.optimizationSource === 'google') && Boolean(winningDraft.isOptimized),
                             optimizationSource: winningDraft.optimizationSource === 'google' ? 'google' : null,
                             stopEtas: winningDraft.stopEtas || {},
@@ -612,6 +640,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             const canonicalDraft = {
                 targetDate: activeDraftScope,
                 assignments,
+                virtualSupportVehicles,
                 isOptimized,
                 optimizationSource,
                 stopEtas,
@@ -683,6 +712,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         const baseDraft = {
             targetDate,
             assignments,
+            virtualSupportVehicles,
             isOptimized,
             optimizationSource,
             stopEtas,
@@ -711,7 +741,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 console.error("Error al guardar borrador en localStorage:", fallbackErr);
             }
         }
-    }, [assignments, isOptimized, optimizationSource, stopEtas, routeStartTimes, theoreticalMetrics, routeMetrics, stopLegMetrics, trafficMode, routePolylines, aiReportText, loading, selectedDeliveryDate, showAllDates, readOnly]);
+    }, [assignments, virtualSupportVehicles, isOptimized, optimizationSource, stopEtas, routeStartTimes, theoreticalMetrics, routeMetrics, stopLegMetrics, trafficMode, routePolylines, aiReportText, loading, selectedDeliveryDate, showAllDates, readOnly]);
 
     const handleAutoOptimize = async (overrideVehicles?: Vehicle[]) => {
         if (readOnly) return;
@@ -721,7 +751,20 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             setOptimizerErrorBanner(null);
             setExcludedNoGpsIds([]);
             setSkippedWarnings([]);
-            const fleetToOptimize = Array.isArray(overrideVehicles) ? overrideVehicles : effectiveVehicles;
+            let fleetToOptimize: Vehicle[];
+            if (Array.isArray(overrideVehicles)) {
+                fleetToOptimize = overrideVehicles;
+            } else {
+                const manualSupport = virtualSupportVehicles.filter(
+                    v => !String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX)
+                );
+                if (manualSupport.length === 0) {
+                    const elasticPool = buildElasticSupportPool(vehicles.map(v => String(v.id)));
+                    fleetToOptimize = [...vehicles, ...elasticPool];
+                } else {
+                    fleetToOptimize = [...vehicles, ...manualSupport];
+                }
+            }
             
             const response = await fetch('/api/transport/optimize', {
                 method: 'POST',
@@ -742,6 +785,13 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             const result = await response.json();
             
             if (result.routes) {
+                const usedVirtualVehicles = fleetToOptimize.filter(
+                    (v): v is VirtualSupportVehicle =>
+                        Boolean((v as VirtualSupportVehicle).is_virtual_support) &&
+                        Array.isArray(result.routes[v.id]) &&
+                        result.routes[v.id].length > 0
+                );
+                setVirtualSupportVehicles(usedVirtualVehicles);
                 setAssignments(result.routes);
                 setOptimizationSource('google');
                 setIsOptimized(true);
@@ -895,6 +945,8 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             // Limpiar borrador del día al confirmar
             await clearDraftForScope(activeDraftScope);
             setAssignments({});
+            setVirtualSupportVehicles([]);
+            setSupportMix(createInitialSupportMix());
             setStopEtas({});
             setTheoreticalMetrics(null);
             setRoutePolylines({});

@@ -41,7 +41,7 @@ export const SUPPORT_VEHICLE_CATALOG: readonly SupportVehicleTier[] = [
     capacity_kg: 40,
     max_crates_capacity: 4,
     platePrefix: 'APOYO-MOTO',
-    supportFixedCost: 15000,
+    supportFixedCost: 90000,
     is_refrigerated: false,
   },
   {
@@ -50,7 +50,7 @@ export const SUPPORT_VEHICLE_CATALOG: readonly SupportVehicleTier[] = [
     capacity_kg: 750,
     max_crates_capacity: 60,
     platePrefix: 'APOYO-VAN',
-    supportFixedCost: 30000,
+    supportFixedCost: 110000,
     is_refrigerated: false,
   },
   {
@@ -59,7 +59,7 @@ export const SUPPORT_VEHICLE_CATALOG: readonly SupportVehicleTier[] = [
     capacity_kg: 1500,
     max_crates_capacity: 130,
     platePrefix: 'APOYO-NHR',
-    supportFixedCost: 45000,
+    supportFixedCost: 135000,
     is_refrigerated: false,
   },
   {
@@ -68,7 +68,7 @@ export const SUPPORT_VEHICLE_CATALOG: readonly SupportVehicleTier[] = [
     capacity_kg: 2500,
     max_crates_capacity: 215,
     platePrefix: 'APOYO-NPR',
-    supportFixedCost: 60000,
+    supportFixedCost: 165000,
     is_refrigerated: false,
   },
   {
@@ -77,8 +77,8 @@ export const SUPPORT_VEHICLE_CATALOG: readonly SupportVehicleTier[] = [
     capacity_kg: 4500,
     max_crates_capacity: 380,
     platePrefix: 'APOYO-FURGON',
-    supportFixedCost: 85000,
-    is_refrigerated: true,
+    supportFixedCost: 200000,
+    is_refrigerated: false,
   },
 ] as const;
 
@@ -222,4 +222,48 @@ export function summarizeSupportMix(mix: Partial<SupportFleetMix>): {
   }
 
   return { totalVehicles, totalKg, totalCrates };
+}
+
+export const ELASTIC_SUPPORT_ID_PREFIX = 'virtual-support-elastic-';
+
+const ELASTIC_POOL_TIERS: readonly SupportVehicleTierId[] = ['van', 'nhr', 'npr', 'furgon'] as const;
+
+/**
+ * Pool elástico pre-dimensionado de 8 vehículos virtuales (2 Van, 2 NHR, 2 NPR, 2 Furgón)
+ * para resolver déficits de capacidad en 1 sola corrida de Auto-Asignar (Escenario 533).
+ */
+export function buildElasticSupportPool(existingIds: string[] = []): VirtualSupportVehicle[] {
+  const usedIds = new Set(existingIds);
+  const pool: VirtualSupportVehicle[] = [];
+
+  for (const tierId of ELASTIC_POOL_TIERS) {
+    const tier = SUPPORT_VEHICLE_CATALOG.find((t) => t.id === tierId);
+    if (!tier) continue;
+
+    let added = 0;
+    let seq = 1;
+    while (added < 2 && seq <= 100) {
+      const id = `${ELASTIC_SUPPORT_ID_PREFIX}${tier.id}-${seq}`;
+      if (!usedIds.has(id)) {
+        usedIds.add(id);
+        pool.push({
+          id,
+          plate: `${tier.platePrefix}-${seq}`,
+          vehicle_type: 'Tercero',
+          capacity_kg: tier.capacity_kg,
+          max_crates_capacity: tier.max_crates_capacity,
+          driver_id: null,
+          driver_name: 'Apoyo Externo (Por asignar)',
+          is_refrigerated: false,
+          is_virtual_support: true,
+          support_fixed_cost: tier.supportFixedCost,
+          support_tier_label: tier.label,
+        });
+        added++;
+      }
+      seq++;
+    }
+  }
+
+  return pool;
 }

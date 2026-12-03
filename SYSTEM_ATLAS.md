@@ -297,15 +297,15 @@ flowchart TD
 | **F3** | Camino 2/3 | `agreementEffectiveGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | Corte operativo `1:00 p. m. COT`: futuro (`00:01`) y `<13:00` libres; `>=13:00` alerta no restrictiva + conteo pedidos abiertos + `audit_logs` | Completado (Local) |
 | **F4** | Camino 2↔3 | `agreementConflictGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | `37` perfiles en colisión activa Camino 2 + Camino 3 *(decisión Matriz/Sucursal al ejecutar)* | Pendiente |
 | **F5** | Motor | `resolve-agreement-pricing/route.ts:398-408,493` | Fallback silencioso a `General Institucional` para B2B sin acuerdo | Pendiente |
-| **F6** | Pedidos | `src/app/admin/orders/create/page.tsx:1474,4213,5385,5507,5550` | `5` fallbacks activos a `products.base_price` | Pendiente |
-| **F7** | Correo | `EmailDraftsModule.tsx:3988,4615`, `email-drafts/approve/route.ts:87-139` | `base_price` + fallback a precio OCR sin fail-closed | Pendiente |
-| **F8** | Edición | `src/app/admin/orders/[id]/page.tsx:422-444` | Ignora acuerdos al agregar ítem; inyecta `General Institucional` / `pmp[0]` | Pendiente |
-| **F9** | Despacho | `src/app/admin/orders/loading/page.tsx:1292-1295` | Al reasignar sede conserva `unit_price` del cliente anterior | Pendiente |
+| **F6** | Pedidos | `src/app/admin/orders/create/page.tsx` | Erradicados `5` fallbacks a `products.base_price` | Completado (Local) |
+| **F7** | Correo | `EmailDraftsModule.tsx`, `email-drafts/approve/route.ts` | Erradicado `base_price` + fail-closed `$0` sin tarifa oficial | Completado (Local) |
+| **F8** | Edición | `src/app/admin/orders/[id]/page.tsx:422` | `addProductToEditList` migrado a `/api/orders/resolve-agreement-pricing` | Completado (Local) |
+| **F9** | Despacho | `src/app/admin/orders/loading/page.tsx:1288-1325` | Reasignación de sede pone `$0` si destino no tiene tarifa en acuerdo | Completado (Local) |
 | **F10** | Facturación | `src/app/admin/commercial/billing/page.tsx:2895-2950` | Sin Semáforo Pre-Corte contra acuerdo vigente antes de World Office | Pendiente |
-| **F11** | Camino 3 | `CommercialAgreementsModule.tsx:1868-1927,2043-2059` | Omite `updated_by_name` en `quote_items` y falla `audit_logs` en silencio | Pendiente |
-| **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1165` | Persiste `type: 'b2b_credit'` y bypass de motor único | Pendiente |
-| **F13** | Público | `src/app/api/orders/public/route.ts:114-197`, `ProductGridContainer.tsx:62` | Lee `active_master_agreement_id` / `base_price` y expone `General Inst.` | Pendiente |
-| **F14** | Gobernanza | `isGiftRemissionProfile` + `.agents/AGENTS.md §6` | Predicado duplicado y regla obsoleta en `AGENTS.md §6` | Pendiente |
+| **F11** | Camino 3 | `CommercialAgreementsModule.tsx:1872-2075` | `updated_by*` en `quote_items` + `collaborator_id` y `{ error }` en `audit_logs` | Completado (Local) |
+| **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1176` | Estandarizado `type: 'b2b'` | Completado (Local) |
+| **F13** | Público | `api/orders/public/route.ts`, `ProductGridContainer.tsx` | Migrados a `special_agreement_model_clients` sin `base_price` | Completado (Local) |
+| **F14** | Gobernanza | `giftRemissionGuard.ts` + `.agents/AGENTS.md §6` | Helper `isGiftRemissionProfile` centralizado y `AGENTS.md §6` alineado | Completado (Local) |
 
 ---
 

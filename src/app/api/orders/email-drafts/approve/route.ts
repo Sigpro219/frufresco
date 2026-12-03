@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
+import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
       });
     }
 
-    const isGiftRemission = profile.document_type === 'gift_remission';
+    const isGiftRemission = isGiftRemissionProfile(profile);
     const isB2C = profile.role === 'b2c_client' || clientType === 'b2c_client' || clientType === 'b2c';
 
     // Escenario 437 & 479 SDD: Resolver tarifas del Acuerdo Comercial oficial del cliente
@@ -92,7 +93,7 @@ export async function POST(req: Request) {
     let isExpiredOver30Days = false;
     let agreementProductIdsSet = new Set<string>();
     try {
-      const todayBogota = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+      const todayBogota = getBogotaDateString();
       const pricingUrl = new URL('/api/orders/resolve-agreement-pricing', req.url);
       pricingUrl.searchParams.set('client_id', clientId);
       pricingUrl.searchParams.set('order_date', todayBogota);
@@ -136,7 +137,7 @@ export async function POST(req: Request) {
       } else if (contractPrices[pId] !== undefined && contractPrices[pId] !== null && Number(contractPrices[pId]) > 0) {
         unitPrice = Number(contractPrices[pId]);
       } else {
-        unitPrice = Number(item.unitPrice || item.price || 0);
+        unitPrice = 0; // Escenario 521 (F7): Fail-closed — nunca heredar precio OCR sin tarifa oficial
       }
 
       const qty = Number(item.quantity || item.qty || 1);

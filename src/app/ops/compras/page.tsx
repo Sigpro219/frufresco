@@ -2297,6 +2297,13 @@ export default function ProcurementPage() {
               primaryLabel="Saldo"
               primaryValue={formatMoney(expectedHandCash)}
               primaryAccent={expectedHandCash < 0 ? 'red' : 'green'}
+              secondaryTelemetry={
+                creditTotal > 0
+                  ? `Créd: ${formatMoney(creditTotal)}`
+                  : receivedCash > 0
+                    ? `Base: ${formatMoney(receivedCash)}`
+                    : 'Sin caja hoy'
+              }
               onPrimaryClick={() => setShowTodayPurchasesSheet(true)}
               completed={completedTasks}
               total={activeToBuyGroups.length}
