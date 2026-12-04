@@ -10,6 +10,7 @@ import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
 import PickupWaveCard from '@/components/ops/PickupWaveCard';
 import PickupValidationSheet from '@/components/ops/PickupValidationSheet';
 import RecogidaSettingsModal from '@/components/ops/RecogidaSettingsModal';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import RecogidaDispatchPanel, {
   PickupDispatchRecord,
   OnlineOperatorPresence,
@@ -995,6 +996,7 @@ export default function RecogidaPage() {
           }
           rightAction={
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <RedBoxDrawerButton stage="recogida" />
               <button
                 type="button"
                 onClick={handleActivateShiftAlerts}

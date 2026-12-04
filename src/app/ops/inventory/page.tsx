@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import Toast from '@/components/Toast';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { useRouter } from 'next/navigation';
 import { isAbortError } from '@/lib/errorUtils';
 import { parseBlindCountQuantity } from '@/lib/pricingUtils';
@@ -2282,6 +2283,7 @@ export default function OpsInventoryPage() {
                     </div>
                 </div>
             )}
+            <RedBoxDrawerButton stage="inventario" quarantineDefault floating />
         </main>
     );
 }

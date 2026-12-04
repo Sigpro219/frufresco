@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/authContext';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { CATEGORY_MAP } from '@/lib/constants';
@@ -1947,6 +1948,7 @@ export default function ReceptionPage() {
                     }
                 }
             `}} />
+            <RedBoxDrawerButton stage="recepcion" quarantineDefault floating />
         </div>
     );
 }

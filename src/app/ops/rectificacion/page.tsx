@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { 
   ClipboardCheck, 
   Truck, 
@@ -427,6 +428,7 @@ export default function RectificacionListPage() {
                     })}
                 </div>
             )}
+            <RedBoxDrawerButton stage="rectificar" floating />
         </div>
     );
 }

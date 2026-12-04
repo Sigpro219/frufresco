@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { isAbortError } from '@/lib/errorUtils';
 import Link from 'next/link';
 import ActivityLog from '@/components/ActivityLog';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { addBogotaDays } from '@/lib/dateUtils';
 import { Gauge, AlertTriangle, AlertOctagon, MapPin, Key, ChevronRight } from 'lucide-react';
@@ -507,6 +508,7 @@ export default function DriverDashboard() {
                     to { opacity: 1; transform: translateY(0); }
                 }
             `}</style>
+            <RedBoxDrawerButton stage="transporte" floating />
         </div>
     );
 }

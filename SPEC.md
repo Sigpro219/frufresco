@@ -19777,7 +19777,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 540: Despacho Manual en Tablet, Notificación Sonora + Aceptación Obligatoria (Opción B Híbrida PWA/Realtime), Cierre en Recepción y Estándar OPS (`docs/OPS_DESIGN_MANUAL.md`)
-- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R2`, SIN CÓDIGO)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO R2`)
 - **Contexto del Gemba:**
   - En piso, el supervisor (ej. Nelson) visualiza desde una tablet/pantalla todas las compras listas para recoger (`pending_pickup`), agrupa manualmente pequeños lotes relacionados (ej. Cebolla Cabezona Blanca + Cebolla Cabezona Roja) viendo la sumatoria de peso e ítems en tiempo real, y asigna ese paquete a un operador logueado en turno.
   - El operador recibe una alerta sonora inmediata en su celular/tablet con un modal bloqueante que lo obliga a aceptar la tarea antes de ir a ejecutarla, y el despacho **solo muere/cierra** cuando la mercancía es recibida en `/ops/recepcion`.
@@ -19844,7 +19844,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 541: Caja Roja Transversal Lean (Jidoka Inverso: `Transporte → Rectificar → Alistar → Recepción/Inventario → Recogida → Compras`)
-- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R2`, SIN CÓDIGO)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO R2`)
 - **Contexto del Gemba:**
   - Para garantizar que ningún producto fuera de estándar llegue al cliente, cualquier eslabón operativo puede aislar un lote defectuoso en **Caja Roja (`CR-XXXXXX`)** y devolverlo **de adelante hacia atrás** conservando la cadena de custodia, cuarentena de inventario y resolución final.
 - **Contrato Técnico:**
@@ -19906,3 +19906,127 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Desde `/ops/driver/delivery/[id]` o `/ops/rectificacion/[routeId]`, al detectar producto fuera de estándar se envía a Caja Roja hacia `rectificar`/`alistar` creando `CR-XXXXXX` con transición `created`.
   - **GC-2:** Desde `/ops/picking` (`alistar`) o `/ops/inventory`, enviar a Caja Roja descuenta el stock disponible vía `adminClient.rpc('adjust_inventory_stock_atomic', ...)` + `inventory_movements (type: 'exit', reference_type: 'quarantine_red_box')` para que no vuelva a alistarse; si luego se libera con `cleared_ok`, reingresa el stock.
   - **GC-3:** Desde `/ops/recepcion` o `/ops/recogida`, la novedad viaja hasta `/ops/compras`, donde Compras la cierra como `replacement_requested`, `returned_to_provider` (registrando en `provider_novelties`) o `scrapped_merma`, conservando el historial completo en `red_box_transitions`.
+
+---
+
+### Escenario 542: Congelación Inmutable al Lanzar Operación (`dispatch_snapshot`), Enrutamiento Automático de Ajustes Post-Lanzamiento y Pedidos Post-Cierre a Col M (`VENTA ADICIONAL`)
+- **Estado:** `🟡 CONTRATO EN REVISIÓN (/GOLDFISH PRE-VUELO R2, SIN CÓDIGO)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (`Escenario 477 §1`):**
+  - Autorización acotada para intervenir exclusivamente:
+    - `src/app/admin/orders/loading/page.tsx`
+    - `src/app/admin/orders/contingency-print/page.tsx`
+    - `src/app/api/orders/update/route.ts`
+    - `src/app/api/inventory/daily-sales/route.ts`
+    - `src/lib/inventory/dailySalesAggregator.ts`
+    - `src/components/InventoryDailyBalanceTab.tsx`
+    - Nuevo endpoint server-side `src/app/api/orders/launch-freeze/route.ts` y helper puro `src/lib/orders/dispatchSnapshot.ts`.
+- **Contexto del Gemba:**
+  - En el pedido `#0112_2644` (`EL CARNAL`, despacho `2026-12-02`), `#44 Lechuga batavia` se imprimió en la remisión física por `210 Kg` (`300 und × 0,7 kg`) y total `$5.183.300`. Al pesarse en báscula (`301 Kg`), Calidad y Facturación editaron `order_items.quantity` al día siguiente (`210 → 300 → 301 Kg`, `$5.464.840`, `FV-70441`).
+  - Al no existir snapshot inmutable de despacho, la remisión digital se reescribió retroactivamente (`301 Kg / $5.464.840`), rompiendo la paridad con el papel firmado y sumando los `+91 Kg` en `Col H` en lugar de `Col M (VENTA ADICIONAL)`.
+  - Adicionalmente, `daily-sales` usaba únicamente el reloj fijo `cutoff_hour_admin` (`23:00` de `D-1`) y no el hito real de lanzamiento operativo, ni existía bloqueo de re-emisión post-cierre.
+- **Armonización con Escenarios Existentes:**
+  - **Enmienda `Escenario 389`:** Para `delivery_date = D`, el hito oficial de corte pasa a ser el timestamp real de lanzamiento operativo (`app_settings.key = 'operational_launch_cutoff:<YYYY-MM-DD>'`), manteniendo fallback a `cutoff_hour_admin` cuando no exista lanzamiento registrado para esa fecha.
+  - **Coexistencia con `Escenario 488`:** El delta automático `order_items.quantity - dispatch_snapshot.quantity` alimenta `Col M (VENTA ADICIONAL)` sin doble conteo frente a movimientos manuales `additional_sale` en `inventory_movements` (los cuales registran `reference_id = order_item.id` desde `OverweightBillingArbitrationModal.tsx`).
+  - **Coexistencia con `Escenario 527`:** `contingency-print` conserva el sellado de `spaces_locked_at` y agrega sellado de respaldo de `dispatch_snapshot` cuando el pedido aún no lo posea.
+- **Contrato Técnico:**
+  1. **Hito de Cierre Operativo por Fecha (`app_settings`):**
+     - Llave: `operational_launch_cutoff:<YYYY-MM-DD>` (ej. `operational_launch_cutoff:2026-12-02`).
+     - Payload JSON tipado (`OperationalLaunchCutoff`):
+       ```ts
+       export interface OperationalLaunchCutoff {
+         delivery_date: string; // YYYY-MM-DD
+         launched_at: string; // ISO-8601 UTC timestamp del primer lanzamiento
+         launched_by_id: string | null;
+         launched_by_name: string;
+         order_count: number;
+         order_ids: string[];
+       }
+       ```
+     - **Atomicidad e Invariante sin ventana de modificación:** Se persiste en `app_settings` (`key` PK, `value` `TEXT`) exclusivamente mediante operación atómica `upsert({ key, value: JSON.stringify(payload) }, { onConflict: 'key', ignoreDuplicates: true })` (`ON CONFLICT (key) DO NOTHING`), eliminando cualquier *race condition* `SELECT + INSERT`. Una vez creado `operational_launch_cutoff:<D>`, `launched_at` es **estrictamente inmutable**; lanzamientos posteriores de pedidos rezagados del mismo día `D` NO sobrescriben ni desplazan `launched_at`.
+  2. **Snapshot Inmutable por Pedido (`orders.logistics_data.dispatch_snapshot`):**
+     - Tipos puros en `src/lib/orders/dispatchSnapshot.ts`:
+       ```ts
+       export interface DispatchSnapshotItem {
+         order_item_id: string;
+         product_id: string;
+         quantity: number;
+         unit: string;
+         unit_price: number;
+         variant_label: string | null;
+         nickname: string | null;
+         selected_options: Record<string, unknown> | null;
+       }
+
+       export interface OrderDispatchSnapshot {
+         version: 1;
+         frozen_at: string; // ISO-8601 UTC
+         frozen_by_id: string | null;
+         frozen_by_name: string;
+         frozen_reason: 'launch_operation' | 'contingency_print';
+         total: number;
+         subtotal: number;
+         tax: number;
+         total_weight_kg: number;
+         items: DispatchSnapshotItem[];
+       }
+
+       export interface PostLaunchAdjustmentEntry {
+         adjusted_at: string;
+         adjusted_by_id: string | null;
+         adjusted_by_name: string;
+         reason: string;
+         diffs: Array<{
+           order_item_id: string | null;
+           product_id: string;
+           old_qty: number;
+           new_qty: number;
+           delta: number;
+         }>;
+       }
+       ```
+     - **Sellado idempotente (`POST /api/orders/launch-freeze`):**
+       - Autenticado vía `verifyStaffBearer(req, supabaseAdmin)` validando `if (!auth.ok)` (`src/lib/auth/verifyStaffBearer.ts`).
+       - Recibe `{ orderIds: string[]; deliveryDate?: string; reason?: 'launch_operation' | 'contingency_print' }`.
+       - Consulta en BD los pedidos y sus `order_items` actuales; para cada pedido que **no** tenga `logistics_data.dispatch_snapshot`, construye y persiste `logistics_data.dispatch_snapshot` (sin mutar un snapshot ya existente).
+       - Cuando `reason === 'launch_operation'` (default), agrupa las `delivery_date` reales de los pedidos congelados y para cada fecha `D` ejecuta `upsert` atómico con `ignoreDuplicates: true` para `operational_launch_cutoff:<D>` en `app_settings`.
+       - **Orden de ejecución en `src/app/admin/orders/loading/page.tsx` (`handleBulkAction('para_compra')`):** Obtiene `session.access_token` desde `supabase.auth.getSession()` e invoca `POST /api/orders/launch-freeze` con `Authorization: Bearer <token>` inmediatamente después de actualizar el estado del lote (antes de confirmar éxito); si `/api/orders/launch-freeze` falla, muestra alerta explícita y no reporta lanzamiento limpio silenciando el error.
+       - **Fallback de seguridad en `src/app/admin/orders/contingency-print/page.tsx`:** Junto a `triggerStagingSpaceRebalance`, obtiene `session.access_token` desde `supabase.auth.getSession()` y envía `Authorization: Bearer <token>` a `POST /api/orders/launch-freeze` con `reason: 'contingency_print'` para sellar pedidos que entren a impresión directa sin haber pasado por el botón de lanzamiento.
+     - **Inmutabilidad server-side en `POST /api/orders/update` (`src/app/api/orders/update/route.ts`):**
+       - Valida autenticación correctamente con `if (!auth.ok)` (`verifyStaffBearer` retorna `{ ok: true | false }`, corrigiendo el chequeo previo `'error' in auth`).
+       - Amplía el `SELECT` previo de `previousOrder` para incluir `logistics_data`, `sequence_id` y en `order_items` incluir `picked_quantity, unit, selected_options`.
+       - Si existe `previousOrder.logistics_data?.dispatch_snapshot`, el servidor **preserva forzosamente** `dispatch_snapshot` dentro de `updates.logistics_data` (ignorando cualquier intento del cliente por borrarlo o alterarlo).
+       - Calcula el diff exacto por ítem (`old_qty`, `new_qty`, `delta`, `product_id`) comparando `previousOrder.order_items` vs el estado resultante post-update, agrega la entrada a `logistics_data.post_launch_adjustments[]` y registra el evento `POST_LAUNCH_ACCOUNTING_EDIT` usando el helper existente `insertAuditLogSafe` (`src/lib/auth/verifyStaffBearer.ts`) para evitar violaciones FK `23503` contra `collaborators`.
+       - En `order_audit_logs`, envía únicamente las columnas físicas existentes `{ order_id: orderId, action: auditLog.action || auditLog.change_type || 'modification', old_data: auditLog.old_data || null, new_data: auditLog.new_data || null }` para evitar el fallo silencioso actual.
+  3. **Remisión Inmutable Completa en `src/app/admin/orders/contingency-print/page.tsx`:**
+     - Cuando `mode === 'remissions'` y exista `order.logistics_data?.dispatch_snapshot`, se construye una proyección unificada `effectiveRemissionOrder` que reemplaza `order_items`, `subtotal`, `tax`, `total` y `total_weight_kg` exclusivamente desde `dispatch_snapshot` (cruzando `products` solo para metadatos de catálogo como `accounting_id` y `name`).
+     - Dicha proyección alimenta de forma consistente: (a) `totalRemissionPages` / `totalRemissionSheets` (`L965`), (b) el render de filas (`L1751-1763`), (c) el sello `RECAUDAR EN PUERTA` (`L1935`) y (d) el pie de totales e IVA (`L2189`, `L2218`).
+     - No existe botón ni ventana de re-emisión que permita sobrescribir `dispatch_snapshot` tras el cierre.
+  4. **Edición Post-Lanzamiento en `src/app/admin/orders/loading/page.tsx`:**
+     - Cuando el pedido seleccionado posee `logistics_data?.dispatch_snapshot` (o `created_at > operational_launch_cutoff:<delivery_date>.launched_at`), el modal de detalle/edición muestra un banner visible: **"Remisión Congelada — Edición solo para efectos contables (deltas positivos entran automáticamente a Col M Venta Adicional)"**.
+     - Las ediciones continúan impactando `order_items`, `orders.total/subtotal/total_weight_kg` y Facturación sin modificar jamás `dispatch_snapshot`.
+  5. **Enrutamiento Automático a `Col M (VENTA ADICIONAL)` (`src/app/api/inventory/daily-sales/route.ts` + `src/lib/inventory/dailySalesAggregator.ts` + `src/components/InventoryDailyBalanceTab.tsx`):**
+     - `GET /api/inventory/daily-sales` consulta `app_settings` (`operational_launch_cutoff:<date>` junto con `cutoff_hour_admin` y `enable_cutoff_rules`) e incluye `logistics_data` en el `select` de `orders`.
+     - Extender `SerializedPostCutoffSaleDetail` en `src/lib/inventory/dailySalesAggregator.ts`:
+       ```ts
+       export interface SerializedPostCutoffSaleDetail {
+         orderId: string;
+         orderItemId: string | null;
+         orderSeq: number | null;
+         clientName: string;
+         kg: number;
+         reason: 'order_post_cutoff' | 'post_launch_delta';
+       }
+       ```
+     - `aggregateDailyOrderSales` recibe `launchCutoffIso?: string | null` y `orders[i].logistics_data`:
+       - **Regla A (Pedido nuevo post-cierre):** Si `launchCutoffMs != null && createdAtMs > launchCutoffMs` (o si `launchCutoffMs == null`, fallback `enableCutoffRules && createdAtMs > clockCutoffMs`), el **100%** de sus ítems se enruta a `postCutoffSales` (`Col M`) con `reason: 'order_post_cutoff'`.
+       - **Regla B (Pedido congelado con ajuste contable post-lanzamiento, consumo 1:1 y preservación de unidad):** Para un pedido dentro de tanda (`!isPostCutoffOrder`) que posee `logistics_data.dispatch_snapshot`:
+         - Cada `snapItem` de `dispatch_snapshot.items` se empareja y consume **como máximo una vez**: primero por `order_item_id === snapItem.order_item_id`, y para los restantes (`!matched`) fallback 1:1 consumiendo el primer `snapItem` libre con igual `product_id`.
+         - **Base comprometida (`Col H/I`):** Siempre alimenta `committedSales` con `snapItem.quantity` usando los metadatos originales congelados de `snapItem` (`unit`, `variant_label`, `selected_options`), incluso si la línea fue eliminada posteriormente (`currentQty = 0` conserva `snapItem.quantity` en `Col H/I` sin generar `Col M` negativa; las devoluciones/reducciones siguen su flujo en `Col L` / PQR).
+         - **Delta positivo (`Col M`):** Si `currentItem.quantity > snapItem.quantity` (o para ítems agregados post-lanzamiento sin `snapItem` libre, donde `snapQty = 0`), el delta `deltaQty = currentQty - snapQty` se enruta a `postCutoffSales` (`Col M`) con `reason: 'post_launch_delta'`, `orderId`, `orderItemId: currentItem.id ?? null`. Si `currentItem.unit` es `'Kg'` (incluyendo cuando `updateItemQuantity` en `loading/page.tsx:3066-3072` haya borrado `_original_*` de `selected_options`), `deltaQty` entra directamente como `pureKg` en `Col M` sin reclasificarse como unidad; si `currentItem` mantiene unidad discreta, usa el factor de peso de `currentItem`/`snapItem`.
+       - **Regla C (Anti-doble-conteo con `Escenario 488`):** En `InventoryDailyBalanceTab.tsx` (`L1579-1590`, `L1634-1649`, `L2991-3001`), se recolectan en un `Set<string>` los `reference_id` no nulos de `inventory_movements` del día con `reference_type === 'additional_sale'` (que según `OverweightBillingArbitrationModal.tsx:230,309` almacenan `order_item.id`). Si un `detail` de `postCutoffSales` con `reason === 'post_launch_delta'` tiene `detail.orderItemId` (o `detail.orderId`) presente en ese `Set`, ese `detail.kg` se excluye de `autoPostKg` al consolidar `Col M` (y en el descuento de `persistCellChange`), evitando doble conteo entre `Escenario 488` y `Escenario 542`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Congelación al Lanzar):** Al pulsar **Lanzar Operación** sobre un lote de `delivery_date = D`, se persiste `operational_launch_cutoff:<D>` (atómicamente con `ignoreDuplicates: true`) y `dispatch_snapshot` en cada pedido; `contingency-print` renderiza exactamente los valores congelados del snapshot en páginas, filas, recaudo en puerta y pie de factura.
+  - **GC-2 (Caso Real `#0112_2644` — Delta Post-Lanzamiento a `Col M`):** Sobre un pedido congelado con `#44 Lechuga batavia = 210 Kg` (`$5.183.300`), al editarlo post-lanzamiento en `loading/page.tsx` a `301 Kg` (`$5.464.840`, incluso aunque `updateItemQuantity` borre `_original_*`): (a) `contingency-print` sigue mostrando `210 Kg` y `$5.183.300`; (b) Facturación toma `301 Kg` / `$5.464.840`; (c) `daily-sales` reporta `210 Kg` en `committedSales` (`Col H`) y **`+91 Kg`** en `postCutoffSales` (`Col M`); (d) `audit_logs` guarda el diff `210 -> 301 (+91)` vía `insertAuditLogSafe`.
+  - **GC-3 (Pedido Nuevo Post-Cierre Sin Ventana de Modificación):** Un pedido creado después de `operational_launch_cutoff:<D>.launched_at` (aunque sea antes de las `23:00 COT`) entra **100%** a `Col M (VENTA ADICIONAL)` con `reason: 'order_post_cutoff'`, y un segundo lanzamiento de pedidos rezagados NO altera el `launched_at` original.
+  - **GC-4 (Ítem Nuevo Agregado a Pedido Congelado):** Agregar un producto nuevo (`snapQty = 0`) a un pedido ya congelado no modifica la remisión original y enruta el 100% del ítem nuevo a `Col M` (`post_launch_delta`).
+  - **GC-5 (Fallback Impresión Directa & Anti-Doble-Conteo `Escenario 488`):** Un pedido en `pending_approval` impreso directamente en `contingency-print` sella automáticamente su `dispatch_snapshot` con `frozen_reason: 'contingency_print'` enviando Bearer token; y si un sobrepeso ya tiene `inventory_movements` (`reference_type = 'additional_sale'`, `reference_id = order_item.id`), `InventoryDailyBalanceTab.tsx` no lo duplica en `Col M`.

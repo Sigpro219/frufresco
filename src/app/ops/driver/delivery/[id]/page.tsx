@@ -6,6 +6,7 @@ import { isAbortError, diagnoseStorageError } from '@/lib/errorUtils';
 import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, MapPin, Camera, X, Check, AlertTriangle, Package, CornerDownRight } from 'lucide-react';
 import RoleProcessGuide from '@/components/common/RoleProcessGuide';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
 import { resolvePhysicalInstruction } from '@/lib/orderUtils';
 import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
@@ -1010,6 +1011,7 @@ export default function DeliveryConfirmationPage() {
                     border-color: rgba(5, 150, 105, 0.3) !important;
                 }
             `}</style>
+            <RedBoxDrawerButton stage="transporte" floating />
         </div>
     );
 }

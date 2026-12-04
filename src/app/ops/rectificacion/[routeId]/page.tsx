@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/authContext';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
 import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { 
   ArrowLeft, 
   Info, 
@@ -1643,6 +1644,7 @@ export default function RouteRectificationDetailPage() {
                     </div>
                 </div>
             )}
+            <RedBoxDrawerButton stage="rectificar" floating />
         </div>
     );
 }

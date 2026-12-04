@@ -7,6 +7,7 @@ import { isAbortError } from '@/lib/errorUtils';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from '@/lib/authContext';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { buildSpecialAttentionByProfileMap, SpecialAttentionState } from '@/lib/specialClientAttention';
 import { getOperationalTargetDate, OPERATIONAL_CELLS, normalizeOperationalCell } from '@/lib/ops/operationalCells';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
@@ -1687,6 +1688,7 @@ export default function PickingExecutionPage() {
                     transform: translateY(-2px);
                 }
             `}</style>
+            <RedBoxDrawerButton stage="alistar" quarantineDefault floating />
         </div>
     );
 }

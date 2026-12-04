@@ -29,6 +29,7 @@ import {
 } from '@/lib/procurement/buyerRouteLearning';
 import { type BuyerSortMode } from '@/components/ops/BuyerCashBar';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
 import TodayPurchasesSheet from '@/components/ops/TodayPurchasesSheet';
 import CancelPurchaseSheet, { type CancellablePurchase, type CancelPurchaseResolution } from '@/components/ops/CancelPurchaseSheet';
@@ -5754,6 +5755,7 @@ export default function ProcurementPage() {
           <span>Subir</span>
         </button>
       )}
+      <RedBoxDrawerButton stage="compras" allowCreate={false} floating />
     </div>
   );
 }

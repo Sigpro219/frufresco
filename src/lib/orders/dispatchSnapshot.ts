@@ -1,0 +1,292 @@
+export const OPERATIONAL_LAUNCH_CUTOFF_PREFIX = 'operational_launch_cutoff:';
+
+export function getLaunchCutoffSettingKey(deliveryDate: string): string {
+    return `${OPERATIONAL_LAUNCH_CUTOFF_PREFIX}${deliveryDate}`;
+}
+
+export interface OperationalLaunchCutoff {
+    delivery_date: string;
+    launched_at: string;
+    launched_by_id: string | null;
+    launched_by_name: string;
+    order_count: number;
+    order_ids: string[];
+}
+
+export interface DispatchSnapshotItem {
+    order_item_id: string;
+    product_id: string;
+    quantity: number;
+    unit: string;
+    unit_price: number;
+    variant_label: string | null;
+    nickname: string | null;
+    selected_options: Record<string, unknown> | null;
+}
+
+export interface OrderDispatchSnapshot {
+    version: 1;
+    frozen_at: string;
+    frozen_by_id: string | null;
+    frozen_by_name: string;
+    frozen_reason: 'launch_operation' | 'contingency_print';
+    total: number;
+    subtotal: number;
+    tax: number;
+    total_weight_kg: number;
+    items: DispatchSnapshotItem[];
+}
+
+export interface PostLaunchDiffItem {
+    order_item_id: string | null;
+    product_id: string;
+    old_qty: number;
+    new_qty: number;
+    delta: number;
+}
+
+export interface PostLaunchAdjustmentEntry {
+    adjusted_at: string;
+    adjusted_by_id: string | null;
+    adjusted_by_name: string;
+    reason: string;
+    diffs: PostLaunchDiffItem[];
+}
+
+export interface SnapshotSourceOrder {
+    total?: number | string | null;
+    subtotal?: number | string | null;
+    tax?: number | string | null;
+    total_weight_kg?: number | string | null;
+    logistics_data?: Record<string, unknown> | null;
+}
+
+export interface SnapshotSourceItem {
+    id: string;
+    product_id: string;
+    quantity?: number | string | null;
+    unit?: string | null;
+    unit_price?: number | string | null;
+    variant_label?: string | null;
+    nickname?: string | null;
+    selected_options?: Record<string, unknown> | null;
+}
+
+export function extractDispatchSnapshot(logisticsData: unknown): OrderDispatchSnapshot | null {
+    if (!logisticsData || typeof logisticsData !== 'object') return null;
+    const raw = (logisticsData as Record<string, unknown>).dispatch_snapshot;
+    if (!raw || typeof raw !== 'object') return null;
+    const candidate = raw as Partial<OrderDispatchSnapshot>;
+    if (candidate.version !== 1 || !Array.isArray(candidate.items)) return null;
+    return candidate as OrderDispatchSnapshot;
+}
+
+export function buildOrderDispatchSnapshot(
+    order: SnapshotSourceOrder,
+    items: SnapshotSourceItem[],
+    actor: { id: string | null; name: string },
+    reason: 'launch_operation' | 'contingency_print',
+    frozenAtIso: string = new Date().toISOString()
+): OrderDispatchSnapshot {
+    const snapshotItems: DispatchSnapshotItem[] = items.map((it) => ({
+        order_item_id: it.id,
+        product_id: it.product_id,
+        quantity: Number(it.quantity) || 0,
+        unit: it.unit || 'Kg',
+        unit_price: Number(it.unit_price) || 0,
+        variant_label: it.variant_label ?? null,
+        nickname: it.nickname ?? null,
+        selected_options:
+            it.selected_options && typeof it.selected_options === 'object'
+                ? { ...it.selected_options }
+                : null,
+    }));
+
+    return {
+        version: 1,
+        frozen_at: frozenAtIso,
+        frozen_by_id: actor.id,
+        frozen_by_name: actor.name || 'Staff FruFresco',
+        frozen_reason: reason,
+        total: Number(order.total) || 0,
+        subtotal: Number(order.subtotal) || 0,
+        tax: Number(order.tax) || 0,
+        total_weight_kg: Number(order.total_weight_kg) || 0,
+        items: snapshotItems,
+    };
+}
+
+export function computePostLaunchItemDiffs(
+    previousItems: Array<{ id?: string | null; product_id: string; quantity?: number | string | null }>,
+    nextItems: Array<{ id?: string | null; product_id: string; quantity?: number | string | null }>
+): PostLaunchDiffItem[] {
+    const diffs: PostLaunchDiffItem[] = [];
+    const consumedPrevIndices = new Set<number>();
+
+    for (const nextIt of nextItems) {
+        const newQty = Number(nextIt.quantity) || 0;
+        let matchIdx = -1;
+        if (nextIt.id) {
+            matchIdx = previousItems.findIndex((p, idx) => !consumedPrevIndices.has(idx) && p.id === nextIt.id);
+        }
+        if (matchIdx === -1) {
+            matchIdx = previousItems.findIndex(
+                (p, idx) => !consumedPrevIndices.has(idx) && p.product_id === nextIt.product_id
+            );
+        }
+
+        const oldQty = matchIdx >= 0 ? Number(previousItems[matchIdx].quantity) || 0 : 0;
+        if (matchIdx >= 0) {
+            consumedPrevIndices.add(matchIdx);
+        }
+
+        const delta = Number((newQty - oldQty).toFixed(4));
+        if (delta !== 0) {
+            diffs.push({
+                order_item_id: nextIt.id ?? (matchIdx >= 0 ? previousItems[matchIdx].id ?? null : null),
+                product_id: nextIt.product_id,
+                old_qty: oldQty,
+                new_qty: newQty,
+                delta,
+            });
+        }
+    }
+
+    previousItems.forEach((prevIt, idx) => {
+        if (consumedPrevIndices.has(idx)) return;
+        const oldQty = Number(prevIt.quantity) || 0;
+        if (oldQty !== 0) {
+            diffs.push({
+                order_item_id: prevIt.id ?? null,
+                product_id: prevIt.product_id,
+                old_qty: oldQty,
+                new_qty: 0,
+                delta: Number((-oldQty).toFixed(4)),
+            });
+        }
+    });
+
+    return diffs;
+}
+
+export interface RemissionProjectableItem {
+    id?: string;
+    product_id: string;
+    quantity: number;
+    unit?: string | null;
+    unit_price: number;
+    variant_label?: string | null;
+    nickname?: string | null;
+    selected_options?: Record<string, unknown> | null;
+    products?: Record<string, unknown> | null;
+}
+
+export interface RemissionProjectableOrder {
+    total?: number | null;
+    subtotal?: number | null;
+    tax?: number | null;
+    total_weight_kg?: number | null;
+    logistics_data?: Record<string, unknown> | null;
+    order_items?: RemissionProjectableItem[];
+}
+
+export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableOrder>(order: T): T {
+    const snapshot = extractDispatchSnapshot(order.logistics_data);
+    if (!snapshot) return order;
+
+    const liveItems = Array.isArray(order.order_items) ? order.order_items : [];
+    const byItemId = new Map<string, RemissionProjectableItem>();
+    const byProductId = new Map<string, RemissionProjectableItem>();
+
+    for (const live of liveItems) {
+        if (live.id) byItemId.set(live.id, live);
+        if (live.product_id && !byProductId.has(live.product_id)) {
+            byProductId.set(live.product_id, live);
+        }
+    }
+
+    const projectedItems: RemissionProjectableItem[] = snapshot.items.map((snapIt) => {
+        const matchedLive = byItemId.get(snapIt.order_item_id) || byProductId.get(snapIt.product_id);
+        return {
+            ...(matchedLive || {}),
+            id: snapIt.order_item_id,
+            product_id: snapIt.product_id,
+            quantity: snapIt.quantity,
+            unit: snapIt.unit,
+            unit_price: snapIt.unit_price,
+            variant_label: snapIt.variant_label,
+            nickname: snapIt.nickname,
+            selected_options: snapIt.selected_options,
+            products: matchedLive?.products ?? null,
+        };
+    });
+
+    return {
+        ...order,
+        total: snapshot.total,
+        subtotal: snapshot.subtotal,
+        tax: snapshot.tax,
+        total_weight_kg: snapshot.total_weight_kg,
+        order_items: projectedItems,
+    };
+}
+
+export interface PostCutoffDetailForDedup {
+    orderId: string;
+    orderItemId: string | null;
+    orderSeq: number | null;
+    clientName: string;
+    kg: number;
+    reason: 'order_post_cutoff' | 'post_launch_delta';
+}
+
+export interface PostCutoffSummaryForDedup {
+    pureKg: number;
+    totalUnits: number;
+    totalUnitWeightKg: number;
+    details: PostCutoffDetailForDedup[];
+}
+
+export function computeDedupedPostCutoffKg(
+    postData: PostCutoffSummaryForDedup | undefined,
+    fallbackUnitWeightKg: number,
+    manualAdditionalRefIds: Set<string>
+): {
+    effectiveKg: number;
+    activeDetails: PostCutoffDetailForDedup[];
+    skippedDupDetails: PostCutoffDetailForDedup[];
+} {
+    if (!postData) {
+        return { effectiveKg: 0, activeDetails: [], skippedDupDetails: [] };
+    }
+
+    const postCutoffUnitKg =
+        postData.totalUnitWeightKg > 0
+            ? postData.totalUnitWeightKg
+            : postData.totalUnits * fallbackUnitWeightKg;
+    const rawTotalKg = postData.pureKg + postCutoffUnitKg;
+
+    if (!Array.isArray(postData.details) || postData.details.length === 0) {
+        return { effectiveKg: rawTotalKg, activeDetails: [], skippedDupDetails: [] };
+    }
+
+    const activeDetails: PostCutoffDetailForDedup[] = [];
+    const skippedDupDetails: PostCutoffDetailForDedup[] = [];
+    let skippedKg = 0;
+
+    for (const d of postData.details) {
+        const isAlreadyRegisteredManual =
+            d.reason === 'post_launch_delta' &&
+            ((d.orderItemId && manualAdditionalRefIds.has(d.orderItemId)) ||
+                (d.orderId && manualAdditionalRefIds.has(d.orderId)));
+        if (isAlreadyRegisteredManual) {
+            skippedDupDetails.push(d);
+            skippedKg += Number(d.kg) || 0;
+        } else {
+            activeDetails.push(d);
+        }
+    }
+
+    const effectiveKg = Math.max(0, Number((rawTotalKg - skippedKg).toFixed(4)));
+    return { effectiveKg, activeDetails, skippedDupDetails };
+}
