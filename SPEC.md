@@ -19773,3 +19773,136 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Al abrir `#22 Cilantro` (`67.2 Kg`), el modal arranca en `Kg` con calculadora cerrada.
   - **GC-2:** Al abrir `Calculadora`, elegir `Atado`, `7`, `10 Kg/Atado`, `$24.000` y dar `Enter`, el modal liquida `70 Kg` a `$2.400/Kg` (`Sobrecompra: +2.8 Kg`) y guarda `10` en `product_conversions`.
   - **GC-3:** Al reabrir `#22 Cilantro`, sigue arrancando en `Kg`; al abrir `Calculadora` y elegir `Atado`, precarga automáticamente `10 Kg/Atado`.
+
+---
+
+### Escenario 540: Despacho Manual en Tablet, Notificación Sonora + Aceptación Obligatoria (Opción B Híbrida PWA/Realtime), Cierre en Recepción y Estándar OPS (`docs/OPS_DESIGN_MANUAL.md`)
+- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R2`, SIN CÓDIGO)
+- **Contexto del Gemba:**
+  - En piso, el supervisor (ej. Nelson) visualiza desde una tablet/pantalla todas las compras listas para recoger (`pending_pickup`), agrupa manualmente pequeños lotes relacionados (ej. Cebolla Cabezona Blanca + Cebolla Cabezona Roja) viendo la sumatoria de peso e ítems en tiempo real, y asigna ese paquete a un operador logueado en turno.
+  - El operador recibe una alerta sonora inmediata en su celular/tablet con un modal bloqueante que lo obliga a aceptar la tarea antes de ir a ejecutarla, y el despacho **solo muere/cierra** cuando la mercancía es recibida en `/ops/recepcion`.
+- **Contrato Técnico:**
+  1. **Dependencia y Persistencia SQL Aditiva (`package.json` + `supabase/migrations/20261204_pickup_dispatches_and_push.sql`):**
+     - **Paquete npm:** Instalar `web-push` y `@types/web-push` en `package.json`.
+     - **Tabla `public.pickup_dispatches`:**
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `dispatch_code TEXT NOT NULL` (ej. `REC-XXXX`)
+       - `status TEXT NOT NULL DEFAULT 'assigned' CHECK (status IN ('assigned', 'accepted', 'delivered_awaiting_reception', 'received_closed', 'cancelled'))`
+       - `assigned_by UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `assigned_to UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE`
+       - `total_estimated_kg NUMERIC(10,2) NOT NULL DEFAULT 0`
+       - `item_count INT NOT NULL DEFAULT 0`
+       - `notes TEXT NULL`
+       - `assigned_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+       - `accepted_at TIMESTAMPTZ NULL`
+       - `delivered_at TIMESTAMPTZ NULL`
+       - `received_closed_at TIMESTAMPTZ NULL`
+     - **Columna en `public.purchases`:** `pickup_dispatch_id UUID NULL REFERENCES public.pickup_dispatches(id) ON DELETE SET NULL` (índice por `pickup_dispatch_id`).
+     - **Tabla `public.push_subscriptions`:**
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `user_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE`
+       - `endpoint TEXT NOT NULL UNIQUE`
+       - `p256dh TEXT NOT NULL`
+       - `auth TEXT NOT NULL`
+       - `user_agent TEXT NULL`
+       - `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+     - **Realtime & RLS:**
+       - Ejecutar `ALTER PUBLICATION supabase_realtime ADD TABLE public.pickup_dispatches;` (idempotente) para habilitar `postgres_changes` en cliente.
+       - RLS en `pickup_dispatches`: `SELECT` para `authenticated` (`USING (true)`), `INSERT` y `UPDATE` para `authenticated` (`USING (true) WITH CHECK (true)`) — las mutaciones críticas de asignación/reasignación pasan además por API routes con `createAdminClient()`.
+       - RLS en `push_subscriptions`: `SELECT`, `INSERT`, `UPDATE`, `DELETE` para `authenticated` restringido a `USING (auth.uid() = user_id) WITH CHECK (auth.uid() = user_id)`.
+  2. **Modo Tablet / Despacho (`src/app/ops/recogida/page.tsx` + `src/lib/ops/recogidaWaveEngine.ts`):**
+     - **Tipo `RecogidaPurchase`:** Agregar `pickup_dispatch_id?: string | null;` en `src/lib/ops/recogidaWaveEngine.ts`.
+     - **Presencia en Vivo (`Supabase Realtime Presence`):** Canal `ops:recogida:presence` donde cada operador logueado en turno publica `{ user_id: profile.id, display_name: profile.contact_name || profile.company_name || profile.email || 'Operador', role: profile.role, online_at }`.
+     - **Modo Armar Paquetes (Supervisor / Tablet):** Visible cuando `canDispatch` (`['admin', 'ceo', 'gerencia', 'supervisor', 'sys_admin'].includes(role)` o `ops.recogida.dispatch` / `ops.recogida.settings`):
+       - Lista todas las compras `pending_pickup` sin `pickup_dispatch_id` (y mantiene también la vista de olas sugeridas).
+       - Permite marcar checkboxes multi-selección, mostrando barra fija con **Sumatoria en vivo** (`N` ítems · `X.X kg` · bodegas/puestos involucrados), selector de **Operador conectado** y botón **"Asignar Paquete"** (`POST /api/ops/recogida/assign`).
+       - Monitorea despachos en curso (`assigned`, `accepted`, `delivered_awaiting_reception`): si un despacho permanece en `status = 'assigned'` (`accepted_at IS NULL`) por más de `45` segundos, resalta alerta **"Sin respuesta (>45s)"** con selector y botón **"Reasignar"** (`POST /api/ops/recogida/reassign`).
+  3. **API Routes Server-Side (`src/lib/auth.ts` + `src/lib/supabase.ts` `createAdminClient()`):**
+     - `POST /api/ops/recogida/assign`: autentica con `verifySessionAndPermission(request, 'ops.recogida')` (o `verifySessionAndRole(request, ['admin', 'ceo', 'gerencia', 'supervisor', 'sys_admin', 'operations'])`), recibe `{ purchaseIds: string[], targetUserId: string, notes?: string }`, usa `createAdminClient()` para validar compras `status = 'pending_pickup' AND pickup_dispatch_id IS NULL`, calcula `total_estimated_kg` e `item_count`, crea `pickup_dispatches` (`status: 'assigned'`), actualiza `purchases` (`pickup_dispatch_id`, `pickup_trip_id`, `pickup_claimed_by = targetUserId`, `pickup_claimed_at`) y envía Web Push vía `web-push` a `push_subscriptions` de `targetUserId` (best-effort: si faltan `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY`, omite Push sin fallar la asignación).
+     - `POST /api/ops/recogida/reassign`: misma autenticación de supervisor, recibe `{ dispatchId: string, targetUserId: string }`, verifica que `status = 'assigned'`, actualiza `pickup_dispatches` (`assigned_to = targetUserId`, `assigned_at = now()`) y `purchases` (`pickup_claimed_by = targetUserId`, `pickup_claimed_at = now()`), y envía Web Push al nuevo `targetUserId` (el operador anterior limpia su modal por Realtime al cambiar `assigned_to`).
+     - `POST /api/ops/recogida/accept`: autentica con `verifySessionAndRole(request)` (usuario logueado), recibe `{ dispatchId: string }`, valida que `assigned_to === auth.user.id` y `status === 'assigned'`, actualiza a `status = 'accepted'`, `accepted_at = now()`.
+     - `POST /api/ops/push/subscribe`: autentica con `verifySessionAndRole(request)`, recibe `{ subscription: { endpoint, keys: { p256dh, auth } } }` y hace `upsert` en `push_subscriptions` para `auth.user.id` (`onConflict: 'endpoint'`).
+  4. **PWA, Audio Loop y Aceptación Obligatoria (`public/manifest.json`, `public/sw.js`, `src/app/layout.tsx`, `src/lib/soundEffects.ts`, `src/app/ops/recogida/page.tsx`):**
+     - **`public/manifest.json` + `src/app/layout.tsx`:** Agregar `manifest: '/manifest.json'` en `generateMetadata()`, referenciando iconos existentes `/logosimbolo.png` y `/logo-investments-symbol.png`.
+     - **`public/sw.js`:** Maneja evento `push` (`showNotification` con título/cuerpo/tag `dispatchId` + `data.url = '/ops/recogida?dispatch=' + dispatchId`) y `notificationclick` (enfoca ventana existente o abre `clients.openWindow(url)`).
+     - **`src/lib/soundEffects.ts`:** Agregar `startPickupAlarmLoop(): void` y `stopPickupAlarmLoop(): void` (intervalo cada `1800ms` usando `AudioContext` sin cooldown de 3.5s, limpiado determinísticamente al aceptar o desmontar).
+     - **En `/ops/recogida`:** Botón **"Iniciar Turno / Activar Alertas"** desbloquea `AudioContext`, solicita `navigator.wakeLock?.request('screen')` (best-effort) y registra `/sw.js` + `POST /api/ops/push/subscribe`.
+     - Suscripción **Supabase Realtime (`postgres_changes`)** sobre `pickup_dispatches` (filtrando despachos asignados al usuario o todos si `canDispatch`). Al existir un despacho propio en `status = 'assigned'`, ejecuta `startPickupAlarmLoop()`, `navigator.vibrate?.([300, 150, 300])` y muestra **Modal Fullscreen Bloqueante** (sin botón X) con detalle del paquete y botón **"ACEPTAR RECOGIDA"** (`POST /api/ops/recogida/accept`), deteniendo la alarma al confirmar.
+     - **`myTripPurchases` y `handleReleaseTrip`:** `myTripPurchases` excluye compras cuyo `pickup_dispatch_id` pertenezca a un despacho aún en `status = 'assigned'`. `handleReleaseTrip` bloquea soltar ítems cuando `p.pickup_dispatch_id != null` (solo permite soltar auto-tomas sin despacho de supervisor).
+  5. **Ciclo de Vida Acoplado a Recepción (`src/app/ops/recogida/page.tsx` + `src/app/ops/recepcion/page.tsx`):**
+     - En `handleDeliverTripToWarehouse` (`ops/recogida`): tras pasar los ítems cargados a `picked_up` / `partial_pickup`, si tienen `pickup_dispatch_id` y **ya no quedan** compras `status = 'pending_pickup'` en ese despacho, actualiza `pickup_dispatches` a `status = 'delivered_awaiting_reception'`, `delivered_at = now()` (permaneciendo visible en la cola de despachos en espera de Recepción).
+     - En `handleConfirmReject` (`ops/recogida`): si el ítem rechazado (`status = 'rejected'`) pertenece a un `pickup_dispatch_id`, verifica las demás compras del despacho: si todas están en `rejected` o `voided_at IS NOT NULL`, actualiza `pickup_dispatches` a `status = 'cancelled'`; si ya no quedan `pending_pickup` pero hay `picked_up`/`partial_pickup`, pasa a `delivered_awaiting_reception`.
+     - En `/ops/recepcion` (`handleSubmitResult`): cuando una compra con `pickup_dispatch_id` pasa a `received_ok | received_review | received_partial | received_rejected`, consulta las compras de ese `pickup_dispatch_id` excluyendo `status = 'rejected'` (rechazos en plaza) y `voided_at IS NOT NULL`; si todas las restantes ya tienen estado `received_*`, actualiza `pickup_dispatches` a `status = 'received_closed'`, `received_closed_at = now()`.
+  6. **Aplicación del Protocolo de Diseño OPS (`docs/OPS_DESIGN_MANUAL.md`):**
+     - Refactorizar `src/app/ops/recogida/page.tsx`, `PickupWaveCard.tsx`, `PickupValidationSheet.tsx` y `RecogidaSettingsModal.tsx` para eliminar colores hexadecimales hardcoded de modo oscuro (`#111927`, `#243247`, `#070B12`, `#CBD5E1`, `#FFFFFF` sobre fondo variable) y usar exclusivamente tokens `--ops-*` Día/Noche (`--ops-surface`, `--ops-chip-bg`, `--ops-border`, `--ops-text`, `--ops-text-secondary`, `--ops-text-muted`, `--ops-card-pending-*`, `--ops-card-done-*`), `OpsMobileHudBar` con `sticky={false}` dentro de `.ops-recogida-sticky-shell` (`top: 0` móvil, `top: 63px` desktop), `tabular-nums`, targets `>= 44px` y cero emojis (solo `lucide-react`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Nelson en tablet selecciona 2 compras (`Cebolla Cabezona Blanca` + `Cebolla Cabezona Roja`), ve la sumatoria exacta en kg, elige a un operador conectado en el selector y pulsa **Asignar Paquete**.
+  - **GC-2:** En el móvil del operador en turno suena la alarma y aparece el modal fullscreen bloqueante en `<1s`; al pulsar **ACEPTAR RECOGIDA**, cesa el sonido y el despacho pasa a `accepted`. Si no acepta en 45s, Nelson ve alerta **Sin respuesta** y puede **Reasignar**.
+  - **GC-3:** Tras entregar en bodega (`delivered_awaiting_reception`), el despacho sigue abierto (incluso si uno de sus ítems fue rechazado en plaza) hasta que `/ops/recepcion` finaliza la recepción de todos los ítems entregados (`received_closed`).
+  - **GC-4:** `/ops/recogida` alterna limpiamente entre modo Día y Noche (`getOpsThemeVars`) con contraste legible y `sticky` único conforme a `docs/OPS_DESIGN_MANUAL.md`.
+
+---
+
+### Escenario 541: Caja Roja Transversal Lean (Jidoka Inverso: `Transporte → Rectificar → Alistar → Recepción/Inventario → Recogida → Compras`)
+- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R2`, SIN CÓDIGO)
+- **Contexto del Gemba:**
+  - Para garantizar que ningún producto fuera de estándar llegue al cliente, cualquier eslabón operativo puede aislar un lote defectuoso en **Caja Roja (`CR-XXXXXX`)** y devolverlo **de adelante hacia atrás** conservando la cadena de custodia, cuarentena de inventario y resolución final.
+- **Contrato Técnico:**
+  1. **Persistencia SQL Aditiva (`supabase/migrations/20261204_red_box_jidoka.sql`):**
+     - **Tabla `public.red_box_items`:**
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `red_box_code TEXT NOT NULL UNIQUE` (generado server-side como `'CR-' + 6 hex uppercase` con reintento ante colisión UNIQUE)
+       - `product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE`
+       - `quantity NUMERIC(10,2) NOT NULL CHECK (quantity > 0)`
+       - `unit TEXT NOT NULL DEFAULT 'Kg'`
+       - `origin_stage TEXT NOT NULL CHECK (origin_stage IN ('transporte', 'rectificar', 'alistar', 'recepcion', 'inventario', 'recogida'))`
+       - `current_stage TEXT NOT NULL CHECK (current_stage IN ('transporte', 'rectificar', 'alistar', 'recepcion', 'inventario', 'recogida', 'compras', 'cerrado'))`
+       - `status TEXT NOT NULL DEFAULT 'open_quarantine' CHECK (status IN ('open_quarantine', 'replacement_requested', 'returned_to_provider', 'scrapped_merma', 'cleared_ok'))`
+       - `quarantine_applied BOOLEAN NOT NULL DEFAULT false`
+       - `reason TEXT NOT NULL CHECK (reason IN ('calidad_fuera_estandar', 'dano_manipulacion', 'temperatura_maduracion', 'faltante_empaque', 'otro'))`
+       - `notes TEXT NULL`, `evidence_url TEXT NULL`
+       - `order_id UUID NULL REFERENCES public.orders(id) ON DELETE SET NULL`
+       - `order_item_id UUID NULL REFERENCES public.order_items(id) ON DELETE SET NULL`
+       - `purchase_id UUID NULL REFERENCES public.purchases(id) ON DELETE SET NULL`
+       - `provider_id UUID NULL REFERENCES public.providers(id) ON DELETE SET NULL`
+       - `warehouse_id UUID NULL REFERENCES public.warehouses(id) ON DELETE SET NULL`
+       - `detected_by UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `current_owner_id UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `closed_at TIMESTAMPTZ NULL`
+     - **Tabla `public.red_box_transitions`:**
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `red_box_id UUID NOT NULL REFERENCES public.red_box_items(id) ON DELETE CASCADE`
+       - `from_stage TEXT NOT NULL`, `to_stage TEXT NOT NULL`
+       - `action TEXT NOT NULL CHECK (action IN ('created', 'escalated_upstream', 'replacement_triggered', 'returned_provider', 'scrapped_merma', 'cleared_ok'))`
+       - `actor_id UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `notes TEXT NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+     - **Realtime & RLS:** Bloque idempotente `DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_publication_tables WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'red_box_items') THEN ALTER PUBLICATION supabase_realtime ADD TABLE public.red_box_items; END IF; END $$;`. RLS habilitado para `authenticated` restringido estrictamente a `public.is_staff(auth.uid())` (`SELECT`, `INSERT`, `UPDATE` en `red_box_items`; `SELECT`, `INSERT` en `red_box_transitions`), bloqueando acceso a `b2b_client`/`b2c_client`.
+  2. **Motor Puro de Flujo Inverso y Tipos (`src/lib/ops/redBoxEngine.ts`):**
+     - Define `RedBoxStage`, `RedBoxStatus`, `RedBoxReason`, `CreateRedBoxInput` (`{ productId, quantity, unit, originStage, targetUpstreamStage?, reason, notes?, evidenceUrl?, orderId?, orderItemId?, purchaseId?, providerId?, warehouseId?, quarantineFromAvailableStock?: boolean }`), `TransitionRedBoxInput` (`{ toStage, action, notes? }`) y el grafo estricto `UPSTREAM_STAGE_MAP`:
+       - `transporte` → `['rectificar', 'alistar']`
+       - `rectificar` → `['alistar', 'recepcion', 'inventario']`
+       - `alistar` → `['recepcion', 'inventario']`
+       - `recepcion` → `['recogida', 'compras']`
+       - `inventario` → `['recepcion', 'compras']`
+       - `recogida` → `['compras']`
+       - `compras` → `[]` (solo cierre final hacia `'cerrado'`).
+     - Mapeo explícito `(action) → (status, current_stage)`:
+       - `'created' | 'escalated_upstream'` → `status: 'open_quarantine'`, `current_stage: toStage`
+       - `'replacement_triggered'` → `status: 'replacement_requested'`, `current_stage: 'cerrado'`
+       - `'returned_provider'` → `status: 'returned_to_provider'`, `current_stage: 'cerrado'`
+       - `'scrapped_merma'` → `status: 'scrapped_merma'`, `current_stage: 'cerrado'`
+       - `'cleared_ok'` → `status: 'cleared_ok'`, `current_stage: 'cerrado'`.
+  3. **API Routes Server-Side (`src/lib/auth.ts` + `src/lib/supabase.ts` `createAdminClient`):**
+     - **Control de Acceso:** Todos los endpoints autentican sesión con `verifySessionAndRole(request)` (que retorna `{ authorized, user, error }`), consultan el perfil real con `createAdminClient()` (`profiles.select('id, role').eq('id', auth.user.id).maybeSingle()`, patrón de `src/app/api/ops/shifts/route.ts`) y validan acceso operativo mediante `isOperationalStaffProfile(callerProfile)` (`src/lib/ops/operationalShift.ts`), rechazando con `403` a `b2b_client`/`b2c_client`/`client` y aceptando roles reales como `'comprador'`, `'warehouse_aux'`, `'internal_transport'`, `'operations'`, `'supervisor'`, `'admin'`, `'ceo'`, `'gerencia'`, `'sys_admin'`.
+     - `GET /api/ops/red-box`: recibe `?stage=<RedBoxStage>&includeClosed=false`, retorna ítems con `product` y `transitions` ordenados por `created_at DESC`.
+     - `POST /api/ops/red-box`: recibe `CreateRedBoxInput`. Si `targetUpstreamStage` viene definido, valida que pertenezca a `UPSTREAM_STAGE_MAP[originStage]` (de lo contrario retorna `400`); si se omite, resuelve `const resolvedTargetStage = UPSTREAM_STAGE_MAP[originStage][0]`. Crea `red_box_items` (`current_stage = resolvedTargetStage`) + `red_box_transitions` (`from_stage: originStage, to_stage: resolvedTargetStage, action: 'created'`). Cuando `quarantineFromAvailableStock === true`, resuelve `warehouse_id` (payload o fallback a la bodega principal `warehouses.order('created_at', { ascending: true }).limit(1)`), llama `adminClient.rpc('adjust_inventory_stock_atomic', { p_product_id: productId, p_warehouse_id: resolvedWarehouseId, p_delta: -quantity })`, marca `quarantine_applied = true` e inserta en `inventory_movements` con columnas reales (`product_id`, `warehouse_id`, `type: 'exit'`, `reference_type: 'quarantine_red_box'`, `reference_id: created.id`, `status_to: 'quarantine'`, `quantity: -quantity`, `notes`).
+     - `POST /api/ops/red-box/[id]/transition`: recibe `TransitionRedBoxInput`, valida `toStage` contra `UPSTREAM_STAGE_MAP[current_stage]` (o `'cerrado'` en acciones de cierre), actualiza `current_stage`, `status`, `updated_at`, `closed_at` e inserta en `red_box_transitions`.
+       - Si `action === 'cleared_ok'` y `quarantine_applied === true` con `warehouse_id`: reingresa stock con `adminClient.rpc('adjust_inventory_stock_atomic', { p_product_id, p_warehouse_id, p_delta: quantity })` e inserta movimiento compensatorio en `inventory_movements` (`type: 'entry'`, `reference_type: 'red_box_cleared'`, `reference_id: id`, `status_to: 'available'`, `quantity`).
+       - Si `action === 'returned_provider'` y existe `purchase_id`: inserta en `provider_novelties` (`purchase_id`, `provider_id`, `product_id`, `novelty_type: 'rejection'`, `quantity`, `unit`, `reason`, `description: notes || red_box_code`).
+  4. **Componentes Reutilizables OPS (`docs/OPS_DESIGN_MANUAL.md`):**
+     - `SendToRedBoxModal` (`src/components/ops/SendToRedBoxModal.tsx`, con selector buscable de `product_id` cuando se invoque sin producto preseleccionado) y `RedBoxDrawerButton` (`src/components/ops/RedBoxDrawerButton.tsx`) con tokens `--ops-*` Día/Noche, badge Andon rojo (`#EF4444`), cero emojis (solo `lucide-react`) y suscripción Realtime a `red_box_items`.
+     - Integración del botón/bandeja en `/ops/driver/delivery/[id]` (y acceso rápido desde `/ops/driver`), `/ops/rectificacion/[routeId]` (y bandeja desde `/ops/rectificacion`), `/ops/picking`, `/ops/recepcion`, `/ops/inventory`, `/ops/recogida` y `/ops/compras` (bandeja receptora en Compras para reposición/reclamo a proveedor).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Desde `/ops/driver/delivery/[id]` o `/ops/rectificacion/[routeId]`, al detectar producto fuera de estándar se envía a Caja Roja hacia `rectificar`/`alistar` creando `CR-XXXXXX` con transición `created`.
+  - **GC-2:** Desde `/ops/picking` (`alistar`) o `/ops/inventory`, enviar a Caja Roja descuenta el stock disponible vía `adminClient.rpc('adjust_inventory_stock_atomic', ...)` + `inventory_movements (type: 'exit', reference_type: 'quarantine_red_box')` para que no vuelva a alistarse; si luego se libera con `cleared_ok`, reingresa el stock.
+  - **GC-3:** Desde `/ops/recepcion` o `/ops/recogida`, la novedad viaja hasta `/ops/compras`, donde Compras la cierra como `replacement_requested`, `returned_to_provider` (registrando en `provider_novelties`) o `scrapped_merma`, conservando el historial completo en `red_box_transitions`.

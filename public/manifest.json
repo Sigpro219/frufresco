@@ -1,0 +1,21 @@
+{
+  "name": "onFRU OPS — FruFresco",
+  "short_name": "onFRU OPS",
+  "description": "Operaciones de compras, recogida y recepción en tiempo real",
+  "start_url": "/ops/recogida",
+  "display": "standalone",
+  "background_color": "#0A111C",
+  "theme_color": "#10B981",
+  "icons": [
+    {
+      "src": "/logosimbolo.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/logo-investments-symbol.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}

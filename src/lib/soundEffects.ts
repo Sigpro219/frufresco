@@ -93,3 +93,49 @@ export function playInboundOrderPing(force: boolean = false): boolean {
     return false;
   }
 }
+
+let pickupAlarmInterval: ReturnType<typeof setInterval> | null = null;
+
+function playPickupAlarmPulse(): void {
+  const ctx = getAudioContext();
+  if (!ctx || ctx.state === 'suspended') return;
+  try {
+    const t = ctx.currentTime;
+    const freqs = [880, 1174.66, 880];
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const offset = idx * 0.16;
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, t + offset);
+      gain.gain.setValueAtTime(0.28, t + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + offset + 0.13);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(t + offset);
+      osc.stop(t + offset + 0.13);
+    });
+  } catch (err) {
+    console.warn('[WebAudio] Error en alarma de recogida:', err);
+  }
+}
+
+/**
+ * Inicia un bucle sonoro cada 1800ms para alertas obligatorias de recogida (Escenario 540).
+ */
+export function startPickupAlarmLoop(): void {
+  if (typeof window === 'undefined') return;
+  if (pickupAlarmInterval) return;
+  playPickupAlarmPulse();
+  pickupAlarmInterval = setInterval(playPickupAlarmPulse, 1800);
+}
+
+/**
+ * Detiene determinísticamente el bucle sonoro de recogida.
+ */
+export function stopPickupAlarmLoop(): void {
+  if (pickupAlarmInterval) {
+    clearInterval(pickupAlarmInterval);
+    pickupAlarmInterval = null;
+  }
+}

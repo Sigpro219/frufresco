@@ -29,6 +29,7 @@ export async function generateMetadata(): Promise<Metadata> {
       const description = primary.meta_description || defaultDescription;
       return {
         metadataBase: new URL('https://frufresco.co'),
+        manifest: '/manifest.json',
         alternates: { canonical: '/' },
         title,
         description,
@@ -56,6 +57,7 @@ export async function generateMetadata(): Promise<Metadata> {
 
   return {
     metadataBase: new URL('https://frufresco.co'),
+    manifest: '/manifest.json',
     alternates: { canonical: '/' },
     title: defaultTitle,
     description: defaultDescription,

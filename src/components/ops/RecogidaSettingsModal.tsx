@@ -172,8 +172,8 @@ export default function RecogidaSettingsModal({
             gap: '6px',
             padding: '0.55rem 0.7rem',
             borderRadius: '10px',
-            backgroundColor: 'rgba(16, 185, 129, 0.1)',
-            color: '#34D399',
+            backgroundColor: 'var(--ops-pill-done-bg)',
+            color: 'var(--ops-pill-done-text)',
             fontSize: '0.78rem',
             fontWeight: 700,
           }}
@@ -182,7 +182,7 @@ export default function RecogidaSettingsModal({
         </div>
 
         {errorMsg && (
-          <div style={{ padding: '0.55rem', borderRadius: '8px', backgroundColor: 'rgba(239, 68, 68, 0.14)', color: '#FCA5A5', fontSize: '0.8rem', fontWeight: 700 }}>
+          <div style={{ padding: '0.55rem', borderRadius: '8px', backgroundColor: 'var(--ops-card-danger-bg)', color: 'var(--ops-badge-danger-text)', fontSize: '0.8rem', fontWeight: 700 }}>
             {errorMsg}
           </div>
         )}

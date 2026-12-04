@@ -39,7 +39,7 @@ export default function PickupWaveCard({
       ? 'rgba(16, 185, 129, 0.15)'
       : 'rgba(148, 163, 184, 0.14)';
 
-  const badgeColor = isUrgent ? '#F59E0B' : isReady ? '#10B981' : '#94A3B8';
+  const badgeColor = isUrgent ? 'var(--ops-badge-warn-text)' : isReady ? 'var(--ops-text-stock)' : 'var(--ops-text-muted)';
   const badgeText = isUrgent
     ? 'URGENTE'
     : isReady
@@ -161,8 +161,8 @@ export default function PickupWaveCard({
                 gap: '0.5rem',
                 padding: '0.4rem 0.55rem',
                 borderRadius: '8px',
-                backgroundColor: 'rgba(15, 23, 42, 0.45)',
-                border: '1px solid rgba(148, 163, 184, 0.14)',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
               }}
             >
               <div style={{ minWidth: 0, flex: 1 }}>
@@ -189,7 +189,7 @@ export default function PickupWaveCard({
                     flexWrap: 'wrap',
                   }}
                 >
-                  <span style={{ color: '#34D399', fontWeight: 700 }}>{loc.puestoLabel}</span>
+                  <span style={{ color: 'var(--ops-text-stock)', fontWeight: 700 }}>{loc.puestoLabel}</span>
                   <span>· {item.provider?.name || 'Proveedor'}</span>
                   {buyer && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
@@ -228,9 +228,9 @@ export default function PickupWaveCard({
           width: '100%',
           minHeight: '56px',
           borderRadius: '12px',
-          border: 'none',
-          backgroundColor: hasActiveTrip ? 'rgba(148, 163, 184, 0.2)' : '#10B981',
-          color: hasActiveTrip ? '#CBD5E1' : '#031810',
+          backgroundColor: hasActiveTrip ? 'var(--ops-chip-bg)' : '#10B981',
+          color: hasActiveTrip ? 'var(--ops-text-muted)' : '#031810',
+          border: hasActiveTrip ? '1px solid var(--ops-border)' : 'none',
           fontSize: '1rem',
           fontWeight: 900,
           letterSpacing: '0.02em',

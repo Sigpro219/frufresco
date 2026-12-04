@@ -171,10 +171,10 @@ export default function PickupValidationSheet({
           maxWidth: '520px',
           maxHeight: '92vh',
           overflowY: 'auto',
-          backgroundColor: '#070B12',
+          backgroundColor: 'var(--ops-surface)',
           borderTopLeftRadius: '20px',
           borderTopRightRadius: '20px',
-          border: '1.5px solid #243247',
+          border: '1.5px solid var(--ops-border)',
           padding: '1rem 1rem calc(1.4rem + env(safe-area-inset-bottom))',
           display: 'flex',
           flexDirection: 'column',
@@ -212,7 +212,7 @@ export default function PickupValidationSheet({
                   gap: '4px',
                   fontSize: '0.8rem',
                   fontWeight: 700,
-                  color: '#34D399',
+                  color: 'var(--ops-text-stock)',
                 }}
               >
                 <MapPin size={13} /> {loc.bodegaLabel} · {loc.puestoLabel}
@@ -231,9 +231,9 @@ export default function PickupValidationSheet({
               width: '48px',
               height: '48px',
               borderRadius: '12px',
-              border: '1px solid #243247',
-              backgroundColor: '#111927',
-              color: '#FFFFFF',
+              border: '1px solid var(--ops-border)',
+              backgroundColor: 'var(--ops-chip-bg)',
+              color: 'var(--ops-text)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -258,7 +258,7 @@ export default function PickupValidationSheet({
               borderRadius: '8px',
               border: '1px solid rgba(16, 185, 129, 0.4)',
               backgroundColor: 'rgba(16, 185, 129, 0.1)',
-              color: '#34D399',
+              color: 'var(--ops-text-stock)',
               fontSize: '0.8rem',
               fontWeight: 700,
               textDecoration: 'none',
@@ -316,7 +316,7 @@ export default function PickupValidationSheet({
                     borderRadius: '12px',
                     border: `2px solid ${quality === 'green' ? '#10B981' : 'var(--ops-border)'}`,
                     backgroundColor: quality === 'green' ? 'rgba(16, 185, 129, 0.16)' : 'var(--ops-surface)',
-                    color: quality === 'green' ? '#34D399' : 'var(--ops-text)',
+                    color: quality === 'green' ? 'var(--ops-text-stock)' : 'var(--ops-text)',
                     fontWeight: 800,
                     fontSize: '0.82rem',
                     display: 'flex',
@@ -340,7 +340,7 @@ export default function PickupValidationSheet({
                     borderRadius: '12px',
                     border: `2px solid ${quality === 'yellow' ? '#F59E0B' : 'var(--ops-border)'}`,
                     backgroundColor: quality === 'yellow' ? 'rgba(245, 158, 11, 0.16)' : 'var(--ops-surface)',
-                    color: quality === 'yellow' ? '#FBBF24' : 'var(--ops-text)',
+                    color: quality === 'yellow' ? 'var(--ops-badge-warn-text)' : 'var(--ops-text)',
                     fontWeight: 800,
                     fontSize: '0.82rem',
                     display: 'flex',
@@ -364,7 +364,7 @@ export default function PickupValidationSheet({
                     borderRadius: '12px',
                     border: '2px solid rgba(239, 68, 68, 0.45)',
                     backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                    color: '#F87171',
+                    color: 'var(--ops-badge-danger-text)',
                     fontWeight: 800,
                     fontSize: '0.82rem',
                     display: 'flex',
@@ -381,7 +381,7 @@ export default function PickupValidationSheet({
 
             {quality === 'yellow' && (
               <div>
-                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: '#FBBF24', marginBottom: '0.3rem' }}>
+                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, color: 'var(--ops-badge-warn-text)', marginBottom: '0.3rem' }}>
                   OBSERVACIÓN DE CALIDAD *
                 </label>
                 <textarea
@@ -403,7 +403,7 @@ export default function PickupValidationSheet({
             )}
 
             {localError && (
-              <div style={{ padding: '0.6rem 0.75rem', borderRadius: '10px', backgroundColor: 'rgba(239, 68, 68, 0.14)', color: '#FCA5A5', fontSize: '0.82rem', fontWeight: 700 }}>
+              <div style={{ padding: '0.6rem 0.75rem', borderRadius: '10px', backgroundColor: 'rgba(239, 68, 68, 0.14)', color: 'var(--ops-badge-danger-text)', fontSize: '0.82rem', fontWeight: 700 }}>
                 {localError}
               </div>
             )}
@@ -457,7 +457,7 @@ export default function PickupValidationSheet({
             </button>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-              <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#FCA5A5' }}>
+              <label style={{ fontSize: '0.8rem', fontWeight: 800, color: 'var(--ops-badge-danger-text)' }}>
                 MOTIVO DEL RECHAZO *
               </label>
               {REJECTION_REASONS.map((r) => {
@@ -484,7 +484,7 @@ export default function PickupValidationSheet({
                       textAlign: 'left',
                     }}
                   >
-                    <Icon size={16} style={{ color: '#F87171' }} /> {r.label}
+                    <Icon size={16} style={{ color: 'var(--ops-badge-danger-text)' }} /> {r.label}
                   </button>
                 );
               })}
@@ -508,7 +508,7 @@ export default function PickupValidationSheet({
                   textAlign: 'left',
                 }}
               >
-                <HelpCircle size={16} style={{ color: '#F87171' }} /> Otro motivo
+                <HelpCircle size={16} style={{ color: 'var(--ops-badge-danger-text)' }} /> Otro motivo
               </button>
 
               {selectedReason === '__OTHER__' && (
@@ -532,7 +532,7 @@ export default function PickupValidationSheet({
             </div>
 
             <div>
-              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 800, color: '#FCA5A5', marginBottom: '0.35rem' }}>
+              <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: 800, color: 'var(--ops-badge-danger-text)', marginBottom: '0.35rem' }}>
                 FOTO OBLIGATORIA DE EVIDENCIA *
               </label>
               <label
@@ -545,7 +545,7 @@ export default function PickupValidationSheet({
                   borderRadius: '12px',
                   border: '1.5px dashed rgba(239, 68, 68, 0.6)',
                   backgroundColor: 'rgba(239, 68, 68, 0.08)',
-                  color: '#FCA5A5',
+                  color: 'var(--ops-badge-danger-text)',
                   fontWeight: 800,
                   fontSize: '0.9rem',
                   cursor: 'pointer',
@@ -571,7 +571,7 @@ export default function PickupValidationSheet({
             </div>
 
             {localError && (
-              <div style={{ padding: '0.6rem 0.75rem', borderRadius: '10px', backgroundColor: 'rgba(239, 68, 68, 0.14)', color: '#FCA5A5', fontSize: '0.82rem', fontWeight: 700 }}>
+              <div style={{ padding: '0.6rem 0.75rem', borderRadius: '10px', backgroundColor: 'rgba(239, 68, 68, 0.14)', color: 'var(--ops-badge-danger-text)', fontSize: '0.82rem', fontWeight: 700 }}>
                 {localError}
               </div>
             )}

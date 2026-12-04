@@ -32,6 +32,7 @@ export interface RecogidaPurchase {
   notes?: string | null;
   created_at?: string | null;
   voided_at?: string | null;
+  pickup_dispatch_id?: string | null;
   pickup_trip_id?: string | null;
   pickup_claimed_by?: string | null;
   pickup_claimed_at?: string | null;

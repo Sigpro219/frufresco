@@ -69,6 +69,7 @@ interface Purchase {
     variant_label?: string;
     task_id?: string;
     provider_id?: string;
+    pickup_dispatch_id?: string | null;
     provider?: {
         name: string;
     };
@@ -365,6 +366,35 @@ export default function ReceptionPage() {
                 .eq('id', selectedItem.id);
 
             if (purchaseError) throw purchaseError;
+
+            // Escenario 540: Cerrar despacho de recogida solo cuando Recepción finaliza todos sus ítems entregados
+            if (selectedItem.pickup_dispatch_id) {
+                try {
+                    const { data: dispatchItems } = await supabase
+                        .from('purchases')
+                        .select('id, status')
+                        .eq('pickup_dispatch_id', selectedItem.pickup_dispatch_id)
+                        .neq('status', 'rejected')
+                        .is('voided_at', null);
+
+                    const allReceived =
+                        Array.isArray(dispatchItems) &&
+                        dispatchItems.length > 0 &&
+                        dispatchItems.every((di) => String(di.status || '').startsWith('received_'));
+
+                    if (allReceived) {
+                        await supabase
+                            .from('pickup_dispatches')
+                            .update({
+                                status: 'received_closed',
+                                received_closed_at: new Date().toISOString(),
+                            })
+                            .eq('id', selectedItem.pickup_dispatch_id);
+                    }
+                } catch (dispatchCloseErr) {
+                    console.warn('Error verificando cierre de pickup_dispatch:', dispatchCloseErr);
+                }
+            }
 
             // Resolve any active provider novelties for this purchase (e.g. quality warnings from pickup)
             await supabase

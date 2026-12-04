@@ -10,6 +10,15 @@ import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
 import PickupWaveCard from '@/components/ops/PickupWaveCard';
 import PickupValidationSheet from '@/components/ops/PickupValidationSheet';
 import RecogidaSettingsModal from '@/components/ops/RecogidaSettingsModal';
+import RecogidaDispatchPanel, {
+  PickupDispatchRecord,
+  OnlineOperatorPresence,
+} from '@/components/ops/RecogidaDispatchPanel';
+import {
+  unlockAudioContext,
+  startPickupAlarmLoop,
+  stopPickupAlarmLoop,
+} from '@/lib/soundEffects';
 import {
   RecogidaPurchase,
   RecogidaConfig,
@@ -39,7 +48,21 @@ import {
   User,
   Home,
   ListFilter,
+  Bell,
+  BellRing,
+  CheckSquare,
 } from 'lucide-react';
+
+function urlBase64ToUint8Array(base64String: string): Uint8Array {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; ++i) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
 
 function generateUuid(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -58,7 +81,7 @@ export default function RecogidaPage() {
   const [loading, setLoading] = useState(true);
   const [purchases, setPurchases] = useState<RecogidaPurchase[]>([]);
   const [config, setConfig] = useState<RecogidaConfig>(DEFAULT_RECOGIDA_CONFIG);
-  const [activeTab, setActiveTab] = useState<'queue' | 'my_trip'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'my_trip' | 'dispatch'>('queue');
   const [viewFilter, setViewFilter] = useState<'pending' | 'all'>('pending');
   const [selectedPurchase, setSelectedPurchase] = useState<RecogidaPurchase | null>(null);
   const [processing, setProcessing] = useState(false);
@@ -68,6 +91,14 @@ export default function RecogidaPage() {
   const [showMenuSheet, setShowMenuSheet] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
   const [migrationMissing, setMigrationMissing] = useState(false);
+  const [dispatches, setDispatches] = useState<PickupDispatchRecord[]>([]);
+  const [onlineOperators, setOnlineOperators] = useState<OnlineOperatorPresence[]>([]);
+  const [fallbackOperators, setFallbackOperators] = useState<Array<{ id: string; display_name: string; role: string }>>([]);
+  const [shiftAlertsActive, setShiftAlertsActive] = useState(false);
+  const [assigningDispatch, setAssigningDispatch] = useState(false);
+  const [reassigningId, setReassigningId] = useState<string | null>(null);
+  const [acceptingDispatch, setAcceptingDispatch] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -109,6 +140,16 @@ export default function RecogidaPage() {
     return (
       ['admin', 'ceo', 'gerencia', 'supervisor', 'sys_admin'].includes(role) ||
       customPermsNormalized.includes('*') ||
+      customPermsNormalized.includes('ops.recogida.settings')
+    );
+  }, [profile?.role, customPermsNormalized]);
+
+  const canDispatch = useMemo(() => {
+    const role = (profile?.role || '').toLowerCase();
+    return (
+      ['admin', 'ceo', 'gerencia', 'supervisor', 'sys_admin', 'operations', 'coordinador de operaciones'].includes(role) ||
+      customPermsNormalized.includes('*') ||
+      customPermsNormalized.includes('ops.recogida.dispatch') ||
       customPermsNormalized.includes('ops.recogida.settings')
     );
   }, [profile?.role, customPermsNormalized]);
@@ -165,6 +206,18 @@ export default function RecogidaPage() {
       }
 
       setPurchases((data || []) as RecogidaPurchase[]);
+
+      // Cargar despachos vivos (best-effort por si falta migración 540 en algún entorno)
+      const { data: dispatchRows, error: dispErr } = await supabase
+        .from('pickup_dispatches')
+        .select('*')
+        .neq('status', 'cancelled')
+        .gte('assigned_at', shiftStartISO)
+        .order('assigned_at', { ascending: false });
+
+      if (!dispErr && dispatchRows) {
+        setDispatches(dispatchRows as PickupDispatchRecord[]);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error cargando recogidas';
       console.error('Error fetching pickups:', msg);
@@ -179,6 +232,87 @@ export default function RecogidaPage() {
     return () => clearInterval(interval);
   }, [fetchRecogidaData]);
 
+  // Cargar lista fallback de staff operativo para selector de despacho
+  useEffect(() => {
+    if (!canDispatch) return;
+    let cancelled = false;
+    supabase
+      .from('profiles')
+      .select('id, role, contact_name, company_name, email')
+      .not('role', 'in', '("b2b_client","b2c_client","client")')
+      .limit(80)
+      .then(({ data }) => {
+        if (cancelled || !data) return;
+        const mapped = data
+          .map((p: { id: string; role?: string | null; contact_name?: string | null; company_name?: string | null; email?: string | null }) => ({
+            id: p.id,
+            display_name: p.contact_name || p.company_name || p.email || 'Operador',
+            role: p.role || 'ops',
+          }))
+          .sort((a, b) => a.display_name.localeCompare(b.display_name));
+        setFallbackOperators(mapped);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canDispatch]);
+
+  // Supabase Realtime Presence + postgres_changes sobre pickup_dispatches
+  useEffect(() => {
+    if (!profile?.id) return;
+
+    const presenceChannel = supabase.channel('ops:recogida:presence', {
+      config: { presence: { key: profile.id } },
+    });
+
+    presenceChannel
+      .on('presence', { event: 'sync' }, () => {
+        const state = presenceChannel.presenceState() as Record<string, OnlineOperatorPresence[]>;
+        const list: OnlineOperatorPresence[] = [];
+        for (const key of Object.keys(state)) {
+          const entries = state[key];
+          if (entries && entries.length > 0) {
+            list.push(entries[0]);
+          }
+        }
+        setOnlineOperators(list);
+      })
+      .subscribe(async (status) => {
+        if (status === 'SUBSCRIBED') {
+          await presenceChannel.track({
+            user_id: profile.id,
+            display_name: profile.contact_name || profile.company_name || profile.email || 'Operador',
+            role: profile.role || 'ops',
+            online_at: new Date().toISOString(),
+          });
+        }
+      });
+
+    const dispatchChannel = supabase
+      .channel('ops:recogida:dispatches')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pickup_dispatches' },
+        () => {
+          void fetchRecogidaData(true);
+        }
+      )
+      .subscribe();
+
+    return () => {
+      void supabase.removeChannel(presenceChannel);
+      void supabase.removeChannel(dispatchChannel);
+    };
+  }, [profile?.id, profile?.contact_name, profile?.company_name, profile?.email, profile?.role, fetchRecogidaData]);
+
+  // Reloj vivo para SLA (>45s Sin respuesta) en despachos asignados
+  useEffect(() => {
+    const hasAssigned = dispatches.some((d) => d.status === 'assigned');
+    if (!hasAssigned) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 5000);
+    return () => clearInterval(timer);
+  }, [dispatches]);
+
   // Pre-filter by category permissions BEFORE waves and OpsStickyProgressBar
   const allowedPurchases = useMemo(() => {
     return purchases.filter((p) => {
@@ -190,13 +324,55 @@ export default function RecogidaPage() {
 
   const myUserId = profile?.id || null;
 
+  const assignedPendingDispatchIds = useMemo(
+    () => new Set(dispatches.filter((d) => d.status === 'assigned').map((d) => d.id)),
+    [dispatches]
+  );
+
+  const pendingMyDispatch = useMemo(
+    () =>
+      myUserId
+        ? dispatches.find((d) => d.assigned_to === myUserId && d.status === 'assigned') || null
+        : null,
+    [dispatches, myUserId]
+  );
+
+  const pendingMyDispatchItems = useMemo(() => {
+    if (!pendingMyDispatch) return [];
+    return allowedPurchases.filter((p) => p.pickup_dispatch_id === pendingMyDispatch.id);
+  }, [allowedPurchases, pendingMyDispatch]);
+
+  const myAwaitingReceptionDispatches = useMemo(() => {
+    if (!myUserId) return [];
+    return dispatches.filter(
+      (d) => d.assigned_to === myUserId && d.status === 'delivered_awaiting_reception'
+    );
+  }, [dispatches, myUserId]);
+
+  useEffect(() => {
+    if (pendingMyDispatch) {
+      startPickupAlarmLoop();
+      if (typeof navigator !== 'undefined') {
+        navigator.vibrate?.([300, 150, 300]);
+      }
+    } else {
+      stopPickupAlarmLoop();
+    }
+    return () => {
+      stopPickupAlarmLoop();
+    };
+  }, [pendingMyDispatch]);
+
   const myTripPurchases = useMemo(() => {
     if (!myUserId) return [];
     const mine = allowedPurchases.filter(
-      (p) => p.status === 'pending_pickup' && p.pickup_claimed_by === myUserId
+      (p) =>
+        p.status === 'pending_pickup' &&
+        p.pickup_claimed_by === myUserId &&
+        (!p.pickup_dispatch_id || !assignedPendingDispatchIds.has(p.pickup_dispatch_id))
     );
     return sortPurchasesByPhysicalRoute(mine, config.bodega_coords);
-  }, [allowedPurchases, myUserId, config.bodega_coords]);
+  }, [allowedPurchases, myUserId, config.bodega_coords, assignedPendingDispatchIds]);
 
   const myActiveTripId = myTripPurchases[0]?.pickup_trip_id || null;
 
@@ -331,8 +507,13 @@ export default function RecogidaPage() {
 
   const handleReleaseTrip = async () => {
     if (!myUserId || myTripPurchases.length === 0) return;
+    const hasSupervisorDispatch = myTripPurchases.some((p) => Boolean(p.pickup_dispatch_id));
+    if (hasSupervisorDispatch) {
+      showToast('Los paquetes asignados por supervisor no se pueden soltar.', 'error');
+      return;
+    }
     const unloadedIds = myTripPurchases
-      .filter((p) => !p.pickup_loaded_at)
+      .filter((p) => !p.pickup_loaded_at && !p.pickup_dispatch_id)
       .map((p) => p.id);
 
     if (unloadedIds.length === 0) {
@@ -499,6 +680,31 @@ export default function RecogidaPage() {
         evidenceUrl,
       });
 
+      if (purchase.pickup_dispatch_id) {
+        const { data: siblingItems } = await supabase
+          .from('purchases')
+          .select('id, status')
+          .eq('pickup_dispatch_id', purchase.pickup_dispatch_id)
+          .is('voided_at', null);
+
+        if (siblingItems && siblingItems.length > 0) {
+          const anyPending = siblingItems.some((s) => s.status === 'pending_pickup');
+          if (!anyPending) {
+            const anyDelivered = siblingItems.some((s) =>
+              ['picked_up', 'partial_pickup'].includes(s.status)
+            );
+            await supabase
+              .from('pickup_dispatches')
+              .update(
+                anyDelivered
+                  ? { status: 'delivered_awaiting_reception', delivered_at: new Date().toISOString() }
+                  : { status: 'cancelled' }
+              )
+              .eq('id', purchase.pickup_dispatch_id);
+          }
+        }
+      }
+
       if (typeof navigator !== 'undefined') navigator.vibrate?.(40);
       showToast('Rechazo registrado y compra reabierta.');
       setSelectedPurchase(null);
@@ -547,6 +753,32 @@ export default function RecogidaPage() {
         }
       }
 
+      const deliveredDispatchIds = Array.from(
+        new Set(
+          myTripLoadedItems
+            .map((i) => i.pickup_dispatch_id)
+            .filter((id): id is string => Boolean(id))
+        )
+      );
+      for (const dispatchId of deliveredDispatchIds) {
+        const { data: remainingPending } = await supabase
+          .from('purchases')
+          .select('id')
+          .eq('pickup_dispatch_id', dispatchId)
+          .eq('status', 'pending_pickup')
+          .is('voided_at', null);
+
+        if (!remainingPending || remainingPending.length === 0) {
+          await supabase
+            .from('pickup_dispatches')
+            .update({
+              status: 'delivered_awaiting_reception',
+              delivered_at: new Date().toISOString(),
+            })
+            .eq('id', dispatchId);
+        }
+      }
+
       if (typeof navigator !== 'undefined') navigator.vibrate?.(60);
       showToast(`Viaje entregado en bodega (${myTripLoadedKg} kg · ${myTripLoadedItems.length} ítems).`);
       setActiveTab('queue');
@@ -575,8 +807,137 @@ export default function RecogidaPage() {
     }
   };
 
+  const handleActivateShiftAlerts = async () => {
+    unlockAudioContext();
+    setShiftAlertsActive(true);
+    try {
+      if (typeof navigator !== 'undefined' && 'wakeLock' in navigator) {
+        const wl = (navigator as Navigator & { wakeLock?: { request: (type: string) => Promise<unknown> } }).wakeLock;
+        await wl?.request('screen').catch(() => {});
+      }
+      if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.register('/sw.js');
+        if ('Notification' in window && Notification.permission === 'default') {
+          await Notification.requestPermission();
+        }
+        const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
+        if (vapidPublicKey && 'PushManager' in window && Notification.permission === 'granted') {
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as unknown as BufferSource,
+            });
+          }
+          await fetch('/api/ops/push/subscribe', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ subscription: sub.toJSON() }),
+          });
+        }
+      }
+      showToast('Alertas de turno activadas (audio y notificaciones listas).');
+    } catch (err) {
+      console.warn('Error activando alertas de turno:', err);
+      showToast('Audio de turno activado en pantalla.');
+    }
+  };
+
+  const handleAssignPackage = async (purchaseIds: string[], targetUserId: string): Promise<boolean> => {
+    setAssigningDispatch(true);
+    try {
+      const res = await fetch('/api/ops/recogida/assign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ purchaseIds, targetUserId }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json?.error || 'Error asignando paquete.', 'error');
+        return false;
+      }
+      showToast(`Paquete ${json?.dispatch?.dispatch_code || ''} asignado.`);
+      await fetchRecogidaData(true);
+      return true;
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error asignando paquete.', 'error');
+      return false;
+    } finally {
+      setAssigningDispatch(false);
+    }
+  };
+
+  const handleReassignDispatch = async (dispatchId: string, targetUserId: string) => {
+    setReassigningId(dispatchId);
+    try {
+      const res = await fetch('/api/ops/recogida/reassign', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dispatchId, targetUserId }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json?.error || 'Error reasignando paquete.', 'error');
+        return;
+      }
+      showToast(`Paquete ${json?.dispatch?.dispatch_code || ''} reasignado.`);
+      await fetchRecogidaData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error reasignando.', 'error');
+    } finally {
+      setReassigningId(null);
+    }
+  };
+
+  const handleAcceptDispatch = async () => {
+    if (!pendingMyDispatch) return;
+    setAcceptingDispatch(true);
+    try {
+      const res = await fetch('/api/ops/recogida/accept', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dispatchId: pendingMyDispatch.id }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        showToast(json?.error || 'Error aceptando recogida.', 'error');
+        return;
+      }
+      stopPickupAlarmLoop();
+      showToast(`Paquete ${pendingMyDispatch.dispatch_code} aceptado.`);
+      setActiveTab('my_trip');
+      await fetchRecogidaData(true);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error aceptando recogida.', 'error');
+    } finally {
+      setAcceptingDispatch(false);
+    }
+  };
+
+  const availableForDispatch = useMemo(
+    () =>
+      allowedPurchases.filter(
+        (p) => p.status === 'pending_pickup' && !p.pickup_dispatch_id && !p.pickup_claimed_by
+      ),
+    [allowedPurchases]
+  );
+
   return (
     <div style={{ minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)', paddingBottom: '5rem' }}>
+      <style jsx>{`
+        .ops-recogida-sticky-shell {
+          position: sticky;
+          top: 0;
+          z-index: 40;
+          background-color: var(--ops-hud-bg);
+          border-bottom: 1px solid var(--ops-border);
+        }
+        @media (min-width: 768px) {
+          .ops-recogida-sticky-shell {
+            top: 63px;
+          }
+        }
+      `}</style>
       {/* Toast notification (replaces blocking alert/prompt) */}
       {toast && (
         <div
@@ -601,62 +962,201 @@ export default function RecogidaPage() {
         </div>
       )}
 
-      {/* Unified 52px Mobile-First Sticky HUD */}
-      <OpsMobileHudBar
-        primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : 'Cola'}
-        primaryValue={
-          myTripPurchases.length > 0
-            ? `${myTripLoadedKg}/${config.cart_capacity_kg} kg`
-            : `${waves.length} ${waves.length === 1 ? 'viaje' : 'viajes'}`
-        }
-        primaryAccent={myTripPurchases.length > 0 ? 'green' : waves.some((w) => w.maturity === 'urgent') ? 'amber' : 'neutral'}
-        onPrimaryClick={() => setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : 'queue')}
-        completed={deliveredCount}
-        total={allowedPurchases.length}
-        desktopExtra={
-          <span
-            style={{
-              fontSize: '0.76rem',
-              fontWeight: 700,
-              color: '#CBD5E1',
-              padding: '0.25rem 0.55rem',
-              borderRadius: '8px',
-              backgroundColor: '#111927',
-              border: '1px solid #243247',
-              fontVariantNumeric: 'tabular-nums',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            En ruta: {inRouteCount} · Pend: {pendingTotalCount}
-          </span>
-        }
-        rightAction={
+      {/* Unified Sticky Shell (HUD + Tab Bar, conforme a docs/OPS_DESIGN_MANUAL.md) */}
+      <div className="ops-recogida-sticky-shell">
+        <OpsMobileHudBar
+          sticky={false}
+          primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : 'Cola'}
+          primaryValue={
+            myTripPurchases.length > 0
+              ? `${myTripLoadedKg}/${config.cart_capacity_kg} kg`
+              : `${waves.length} ${waves.length === 1 ? 'viaje' : 'viajes'}`
+          }
+          primaryAccent={myTripPurchases.length > 0 ? 'green' : waves.some((w) => w.maturity === 'urgent') ? 'amber' : 'neutral'}
+          onPrimaryClick={() => setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : 'queue')}
+          completed={deliveredCount}
+          total={allowedPurchases.length}
+          desktopExtra={
+            <span
+              style={{
+                fontSize: '0.76rem',
+                fontWeight: 700,
+                color: 'var(--ops-text-secondary)',
+                padding: '0.25rem 0.55rem',
+                borderRadius: '8px',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
+                fontVariantNumeric: 'tabular-nums',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              En ruta: {inRouteCount} · Pend: {pendingTotalCount}
+            </span>
+          }
+          rightAction={
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <button
+                type="button"
+                onClick={handleActivateShiftAlerts}
+                aria-label="Activar alertas de turno"
+                title={shiftAlertsActive ? 'Alertas activas' : 'Iniciar Turno / Activar Alertas'}
+                style={{
+                  minWidth: '48px',
+                  height: '48px',
+                  padding: '0 0.65rem',
+                  borderRadius: '10px',
+                  border: shiftAlertsActive ? '1px solid #10B981' : '1px solid var(--ops-border)',
+                  backgroundColor: shiftAlertsActive ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+                  color: shiftAlertsActive ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  fontSize: '0.75rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                {shiftAlertsActive ? <BellRing size={17} /> : <Bell size={17} />}
+                <span className="hidden sm:inline">{shiftAlertsActive ? 'Turno Activo' : 'Activar Turno'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => fetchRecogidaData(false)}
+                aria-label="Actualizar"
+                style={{
+                  width: '48px',
+                  height: '48px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--ops-border)',
+                  backgroundColor: 'var(--ops-chip-bg)',
+                  color: '#10B981',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                <RefreshCw size={18} />
+              </button>
+            </div>
+          }
+          onOpenMenu={() => setShowMenuSheet(true)}
+        />
+
+        {/* Tab Bar dentro del sticky shell */}
+        <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0 0.9rem 0.65rem', display: 'flex', gap: '0.5rem' }}>
           <button
             type="button"
-            onClick={() => fetchRecogidaData(false)}
-            aria-label="Actualizar"
+            onClick={() => setActiveTab('queue')}
             style={{
-              width: '48px',
-              height: '48px',
-              borderRadius: '10px',
-              border: '1px solid #243247',
-              backgroundColor: '#111927',
-              color: '#34D399',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
+              flex: 1,
+              minHeight: '46px',
+              borderRadius: '12px',
+              border: `1.5px solid ${activeTab === 'queue' ? '#10B981' : 'var(--ops-border)'}`,
+              backgroundColor: activeTab === 'queue' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+              color: activeTab === 'queue' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+              fontWeight: 900,
+              fontSize: '0.86rem',
               cursor: 'pointer',
-              flexShrink: 0,
             }}
           >
-            <RefreshCw size={18} />
+            Cola ({waves.length})
           </button>
-        }
-        onOpenMenu={() => setShowMenuSheet(true)}
-      />
+          <button
+            type="button"
+            onClick={() => setActiveTab('my_trip')}
+            style={{
+              flex: 1,
+              minHeight: '46px',
+              borderRadius: '12px',
+              border: `1.5px solid ${activeTab === 'my_trip' ? '#10B981' : 'var(--ops-border)'}`,
+              backgroundColor: activeTab === 'my_trip' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+              color: activeTab === 'my_trip' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+              fontWeight: 900,
+              fontSize: '0.86rem',
+              cursor: 'pointer',
+            }}
+          >
+            Mi Viaje ({myTripPurchases.length})
+          </button>
+          {canDispatch && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('dispatch')}
+              style={{
+                flex: 1,
+                minHeight: '46px',
+                borderRadius: '12px',
+                border: `1.5px solid ${activeTab === 'dispatch' ? '#10B981' : 'var(--ops-border)'}`,
+                backgroundColor: activeTab === 'dispatch' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+                color: activeTab === 'dispatch' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+                fontWeight: 900,
+                fontSize: '0.86rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '5px',
+                cursor: 'pointer',
+              }}
+            >
+              <CheckSquare size={15} />
+              Despacho ({availableForDispatch.length})
+            </button>
+          )}
+        </div>
+      </div>
 
       {/* Main Content */}
       <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0.85rem 0.9rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        {!shiftAlertsActive && (
+          <button
+            type="button"
+            onClick={handleActivateShiftAlerts}
+            style={{
+              width: '100%',
+              minHeight: '46px',
+              padding: '0.6rem 0.85rem',
+              borderRadius: '12px',
+              border: '1px solid var(--ops-card-partial-border)',
+              backgroundColor: 'var(--ops-card-partial-bg)',
+              color: 'var(--ops-pill-partial-text)',
+              fontWeight: 800,
+              fontSize: '0.84rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+              cursor: 'pointer',
+            }}
+          >
+            <Bell size={16} />
+            Iniciar Turno / Activar Alertas Sonoras y Push
+          </button>
+        )}
+
+        {myAwaitingReceptionDispatches.length > 0 && (
+          <div
+            style={{
+              padding: '0.7rem 0.85rem',
+              borderRadius: '12px',
+              border: '1px solid var(--ops-card-partial-border)',
+              backgroundColor: 'var(--ops-card-partial-bg)',
+              color: 'var(--ops-pill-partial-text)',
+              fontSize: '0.82rem',
+              fontWeight: 800,
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+            }}
+          >
+            <PackageCheck size={16} />
+            Tienes {myAwaitingReceptionDispatches.length} paquete(s) en espera de cierre en Recepción ({myAwaitingReceptionDispatches.map((d) => d.dispatch_code).join(', ')}).
+          </div>
+        )}
+
         {migrationMissing && (
           <div
             style={{
@@ -664,7 +1164,7 @@ export default function RecogidaPage() {
               borderRadius: '12px',
               border: '1px solid rgba(245, 158, 11, 0.5)',
               backgroundColor: 'rgba(245, 158, 11, 0.12)',
-              color: '#FBBF24',
+              color: 'var(--ops-badge-warn-text)',
               fontSize: '0.82rem',
               fontWeight: 700,
               display: 'flex',
@@ -677,48 +1177,22 @@ export default function RecogidaPage() {
           </div>
         )}
 
-        {/* 2-Tab Bar (clean mobile-first, secondary filters live in hamburger menu) */}
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('queue')}
-            style={{
-              flex: 1,
-              minHeight: '48px',
-              borderRadius: '12px',
-              border: `1.5px solid ${activeTab === 'queue' ? '#10B981' : '#243247'}`,
-              backgroundColor: activeTab === 'queue' ? 'rgba(16, 185, 129, 0.14)' : '#111927',
-              color: activeTab === 'queue' ? '#34D399' : '#FFFFFF',
-              fontWeight: 900,
-              fontSize: '0.9rem',
-              cursor: 'pointer',
-            }}
-          >
-            Cola de Viajes ({waves.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('my_trip')}
-            style={{
-              flex: 1,
-              minHeight: '48px',
-              borderRadius: '12px',
-              border: `1.5px solid ${activeTab === 'my_trip' ? '#10B981' : '#243247'}`,
-              backgroundColor: activeTab === 'my_trip' ? 'rgba(16, 185, 129, 0.14)' : '#111927',
-              color: activeTab === 'my_trip' ? '#34D399' : '#FFFFFF',
-              fontWeight: 900,
-              fontSize: '0.9rem',
-              cursor: 'pointer',
-            }}
-          >
-            Mi Viaje ({myTripPurchases.length})
-          </button>
-        </div>
-
         {loading ? (
           <div style={{ padding: '3rem 1rem', textAlign: 'center', color: 'var(--ops-text-muted)', fontWeight: 700 }}>
             Cargando viajes de Corabastos...
           </div>
+        ) : activeTab === 'dispatch' && canDispatch ? (
+          <RecogidaDispatchPanel
+            availablePurchases={availableForDispatch}
+            dispatches={dispatches}
+            onlineOperators={onlineOperators}
+            fallbackOperators={fallbackOperators}
+            nowMs={nowMs}
+            assigning={assigningDispatch}
+            reassigningId={reassigningId}
+            onAssignPackage={handleAssignPackage}
+            onReassignDispatch={handleReassignDispatch}
+          />
         ) : activeTab === 'queue' ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             {waves.length === 0 ? (
@@ -777,7 +1251,7 @@ export default function RecogidaPage() {
                           {item.provider?.name || 'Proveedor'} · Estado: {item.status}
                         </div>
                       </div>
-                      <span style={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: '#34D399' }}>
+                      <span style={{ fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: 'var(--ops-text-stock)' }}>
                         {item.picked_up_quantity ?? item.quantity} {item.purchase_unit || 'Kg'}
                       </span>
                     </div>
@@ -880,7 +1354,7 @@ export default function RecogidaPage() {
                       gap: '0.5rem',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.8rem', fontWeight: 900, color: '#FBBF24' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.8rem', fontWeight: 900, color: 'var(--ops-badge-warn-text)' }}>
                       <Zap size={14} /> DE PASO EN TU RUTA (+ SUMAR A MI VIAJE)
                     </div>
                     {nearbyStepInItems.slice(0, 2).map((cand) => {
@@ -949,7 +1423,7 @@ export default function RecogidaPage() {
                             {acct ? `${acct} ` : ''}{(item.product?.name || 'PRODUCTO').toUpperCase()}
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.2rem', fontSize: '0.8rem' }}>
-                            <span style={{ color: '#34D399', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <span style={{ color: 'var(--ops-text-stock)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                               <MapPin size={13} /> {loc.bodegaLabel} · {loc.puestoLabel}
                             </span>
                             <span style={{ color: 'var(--ops-text-muted)' }}>· {item.provider?.name || 'Proveedor'}</span>
@@ -966,7 +1440,7 @@ export default function RecogidaPage() {
                             {isLoaded ? item.picked_up_quantity : item.quantity} {item.purchase_unit || 'Kg'}
                           </div>
                           {isLoaded && (
-                            <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#34D399', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                            <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-stock)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                               <CheckCircle2 size={12} /> Cargado
                             </span>
                           )}
@@ -983,7 +1457,7 @@ export default function RecogidaPage() {
                               borderRadius: '10px',
                               border: '1px solid var(--ops-border)',
                               backgroundColor: 'transparent',
-                              color: '#34D399',
+                              color: 'var(--ops-text-stock)',
                               display: 'inline-flex',
                               alignItems: 'center',
                               justifyContent: 'center',
@@ -1005,7 +1479,7 @@ export default function RecogidaPage() {
                             borderRadius: '12px',
                             border: 'none',
                             backgroundColor: isLoaded ? 'rgba(16, 185, 129, 0.16)' : '#10B981',
-                            color: isLoaded ? '#34D399' : '#031810',
+                            color: isLoaded ? 'var(--ops-text-stock)' : '#031810',
                             fontWeight: 900,
                             fontSize: '0.94rem',
                             cursor: 'pointer',
@@ -1027,9 +1501,9 @@ export default function RecogidaPage() {
                     width: '100%',
                     minHeight: '58px',
                     borderRadius: '14px',
-                    border: 'none',
-                    backgroundColor: myTripLoadedItems.length > 0 ? '#10B981' : 'rgba(148, 163, 184, 0.2)',
-                    color: myTripLoadedItems.length > 0 ? '#031810' : '#CBD5E1',
+                    backgroundColor: myTripLoadedItems.length > 0 ? '#10B981' : 'var(--ops-chip-bg)',
+                    color: myTripLoadedItems.length > 0 ? '#031810' : 'var(--ops-text-muted)',
+                    border: myTripLoadedItems.length > 0 ? 'none' : '1px solid var(--ops-border)',
                     fontSize: '1.05rem',
                     fontWeight: 900,
                     display: 'flex',
@@ -1051,6 +1525,117 @@ export default function RecogidaPage() {
           </div>
         )}
       </div>
+
+      {/* Modal Fullscreen Bloqueante de Aceptación Obligatoria (Escenario 540) */}
+      {pendingMyDispatch && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 200,
+            backgroundColor: 'rgba(0, 0, 0, 0.88)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              borderRadius: '20px',
+              border: '2px solid #10B981',
+              backgroundColor: 'var(--ops-surface)',
+              color: 'var(--ops-text)',
+              padding: '1.25rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.9rem',
+              boxShadow: '0 24px 48px rgba(0,0,0,0.55)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+              <div
+                style={{
+                  width: '44px',
+                  height: '44px',
+                  borderRadius: '12px',
+                  backgroundColor: 'var(--ops-pill-done-bg)',
+                  color: 'var(--ops-pill-done-text)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                }}
+              >
+                <BellRing size={22} />
+              </div>
+              <div>
+                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#10B981', textTransform: 'uppercase' }}>
+                  Nuevo Paquete Asignado
+                </div>
+                <div style={{ fontSize: '1.2rem', fontWeight: 900, fontVariantNumeric: 'tabular-nums' }}>
+                  {pendingMyDispatch.dispatch_code} · {pendingMyDispatch.total_estimated_kg} kg ({pendingMyDispatch.item_count} ítems)
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '42vh', overflowY: 'auto' }}>
+              {pendingMyDispatchItems.map((item) => {
+                const loc = resolveBodegaAndPuesto(item);
+                const acct = item.product?.accounting_id ? `#${item.product.accounting_id}` : '';
+                return (
+                  <div
+                    key={item.id}
+                    style={{
+                      padding: '0.6rem 0.75rem',
+                      borderRadius: '10px',
+                      border: '1px solid var(--ops-border)',
+                      backgroundColor: 'var(--ops-chip-bg)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontWeight: 800, fontSize: '0.92rem' }}>
+                        {acct ? `${acct} ` : ''}{(item.product?.name || 'PRODUCTO').toUpperCase()}
+                      </div>
+                      <div style={{ fontSize: '0.75rem', color: 'var(--ops-text-secondary)' }}>
+                        {loc.bodegaLabel} · {loc.puestoLabel} · {item.provider?.name || 'Proveedor'}
+                      </div>
+                    </div>
+                    <span style={{ fontWeight: 900, fontVariantNumeric: 'tabular-nums', color: 'var(--ops-primary)', whiteSpace: 'nowrap' }}>
+                      {item.quantity} {item.purchase_unit || 'Kg'}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              disabled={acceptingDispatch}
+              onClick={handleAcceptDispatch}
+              style={{
+                width: '100%',
+                minHeight: '58px',
+                borderRadius: '14px',
+                border: 'none',
+                backgroundColor: '#10B981',
+                color: '#031810',
+                fontSize: '1.05rem',
+                fontWeight: 900,
+                cursor: acceptingDispatch ? 'not-allowed' : 'pointer',
+              }}
+            >
+              {acceptingDispatch ? 'ACEPTANDO...' : 'ACEPTAR RECOGIDA'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Sheet Validation */}
       <PickupValidationSheet
