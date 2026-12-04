@@ -15,6 +15,7 @@ interface OpsMobileHudBarProps {
   rightAction?: React.ReactNode;
   onOpenMenu: () => void;
   menuBadgeCount?: number;
+  sticky?: boolean;
 }
 
 export default function OpsMobileHudBar({
@@ -29,6 +30,7 @@ export default function OpsMobileHudBar({
   rightAction,
   onOpenMenu,
   menuBadgeCount = 0,
+  sticky = true,
 }: OpsMobileHudBarProps) {
   const safeTotal = Math.max(0, Number(total) || 0);
   const safeCompleted = Math.min(safeTotal, Math.max(0, Number(completed) || 0));
@@ -51,22 +53,22 @@ export default function OpsMobileHudBar({
 
   const valueColor =
     primaryAccent === 'red'
-      ? '#FCA5A5'
+      ? 'var(--ops-badge-danger-text, #FCA5A5)'
       : primaryAccent === 'amber'
-        ? '#FDE68A'
+        ? 'var(--ops-pill-partial-text, #FDE68A)'
         : primaryAccent === 'green'
-          ? '#34D399'
-          : '#FFFFFF';
+          ? 'var(--ops-text-stock, #34D399)'
+          : 'var(--ops-text, #FFFFFF)';
 
   return (
     <>
       <style>{`
         .ops-hud-sticky-bar {
-          position: sticky;
-          top: 0;
+          position: ${sticky ? 'sticky' : 'relative'};
+          top: ${sticky ? '0' : 'auto'};
           z-index: 50;
-          background-color: #070B12;
-          border-bottom: 1.5px solid #243247;
+          background-color: var(--ops-hud-bg, #070B12);
+          border-bottom: 1.5px solid var(--ops-border, #243247);
           display: flex;
           flex-direction: column;
           gap: 6px;
@@ -77,7 +79,7 @@ export default function OpsMobileHudBar({
         }
         @media (min-width: 768px) {
           .ops-hud-sticky-bar {
-            top: 60px;
+            top: ${sticky ? '63px' : 'auto'};
             padding: 0.5rem 1.25rem 0.6rem;
           }
           .ops-hud-desktop-only {
@@ -108,7 +110,7 @@ export default function OpsMobileHudBar({
               textAlign: 'left',
             }}
           >
-            <span style={{ fontSize: '0.72rem', fontWeight: 800, color: '#CBD5E1', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-secondary, #CBD5E1)', textTransform: 'uppercase', letterSpacing: '0.03em', whiteSpace: 'nowrap' }}>
               {primaryLabel}
             </span>
             <span
@@ -127,7 +129,7 @@ export default function OpsMobileHudBar({
                 style={{
                   fontSize: '0.76rem',
                   fontWeight: 700,
-                  color: '#CBD5E1',
+                  color: 'var(--ops-text-secondary, #CBD5E1)',
                   fontVariantNumeric: 'tabular-nums',
                   whiteSpace: 'nowrap',
                 }}
@@ -149,9 +151,9 @@ export default function OpsMobileHudBar({
                 width: '44px',
                 height: '44px',
                 borderRadius: '10px',
-                border: '1px solid #243247',
-                backgroundColor: '#111927',
-                color: '#FFFFFF',
+                border: '1px solid var(--ops-border, #243247)',
+                backgroundColor: 'var(--ops-chip-bg, #111927)',
+                color: 'var(--ops-text, #FFFFFF)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -201,7 +203,7 @@ export default function OpsMobileHudBar({
             <span style={{ color: accentColor, whiteSpace: 'nowrap' }}>
               Avance {pct}% ({safeCompleted}/{safeTotal})
             </span>
-            <span style={{ color: '#CBD5E1', whiteSpace: 'nowrap' }}>
+            <span style={{ color: 'var(--ops-text-secondary, #CBD5E1)', whiteSpace: 'nowrap' }}>
               Pendiente {pendingPct}% ({pendingCount})
             </span>
           </div>
@@ -210,7 +212,7 @@ export default function OpsMobileHudBar({
               width: '100%',
               height: '8px',
               borderRadius: '999px',
-              backgroundColor: '#1E293B',
+              backgroundColor: 'var(--ops-progress-track, #1E293B)',
               overflow: 'hidden',
             }}
           >

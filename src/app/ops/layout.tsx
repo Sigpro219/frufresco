@@ -21,6 +21,72 @@ import {
   RotateCcw
 } from 'lucide-react';
 
+const getOpsThemeVars = (dark: boolean): Record<string, string> => (
+    dark
+        ? {
+            '--ops-bg': '#0a111c',
+            '--ops-surface': '#121d2d',
+            '--ops-text': '#F9FAFB',
+            '--ops-text-secondary': '#CBD5E1',
+            '--ops-text-muted': '#8295a5',
+            '--ops-border': '#22354c',
+            '--ops-primary': '#10B981',
+            '--ops-hud-bg': '#070B12',
+            '--ops-chip-bg': '#111927',
+            '--ops-progress-track': '#1E293B',
+            '--ops-card-pending-bg': '#0F2138',
+            '--ops-card-pending-border': 'rgba(56, 189, 248, 0.55)',
+            '--ops-card-pending-accent': '#0EA5E9',
+            '--ops-card-partial-bg': 'rgba(245, 158, 11, 0.14)',
+            '--ops-card-partial-border': 'rgba(245, 158, 11, 0.65)',
+            '--ops-card-partial-accent': '#F59E0B',
+            '--ops-card-done-bg': '#070B12',
+            '--ops-card-done-border': '#1E293B',
+            '--ops-card-done-accent': '#334155',
+            '--ops-card-danger-bg': 'rgba(239, 68, 68, 0.16)',
+            '--ops-card-danger-border': 'rgba(239, 68, 68, 0.65)',
+            '--ops-pill-pending-bg': 'rgba(14, 165, 233, 0.22)',
+            '--ops-pill-pending-text': '#7DD3FC',
+            '--ops-pill-partial-bg': 'rgba(245, 158, 11, 0.24)',
+            '--ops-pill-partial-text': '#FDE68A',
+            '--ops-text-demand': '#BAE6FD',
+            '--ops-text-stock': '#34D399',
+            '--ops-badge-danger-text': '#FCA5A5',
+            '--ops-badge-warn-text': '#FDE047',
+        }
+        : {
+            '--ops-bg': '#F3F4F6',
+            '--ops-surface': '#FFFFFF',
+            '--ops-text': '#0F172A',
+            '--ops-text-secondary': '#334155',
+            '--ops-text-muted': '#64748B',
+            '--ops-border': '#CBD5E1',
+            '--ops-primary': '#059669',
+            '--ops-hud-bg': '#FFFFFF',
+            '--ops-chip-bg': '#F8FAFC',
+            '--ops-progress-track': '#E2E8F0',
+            '--ops-card-pending-bg': '#F0F9FF',
+            '--ops-card-pending-border': '#7DD3FC',
+            '--ops-card-pending-accent': '#0284C7',
+            '--ops-card-partial-bg': '#FFFBEB',
+            '--ops-card-partial-border': '#FCD34D',
+            '--ops-card-partial-accent': '#D97706',
+            '--ops-card-done-bg': '#F8FAFC',
+            '--ops-card-done-border': '#E2E8F0',
+            '--ops-card-done-accent': '#94A3B8',
+            '--ops-card-danger-bg': '#FEF2F2',
+            '--ops-card-danger-border': '#FCA5A5',
+            '--ops-pill-pending-bg': '#E0F2FE',
+            '--ops-pill-pending-text': '#0369A1',
+            '--ops-pill-partial-bg': '#FEF3C7',
+            '--ops-pill-partial-text': '#B45309',
+            '--ops-text-demand': '#0369A1',
+            '--ops-text-stock': '#047857',
+            '--ops-badge-danger-text': '#B91C1C',
+            '--ops-badge-warn-text': '#A16207',
+        }
+);
+
 export default function OpsLayout({ children }: { children: ReactNode }) {
     const { profile, loading } = useAuth();
     const router = useRouter();
@@ -50,23 +116,13 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         } catch (e) {}
 
         const root = document.documentElement;
-        if (isDarkMode) {
-            root.classList.add('dark');
-            root.style.setProperty('--ops-bg', '#0a111c');
-            root.style.setProperty('--ops-surface', '#121d2d');
-            root.style.setProperty('--ops-text', '#F9FAFB');
-            root.style.setProperty('--ops-text-muted', '#8295a5');
-            root.style.setProperty('--ops-border', '#22354c');
-            root.style.setProperty('--ops-primary', '#10B981');
-        } else {
-            root.classList.remove('dark');
-            root.style.setProperty('--ops-bg', '#F3F4F6');
-            root.style.setProperty('--ops-surface', '#FFFFFF');
-            root.style.setProperty('--ops-text', '#111827');
-            root.style.setProperty('--ops-text-muted', '#6B7280');
-            root.style.setProperty('--ops-border', '#E5E7EB');
-            root.style.setProperty('--ops-primary', '#10B981');
-        }
+        if (isDarkMode) root.classList.add('dark');
+        else root.classList.remove('dark');
+
+        const themeVars = getOpsThemeVars(isDarkMode);
+        Object.entries(themeVars).forEach(([k, v]) => {
+            root.style.setProperty(k, v);
+        });
     }, [isDarkMode]);
 
     useEffect(() => {
@@ -184,14 +240,9 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 minHeight: '100vh',
                 fontFamily: 'system-ui, -apple-system, sans-serif',
                 transition: 'background-color 0.3s, color 0.3s',
-                backgroundColor: isDarkMode ? '#0a111c' : '#F3F4F6',
-                color: isDarkMode ? '#F9FAFB' : '#111827',
-                ['--ops-bg' as any]: isDarkMode ? '#0a111c' : '#F3F4F6',
-                ['--ops-surface' as any]: isDarkMode ? '#121d2d' : '#FFFFFF',
-                ['--ops-text' as any]: isDarkMode ? '#F9FAFB' : '#111827',
-                ['--ops-text-muted' as any]: isDarkMode ? '#8295a5' : '#6B7280',
-                ['--ops-border' as any]: isDarkMode ? '#22354c' : '#E5E7EB',
-                ['--ops-primary' as any]: '#10B981'
+                backgroundColor: 'var(--ops-bg)',
+                color: 'var(--ops-text)',
+                ...(getOpsThemeVars(isDarkMode) as any),
             }}
         >
             <style>{`
@@ -367,12 +418,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
             </nav>
             <style jsx global>{`
                 :root {
-                    --ops-bg: ${isDarkMode ? '#0a111c' : '#F3F4F6'};
-                    --ops-surface: ${isDarkMode ? '#121d2d' : '#FFFFFF'};
-                    --ops-text: ${isDarkMode ? '#F9FAFB' : '#111827'};
-                    --ops-text-muted: ${isDarkMode ? '#8295a5' : '#6B7280'};
-                    --ops-border: ${isDarkMode ? '#22354c' : '#E5E7EB'};
-                    --ops-primary: #10B981;
+                    ${Object.entries(getOpsThemeVars(isDarkMode)).map(([k, v]) => `${k}: ${v};`).join('\n                    ')}
                 }
                 body {
                     margin: 0;

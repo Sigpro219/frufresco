@@ -263,7 +263,7 @@ export default function CashOperationsPage() {
             value: dailyBudget > 0 ? formatMoney(saldoCaja) : 'Sin Asignar', 
             icon: <Coins size={18} strokeWidth={1.5} style={{ color: saldoCaja < 300000 && dailyBudget > 0 ? '#DC2626' : THEME.colors.primary }} />, 
             color: saldoCaja < 300000 && dailyBudget > 0 ? '#DC2626' : THEME.colors.textMain,
-            helper: dailyBudget > 0 ? `Presupuesto Base: ${formatMoney(dailyBudget)}` : 'Asignar en Tesorería'
+            helper: dailyBudget > 0 ? `Presupuesto Base: ${formatMoney(dailyBudget)}` : 'Asignar en Compras & Caja'
         },
         { 
             label: 'Materia Prima (Hoy)', 

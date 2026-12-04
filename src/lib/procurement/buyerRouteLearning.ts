@@ -139,13 +139,21 @@ export function sortBuyerGroups<T extends BuyerSortableGroup>(
     providerBodegaMap: Record<string, number>
 ): T[] {
     const copy = [...groups];
+    const isBottomCompleted = (g: BuyerSortableGroup) => g.status === 'completed' && !g.hasRejection;
 
     if (mode === 'alpha') {
-        return copy.sort(compareAlphaEs);
+        return copy.sort((a, b) => {
+            const doneDiff = Number(isBottomCompleted(a)) - Number(isBottomCompleted(b));
+            if (doneDiff !== 0) return doneDiff;
+            return compareAlphaEs(a, b);
+        });
     }
 
     if (mode === 'alerts') {
         return copy.sort((a, b) => {
+            const doneDiff = Number(isBottomCompleted(a)) - Number(isBottomCompleted(b));
+            if (doneDiff !== 0) return doneDiff;
+
             const sevDiff = getAlertSeverity(a) - getAlertSeverity(b);
             if (sevDiff !== 0) return sevDiff;
 
@@ -160,6 +168,9 @@ export function sortBuyerGroups<T extends BuyerSortableGroup>(
 
     // mode === 'route'
     return copy.sort((a, b) => {
+        const doneDiff = Number(isBottomCompleted(a)) - Number(isBottomCompleted(b));
+        if (doneDiff !== 0) return doneDiff;
+
         const urgentDiff = getUrgentSeverity(a) - getUrgentSeverity(b);
         if (urgentDiff !== 0) return urgentDiff;
 

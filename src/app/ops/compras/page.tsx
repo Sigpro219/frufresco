@@ -8,7 +8,7 @@ import { isAbortError, diagnoseStorageError } from "@/lib/errorUtils";
 import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
-import { formatBogotaDate, getBogotaDateString, parseBogotaDate, addBogotaDays } from '@/lib/dateUtils';
+import { formatBogotaDate, getBogotaDateString, parseBogotaDate, addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { resolveInitialInventory } from '@/lib/inventory/resolveInitialInventory';
 import {
@@ -38,7 +38,8 @@ import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
 import {
   isActiveCashBudgetStatus,
   filterLivePurchases,
-  validateRolloverRequest,
+  buildWeeklyMedianKey,
+  computeWeeklyMedianPriceByProduct,
   DEFAULT_CASH_ROLLOVER_POLICY,
   parseAppSettingJson,
   type CashRolloverPolicy,
@@ -74,11 +75,13 @@ import {
   Banknote,
   Rocket,
   LayoutGrid,
+  ArrowUp,
   ArrowUpDown,
   MapPin,
   Printer,
   Home,
-  Receipt
+  Receipt,
+  Calculator
 } from 'lucide-react';
 
 interface ProcurementTask {
@@ -192,6 +195,17 @@ export default function ProcurementPage() {
   const [conversions, setConversions] = useState<any[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [availableDates, setAvailableDates] = useState<string[]>([]);
+  const selectedDateRef = useRef<string>("");
+  const filterCategoryRef = useRef<string>("");
+  const consolidationInFlightRef = useRef<Promise<{ hasChanges: boolean; syncedDates: string[] }> | null>(null);
+
+  useEffect(() => {
+    selectedDateRef.current = selectedDate;
+  }, [selectedDate]);
+
+  useEffect(() => {
+    filterCategoryRef.current = filterCategory;
+  }, [filterCategory]);
 
   // Onboarding Guide States
   const [showGuide, setShowGuide] = useState(false);
@@ -268,9 +282,19 @@ export default function ProcurementPage() {
   const [selectedBuyerFilter, setSelectedBuyerFilter] = useState<string>('ALL');
   const [rolloverPolicy, setRolloverPolicy] = useState<CashRolloverPolicy>(DEFAULT_CASH_ROLLOVER_POLICY);
   const [showCloseCashModal, setShowCloseCashModal] = useState(false);
+  const [showScrollTop, setShowScrollTop] = useState(false);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowScrollTop(window.scrollY > 320);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
   const [declaredReturnStr, setDeclaredReturnStr] = useState("");
-  const [declaredRolloverStr, setDeclaredRolloverStr] = useState("");
   const [cashActionLoading, setCashActionLoading] = useState(false);
+  const [weeklyMedianByKey, setWeeklyMedianByKey] = useState<Record<string, number>>({});
 
   // Quick Provider states
   const [isQuickProvider, setIsQuickProvider] = useState(false);
@@ -288,10 +312,39 @@ export default function ProcurementPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [targetDateLabel, setTargetDateLabel] = useState("");
   const [purchaseSuccess, setPurchaseSuccess] = useState(false);
-  const [quickPurchaseModalItem, setQuickPurchaseModalItem] = useState<ProcurementTask | null>(null);
-  const [quickPurchaseTargetQty, setQuickPurchaseTargetQty] = useState<number>(0);
-  const [quickPurchasePriceStr, setQuickPurchasePriceStr] = useState("");
-  const [isSubmittingQuickPurchase, setIsSubmittingQuickPurchase] = useState(false);
+
+  // Escenario 539: Calculadora Rápida Opcional (conversión a Kg / Unidad)
+  const [showCalc, setShowCalc] = useState(false);
+  const [calcUnit, setCalcUnit] = useState("Bulto");
+  const [calcQty, setCalcQty] = useState("");
+  const [calcFactor, setCalcFactor] = useState("");
+  const [calcPrice, setCalcPrice] = useState("");
+  const [calcOrigin, setCalcOrigin] = useState<{
+    unit: string;
+    qty: number;
+    factor: number;
+    unit_price: number;
+  } | null>(null);
+
+  const resolveBaseUnit = (unit?: string | null): "Kg" | "Unidad" => {
+    const u = (unit || "").trim().toLowerCase();
+    return u === "unidad" || u === "und" ? "Unidad" : "Kg";
+  };
+
+  const resetCalcState = () => {
+    setShowCalc(false);
+    setCalcUnit("Bulto");
+    setCalcQty("");
+    setCalcFactor("");
+    setCalcPrice("");
+    setCalcOrigin(null);
+  };
+
+  useEffect(() => {
+    if (!selectedTask) {
+      resetCalcState();
+    }
+  }, [selectedTask]);
 
   // Escenario 499 states (Paridad 495 + Cash Budgets + Route ML + Comprobante)
   const [catalogById, setCatalogById] = useState<Record<string, CatalogFamilyMember>>({});
@@ -342,78 +395,116 @@ export default function ProcurementPage() {
     }
 
     setFilterCategory(initialCategory);
+    filterCategoryRef.current = initialCategory;
 
     const initLoad = async () => {
       setLoading(true);
       setIsConsolidating(true);
+      const todayBogotaInit = getBogotaDateString();
+      const tomorrowBogotaInit = addBogotaDays(todayBogotaInit, 1);
+
+      // Disparar catálogos secundarios e historial en paralelo desde t=0 sin bloquear fetchTasks
+      const backgroundCatalogPromise = Promise.allSettled([
+        fetchProviders(signal),
+        fetchConversions(signal),
+        fetchBuyerRouteHistory(signal),
+        (async () => {
+          const { data: settingsRows } = await supabase
+            .from('app_settings')
+            .select('key, value')
+            .in('key', ['procurement_sublist_assignments', 'procurement_cash_rollover_policy'])
+            .abortSignal(signal as any);
+          if (settingsRows && isMounted.current && !signal.aborted) {
+            settingsRows.forEach((row: any) => {
+              if (row.key === 'procurement_sublist_assignments') {
+                setSublistAssignments(parseAppSettingJson<SublistAssignmentMap>(row.value, {}));
+              } else if (row.key === 'procurement_cash_rollover_policy') {
+                setRolloverPolicy(parseAppSettingJson<CashRolloverPolicy>(row.value, DEFAULT_CASH_ROLLOVER_POLICY));
+              }
+            });
+          }
+        })(),
+        (async () => {
+          const { startUtcIso: weekStartUtc } = getBogotaDayRangeUtcIso(addBogotaDays(todayBogotaInit, -7));
+          const { data: weekRows } = await supabase
+            .from('purchases')
+            .select('product_id, purchase_unit, unit_price, created_at, status, voided_at')
+            .gte('created_at', weekStartUtc)
+            .abortSignal(signal as any);
+          if (weekRows && isMounted.current && !signal.aborted) {
+            setWeeklyMedianByKey(computeWeeklyMedianPriceByProduct(weekRows as any[]));
+          }
+        })()
+      ]);
+
+      let uniqueDates: string[] = [];
+      let defaultDate = todayBogotaInit;
       try {
-        await runConsolidation(signal);
+        const [datesRes, targetRes] = await Promise.all([
+          supabase
+            .from("procurement_tasks")
+            .select("delivery_date")
+            .gte("delivery_date", todayBogotaInit)
+            .abortSignal(signal as any),
+          getTargetDeliveryDate(signal)
+        ]);
+        if (datesRes.data) {
+          uniqueDates = Array.from(new Set(datesRes.data.map((d: any) => d.delivery_date as string)))
+            .filter((d): d is string => Boolean(d) && d >= todayBogotaInit)
+            .sort();
+          if (isMounted.current && !signal.aborted) {
+            setAvailableDates(uniqueDates);
+          }
+        }
+        if (targetRes) defaultDate = targetRes;
       } catch (err) {
         if (!isAbortError(err)) {
-          console.error("Auto consolidation failed:", err);
-        }
-      } finally {
-        if (isMounted.current && !signal.aborted) {
-          setIsConsolidating(false);
-
-          // Fetch available dates >= todayBogota in ascending order (never historical dates)
-          const todayBogotaInit = getBogotaDateString();
-          const tomorrowBogotaInit = addBogotaDays(todayBogotaInit, 1);
-          let uniqueDates: string[] = [];
-          try {
-            const { data } = await supabase
-              .from("procurement_tasks")
-              .select("delivery_date")
-              .gte("delivery_date", todayBogotaInit);
-            if (data) {
-              uniqueDates = Array.from(new Set(data.map((d: any) => d.delivery_date as string)))
-                .filter((d): d is string => Boolean(d) && d >= todayBogotaInit)
-                .sort();
-              setAvailableDates(uniqueDates);
-            }
-          } catch (err) {
-            console.error("Error loading available dates:", err);
-          }
-
-          // Decide target date: cutoff default, else today, else tomorrow (never jump to distant future)
-          const defaultDate = await getTargetDeliveryDate(signal);
-          let dateToUse = defaultDate;
-          if (!uniqueDates.includes(defaultDate)) {
-            if (uniqueDates.includes(todayBogotaInit)) dateToUse = todayBogotaInit;
-            else if (uniqueDates.includes(tomorrowBogotaInit)) dateToUse = tomorrowBogotaInit;
-          }
-
-          setSelectedDate(dateToUse);
-
-          await Promise.all([
-            fetchTasks(signal, initialCategory, dateToUse),
-            fetchProviders(signal),
-            fetchConversions(signal),
-            fetchCashBudgets(dateToUse, signal),
-            fetchBuyerRouteHistory(signal),
-            (async () => {
-              try {
-                const { data: settingsRows } = await supabase
-                  .from('app_settings')
-                  .select('key, value')
-                  .in('key', ['procurement_sublist_assignments', 'procurement_cash_rollover_policy'])
-                  .abortSignal(signal as any);
-                if (settingsRows && isMounted.current && !signal.aborted) {
-                  settingsRows.forEach((row: any) => {
-                    if (row.key === 'procurement_sublist_assignments') {
-                      setSublistAssignments(parseAppSettingJson<SublistAssignmentMap>(row.value, {}));
-                    } else if (row.key === 'procurement_cash_rollover_policy') {
-                      setRolloverPolicy(parseAppSettingJson<CashRolloverPolicy>(row.value, DEFAULT_CASH_ROLLOVER_POLICY));
-                    }
-                  });
-                }
-              } catch {
-                // Non-blocking
-              }
-            })()
-          ]);
+          console.error("Error resolving initial operational date:", err);
         }
       }
+
+      if (!isMounted.current || signal.aborted) return;
+
+      let dateToUse = defaultDate;
+      if (uniqueDates.length > 0 && !uniqueDates.includes(defaultDate)) {
+        if (uniqueDates.includes(todayBogotaInit)) dateToUse = todayBogotaInit;
+        else if (uniqueDates.includes(tomorrowBogotaInit)) dateToUse = tomorrowBogotaInit;
+      }
+
+      setSelectedDate(dateToUse);
+      selectedDateRef.current = dateToUse;
+
+      // Pintar tareas y presupuesto inmediatamente sin esperar consolidación
+      await Promise.all([
+        fetchTasks(signal, initialCategory, dateToUse),
+        fetchCashBudgets(dateToUse, signal),
+      ]);
+
+      // Consolidación delta acotada (>= hoy Bogotá) en segundo plano sin bloquear UI
+      runConsolidation(signal)
+        .then(async (res) => {
+          if (!isMounted.current || signal.aborted) return;
+          const addedNewDate = res.syncedDates.some(d => d >= todayBogotaInit && !uniqueDates.includes(d));
+          if (addedNewDate) {
+            const mergedDates = Array.from(new Set([...uniqueDates, ...res.syncedDates.filter(d => d >= todayBogotaInit)])).sort();
+            setAvailableDates(mergedDates);
+          }
+          if (res.hasChanges || addedNewDate) {
+            await fetchTasks(signal, filterCategoryRef.current, selectedDateRef.current || dateToUse, { silent: true });
+          }
+        })
+        .catch((err) => {
+          if (!isAbortError(err)) {
+            console.error("Background consolidation failed:", err);
+          }
+        })
+        .finally(() => {
+          if (isMounted.current && !signal.aborted) {
+            setIsConsolidating(false);
+          }
+        });
+
+      await backgroundCatalogPromise;
     };
 
 
@@ -452,6 +543,7 @@ export default function ProcurementPage() {
       const { data, error } = await supabase
         .from("product_conversions")
         .select("*")
+        .order("created_at", { ascending: false })
         .abortSignal(signal as any);
 
       if (error) {
@@ -510,8 +602,8 @@ export default function ProcurementPage() {
     return `${dayName.charAt(0).toUpperCase() + dayName.slice(1)} ${day} ${month}`;
   };
 
-  const fetchTasks = async (signal?: AbortSignal, categoryFilter?: string, forceDate?: string) => {
-    setLoading(true);
+  const fetchTasks = async (signal?: AbortSignal, categoryFilter?: string, forceDate?: string, options?: { silent?: boolean }) => {
+    if (!options?.silent) setLoading(true);
     let targetDate = forceDate || selectedDate;
     if (!targetDate) {
       targetDate = await getTargetDeliveryDate(signal);
@@ -527,10 +619,6 @@ export default function ProcurementPage() {
     if (isMounted.current) setTargetDateLabel(targetDate);
 
     try {
-      // Check rules again for fetch
-      const { data: cutoffData } = await supabase.from('app_settings').select('value').eq('key', 'enable_cutoff_rules').single();
-      const cutoffEnabled = cutoffData?.value !== 'false';
-
       // 1. Load tasks
       let query = supabase.from("procurement_tasks")
         .select("*")
@@ -643,10 +731,14 @@ export default function ProcurementPage() {
         setTaskPurchases(currentPurchases);
 
         const noveltiesData = noveltiesRes.data;
-        // Filter out duplicate submissions (same task, purchase, type, and reason)
-        const unresolvedNovelties = (noveltiesData || []).filter((v, i, a) => 
-          a.findIndex((t: any) => (t.task_id === v.task_id && t.purchase_id === v.purchase_id && t.novelty_type === v.novelty_type && t.reason === v.reason)) === i
-        );
+        // Filter out duplicate submissions in O(n)
+        const seenNoveltyKeys = new Set<string>();
+        const unresolvedNovelties = (noveltiesData || []).filter((v: any) => {
+          const dedupeKey = JSON.stringify([v.task_id ?? null, v.purchase_id ?? null, v.novelty_type ?? null, v.reason ?? null]);
+          if (seenNoveltyKeys.has(dedupeKey)) return false;
+          seenNoveltyKeys.add(dedupeKey);
+          return true;
+        });
         setNovelties(unresolvedNovelties);
 
         // Map raw tasks to tasks with details
@@ -928,113 +1020,137 @@ export default function ProcurementPage() {
       });
   };
 
-  const runConsolidation = async (signal?: AbortSignal) => {
-    const targetDate = await getTargetDeliveryDate(signal);
-    if (!targetDate) return;
-
-    // 1. Obtener items de pedidos ACTIVOS (SIN RESTRICCIÓN DE FECHA - DESACTIVADO TEMPORALMENTE)
-    const { data: items, error: fetchErr } = await fetchAllRows<ConsolidatedOrderItemRow>(
-      (from, to) => supabase
-        .from("order_items")
-        .select(
-          `
-                    id, 
-                    quantity, 
-                    unit,
-                    product_id, 
-                    variant_label,
-                    nickname,
-                    selected_options,
-                    products(id, name, unit_of_measure, weight_kg, parent_id, min_inventory_level),
-                    orders!inner(delivery_date, status)
-                `,
-        )
-        .in("orders.status", ["pending_approval", "pending", "recibido", "para_compra", "approved", "picking", "in_preparation", "shipped", "delivered", "completed"])
-        .range(from, to)
-        .abortSignal(signal as any)
-    );
-
-    if (fetchErr) {
-      if (isAbortError(fetchErr)) return;
-      console.error("Error fetching items for consolidation:", fetchErr);
-      return;
+  const runConsolidation = async (signal?: AbortSignal): Promise<{ hasChanges: boolean; syncedDates: string[] }> => {
+    if (consolidationInFlightRef.current) {
+      return consolidationInFlightRef.current;
     }
 
-    if (!items || items.length === 0) {
-      return;
-    }
+    const job = (async (): Promise<{ hasChanges: boolean; syncedDates: string[] }> => {
+      const targetDate = await getTargetDeliveryDate(signal);
+      if (!targetDate) return { hasChanges: false, syncedDates: [] };
 
-    // 2. Agrupar por producto, variante canónica Y FECHA
-    const totals: Record<
-      string,
-      {
-        qty: number;
-        unit: string;
-        pid: string;
-        variant: string;
-        delivery_date: string;
+      const todayBogota = getBogotaDateString();
+
+      // 1. Obtener items de pedidos vigentes desde hoy (evita escanear años históricos cerrados)
+      const { data: items, error: fetchErr } = await fetchAllRows<ConsolidatedOrderItemRow>(
+        (from, to) => supabase
+          .from("order_items")
+          .select(
+            `
+                      id, 
+                      quantity, 
+                      unit,
+                      product_id, 
+                      variant_label,
+                      nickname,
+                      selected_options,
+                      products(id, name, unit_of_measure, weight_kg, parent_id, min_inventory_level),
+                      orders!inner(delivery_date, status)
+                  `,
+          )
+          .gte("orders.delivery_date", todayBogota)
+          .in("orders.status", ["pending_approval", "pending", "recibido", "para_compra", "approved", "picking", "in_preparation", "shipped", "delivered", "completed"])
+          .range(from, to)
+          .abortSignal(signal as any)
+      );
+
+      if (fetchErr) {
+        if (isAbortError(fetchErr)) return { hasChanges: false, syncedDates: [] };
+        console.error("Error fetching items for consolidation:", fetchErr);
+        return { hasChanges: false, syncedDates: [] };
       }
-    > = {};
-    items.forEach((item: ConsolidatedOrderItemRow) => {
-      const pName = item.products?.name || item.nickname || '';
-      const canonicalVariant = getCanonicalProcurementSpec({
-        selected_options: item.selected_options,
-        variant_label: item.variant_label,
-        nickname: item.nickname,
-        product_name: pName,
-        product: item.products || { name: pName },
-        purchase_unit: item.products?.unit_of_measure || item.unit,
+
+      if (!items || items.length === 0) {
+        return { hasChanges: false, syncedDates: [] };
+      }
+
+      // 2. Agrupar por producto, variante canónica Y FECHA
+      const totals: Record<
+        string,
+        {
+          qty: number;
+          unit: string;
+          pid: string;
+          variant: string;
+          delivery_date: string;
+        }
+      > = {};
+      items.forEach((item: ConsolidatedOrderItemRow) => {
+        const pName = item.products?.name || item.nickname || '';
+        const canonicalVariant = getCanonicalProcurementSpec({
+          selected_options: item.selected_options,
+          variant_label: item.variant_label,
+          nickname: item.nickname,
+          product_name: pName,
+          product: item.products || { name: pName },
+          purchase_unit: item.products?.unit_of_measure || item.unit,
+        });
+        const norm = normalizeDemandToKg({
+          quantity: Number(item.quantity) || 0,
+          rawUnit: item.unit,
+          productUom: item.products?.unit_of_measure,
+          selectedOptions: item.selected_options,
+          variantLabel: item.variant_label,
+          productWeightKg: item.products?.weight_kg
+        });
+        const dDate = item.orders?.delivery_date || targetDate;
+        const key = `${item.product_id}_${canonicalVariant}_${dDate}`;
+        if (!totals[key]) {
+          totals[key] = {
+            qty: 0,
+            unit: norm.unitStr,
+            pid: item.product_id,
+            variant: canonicalVariant,
+            delivery_date: dDate,
+          };
+        }
+        totals[key].qty += norm.effectiveQty;
       });
-      const norm = normalizeDemandToKg({
-        quantity: Number(item.quantity) || 0,
-        rawUnit: item.unit,
-        productUom: item.products?.unit_of_measure,
-        selectedOptions: item.selected_options,
-        variantLabel: item.variant_label,
-        productWeightKg: item.products?.weight_kg
+
+      const syncedDates = Array.from(new Set([targetDate, ...Object.values(totals).map(t => t.delivery_date)])).filter(Boolean);
+      const { data: existingTasks } = syncedDates.length > 0
+        ? await supabase
+            .from("procurement_tasks")
+            .select("id, product_id, variant_label, delivery_date, total_requested, unit")
+            .in("delivery_date", syncedDates)
+            .abortSignal(signal as any)
+        : { data: [] as any[] };
+
+      const existingByKey = new Map<string, any>();
+      (existingTasks || []).forEach((et: any) => {
+        const key = `${et.product_id}_${et.variant_label || ''}_${et.delivery_date}`;
+        existingByKey.set(key, et);
       });
-      const dDate = item.orders?.delivery_date || targetDate;
-      const key = `${item.product_id}_${canonicalVariant}_${dDate}`;
-      if (!totals[key]) {
-        totals[key] = {
-          qty: 0,
-          unit: norm.unitStr,
-          pid: item.product_id,
-          variant: canonicalVariant,
-          delivery_date: dDate,
-        };
+
+      // 3. Upsert en procurement_tasks solo si hay filas nuevas o con delta real
+      const upsertRows = Object.entries(totals)
+        .map(([key, task]) => {
+          const roundedQty = Math.round(task.qty * 100) / 100;
+          const prev = existingByKey.get(key);
+          const qtyChanged = !prev || Math.abs(Number(prev.total_requested || 0) - roundedQty) > 0.009 || String(prev.unit || '') !== String(task.unit || '');
+          return qtyChanged ? {
+            product_id: task.pid,
+            variant_label: task.variant,
+            total_requested: roundedQty,
+            unit: task.unit,
+            delivery_date: task.delivery_date,
+          } : null;
+        })
+        .filter((row): row is NonNullable<typeof row> => row !== null);
+
+      let hasChanges = upsertRows.length > 0;
+
+      if (upsertRows.length > 0) {
+        const { error: upsertErr } = await supabase
+          .from("procurement_tasks")
+          .upsert(upsertRows, { onConflict: "product_id,variant_label,delivery_date" })
+          .abortSignal(signal as any);
+
+        if (upsertErr) {
+          if (isAbortError(upsertErr)) return { hasChanges: false, syncedDates };
+          console.error("Error upserting procurement tasks:", upsertErr);
+        }
       }
-      totals[key].qty += norm.effectiveQty;
-    });
-
-    // 3. Upsert en procurement_tasks en bloque (precisión 2 decimales) y purga de huérfanas
-    const upsertRows = Object.values(totals).map((task) => ({
-      product_id: task.pid,
-      variant_label: task.variant,
-      total_requested: Math.round(task.qty * 100) / 100,
-      unit: task.unit,
-      delivery_date: task.delivery_date,
-    }));
-
-    if (upsertRows.length > 0) {
-      const { error: upsertErr } = await supabase
-        .from("procurement_tasks")
-        .upsert(upsertRows, { onConflict: "product_id,variant_label,delivery_date" })
-        .abortSignal(signal as any);
-
-      if (upsertErr) {
-        if (isAbortError(upsertErr)) return;
-        console.error("Error upserting procurement tasks:", upsertErr);
-      }
-    }
-
-    const syncedDates = Array.from(new Set([targetDate, ...Object.values(totals).map(t => t.delivery_date)])).filter(Boolean);
-    if (syncedDates.length > 0) {
-      const { data: existingTasks } = await supabase
-        .from("procurement_tasks")
-        .select("id, product_id, variant_label, delivery_date, total_requested")
-        .in("delivery_date", syncedDates)
-        .abortSignal(signal as any);
 
       const orphanTasks = (existingTasks || []).filter((et: any) => {
         const key = `${et.product_id}_${et.variant_label || ''}_${et.delivery_date}`;
@@ -1042,6 +1158,7 @@ export default function ProcurementPage() {
       });
 
       if (orphanTasks.length > 0) {
+        hasChanges = true;
         const orphanIds = orphanTasks.map((o: any) => o.id);
         const { data: linkedPurchases } = await supabase
           .from("purchases")
@@ -1057,6 +1174,17 @@ export default function ProcurementPage() {
         if (toZero.length > 0) {
           await supabase.from("procurement_tasks").update({ total_requested: 0 }).in("id", toZero);
         }
+      }
+
+      return { hasChanges, syncedDates };
+    })();
+
+    consolidationInFlightRef.current = job;
+    try {
+      return await job;
+    } finally {
+      if (consolidationInFlightRef.current === job) {
+        consolidationInFlightRef.current = null;
       }
     }
   };
@@ -1523,18 +1651,6 @@ export default function ProcurementPage() {
   const handleDeclareCloseCash = async () => {
     if (!activeCashBudgetObj) return;
     const declaredReturn = Math.max(0, parseFloat(declaredReturnStr || "0") || 0);
-    const declaredRollover = Math.max(0, parseFloat(declaredRolloverStr || "0") || 0);
-    const currentStreak = Number(activeCashBudgetObj.rollover_streak_days) || 0;
-
-    const validation = validateRolloverRequest({
-      declaredRollover,
-      currentStreakDays: currentStreak,
-      policy: rolloverPolicy,
-    });
-    if (!validation.allowed) {
-      showToast(validation.reason || "Arrastre no permitido por política de caja.", "error");
-      return;
-    }
 
     setCashActionLoading(true);
     try {
@@ -1543,15 +1659,14 @@ export default function ProcurementPage() {
         .update({
           status: "pending_close",
           declared_return_amount: declaredReturn,
-          declared_rollover_amount: declaredRollover,
+          declared_rollover_amount: 0,
         })
         .eq("id", activeCashBudgetObj.id);
       if (error) throw error;
       setShowCloseCashModal(false);
       setDeclaredReturnStr("");
-      setDeclaredRolloverStr("");
       if (selectedDate) await fetchCashBudgets(selectedDate);
-      (window as any).showToast?.("Cierre de caja declarado. Pendiente verificación en Tesorería.", "success");
+      (window as any).showToast?.("Cierre de caja declarado. Pendiente verificación en Compras & Caja.", "success");
     } catch (err: any) {
       showToast("Error declarando cierre de caja: " + (err?.message || err), "error");
     } finally {
@@ -1577,106 +1692,6 @@ export default function ProcurementPage() {
     setTargetDateLabel(nextDate);
     fetchTasks(undefined, filterCategory, nextDate);
     fetchCashBudgets(nextDate);
-  };
-
-  const handleConfirmQuickPurchase = async () => {
-    if (!quickPurchaseModalItem || submitLockRef.current) return;
-    if (isFutureReadOnlyDate) {
-      showToast("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana.", "error");
-      return;
-    }
-    let provId = selectedProvider || localStorage.getItem('last_provider_id');
-    if (!provId && providers.length > 0) {
-      provId = providers[0].id;
-    }
-    if (!provId) {
-      showToast("Selecciona un proveedor primero en el modal de compras.", "error");
-      return;
-    }
-    const qtyToBuy = quickPurchaseTargetQty > 0
-      ? quickPurchaseTargetQty
-      : Math.max(0, (quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased);
-    if (qtyToBuy <= 0) {
-      setQuickPurchaseModalItem(null);
-      setQuickPurchaseTargetQty(0);
-      return;
-    }
-
-    const realUnitPrice = parseFloat(quickPurchasePriceStr.replace(',', '.'));
-    if (isNaN(realUnitPrice) || realUnitPrice <= 0) {
-      showToast('Precio inválido. Ingresa un precio unitario mayor a $0.', 'error');
-      return;
-    }
-
-    submitLockRef.current = true;
-    setIsSubmittingQuickPurchase(true);
-    try {
-      const cost = qtyToBuy * realUnitPrice;
-      const provObj = providers.find((p) => p.id === provId);
-      const quickPayMethod: 'cash' | 'credit' = provObj?.type === 'credito' ? 'credit' : 'cash';
-      if (quickPayMethod === 'cash' && pendingAcceptanceBudgets.length > 0) {
-        showToast("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.", "error");
-        setIsSubmittingQuickPurchase(false);
-        return;
-      }
-      const notesPayload = JSON.stringify({ buyer_id: buyerId, buyer_name: buyerName });
-      const quickLocationParts: string[] = [];
-      if (provObj?.warehouse_location) quickLocationParts.push(`Bodega ${provObj.warehouse_location}`);
-      if (provObj?.puesto) quickLocationParts.push(`Puesto ${provObj.puesto}`);
-      const quickPickupLocation = quickLocationParts.join(' | ') || provObj?.location || null;
-
-      const { error: pErr } = await supabase.from("purchases").insert({
-        task_id: quickPurchaseModalItem.id,
-        product_id: quickPurchaseModalItem.product_id,
-        variant_label: quickPurchaseModalItem.variant_label,
-        provider_id: provId,
-        quantity: qtyToBuy,
-        unit_price: realUnitPrice,
-        total_cost: cost,
-        voucher_image_url: null,
-        purchase_unit: quickPurchaseModalItem.unit || "Kg",
-        estimated_pickup_time: new Date().toISOString(),
-        pickup_location: quickPickupLocation,
-        status: "pending_pickup",
-        budget_id: activeAuthorizedBudgetId,
-        payment_method: quickPayMethod,
-        notes: notesPayload,
-      });
-      if (pErr) throw pErr;
-
-      const resolvedQuickLoc = resolveBodegaAndPuesto({
-        pickup_location: quickPickupLocation,
-        provider: provObj ? { warehouse_location: provObj.warehouse_location, puesto: provObj.puesto } : null,
-      });
-      captureBodegaGpsSampleSilent(supabase, resolvedQuickLoc.bodegaKey);
-
-      const nextTotalPurchased = Number(((quickPurchaseModalItem.total_purchased || 0) + qtyToBuy).toFixed(2));
-      const { error: tErr } = await supabase
-        .from("procurement_tasks")
-        .update({
-          total_purchased: nextTotalPurchased,
-          status: "completed"
-        })
-        .eq("id", quickPurchaseModalItem.id);
-      if (tErr) throw tErr;
-
-      if (typeof navigator !== "undefined") navigator.vibrate?.(40);
-      const nextBalance = receivedCash - (spentCash + (quickPayMethod === 'cash' ? cost : 0));
-      setQuickPurchaseModalItem(null);
-      setQuickPurchaseTargetQty(0);
-      setQuickPurchasePriceStr("");
-      (window as any).showToast?.(
-        `Compra registrada. Saldo en mano: ${formatMoney(nextBalance)}`,
-        "success"
-      );
-      fetchTasks(undefined, filterCategory, selectedDate);
-      if (selectedDate) fetchCashBudgets(selectedDate);
-    } catch (err: any) {
-      showToast("Error en compra rápida: " + (err?.message || err), "error");
-    } finally {
-      submitLockRef.current = false;
-      setIsSubmittingQuickPurchase(false);
-    }
   };
 
   const handleSavePurchase = async () => {
@@ -1760,7 +1775,11 @@ export default function ProcurementPage() {
       }
 
       // 1. Guardar la compra (Modo Lluvia: sin foto obligatoria)
-      const notesPayload = JSON.stringify({ buyer_id: buyerId, buyer_name: buyerName });
+      const notesPayload = JSON.stringify({
+        buyer_id: buyerId,
+        buyer_name: buyerName,
+        ...(calcOrigin ? { calc_origin: calcOrigin } : {}),
+      });
 
       const { error: pErr } = await supabase.from("purchases").insert({
         task_id: selectedTask.id,
@@ -1799,12 +1818,17 @@ export default function ProcurementPage() {
       let baseQtyToAdd = parseFloat(qty);
 
       // Buscar si hay una conversión para este producto y la unidad seleccionada
-      const conversion = conversions.find(
-        (c) =>
-          c.product_id === selectedTask.product_id &&
-          c.from_unit === purchaseUnit &&
-          c.to_unit === selectedTask.unit,
-      );
+      const normalizedPurchaseUnit = (purchaseUnit || "").trim().toLowerCase();
+      const normalizedTaskUnit = (selectedTask.unit || "").trim().toLowerCase();
+      const conversion =
+        normalizedPurchaseUnit !== normalizedTaskUnit
+          ? conversions.find(
+              (c) =>
+                c.product_id === selectedTask.product_id &&
+                c.from_unit === purchaseUnit &&
+                c.to_unit === selectedTask.unit,
+            )
+          : undefined;
 
       if (conversion) {
         baseQtyToAdd =
@@ -1885,13 +1909,13 @@ export default function ProcurementPage() {
 
       setSelectedTask(prev => prev ? { ...prev, total_purchased: newPurchased, status: newStatus } : null);
       setPurchaseSuccess(true);
+      fetchTasks(undefined, filterCategoryRef.current, selectedDateRef.current || selectedDate, { silent: true });
+      fetchProviders();
+      if (selectedDate) fetchCashBudgets(selectedDate);
       setTimeout(() => {
         resetForm();
         setSelectedTask(null);
-        fetchTasks(undefined, filterCategory, selectedDate);
-        fetchProviders();
-        if (selectedDate) fetchCashBudgets(selectedDate);
-      }, 450);
+      }, 1800);
     } catch (e: any) {
       showToast("Error: " + (e?.message || e), "error");
     } finally {
@@ -2289,19 +2313,116 @@ export default function ProcurementPage() {
 
       {/* Unified 52px Mobile-First Sticky HUD */}
       {(() => {
-        const expectedHandCash = receivedCash - spentCash;
+        let hudReceived = receivedCash;
+        let hudSpent = spentCash;
+        let hudCredit = creditTotal;
+        let hudHasPendingAcceptance = pendingAcceptanceBudgets.length > 0;
+
+        if (isSupervisorOrAdmin) {
+          const liveDayPurchases = filterLivePurchases(taskPurchases);
+          let scopedBudgets: any[] = [];
+          let scopedPurchases: any[] = [];
+
+          if (selectedBuyerFilter === 'ALL') {
+            scopedBudgets = cashBudgets;
+            scopedPurchases = liveDayPurchases;
+          } else if (selectedBuyerFilter !== 'UNASSIGNED') {
+            const activeBg = buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter);
+            const targetNameNorm = activeBg ? normBuyerStr(activeBg.label) : '';
+            const isNameKey = selectedBuyerFilter.startsWith('name:');
+            const nameKeyToken = isNameKey ? selectedBuyerFilter.slice(5) : targetNameNorm;
+
+            scopedBudgets = cashBudgets.filter((b: any) => {
+              const parsed = parseBuyerNotes(b.notes);
+              if (!isNameKey && b.buyer_id && String(b.buyer_id) === selectedBuyerFilter) return true;
+              if (!isNameKey && parsed.buyer_id && String(parsed.buyer_id) === selectedBuyerFilter) return true;
+              const bName = normBuyerStr(b.buyer_name || parsed.buyer_name || '');
+              return Boolean(bName && nameKeyToken && bName === nameKeyToken);
+            });
+            const scopedBudgetIds = new Set(scopedBudgets.map((b: any) => String(b.id)));
+            scopedPurchases = liveDayPurchases.filter((p: any) => {
+              const parsed = parseBuyerNotes(p.notes);
+              if (!isNameKey && parsed.buyer_id && String(parsed.buyer_id) === selectedBuyerFilter) return true;
+              if (p.budget_id && scopedBudgetIds.has(String(p.budget_id))) return true;
+              const pName = normBuyerStr(parsed.buyer_name || '');
+              return Boolean(pName && nameKeyToken && pName === nameKeyToken);
+            });
+          }
+
+          const scopedAuthorized = scopedBudgets.filter((b: any) => isActiveCashBudgetStatus(b.status));
+          hudHasPendingAcceptance = scopedAuthorized.length === 0 && scopedBudgets.some((b: any) => b.status === 'pending_acceptance');
+          hudReceived = (scopedAuthorized.length > 0 ? scopedAuthorized : scopedBudgets).reduce(
+            (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
+            0
+          );
+          hudSpent = scopedPurchases
+            .filter((p: any) => (p.payment_method || 'cash') === 'cash')
+            .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0);
+          hudCredit = scopedPurchases
+            .filter((p: any) => p.payment_method === 'credit')
+            .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0);
+        }
+
+        const expectedHandCash = hudReceived - hudSpent;
         const activeCancellableCount = buyerDayPurchases.filter((p: any) => p.status !== 'rejected').length;
+        const nextSortMode: Record<BuyerSortMode, BuyerSortMode> = {
+          route: "alerts",
+          alerts: "alpha",
+          alpha: "route",
+        };
+        const sortLabelMap: Record<BuyerSortMode, string> = {
+          route: "Mi Ruta",
+          alerts: "Alertas",
+          alpha: "A-Z",
+        };
+        const activeBuyerLabel =
+          selectedBuyerFilter === 'ALL'
+            ? 'Todos los compradores'
+            : (buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter)?.label || 'Comprador');
+        const activeScopeLabel =
+          filterCategory && filterCategory !== 'Ver Todo' && filterCategory !== '__MY_ALL__'
+            ? filterCategory
+            : activeBuyerLabel;
+
         return (
-          <div className="no-print">
+          <div className="ops-compras-sticky-shell no-print">
+            <style>{`
+              .ops-compras-sticky-shell {
+                position: sticky;
+                top: 0;
+                z-index: 50;
+                margin: -1rem -1rem 0.75rem -1rem;
+                background-color: var(--ops-hud-bg, #070B12);
+                border-bottom: 1.5px solid var(--ops-border, #22354c);
+              }
+              .ops-compras-sticky-subbar {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 0.35rem 0.85rem;
+                background-color: var(--ops-surface, #121d2d);
+                border-top: 1px solid var(--ops-border, #22354c);
+              }
+              @media (min-width: 768px) {
+                .ops-compras-sticky-shell {
+                  top: 63px;
+                }
+                .ops-compras-sticky-subbar {
+                  padding: 0.4rem 1.25rem;
+                }
+              }
+            `}</style>
             <OpsMobileHudBar
+              sticky={false}
               primaryLabel="Saldo"
               primaryValue={formatMoney(expectedHandCash)}
               primaryAccent={expectedHandCash < 0 ? 'red' : 'green'}
               secondaryTelemetry={
-                creditTotal > 0
-                  ? `Créd: ${formatMoney(creditTotal)}`
-                  : receivedCash > 0
-                    ? `Base: ${formatMoney(receivedCash)}`
+                hudCredit > 0
+                  ? `Créd: ${formatMoney(hudCredit)}`
+                  : hudReceived > 0
+                    ? `${hudHasPendingAcceptance ? 'Por aceptar: ' : 'Base: '}${formatMoney(hudReceived)}`
                     : 'Sin caja hoy'
               }
               onPrimaryClick={() => setShowTodayPurchasesSheet(true)}
@@ -2318,9 +2439,9 @@ export default function ProcurementPage() {
                       fontWeight: 800,
                       padding: '6px 10px',
                       borderRadius: '8px',
-                      border: selectedDate === todayBogota ? '1.5px solid #10B981' : '1px solid #243247',
-                      backgroundColor: selectedDate === todayBogota ? 'rgba(16, 185, 129, 0.16)' : '#111927',
-                      color: selectedDate === todayBogota ? '#34D399' : '#CBD5E1',
+                      border: selectedDate === todayBogota ? '1.5px solid var(--ops-primary, #10B981)' : '1px solid var(--ops-border, #22354c)',
+                      backgroundColor: selectedDate === todayBogota ? 'rgba(16, 185, 129, 0.16)' : 'var(--ops-chip-bg, #111927)',
+                      color: selectedDate === todayBogota ? 'var(--ops-text-stock, #34D399)' : 'var(--ops-text-secondary, #CBD5E1)',
                       cursor: 'pointer',
                     }}
                   >
@@ -2334,9 +2455,9 @@ export default function ProcurementPage() {
                       fontWeight: 800,
                       padding: '6px 10px',
                       borderRadius: '8px',
-                      border: selectedDate === tomorrowBogota ? '1.5px solid #F59E0B' : '1px solid #243247',
-                      backgroundColor: selectedDate === tomorrowBogota ? 'rgba(245, 158, 11, 0.16)' : '#111927',
-                      color: selectedDate === tomorrowBogota ? '#FDE68A' : '#CBD5E1',
+                      border: selectedDate === tomorrowBogota ? '1.5px solid var(--ops-card-partial-accent, #F59E0B)' : '1px solid var(--ops-border, #22354c)',
+                      backgroundColor: selectedDate === tomorrowBogota ? 'var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.16))' : 'var(--ops-chip-bg, #111927)',
+                      color: selectedDate === tomorrowBogota ? 'var(--ops-pill-partial-text, #FDE68A)' : 'var(--ops-text-secondary, #CBD5E1)',
                       cursor: 'pointer',
                     }}
                   >
@@ -2350,9 +2471,9 @@ export default function ProcurementPage() {
                       fontWeight: 800,
                       padding: '6px 10px',
                       borderRadius: '8px',
-                      border: '1px solid #243247',
-                      backgroundColor: '#111927',
-                      color: '#FFFFFF',
+                      border: '1px solid var(--ops-border, #22354c)',
+                      backgroundColor: 'var(--ops-chip-bg, #111927)',
+                      color: 'var(--ops-text, #F9FAFB)',
                       cursor: 'pointer',
                       fontVariantNumeric: 'tabular-nums',
                     }}
@@ -2363,18 +2484,49 @@ export default function ProcurementPage() {
               }
               onOpenMenu={() => setShowMenuSheet(true)}
             />
+            {!loading && tasks.length > 0 && (
+              <div className="ops-compras-sticky-subbar">
+                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-text-secondary, #CBD5E1)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  Foco: <strong style={{ color: 'var(--ops-text, #F9FAFB)' }}>{activeScopeLabel}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSortMode(nextSortMode[sortMode])}
+                  title="Cambiar orden de la lista"
+                  style={{
+                    minHeight: '36px',
+                    padding: '0 10px',
+                    borderRadius: '8px',
+                    border: '1px solid var(--ops-border, #22354c)',
+                    backgroundColor: 'var(--ops-chip-bg, #111927)',
+                    color: 'var(--ops-text, #F9FAFB)',
+                    fontSize: '12px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                >
+                  <ArrowUpDown size={14} color="var(--ops-primary, #10B981)" />
+                  <span>{sortLabelMap[sortMode]}</span>
+                </button>
+              </div>
+            )}
             {isFutureReadOnlyDate && (
               <div
                 style={{
-                  margin: '0.5rem 0',
+                  margin: '0.35rem 0.85rem 0.5rem',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
                   padding: '0.5rem 0.75rem',
                   borderRadius: '10px',
-                  backgroundColor: 'rgba(56, 189, 248, 0.14)',
-                  border: '1px solid rgba(56, 189, 248, 0.4)',
-                  color: '#BAE6FD',
+                  backgroundColor: 'var(--ops-pill-pending-bg)',
+                  border: '1px solid var(--ops-card-pending-border)',
+                  color: 'var(--ops-pill-pending-text)',
                   fontSize: '0.8rem',
                   fontWeight: 700,
                 }}
@@ -2479,7 +2631,7 @@ export default function ProcurementPage() {
                     gap: "5px",
                   }}
                 >
-                  <List size={13} /> Ver Todo ({allowedCategories.length})
+                  <List size={13} /> Ver Todo ({allowedCategories.filter(cat => tasks.some(t => t.category === cat)).length})
                 </button>
               )}
               {buyerGroupsForSelector.map((bg) => {
@@ -2518,9 +2670,14 @@ export default function ProcurementPage() {
             </div>
 
             {(() => {
-              const sublistsInScope = selectedBuyerFilter === 'ALL'
+              const activeOrderCategories = new Set(tasks.map((t) => t.category).filter(Boolean));
+              const rawSublistsInScope = selectedBuyerFilter === 'ALL'
                 ? allowedCategories
                 : (buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter)?.sublists || allowedCategories);
+              const sublistsInScope = rawSublistsInScope.filter(
+                (cat) => activeOrderCategories.has(cat) || filterCategory === cat
+              );
+              if (sublistsInScope.length === 0) return null;
               if (sublistsInScope.length <= 1 && selectedBuyerFilter !== 'ALL') return null;
               return (
                 <div style={{ display: "flex", alignItems: "center", gap: "0.35rem", overflowX: "auto", paddingBottom: "2px" }}>
@@ -2637,12 +2794,8 @@ export default function ProcurementPage() {
           } else {
             setQty(targetRemaining > 0 ? String(targetRemaining) : "");
           }
-          const u = (task.unit || "").toLowerCase();
-          if (u === "unidad" || u === "und") setPurchaseUnit("Unidad");
-          else if (u === "bulto") setPurchaseUnit("Bulto");
-          else if (u === "caja") setPurchaseUnit("Caja");
-          else if (u === "canastilla") setPurchaseUnit("Canastilla");
-          else setPurchaseUnit("Kg");
+          setPurchaseUnit(resolveBaseUnit(task.unit));
+          resetCalcState();
         };
 
         const providerLocationByProductId = new Map<string, string>();
@@ -2660,17 +2813,6 @@ export default function ProcurementPage() {
             if (loc) providerLocationByProductId.set(g.product_id, loc);
           }
         }
-
-        const nextSortMode: Record<BuyerSortMode, BuyerSortMode> = {
-          route: "alerts",
-          alerts: "alpha",
-          alpha: "route",
-        };
-        const sortLabelMap: Record<BuyerSortMode, string> = {
-          route: "Mi Ruta",
-          alerts: "Alertas",
-          alpha: "A-Z",
-        };
 
         return (
           <>
@@ -2748,49 +2890,6 @@ export default function ProcurementPage() {
               </div>
             )}
 
-            {/* Tira Compacta: Solo Por Comprar + Orden ciclable */}
-            {!loading && tasks.length > 0 && (
-              <div
-                className="no-print"
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: "8px",
-                  marginBottom: "0.75rem",
-                }}
-              >
-                <span style={{ fontSize: "12px", fontWeight: 800, color: "#94A3B8", fontVariantNumeric: "tabular-nums" }}>
-                  Por Comprar: <strong style={{ color: "#34D399" }}>{activeToBuyGroups.length}</strong>
-                </span>
-
-                <button
-                  type="button"
-                  onClick={() => setSortMode(nextSortMode[sortMode])}
-                  title="Cambiar orden de la lista"
-                  style={{
-                    minHeight: "40px",
-                    padding: "0 12px",
-                    borderRadius: "10px",
-                    border: "1px solid #1E2D45",
-                    backgroundColor: "#111A2B",
-                    color: "#E2E8F0",
-                    fontSize: "12px",
-                    fontWeight: 800,
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "6px",
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
-                  }}
-                >
-                  <ArrowUpDown size={14} color="#34D399" />
-                  <span>{sortLabelMap[sortMode]}</span>
-                </button>
-              </div>
-            )}
-
       {loading ? (
         <div style={{ textAlign: "center", padding: "4rem 2rem", animation: "pulse 2s infinite" }}>
           <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", color: "var(--ops-primary)", animation: "spin 2s linear infinite", marginBottom: "1rem" }}><RefreshCw size={36} /></div>
@@ -2823,16 +2922,29 @@ export default function ProcurementPage() {
               const isHierarchical = !!group.familyRow || group.childRows.length > 1 || (group.items[0] && group.items[0].variant_label);
               const isDone = group.status === "completed";
               const isCovered = group.isCoveredByStock;
-              const isPartial = group.total_purchased > 0 && !isDone && !isCovered;
+              const isPartial = (group.status === "partial" || group.total_purchased > 0) && !isDone && !isCovered;
               const heroQty = isPartial ? group.familyRemaining : group.netToBuy;
               const locLabel = providerLocationByProductId.get(group.product_id);
 
-              let groupBorderColor = "#334155";
-              if (group.hasRejection) groupBorderColor = "#EF4444";
-              else if (group.hasDeficit) groupBorderColor = "#F59E0B";
-              else if (group.hasWarning) groupBorderColor = "#FBBF24";
-              else if (isCovered || isDone) groupBorderColor = "#10B981";
-              else if (group.status === "partial") groupBorderColor = "#F59E0B";
+              let groupBorderColor = "var(--ops-card-pending-accent, #0EA5E9)";
+              let outerBorderColor = "var(--ops-card-pending-border, rgba(56, 189, 248, 0.55))";
+              let cardBgColor = "var(--ops-card-pending-bg, #0F2138)";
+              let leftBarWidth = "6px";
+
+              if (group.hasRejection) {
+                groupBorderColor = "#EF4444";
+                outerBorderColor = "var(--ops-card-danger-border, rgba(239, 68, 68, 0.65))";
+                cardBgColor = "var(--ops-card-danger-bg, rgba(239, 68, 68, 0.16))";
+              } else if (isCovered || isDone) {
+                groupBorderColor = "var(--ops-card-done-accent, #334155)";
+                outerBorderColor = "var(--ops-card-done-border, #1E293B)";
+                cardBgColor = "var(--ops-card-done-bg, #070B12)";
+                leftBarWidth = "4px";
+              } else if (isPartial || group.hasDeficit || group.hasWarning) {
+                groupBorderColor = "var(--ops-card-partial-accent, #F59E0B)";
+                outerBorderColor = "var(--ops-card-partial-border, rgba(245, 158, 11, 0.65))";
+                cardBgColor = "var(--ops-card-partial-bg, rgba(245, 158, 11, 0.14))";
+              }
 
               return (
                 <div
@@ -2842,19 +2954,20 @@ export default function ProcurementPage() {
                     flexDirection: "column",
                     gap: "10px",
                     borderRadius: "14px",
-                    border: "1px solid #1E2D45",
-                    borderLeft: `4px solid ${groupBorderColor}`,
-                    opacity: isDone ? 0.78 : 1,
+                    border: `${(isDone || isCovered) ? "1px" : "1.5px"} solid ${outerBorderColor}`,
+                    borderLeft: `${leftBarWidth} solid ${groupBorderColor}`,
+                    opacity: (isDone || isCovered) && !group.hasRejection ? 0.55 : 1,
                     transition: "all 0.2s ease",
                     padding: "14px 16px",
                     position: "relative",
-                    cursor: !isHierarchical ? "pointer" : "default",
-                    backgroundColor: group.hasRejection ? "rgba(239, 68, 68, 0.08)" : "#111A2B",
-                    boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.15)" : "0 2px 8px rgba(2, 6, 23, 0.25)",
+                    cursor: group.items.length > 0 ? "pointer" : "default",
+                    backgroundColor: cardBgColor,
+                    boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.18)" : "0 2px 8px rgba(2, 6, 23, 0.12)",
                   }}
                   onClick={() => {
-                    if (!isHierarchical && group.items[0]) {
-                      openTaskForPurchase(group.items[0], group.familyRemaining);
+                    const primaryTask = group.items.find((it) => it.product_id === group.product_id) || group.items[0];
+                    if (primaryTask) {
+                      openTaskForPurchase(primaryTask, group.familyRemaining);
                     }
                   }}
                 >
@@ -2863,19 +2976,19 @@ export default function ProcurementPage() {
                     <div style={{ minWidth: 0, flex: 1 }}>
                       <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", marginBottom: "4px" }}>
                         {(!filterCategory || filterCategory === "Ver Todo" || filterCategory === "__MY_ALL__") && (
-                          <span style={{ fontSize: "11px", color: "#CBD5E1", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                          <span style={{ fontSize: "11px", color: "var(--ops-text-secondary, #CBD5E1)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
                             {group.category}
                           </span>
                         )}
                         {group.accounting_id !== undefined && group.accounting_id !== null && (
-                          <span style={{ fontSize: "12px", fontWeight: 800, fontFamily: "monospace", color: "#CBD5E1" }}>
+                          <span style={{ fontSize: "12px", fontWeight: 800, fontFamily: "monospace", color: "var(--ops-text-secondary, #CBD5E1)" }}>
                             #{group.accounting_id}
                           </span>
                         )}
                         {group.hasRejection && (
                           <span style={{
                             padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
-                            backgroundColor: "rgba(239, 68, 68, 0.18)", color: "#FCA5A5", border: "1px solid #EF4444",
+                            backgroundColor: "var(--ops-card-danger-bg)", color: "var(--ops-badge-danger-text, #FCA5A5)", border: "1px solid #EF4444",
                           }}>
                             DEVOLUCIÓN
                           </span>
@@ -2883,7 +2996,7 @@ export default function ProcurementPage() {
                         {group.hasDeficit && (
                           <span style={{
                             padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
-                            backgroundColor: "rgba(245, 158, 11, 0.18)", color: "#FCD34D", border: "1px solid #F59E0B",
+                            backgroundColor: "var(--ops-pill-partial-bg)", color: "var(--ops-pill-partial-text, #FDE68A)", border: "1px solid var(--ops-card-partial-accent, #F59E0B)",
                           }}>
                             FALTANTE
                           </span>
@@ -2891,22 +3004,34 @@ export default function ProcurementPage() {
                         {group.hasWarning && (
                           <span style={{
                             padding: "2px 8px", borderRadius: "9999px", fontSize: "12px", fontWeight: 800,
-                            backgroundColor: "rgba(234, 179, 8, 0.18)", color: "#FDE047", border: "1px solid #EAB308",
+                            backgroundColor: "var(--ops-pill-partial-bg)", color: "var(--ops-badge-warn-text, #FDE047)", border: "1px solid #EAB308",
                           }}>
                             ALERTA CALIDAD
                           </span>
                         )}
                       </div>
 
-                      <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 900, lineHeight: 1.25, letterSpacing: "0.01em", color: isDone ? "#94A3B8" : "#FFFFFF" }}>
+                      <h2 style={{ margin: 0, fontSize: "18px", fontWeight: 900, lineHeight: 1.25, letterSpacing: "0.01em", color: (isDone || isCovered) ? "var(--ops-text-muted, #64748B)" : "var(--ops-text, #FFFFFF)", textDecoration: isDone ? "line-through" : "none" }}>
                         {group.product_name_base.toUpperCase()}
                       </h2>
 
-                      <div style={{ marginTop: "6px", fontSize: "13px", fontWeight: 700, color: "#CBD5E1", fontVariantNumeric: "tabular-nums" }}>
-                        Piden {formatNumber(group.familyTotalDemand)}
-                        {group.safetyStock > 0 ? ` (+${formatNumber(group.safetyStock)} res)` : ""}
-                        {` · Bodega ${formatNumber(group.familyTotalStock)}`}
-                        {group.total_purchased > 0 ? ` · Comprado ${formatNumber(group.total_purchased)} ${group.unit}` : ""}
+                      <div style={{ marginTop: "6px", fontSize: "13px", fontWeight: 700, color: "var(--ops-text-muted, #94A3B8)", fontVariantNumeric: "tabular-nums", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                        <span>
+                          Piden <strong style={{ color: "var(--ops-text-demand, #BAE6FD)" }}>{formatNumber(group.familyTotalDemand)} {group.unit}</strong>
+                          {group.safetyStock > 0 ? <span style={{ color: "var(--ops-text-secondary, #CBD5E1)" }}>{` (+${formatNumber(group.safetyStock)} res)`}</span> : null}
+                        </span>
+                        <span>·</span>
+                        <span>
+                          Bodega <strong style={{ color: "var(--ops-text-stock, #34D399)" }}>{formatNumber(group.familyTotalStock)} {group.unit}</strong>
+                        </span>
+                        {group.total_purchased > 0 && (
+                          <>
+                            <span>·</span>
+                            <span>
+                              Comprado <strong style={{ color: "var(--ops-text-stock, #34D399)" }}>{formatNumber(group.total_purchased)} {group.unit}</strong>
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
 
@@ -2916,7 +3041,7 @@ export default function ProcurementPage() {
                         <span style={{
                           display: "inline-flex", alignItems: "center", gap: "5px",
                           padding: "6px 10px", borderRadius: "10px",
-                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "var(--ops-text-stock, #34D399)",
                           border: "1px solid rgba(16, 185, 129, 0.35)",
                           fontSize: "12px", fontWeight: 900,
                         }}>
@@ -2926,7 +3051,7 @@ export default function ProcurementPage() {
                         <span style={{
                           display: "inline-flex", alignItems: "center", gap: "5px",
                           padding: "6px 10px", borderRadius: "10px",
-                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
+                          backgroundColor: "rgba(16, 185, 129, 0.14)", color: "var(--ops-text-stock, #34D399)",
                           border: "1px solid rgba(16, 185, 129, 0.35)",
                           fontSize: "12px", fontWeight: 900,
                         }}>
@@ -2934,14 +3059,23 @@ export default function ProcurementPage() {
                         </span>
                       ) : (
                         <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end" }}>
-                          <span style={{ fontSize: "12px", fontWeight: 800, color: isPartial ? "#FBBF24" : "#34D399", letterSpacing: "0.04em" }}>
-                            {isPartial ? "FALTA" : "COMPRAR"}
+                          <span style={{
+                            fontSize: "11px",
+                            fontWeight: 900,
+                            letterSpacing: "0.05em",
+                            padding: "2px 8px",
+                            borderRadius: "6px",
+                            backgroundColor: isPartial ? "var(--ops-pill-partial-bg)" : "var(--ops-pill-pending-bg)",
+                            color: isPartial ? "var(--ops-pill-partial-text)" : "var(--ops-pill-pending-text)",
+                            border: `1px solid ${isPartial ? "var(--ops-card-partial-border)" : "var(--ops-card-pending-border)"}`,
+                          }}>
+                            {isPartial ? "EN CURSO · FALTA" : "POR COMPRAR"}
                           </span>
                           <div style={{ display: "flex", alignItems: "baseline", gap: "4px", marginTop: "2px" }}>
-                            <span style={{ fontSize: "28px", fontWeight: 900, lineHeight: 1, color: "#F8FAFC", fontVariantNumeric: "tabular-nums" }}>
+                            <span style={{ fontSize: "28px", fontWeight: 900, lineHeight: 1, color: "var(--ops-text, #F8FAFC)", fontVariantNumeric: "tabular-nums" }}>
                               {formatNumber(heroQty)}
                             </span>
-                            <span style={{ fontSize: "12px", fontWeight: 800, color: "#94A3B8" }}>
+                            <span style={{ fontSize: "12px", fontWeight: 800, color: "var(--ops-text-muted, #94A3B8)" }}>
                               {group.unit}
                             </span>
                           </div>
@@ -2971,7 +3105,7 @@ export default function ProcurementPage() {
                                 alignItems: "center",
                                 padding: "0.55rem 0.75rem",
                                 borderRadius: "10px",
-                                backgroundColor: "rgba(100, 116, 139, 0.08)",
+                                backgroundColor: "var(--ops-chip-bg, rgba(100, 116, 139, 0.08))",
                                 border: "1px dashed var(--ops-border)",
                                 cursor: "not-allowed",
                                 opacity: 0.78,
@@ -2979,20 +3113,20 @@ export default function ProcurementPage() {
                             >
                               <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                 <div style={{ display: "flex", alignItems: "center", gap: "0.4rem", flexWrap: "wrap" }}>
-                                  <span style={{ fontWeight: "700", fontSize: "14px", color: "#E2E8F0" }}>
+                                  <span style={{ fontWeight: "700", fontSize: "14px", color: "var(--ops-text-secondary, #E2E8F0)" }}>
                                     ↳ {childRow.product_name.toLowerCase()}
                                   </span>
                                   {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                    <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#94A3B8" }}>
+                                    <span style={{ fontSize: "12px", fontFamily: "monospace", color: "var(--ops-text-muted, #94A3B8)" }}>
                                       #{childRow.accounting_id}
                                     </span>
                                   )}
-                                  <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.18)", fontSize: "12px", fontWeight: "800", color: "#E2E8F0" }}>
+                                  <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.18)", fontSize: "12px", fontWeight: "800", color: "var(--ops-text-secondary, #E2E8F0)" }}>
                                     {childRow.unit}
                                   </span>
                                 </div>
-                                <div style={{ fontSize: "13px", color: "#CBD5E1", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
-                                  En bodega: <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Piden: <strong style={{ color: "#F8FAFC" }}>—</strong>
+                                <div style={{ fontSize: "13px", color: "var(--ops-text-secondary, #CBD5E1)", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
+                                  En bodega: <strong style={{ color: "var(--ops-text-stock, #34D399)" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong> · Piden: <strong style={{ color: "var(--ops-text, #F8FAFC)" }}>—</strong>
                                 </div>
                               </div>
                               <span
@@ -3004,7 +3138,7 @@ export default function ProcurementPage() {
                                   padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(100, 116, 139, 0.18)",
-                                  color: "#94A3B8",
+                                  color: "var(--ops-text-muted, #94A3B8)",
                                   fontSize: "12px",
                                   fontWeight: "900",
                                 }}
@@ -3039,14 +3173,10 @@ export default function ProcurementPage() {
                               alignItems: "center",
                               padding: "0.55rem 0.75rem",
                               borderRadius: "10px",
-                              backgroundColor: "var(--ops-bg)",
+                              backgroundColor: "var(--ops-surface)",
                               border: `1px solid ${item.hasRejection || item.hasDeficit || item.hasWarning ? itemStatusColor : "var(--ops-border)"}`,
-                              cursor: "pointer",
+                              cursor: "default",
                               transition: "all 0.2s ease"
-                            }}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              openTaskForPurchase(item, group.familyRemaining);
                             }}
                           >
                             <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
@@ -3058,22 +3188,22 @@ export default function ProcurementPage() {
                                     boxShadow: `0 0 6px ${itemStatusColor}`
                                   }} />
                                 )}
-                                <span style={{ fontWeight: "700", fontSize: "14px", color: "#FFFFFF" }}>
+                                <span style={{ fontWeight: "700", fontSize: "14px", color: "var(--ops-text)" }}>
                                   ↳ {(item.product_id !== group.product_id ? item.product_name : (item.variant_label || item.product_name || "Estándar")).toLowerCase()}
                                 </span>
                                 {childRow.accounting_id !== undefined && childRow.accounting_id !== null && (
-                                  <span style={{ fontSize: "12px", fontFamily: "monospace", color: "#CBD5E1" }}>
+                                  <span style={{ fontSize: "12px", fontFamily: "monospace", color: "var(--ops-text-secondary)" }}>
                                     #{childRow.accounting_id}
                                   </span>
                                 )}
-                                <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.2)", fontSize: "12px", fontWeight: "800", color: "#F1F5F9" }}>
+                                <span style={{ padding: "2px 6px", borderRadius: "4px", backgroundColor: "rgba(148,163,184,0.2)", fontSize: "12px", fontWeight: "800", color: "var(--ops-text-secondary)" }}>
                                   {childRow.unit}
                                 </span>
                               </div>
-                              <div style={{ fontSize: "13px", color: "#CBD5E1", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
-                                Piden: <strong style={{ color: "#BAE6FD" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong> · En bodega: <strong style={{ color: "#34D399" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong>
+                              <div style={{ fontSize: "13px", color: "var(--ops-text-secondary)", fontVariantNumeric: "tabular-nums", marginTop: "2px" }}>
+                                Piden: <strong style={{ color: "var(--ops-text-demand)" }}>{formatNumber(childRow.demanda_neta)} {childRow.unit}</strong> · En bodega: <strong style={{ color: "var(--ops-text-stock)" }}>{formatNumber(childRow.stock_bodega)} {childRow.unit}</strong>
                                 {item.total_purchased > 0 && (
-                                  <> · Comprado: <strong style={{ color: "#6EE7B7" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
+                                  <> · Comprado: <strong style={{ color: "var(--ops-text-stock)" }}>{formatNumber(item.total_purchased)} {childRow.unit}</strong></>
                                 )}
                               </div>
                             </div>
@@ -3085,7 +3215,7 @@ export default function ProcurementPage() {
                                   padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(16, 185, 129, 0.15)",
-                                  color: "#34D399",
+                                  color: "var(--ops-text-stock)",
                                   fontSize: "12px",
                                   fontWeight: "800",
                                   border: "1px solid rgba(16, 185, 129, 0.3)"
@@ -3098,7 +3228,7 @@ export default function ProcurementPage() {
                                   padding: "4px 8px",
                                   borderRadius: "6px",
                                   backgroundColor: "rgba(16, 185, 129, 0.12)",
-                                  color: "#34D399",
+                                  color: "var(--ops-text-stock)",
                                   fontSize: "12px",
                                   fontWeight: "800",
                                   border: "1px solid rgba(16, 185, 129, 0.25)"
@@ -3121,37 +3251,6 @@ export default function ProcurementPage() {
                                   }}
                                 >
                                   <Flag size={16} />
-                                </button>
-                              )}
-                              {!itemDone && !isDone && (
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    let provId = selectedProvider || localStorage.getItem('last_provider_id');
-                                    if (!provId && providers.length > 0) {
-                                      provId = providers[0].id;
-                                    }
-                                    if (!provId) {
-                                      showToast("Selecciona un proveedor primero en el modal de compras.", "error");
-                                      return;
-                                    }
-                                    const qtyToBuy = group.familyRemaining;
-                                    if (qtyToBuy <= 0) return;
-                                    setQuickPurchaseTargetQty(qtyToBuy);
-                                    setQuickPurchaseModalItem(item);
-                                    setQuickPurchasePriceStr("");
-                                  }}
-                                  title="Compra rápida"
-                                  aria-label="Compra rápida"
-                                  style={{
-                                    minWidth: "44px", minHeight: "44px",
-                                    display: "inline-flex", alignItems: "center", justifyContent: "center",
-                                    borderRadius: "10px", border: "1px solid #10B981",
-                                    backgroundColor: "rgba(16, 185, 129, 0.14)", color: "#34D399",
-                                    fontSize: "12px", fontWeight: "bold", cursor: "pointer"
-                                  }}
-                                >
-                                  <Zap size={16} />
                                 </button>
                               )}
                             </div>
@@ -3254,34 +3353,87 @@ export default function ProcurementPage() {
             {purchaseSuccess ? (
               <div
                 style={{
-                  padding: "3rem 1.5rem",
+                  padding: "2rem 1.25rem 1.5rem",
                   textAlign: "center",
-                  animation: "popIn 0.3s ease-out",
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  gap: "0.75rem",
+                  animation: "popIn 0.25s ease-out",
                 }}
               >
-                <div style={{ fontSize: "4rem", marginBottom: "1rem" }}>
-                  {selectedTask.status === "completed" ? <CheckCircle2 size={24} className="text-emerald-500" /> : <ShoppingCart size={24} className="text-blue-500" />}
+                <div
+                  style={{
+                    width: "60px",
+                    height: "60px",
+                    borderRadius: "999px",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    backgroundColor: selectedTask.status === "completed" ? "rgba(16, 185, 129, 0.16)" : "rgba(245, 158, 11, 0.16)",
+                    border: `2px solid ${selectedTask.status === "completed" ? "var(--ops-primary)" : "#F59E0B"}`,
+                    color: selectedTask.status === "completed" ? "var(--ops-primary)" : "#F59E0B",
+                  }}
+                >
+                  {selectedTask.status === "completed" ? <CheckCircle2 size={32} /> : <ShoppingCart size={30} />}
                 </div>
                 <h3
                   style={{
-                    fontSize: "1.5rem",
-                    color: selectedTask.status === "completed" ? "var(--ops-primary)" : "#F59E0B",
-                    margin: "0 0 0.5rem 0",
-                  }}
-                >
-                  {selectedTask.status === "completed" ? "¡Excelente Trabajo!" : "¡Compra Parcial!"}
-                </h3>
-                <p
-                  style={{
-                    color: "var(--ops-text)",
-                    fontSize: "1.1rem",
+                    fontSize: "1.35rem",
+                    fontWeight: 900,
+                    color: selectedTask.status === "completed" ? "var(--ops-text-stock, #34D399)" : "var(--ops-pill-partial-text, #F59E0B)",
                     margin: 0,
                   }}
                 >
-                  {selectedTask.status === "completed" 
-                    ? "Compra total registrada y lista para logística." 
-                    : `Has registrado ${qty} ${purchaseUnit}. Aún hay faltantes pendientes.`}
+                  {selectedTask.status === "completed" ? "Compra Registrada" : "Compra Parcial Registrada"}
+                </h3>
+                <div
+                  style={{
+                    padding: "0.55rem 0.9rem",
+                    borderRadius: "10px",
+                    backgroundColor: "var(--ops-chip-bg)",
+                    border: "1px solid var(--ops-border)",
+                    color: "var(--ops-text)",
+                    fontSize: "0.95rem",
+                    fontWeight: 800,
+                    fontVariantNumeric: "tabular-nums",
+                  }}
+                >
+                  {qty} {purchaseUnit} · {formatMoney((parseFloat(qty) || 0) * (parseFloat(price) || 0))}
+                </div>
+                <p
+                  style={{
+                    color: "var(--ops-text-secondary)",
+                    fontSize: "0.86rem",
+                    fontWeight: 600,
+                    margin: 0,
+                  }}
+                >
+                  {selectedTask.status === "completed"
+                    ? "Lista para Recogida en plaza."
+                    : "Aún queda saldo pendiente por comprar en esta familia."}
                 </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetForm();
+                    setSelectedTask(null);
+                  }}
+                  style={{
+                    marginTop: "0.35rem",
+                    minHeight: "42px",
+                    padding: "0 1.25rem",
+                    borderRadius: "10px",
+                    border: "1px solid var(--ops-border)",
+                    backgroundColor: "var(--ops-chip-bg)",
+                    color: "var(--ops-text)",
+                    fontSize: "0.82rem",
+                    fontWeight: 800,
+                    cursor: "pointer",
+                  }}
+                >
+                  Continuar
+                </button>
               </div>
             ) : selectedTask.status === "completed" ? (
               <div
@@ -3916,17 +4068,75 @@ export default function ProcurementPage() {
 
                 <div style={{ display: "flex", gap: "1rem" }}>
                   <div style={{ flex: 1.2 }}>
-                    <label
+                    <div
                       style={{
-                        display: "block",
-                        fontSize: "0.8rem",
-                        fontWeight: "bold",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
                         marginBottom: "0.5rem",
-                        color: "var(--ops-text-muted)",
+                        gap: "0.5rem",
                       }}
                     >
-                      CANTIDAD
-                    </label>
+                      <label
+                        style={{
+                          display: "block",
+                          fontSize: "0.8rem",
+                          fontWeight: "bold",
+                          color: "var(--ops-text-muted)",
+                        }}
+                      >
+                        CANTIDAD
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!selectedTask) return;
+                          const nextOpen = !showCalc;
+                          setShowCalc(nextOpen);
+                          if (nextOpen) {
+                            const baseU = resolveBaseUnit(selectedTask.unit);
+                            const existing = conversions.find(
+                              (c) =>
+                                c.product_id === selectedTask.product_id &&
+                                c.from_unit === calcUnit &&
+                                c.to_unit === baseU,
+                            );
+                            const factorVal = existing ? Number(existing.conversion_factor) : 0;
+                            if (factorVal > 0) {
+                              setCalcFactor(String(factorVal));
+                              const targetRem =
+                                modalTargetQty ??
+                                Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
+                              if (targetRem > 0) {
+                                setCalcQty(String(Math.ceil(targetRem / factorVal)));
+                              }
+                            }
+                          }
+                        }}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "4px",
+                          padding: "3px 9px",
+                          borderRadius: "999px",
+                          fontSize: "0.72rem",
+                          fontWeight: 700,
+                          border: showCalc
+                            ? "1px solid var(--ops-accent-primary)"
+                            : "1px solid var(--ops-border)",
+                          backgroundColor: showCalc
+                            ? "var(--ops-accent-primary-soft, rgba(16, 185, 129, 0.16))"
+                            : "var(--ops-bg)",
+                          color: showCalc
+                            ? "var(--ops-accent-primary)"
+                            : "var(--ops-text-muted)",
+                          cursor: "pointer",
+                        }}
+                      >
+                        <Calculator size={13} />
+                        <span>{showCalc ? "Cerrar Calc" : "Calculadora"}</span>
+                      </button>
+                    </div>
                     <div
                       style={{
                         display: "flex",
@@ -3941,7 +4151,10 @@ export default function ProcurementPage() {
                         type="text"
                         inputMode="decimal"
                         value={qty}
-                        onChange={(e) => setQty(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.').replace(/^0+(?=\d)/, ''))}
+                        onChange={(e) => {
+                          setQty(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.').replace(/^0+(?=\d)/, ''));
+                          setCalcOrigin(null);
+                        }}
                         placeholder="50"
                         style={{
                           flex: 1,
@@ -3954,7 +4167,10 @@ export default function ProcurementPage() {
                       />
                       <select
                         value={purchaseUnit}
-                        onChange={(e) => setPurchaseUnit(e.target.value)}
+                        onChange={(e) => {
+                          setPurchaseUnit(e.target.value);
+                          setCalcOrigin(null);
+                        }}
                         style={{
                           padding: "1rem 0.5rem",
                           background: "transparent",
@@ -4013,7 +4229,10 @@ export default function ProcurementPage() {
                       type="text"
                       inputMode="decimal"
                       value={price}
-                      onChange={(e) => setPrice(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.').replace(/^0+(?=\d)/, ''))}
+                      onChange={(e) => {
+                        setPrice(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.').replace(/^0+(?=\d)/, ''));
+                        setCalcOrigin(null);
+                      }}
                       placeholder="5000"
                       style={{
                         width: "100%",
@@ -4026,6 +4245,310 @@ export default function ProcurementPage() {
                     />
                   </div>
                 </div>
+
+                {showCalc && selectedTask && (() => {
+                  const baseU = resolveBaseUnit(selectedTask.unit);
+                  const cQtyNum = parseFloat(calcQty.replace(",", "."));
+                  const cFactorNum = parseFloat(calcFactor.replace(",", "."));
+                  const cPriceNum = parseFloat(calcPrice.replace(",", "."));
+                  const canPreview =
+                    Number.isFinite(cQtyNum) && cQtyNum > 0 &&
+                    Number.isFinite(cFactorNum) && cFactorNum > 0;
+                  const previewQty = canPreview ? Math.round(cQtyNum * cFactorNum * 100) / 100 : 0;
+                  const previewUnitPrice =
+                    Number.isFinite(cFactorNum) && cFactorNum > 0 && Number.isFinite(cPriceNum) && cPriceNum > 0
+                      ? Math.round((cPriceNum / cFactorNum) * 100) / 100
+                      : 0;
+
+                  const handleApplyCalculator = async () => {
+                    if (!Number.isFinite(cQtyNum) || cQtyNum <= 0 || !Number.isFinite(cFactorNum) || cFactorNum <= 0 || !Number.isFinite(cPriceNum) || cPriceNum <= 0) {
+                      setFormError("Completa cantidad, equivalencia y precio positivos en la calculadora.");
+                      return;
+                    }
+                    const liquidatedQty = Math.round(cQtyNum * cFactorNum * 100) / 100;
+                    const liquidatedUnitPrice = Math.round((cPriceNum / cFactorNum) * 100) / 100;
+                    setQty(String(liquidatedQty));
+                    setPrice(String(liquidatedUnitPrice));
+                    setPurchaseUnit(baseU);
+                    setCalcOrigin({
+                      unit: calcUnit,
+                      qty: cQtyNum,
+                      factor: cFactorNum,
+                      unit_price: cPriceNum,
+                    });
+                    setShowCalc(false);
+                    setFormError(null);
+
+                    // Persistencia best-effort en product_conversions (no bloqueante)
+                    try {
+                      const { data: upserted, error: upsertErr } = await supabase
+                        .from("product_conversions")
+                        .upsert(
+                          {
+                            product_id: selectedTask.product_id,
+                            from_unit: calcUnit,
+                            to_unit: baseU,
+                            conversion_factor: cFactorNum,
+                          },
+                          { onConflict: "product_id,from_unit,to_unit" },
+                        )
+                        .select()
+                        .single();
+                      if (upsertErr) {
+                        console.warn("No se pudo persistir conversión:", upsertErr.message);
+                      } else if (upserted && isMounted.current) {
+                        setConversions((prev) => [
+                          upserted,
+                          ...prev.filter(
+                            (c) =>
+                              !(
+                                c.product_id === selectedTask.product_id &&
+                                c.from_unit === calcUnit &&
+                                c.to_unit === baseU
+                              ),
+                          ),
+                        ]);
+                      }
+                    } catch (err) {
+                      console.warn("Excepción al persistir conversión:", err);
+                    }
+                  };
+
+                  const onCalcKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      void handleApplyCalculator();
+                    }
+                  };
+
+                  return (
+                    <div
+                      style={{
+                        padding: "0.85rem",
+                        borderRadius: "12px",
+                        backgroundColor: "var(--ops-bg-elevated, var(--ops-bg))",
+                        border: "1px solid var(--ops-accent-primary)",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "0.65rem",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.5rem" }}>
+                        <span style={{ fontSize: "0.75rem", fontWeight: 800, color: "var(--ops-accent-primary)", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                          <Calculator size={14} />
+                          CALCULADORA RÁPIDA → {baseU.toUpperCase()}
+                        </span>
+                        {calcFactor && Number(calcFactor) > 0 && (
+                          <span style={{ fontSize: "0.7rem", color: "var(--ops-text-muted)" }}>
+                            1 {calcUnit} = {calcFactor} {baseU}
+                          </span>
+                        )}
+                      </div>
+
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: "0.55rem" }}>
+                        <div>
+                          <label style={{ display: "block", fontSize: "0.7rem", fontWeight: 700, color: "var(--ops-text-muted)", marginBottom: "0.25rem" }}>
+                            PRESENTACIÓN
+                          </label>
+                          <select
+                            value={calcUnit}
+                            onChange={(e) => {
+                              const nextUnit = e.target.value;
+                              setCalcUnit(nextUnit);
+                              const existing = conversions.find(
+                                (c) =>
+                                  c.product_id === selectedTask.product_id &&
+                                  c.from_unit === nextUnit &&
+                                  c.to_unit === baseU,
+                              );
+                              const factorVal = existing ? Number(existing.conversion_factor) : 0;
+                              if (factorVal > 0) {
+                                setCalcFactor(String(factorVal));
+                                const targetRem =
+                                  modalTargetQty ??
+                                  Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
+                                if (targetRem > 0) {
+                                  setCalcQty(String(Math.ceil(targetRem / factorVal)));
+                                }
+                              } else {
+                                setCalcFactor("");
+                              }
+                            }}
+                            style={{
+                              width: "100%",
+                              padding: "0.55rem 0.65rem",
+                              borderRadius: "8px",
+                              backgroundColor: "var(--ops-bg)",
+                              border: "1px solid var(--ops-border)",
+                              color: "var(--ops-text)",
+                              fontWeight: 700,
+                              fontSize: "0.85rem",
+                            }}
+                          >
+                            {["Bulto", "Atado", "Canastilla", "Caja", "Arroba", "Paquete"].map((u) => (
+                              <option key={u} value={u} style={{ color: "black", backgroundColor: "white" }}>
+                                {u}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div>
+                          <label style={{ display: "block", fontSize: "0.7rem", fontWeight: 700, color: "var(--ops-text-muted)", marginBottom: "0.25rem" }}>
+                            CANTIDAD ({calcUnit.toUpperCase()})
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={calcQty}
+                            onChange={(e) => setCalcQty(e.target.value.replace(/[^0-9.,]/g, "").replace(",", ".").replace(/^0+(?=\d)/, ""))}
+                            onKeyDown={onCalcKeyDown}
+                            placeholder="Ej: 7"
+                            style={{
+                              width: "100%",
+                              padding: "0.55rem 0.65rem",
+                              borderRadius: "8px",
+                              backgroundColor: "var(--ops-bg)",
+                              border: "1px solid var(--ops-border)",
+                              color: "var(--ops-text)",
+                              fontSize: "0.85rem",
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label style={{ display: "block", fontSize: "0.7rem", fontWeight: 700, color: "var(--ops-text-muted)", marginBottom: "0.25rem" }}>
+                            {baseU.toUpperCase()} POR {calcUnit.toUpperCase()}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={calcFactor}
+                            onChange={(e) => setCalcFactor(e.target.value.replace(/[^0-9.,]/g, "").replace(",", ".").replace(/^0+(?=\d)/, ""))}
+                            onKeyDown={onCalcKeyDown}
+                            placeholder="Ej: 10"
+                            style={{
+                              width: "100%",
+                              padding: "0.55rem 0.65rem",
+                              borderRadius: "8px",
+                              backgroundColor: "var(--ops-bg)",
+                              border: "1px solid var(--ops-border)",
+                              color: "var(--ops-text)",
+                              fontSize: "0.85rem",
+                            }}
+                          />
+                        </div>
+
+                        <div>
+                          <label style={{ display: "block", fontSize: "0.7rem", fontWeight: 700, color: "var(--ops-text-muted)", marginBottom: "0.25rem" }}>
+                            PRECIO POR {calcUnit.toUpperCase()}
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={calcPrice}
+                            onChange={(e) => setCalcPrice(e.target.value.replace(/[^0-9.,]/g, "").replace(",", ".").replace(/^0+(?=\d)/, ""))}
+                            onKeyDown={onCalcKeyDown}
+                            placeholder="Ej: 24000"
+                            style={{
+                              width: "100%",
+                              padding: "0.55rem 0.65rem",
+                              borderRadius: "8px",
+                              backgroundColor: "var(--ops-bg)",
+                              border: "1px solid var(--ops-border)",
+                              color: "var(--ops-text)",
+                              fontSize: "0.85rem",
+                            }}
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "0.75rem", paddingTop: "0.15rem" }}>
+                        <span style={{ fontSize: "0.78rem", fontWeight: 700, color: "var(--ops-text)" }}>
+                          {canPreview
+                            ? `= ${formatNumber(previewQty)} ${baseU}${previewUnitPrice > 0 ? ` · $${formatNumber(previewUnitPrice)}/${baseU}` : ""}`
+                            : `Ingresa cantidad, ${baseU}/${calcUnit} y precio`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleApplyCalculator()}
+                          style={{
+                            padding: "0.45rem 0.9rem",
+                            borderRadius: "8px",
+                            border: "none",
+                            backgroundColor: "var(--ops-accent-primary)",
+                            color: "#FFFFFF",
+                            fontWeight: 800,
+                            fontSize: "0.8rem",
+                            cursor: "pointer",
+                          }}
+                        >
+                          Aplicar
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {(() => {
+                  const enteredQtyNum = parseFloat(qty.replace(',', '.'));
+                  const targetNum = modalTargetQty ?? Math.max(0, (selectedTask?.meta_neteo ?? selectedTask?.total_requested ?? 0) - (selectedTask?.total_purchased || 0));
+                  if (!Number.isFinite(enteredQtyNum) || enteredQtyNum <= 0 || targetNum <= 0) return null;
+                  if (enteredQtyNum <= targetNum + 0.009) return null;
+                  const extraQty = Math.round((enteredQtyNum - targetNum) * 100) / 100;
+                  return (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        padding: "0.55rem 0.75rem",
+                        borderRadius: "10px",
+                        backgroundColor: "var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.16))",
+                        border: "1px solid var(--ops-card-partial-border, rgba(245, 158, 11, 0.45))",
+                        color: "var(--ops-pill-partial-text, #FCD34D)",
+                        fontSize: "0.78rem",
+                        fontWeight: 800,
+                      }}
+                    >
+                      <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                      <span>
+                        Sobrecompra: +{formatNumber(extraQty)} {purchaseUnit} por encima de lo pendiente ({formatNumber(targetNum)} {purchaseUnit})
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                {(() => {
+                  const enteredPrice = parseFloat(price.replace(',', '.'));
+                  const medianKey = selectedTask ? buildWeeklyMedianKey(selectedTask.product_id, purchaseUnit) : '';
+                  const weeklyMedian = medianKey ? (weeklyMedianByKey[medianKey] || 0) : 0;
+                  const thresholdPct = Number(rolloverPolicy?.price_alert_threshold_pct) > 0 ? Number(rolloverPolicy.price_alert_threshold_pct) : 15;
+                  if (!Number.isFinite(enteredPrice) || enteredPrice <= 0 || weeklyMedian <= 0) return null;
+                  if (enteredPrice <= weeklyMedian * (1 + thresholdPct / 100)) return null;
+                  const pctOver = Math.round(((enteredPrice - weeklyMedian) / weeklyMedian) * 100);
+                  return (
+                    <div
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        padding: "0.55rem 0.75rem",
+                        borderRadius: "10px",
+                        backgroundColor: "var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.16))",
+                        border: "1px solid var(--ops-card-partial-border, rgba(245, 158, 11, 0.45))",
+                        color: "var(--ops-pill-partial-text, #FCD34D)",
+                        fontSize: "0.78rem",
+                        fontWeight: 800,
+                      }}
+                    >
+                      <AlertTriangle size={15} style={{ flexShrink: 0 }} />
+                      <span>
+                        Sobreprecio +{pctOver}% vs mediana 7d ({formatMoney(Math.round(weeklyMedian))}/{purchaseUnit}) · umbral {thresholdPct}%
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 {(() => {
                   const pickupOptions = [
@@ -4824,121 +5347,6 @@ export default function ProcurementPage() {
       )}
 
       {/* Quick Purchase Modal (reemplaza window.prompt) */}
-      {quickPurchaseModalItem && (
-        <div
-          style={{
-            position: "fixed",
-            inset: 0,
-            backgroundColor: "rgba(0,0,0,0.75)",
-            zIndex: 9999,
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "center",
-            padding: "1rem",
-          }}
-        >
-          <div
-            style={{
-              backgroundColor: "var(--ops-surface)",
-              borderRadius: "16px",
-              padding: "1.5rem",
-              width: "100%",
-              maxWidth: "420px",
-              border: "1px solid var(--ops-border)",
-              boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.5)",
-              color: "var(--ops-text)",
-            }}
-          >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1rem" }}>
-              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                <Zap size={20} color="var(--ops-primary)" />
-                <h3 style={{ margin: 0, fontSize: "1.05rem", fontWeight: "800" }}>Compra Rápida</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setQuickPurchaseModalItem(null)}
-                disabled={isSubmittingQuickPurchase}
-                style={{ background: "transparent", border: "none", color: "var(--ops-text-muted)", cursor: "pointer" }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div style={{ fontSize: "0.85rem", color: "var(--ops-text-muted)", marginBottom: "1rem" }}>
-              <strong style={{ color: "var(--ops-text)" }}>
-                {quickPurchaseModalItem.accounting_id ? `#${quickPurchaseModalItem.accounting_id} ` : ""}{quickPurchaseModalItem.product_name}
-              </strong>
-              <div style={{ marginTop: "4px" }}>
-                Cantidad a comprar: <strong style={{ color: "var(--ops-primary)" }}>{(quickPurchaseTargetQty > 0 ? quickPurchaseTargetQty : Math.max(0, (quickPurchaseModalItem.meta_neteo || 0) - quickPurchaseModalItem.total_purchased)).toFixed(1)} {quickPurchaseModalItem.unit}</strong>
-              </div>
-            </div>
-
-            <div style={{ marginBottom: "1.25rem" }}>
-              <label style={{ display: "block", fontSize: "0.78rem", fontWeight: "800", marginBottom: "0.4rem", textTransform: "uppercase" }}>
-                Precio unitario real por {quickPurchaseModalItem.unit} (COP)
-              </label>
-              <input
-                type="text"
-                inputMode="decimal"
-                autoFocus
-                placeholder="Ej: 4500"
-                value={quickPurchasePriceStr}
-                onChange={(e) => setQuickPurchasePriceStr(e.target.value.replace(/[^0-9.,]/g, ""))}
-                style={{
-                  width: "100%",
-                  padding: "0.8rem",
-                  borderRadius: "8px",
-                  border: "1px solid var(--ops-border)",
-                  backgroundColor: "var(--ops-bg)",
-                  color: "var(--ops-text)",
-                  fontWeight: "800",
-                  fontSize: "1.05rem",
-                  boxSizing: "border-box",
-                }}
-              />
-            </div>
-
-            <div style={{ display: "flex", gap: "0.75rem" }}>
-              <button
-                type="button"
-                onClick={() => setQuickPurchaseModalItem(null)}
-                disabled={isSubmittingQuickPurchase}
-                style={{
-                  flex: 1,
-                  padding: "0.75rem",
-                  borderRadius: "8px",
-                  border: "1px solid var(--ops-border)",
-                  backgroundColor: "transparent",
-                  color: "var(--ops-text-muted)",
-                  fontWeight: "700",
-                  cursor: "pointer",
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmQuickPurchase}
-                disabled={isSubmittingQuickPurchase}
-                style={{
-                  flex: 1,
-                  minHeight: "52px",
-                  padding: "0.75rem",
-                  borderRadius: "8px",
-                  border: "none",
-                  backgroundColor: "var(--ops-primary)",
-                  color: "white",
-                  fontWeight: "800",
-                  cursor: "pointer",
-                }}
-              >
-                {isSubmittingQuickPurchase ? "Guardando..." : "Registrar Compra"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {showCloseCashModal && activeCashBudgetObj && (
         <div
           style={{
@@ -4992,25 +5400,8 @@ export default function ProcurementPage() {
                   }}
                 />
               </div>
-              <div>
-                <label style={{ display: "block", fontSize: "0.74rem", fontWeight: 700, marginBottom: "4px" }}>
-                  Arrastre para mañana (máx {formatMoney(rolloverPolicy.max_rollover_amount)} / {rolloverPolicy.max_consecutive_days} días)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  value={declaredRolloverStr}
-                  onChange={(e) => setDeclaredRolloverStr(e.target.value)}
-                  style={{
-                    width: "100%",
-                    padding: "0.65rem",
-                    borderRadius: "8px",
-                    border: "1px solid var(--ops-border)",
-                    backgroundColor: "var(--ops-bg)",
-                    color: "var(--ops-text)",
-                    fontWeight: 800,
-                  }}
-                />
+              <div style={{ fontSize: "0.72rem", color: "var(--ops-text-muted)" }}>
+                Operación cero-arrastre: todo sobrante se devuelve al cierre del turno.
               </div>
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.6rem", marginTop: "1.1rem" }}>
@@ -5141,14 +5532,13 @@ export default function ProcurementPage() {
             ? [
                 {
                   id: 'close_cash',
-                  label: 'Cerrar mi Caja (Devolver / Arrastrar)',
+                  label: 'Cerrar mi Caja (Devolver Efectivo)',
                   sublabel: `Saldo esperado en mano: ${formatMoney(receivedCash - spentCash)}`,
                   icon: <Coins size={18} />,
                   accent: 'amber' as const,
                   onClick: () => {
                     const expectedHand = Math.max(0, receivedCash - spentCash);
                     setDeclaredReturnStr(String(expectedHand));
-                    setDeclaredRolloverStr('0');
                     setShowCloseCashModal(true);
                   },
                 },
@@ -5333,6 +5723,36 @@ export default function ProcurementPage() {
         >
           {toastMsg.text}
         </div>
+      )}
+      {showScrollTop && (
+        <button
+          type="button"
+          className="no-print"
+          aria-label="Subir arriba"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          style={{
+            position: 'fixed',
+            bottom: '5.25rem',
+            right: '1.1rem',
+            zIndex: 90,
+            minHeight: '44px',
+            padding: '0 0.9rem',
+            borderRadius: '999px',
+            border: '1.5px solid var(--ops-primary, #10B981)',
+            backgroundColor: 'var(--ops-hud-bg, #070B12)',
+            color: 'var(--ops-text, #F9FAFB)',
+            fontSize: '0.78rem',
+            fontWeight: 900,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+            cursor: 'pointer',
+          }}
+        >
+          <ArrowUp size={15} color="var(--ops-primary, #10B981)" />
+          <span>Subir</span>
+        </button>
       )}
     </div>
   );

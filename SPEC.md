@@ -19635,3 +19635,141 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Desde `Ajustes del Optimizador` se puede buscar, agregar y quitar clientes prioritarios persistiendo en `logistic_parameters`.
   - **GC-3:** En tarjetas de flota, una parada con `ETA 06:19` y `134m servicio` muestra `ETA 06:19 → 08:33` y su trayecto `+11m · 3.6 km`.
   - **GC-4:** Un error controlado `503`/`4xx` del optimizador muestra el banner sin overlay `Console Error`.
+
+---
+
+### Escenario 535: Aceleración de Carga `/ops/compras` (< 3s), Trazabilidad de Color Padre-Hijo y Poda SpaceX de Compra Rápida (`⚡`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (APROBADO /GOLDFISH PRE-VUELO)
+- **Contexto del Gemba:**
+  1. Al abrir `/ops/compras`, la carga inicial tardaba ~10 segundos por ejecutar `runConsolidation()` de forma bloqueante sin restricción de fecha sobre todo el histórico de `order_items`, sumado a una cascada secuencial de consultas en `initLoad()` y `fetchTasks()`.
+  2. En la cabecera del Padre (`ops/compras/page.tsx`), `Piden` y `Bodega` se mostraban en gris plano (`#CBD5E1`) mientras los hijos usaban `#BAE6FD` y `#34D399`, dificultando trazar los totales de un vistazo. La jerarquía `parent_id` de BD (`products`) se conserva intacta sin divisiones artificiales.
+  3. El botón `⚡` (`Compra Rápida`, `quickPurchaseModalItem`) abría un modal ciego al proveedor y por debajo asumía `last_provider_id` o `providers[0]`, generando riesgo de registrar compras en Tesorería y `pickup_location` de Recogida al proveedor equivocado. Bajo `/spacex`, añadir selector de proveedor a `Compra Rápida` duplica el modal estándar, por lo que se poda la pieza completa.
+- **Contrato Técnico (`src/app/ops/compras/page.tsx`):**
+  1. **Carga No Bloqueante & Consolidación Acotada (Implementado):**
+     - `initLoad()` dispara `fetchProviders`, `fetchConversions`, `fetchBuyerRouteHistory` y `app_settings` en paralelo desde `t=0` sin bloquear `fetchTasks`, resuelve `availableDates` + `getTargetDeliveryDate` en paralelo y pinta `fetchTasks` + `fetchCashBudgets` de inmediato.
+     - `runConsolidation(signal)` usa lock compartido (`consolidationInFlightRef`), filtra `.gte("orders.delivery_date", todayBogota)`, compara contra `procurement_tasks` existentes antes de hacer `upsert` y retorna `{ hasChanges, syncedDates }`. En arranque corre en segundo plano y refresca con `fetchTasks(..., { silent: true })` usando `selectedDateRef` / `filterCategoryRef` solo si `hasChanges || addedNewDate`.
+     - `fetchTasks()` elimina la lectura muerta de `enable_cutoff_rules` y deduplica `provider_novelties` en $O(n)$ con `Set<string>`.
+  2. **Alineación Visual Padre-Hijo (Implementado):**
+     - La cabecera del Padre renderiza `Piden` en `#BAE6FD`, `Bodega` en `#34D399` y `Comprado` en `#6EE7B7` manteniendo intacta la estructura `parent_id` de `products`.
+  3. **Poda SpaceX de Compra Rápida (`⚡`) (Pre-Código):**
+     - Eliminar el botón `<Zap />` (`Compra rápida`) en las filas de `ops/compras/page.tsx`, su modal (`quickPurchaseModalItem`), sus estados (`quickPurchaseModalItem`, `quickPurchaseTargetQty`, `quickPurchasePriceStr`, `isSubmittingQuickPurchase`) y `handleConfirmQuickPurchase`, conservando únicamente el flujo estándar explícito (`openTaskForPurchase`) donde el proveedor es visible y obligatorio.
+     - Limpiar también cualquier import residual (`Zap`) si no se usa en otro punto de `ops/compras/page.tsx`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `/ops/compras` pinta tareas vigentes sin esperar consolidación histórica (< 3s en local dev) y actualiza silenciosamente si la consolidación delta detecta cambios.
+  - **GC-2:** En cabecera del Padre, `Piden` y `Bodega` coinciden exactamente en color con las filas hijas (`#BAE6FD` y `#34D399`).
+  - **GC-3:** No existe ningún botón `⚡` ni ruta de inserción a `purchases` que asuma `providers[0]` de forma oculta; toda compra pasa por el modal único con proveedor visible.
+
+---
+
+### Escenario 536: Carga Diaria de Efectivo Cero-Arrastre en `Transporte → Compras & Caja`, Alerta Visual de Sobreprecio vs Mediana 7 Días en `/ops/compras` y Tesorería Solo Consulta (Enmienda al Escenario 526)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (APROBADO /GOLDFISH PRE-VUELO R3)
+- **Contexto del Gemba (Camilo):**
+  1. La asignación diaria de efectivo a compradores **no** debe hacerse desde `/admin/procurement/treasury`, sino directamente desde **`Transporte → Compras & Caja`** (`/admin/transport?tab=procurement_cash`).
+  2. **Habilitación Dinámica sin Nombres Quemados:** Solo podrá asignársele dinero a quien tenga al menos **una lista/sublista de compras asignada** en la matriz de `Compras & Caja` (`app_settings.procurement_sublist_assignments`) y cuente con perfil operativo en `profiles.id` (`isProfile !== false`). Así, cuando entre o salga un comprador (Julio, Nelson, Camilo o un cuarto comprador), basta con asignarle una sublista para habilitarle caja.
+  3. **Cero Arrastre entre Días:** Todo comprador (incluyendo Camilo con la caja menor de la empresa) recibe efectivo por jornada y devuelve el sobrante al cierre (nunca pasa efectivo de un día a otro). Los parámetros `max_consecutive_days` y `max_rollover_amount` sobran.
+  4. **Alerta de Sobreprecio en Vivo:** El parámetro editable `price_alert_threshold_pct` (default `15%`) debe calcular la **mediana de precios de los últimos 7 días por `(product_id, purchase_unit)`** (`purchases`, `voided_at IS NULL`, `status != 'rejected'`) y resaltar visualmente en `/ops/compras` (no bloqueante) y en el tablero `Compras & Caja` cuando una compra supere `mediana7d * (1 + threshold / 100)`.
+  5. **Tesorería (`/admin/procurement/treasury`):** La pestaña `Presupuestos de Plaza` queda **100% solo consulta histórica** (sin asignación, cierre ni verificación; solo recibe los datos creados desde `Compras & Caja`), manteniendo únicamente las acciones de `Reclamaciones CoQ`.
+- **Archivos en Alcance (6 archivos):**
+  1. `supabase/migrations/20261203_allow_ops_verify_cash_budget.sql` *(migración aditiva Zero-Downtime)*
+  2. `src/lib/procurement/doubleEntryCashEngine.ts`
+  3. `src/components/transport/CeoProcurementCashTab.tsx`
+  4. `src/app/ops/compras/page.tsx`
+  5. `src/app/admin/procurement/treasury/page.tsx`
+  6. `src/app/admin/procurement/cash/page.tsx` *(solo ajuste de copy `'Asignar en Tesorería'` → `'Asignar en Compras & Caja'`)*
+- **Contrato Técnico:**
+  1. **Migración Aditiva SQL (`20261203_allow_ops_verify_cash_budget.sql`):**
+     - Actualizar la función trigger `guard_cash_budget_buyer_update()` para incluir `'operations'` y `'COORDINADOR DE OPERACIONES'` en la lista de roles autorizados a verificar cierres (`pending_close -> closed_verified`) y administrar `cash_budgets` desde `Compras & Caja`.
+     - Recrear (`DROP POLICY IF EXISTS` + `CREATE POLICY`) la política RLS `"Allow treasury and admins to manage cash_budgets"` en `public.cash_budgets` incluyendo `'COORDINADOR DE OPERACIONES'::text` junto a `('admin', 'sys_admin', 'web_admin', 'operations', 'LIDER DE CARTERA', 'TESORERO')`.
+  2. **Poda de Arrastre & Mediana por Unidad (`src/lib/procurement/doubleEntryCashEngine.ts`):**
+     - Tipar `purchase_unit?: string | null` en `EvaluablePurchase`.
+     - En `DEFAULT_CASH_ROLLOVER_POLICY`, fijar `max_consecutive_days: 0`, `max_rollover_amount: 0`, `price_alert_threshold_pct: 15`.
+     - Eliminar/retirar `validateRolloverRequest` (sin consumidores en el sistema).
+     - Agregar `buildWeeklyMedianKey(productId: string, purchaseUnit?: string | null): string` (`${productId}__${String(purchaseUnit || 'kg').trim().toLowerCase()}`) y `computeWeeklyMedianPriceByProduct(purchases: Array<{ product_id: string; purchase_unit?: string | null; unit_price: number; created_at?: string; status?: string; voided_at?: string | null }>): Record<string, number>` que calcule la mediana matemática exacta por clave `(product_id, purchase_unit)` filtrando `voided_at == null`, `status !== 'rejected'` y `unit_price > 0`.
+     - Actualizar `detectPurchaseAnomalies` para aceptar opcionalmente `weeklyMedianByProductUnit?: Record<string, number>` (priorizando `weeklyMedianByProductUnit[buildWeeklyMedianKey(p.product_id, p.purchase_unit)]`, con fallback a `referencePriceByProduct[p.product_id]` solo si no hay historial de 7 días).
+  3. **Carga Diaria de Efectivo & Cierre en `Compras & Caja` (`src/components/transport/CeoProcurementCashTab.tsx`):**
+     - **Poda UI de Arrastre:** Eliminar inputs `Máximo días consecutivos de arrastre` y `Efectivo máximo arrastrable` y la celda `Arrastre previo:` de las tarjetas; dejar únicamente el input editable **`Umbral alerta sobreprecio vs mediana 7d (%)`** (`price_alert_threshold_pct`, default `15%`), guardando `max_consecutive_days: 0, max_rollover_amount: 0` en `handleSavePolicy` (sin `Math.max(1, ...)`).
+     - **Panel «Asignar Efectivo a Comprador»:**
+       - Derivar los compradores elegibles dinámicamente de `procurement_sublist_assignments` (solo personas únicas con `>= 1` sublista asignada y `buyer_id` válido en `profiles`, validando `isProfile !== false` para proteger FK `cash_budgets.buyer_id -> profiles.id`). Si un usuario asignado en la matriz no tiene cuenta `profiles.id`, mostrar aviso claro y bloquear su selección para caja.
+       - Campos: Comprador habilitado (incluye a Camilo si tiene sublista asignada, permitiéndole auto-asignarse caja menor), **Monto (COP)**, **Fecha operativa** (`getBogotaDateString()`, `America/Bogota`) y nota opcional.
+       - Inserta en `cash_budgets` con `status: 'pending_acceptance'`, `rollover_in_amount: 0`, `rollover_streak_days: 0`.
+       - En el tablero por comprador: mostrar presupuestos del día, botón **«Verificar Cierre»** (`pending_close -> closed_verified`), incluir `purchase_unit` y `status` en `PurchaseRow` y en la consulta de `purchases` de los últimos 7 días (`created_at >= getBogotaDayRangeUtcIso(addBogotaDays(selectedDate, -7)).startUtcIso`), y alimentar `detectPurchaseAnomalies` con `computeWeeklyMedianPriceByProduct` (con fallback a `commercial_cost_matrix.manual_cost`).
+  4. **Turno del Comprador & Alerta Visual de Sobreprecio en `/ops/compras` (`src/app/ops/compras/page.tsx`):**
+     - Mantener compuerta bloqueante de aceptación al iniciar turno si existe `cash_budgets` en `pending_acceptance` (**«Acepto haber recibido $X»** / reportar diferencia `disputed`).
+     - **Cierre de Caja sin Arrastre (`showCloseCashModal`):** Eliminar input de arrastre (`declaredRolloverStr`) e import `validateRolloverRequest` y actualizar el copy en `OpsMenuSheet` a `'Cerrar mi Caja (Devolver Efectivo)'`. Mantener **editable** el campo `Efectivo físico a devolver hoy (COP)` pre-llenado con `Math.max(0, receivedCash - spentCash)` (para permitir declarar diferencias físicas reales), guardando siempre `declared_rollover_amount: 0`.
+     - **Alerta Visual No Bloqueante de Sobreprecio vs Mediana 7 Días:**
+       - Consultar `purchases` de los últimos 7 días (`created_at >= getBogotaDayRangeUtcIso(addBogotaDays(todayBogota, -7)).startUtcIso`) en paralelo no bloqueante y calcular `weeklyMedianByKey` con `computeWeeklyMedianPriceByProduct`.
+       - En el modal estándar de compra, al ingresar `price`, comparar contra `weeklyMedianByKey[buildWeeklyMedianKey(selectedTask.product_id, unit)]`; si supera `mediana7d * (1 + priceAlertPct / 100)`, mostrar badge/aviso visual ámbar/rojo no bloqueante (`Sobreprecio +X% vs mediana 7d ($Y)`).
+  5. **Tesorería Solo Consulta (`src/app/admin/procurement/treasury/page.tsx`):**
+     - Remover botón y modal de **«Asignar Presupuesto»** (`handleCreateBudget` y sus estados/queries huérfanos), el copy obsoleto `'Haz clic en "Asignar Presupuesto"...'`, el banner `Requiere Acción de Tesorería Hoy` y los botones mutantes **`Verificar Billete y Sellar Cierre`** y **`Cerrar`** en la pestaña `Presupuestos de Plaza`, dejándola 100% solo lectura y conservando intacta la pestaña `Reclamaciones CoQ`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Habilitación Dinámica + Carga en `Compras & Caja` + Aceptación):** Solo quienes tienen al menos 1 sublista asignada en `procurement_sublist_assignments` (con `profiles.id` válido) aparecen en el selector de efectivo de `Compras & Caja`. Al asignar `$5.000.000`, nace en `pending_acceptance` con `rollover_in_amount = 0` y exige aceptación del comprador al iniciar turno en `/ops/compras`.
+  - **GC-2 (Cero Arrastre al Cierre):** Con `$5.000.000` recibidos y `$4.200.000` gastados en efectivo, `showCloseCashModal` pre-llena devolución editable en `$800.000` sin opción de arrastre (`declared_rollover_amount = 0`).
+  - **GC-3 (Mediana 7d por `(product_id, purchase_unit)` No Bloqueante):** Un producto con mediana semanal de `$4.000/Kg` y `$120.000/Bulto` no mezcla unidades; si el comprador digita `$4.800/Kg` (`+20% > 15%`), ve la alerta visual de sobreprecio en `/ops/compras` y puede guardar sin bloqueo.
+  - **GC-4 (Tesorería Solo Lectura en Presupuestos):** En `/admin/procurement/treasury`, `Presupuestos de Plaza` no permite crear, cerrar ni verificar cajas, pero muestra las asignadas desde `Compras & Caja`.
+
+---
+
+### Escenario 537: Foco Operativo (`LISTO` al Fondo), Semáforo Táctico 3AM, Fecha Operativa en `Compras & Caja` y HUD por Comprador en `/ops/compras`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (APROBADO /GOLDFISH PRE-VUELO)
+- **Contrato Técnico:**
+  1. **Ordenamiento con Foco Arriba (`src/lib/procurement/buyerRouteLearning.ts`):**
+     - En `sortBuyerGroups`, toda tarjeta `status === 'completed'` sin `hasRejection` baja siempre al fondo de la lista en los 3 modos (`route`, `alerts`, `alpha`), manteniendo arriba las pendientes (`pending`), parciales (`partial`) y rechazos (`hasRejection`).
+  2. **Alineación Nocturna (`src/components/transport/CeoProcurementCashTab.tsx`):**
+     - Inicializar `selectedDate` y `assignDate` con `getOperationalTargetDate(ADMIN_EDIT_CUTOFF_HOUR)` (`ADMIN_EDIT_CUTOFF_HOUR = 20`) para coincidir automáticamente con la pestaña `Mañana` de `/ops/compras` tras el corte de las 20:00 COT.
+  3. **HUD de Caja en Modo Admin/Supervisor (`src/app/ops/compras/page.tsx`):**
+     - Mantener `matchingBudgets`, `pendingAcceptanceBudgets` y `activeAuthorizedBudgetId` aislados exclusivamente al `buyerId` del usuario logueado (sin colisiones de aceptación ni imputación cruzada de `budget_id`).
+     - Calcular `hudCashSummary` después de `isSupervisorOrAdmin` y `buyerGroupsForSelector`: cuando `isSupervisorOrAdmin === true` y `selectedBuyerFilter !== 'ALL'`, resuelve por `buyer_id`, `name:...` o `'UNASSIGNED'` el saldo en mano / base de ese comprador; cuando `selectedBuyerFilter === 'ALL'`, consolida las cajas y compras del día.
+  4. **Semáforo Táctico 3AM (`src/app/ops/compras/page.tsx`):**
+     - Alinear `isPartial = (group.status === 'partial' || group.total_purchased > 0) && !isDone && !isCovered`.
+     - `pending` (por ejecutar): acento cian `#38BDF8` (`borderLeft: 5px solid #38BDF8`, etiqueta `POR COMPRAR`), fondo `#111A2B`.
+     - `partial` (en ejecución): acento ámbar `#F59E0B`, tinte `rgba(245,158,11,0.08)`, etiqueta `EN CURSO · FALTA`.
+     - `completed` / `isCovered`: fondo `#0B131E`, `opacity: 0.62`, borde verde suave `rgba(16,185,129,0.22)` (conservando `CUBIERTO EN BODEGA` y `LISTO`).
+     - `hasRejection`: rojo `#EF4444` con tinte `rgba(239,68,68,0.12)` arriba.
+
+---
+
+### Escenario 538: Tokens Semánticos Día/Noche en `/ops`, Contenedor Sticky Unificado (2 Niveles) y Manual de Diseño OPS
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (APROBADO /GOLDFISH PRE-VUELO)
+- **Contrato Técnico:**
+  1. **Tokens Semánticos Día/Noche (`src/app/ops/layout.tsx`):**
+     - Sincronizar en `ops/layout.tsx` (fuente única en `useEffect` + valores base en `.ops-theme-wrapper` y `:root`) todos los tokens para **Noche (`isDarkMode = true`)** y **Día (`isDarkMode = false`)**:
+       - Superficies base: `--ops-bg` (`#0a111c` / `#F3F4F6`), `--ops-surface` (`#121d2d` / `#FFFFFF`), `--ops-text` (`#F9FAFB` / `#111827`), `--ops-text-muted` (`#8295a5` / `#64748B`), `--ops-border` (`#22354c` / `#E2E8F0`), `--ops-primary` (`#10B981` / `#059669`), `--ops-hud-bg` (`#070B12` / `#FFFFFF`), `--ops-chip-bg` (`#111927` / `#F8FAFC`).
+       - Tarjetas de estado: `--ops-card-pending-bg` (`#0F2138` / `#F0F9FF`), `--ops-card-pending-border` (`rgba(56,189,248,0.55)` / `#7DD3FC`), `--ops-card-partial-bg` (`rgba(245,158,11,0.14)` / `#FFFBEB`), `--ops-card-partial-border` (`rgba(245,158,11,0.65)` / `#FCD34D`), `--ops-card-done-bg` (`#070B12` / `#F8FAFC`), `--ops-card-done-border` (`#1E293B` / `#E2E8F0`), `--ops-card-danger-bg` (`rgba(239,68,68,0.16)` / `#FEF2F2`), `--ops-card-danger-border` (`rgba(239,68,68,0.65)` / `#FCA5A5`).
+       - Pills, datos y badges: `--ops-pill-pending-bg` (`rgba(14,165,233,0.22)` / `#E0F2FE`), `--ops-pill-pending-text` (`#7DD3FC` / `#0369A1`), `--ops-pill-partial-bg` (`rgba(245,158,11,0.24)` / `#FEF3C7`), `--ops-pill-partial-text` (`#FDE68A` / `#B45309`), `--ops-text-demand` (`#BAE6FD` / `#0369A1`), `--ops-text-stock` (`#34D399` / `#047857`), `--ops-badge-danger-text` (`#FCA5A5` / `#B91C1C`), `--ops-badge-warn-text` (`#FDE047` / `#A16207`).
+  2. **HUD & Sticky Unificado (`src/components/ops/OpsMobileHudBar.tsx` y `src/app/ops/compras/page.tsx`):**
+     - `OpsMobileHudBar.tsx` consume exclusivamente variables `--ops-*` (cero hexadecimales oscuros quemados) y soporta desactivar su `sticky` propio cuando un contenedor padre unificado lo gobierna.
+     - En `ops/compras/page.tsx`, eliminar el `<div className="no-print">` aislante que rompía `position: sticky`, envolviendo **Sticky #1 (`OpsMobileHudBar`: Saldo + Avance + `☰`) + Sticky #2 (tira compacta con resumen de filtro activo y botón `⇅ Mi Ruta`, podando el contador duplicado `Por Comprar: N`)** dentro de un **único contenedor sticky** (`.ops-compras-sticky-shell`: `top: 0` en móvil `<768px` y `top: 63px` en desktop bajo `#ops-main-header`), dejando que los chips de compradores y sublistas hagan scroll natural debajo sin tapar contenido.
+     - Reemplazar todos los colores hardcoded de tarjetas padre, filas hijo (`SOLO STOCK` y activas), badges y `desktopExtra` en `ops/compras/page.tsx` por tokens `--ops-*`.
+  3. **Compra Exclusiva en Tarjeta Padre (Enmienda sobre `Escenario 518 §5` & `525`):**
+     - Toda tarjeta Padre (`group.items.length > 0`, sea individual o `isHierarchical`) es clicable (`cursor: pointer`) y abre el modal estándar con `openTaskForPurchase(primaryTask, group.familyRemaining)`, donde `primaryTask = group.items.find(i => i.product_id === group.product_id) || group.items[0]`.
+     - Las filas hijo (`↳`) son **100% informativas** (`cursor: default`, sin `onClick` que abra modal propio), conservando únicamente sus métricas de demanda/bodega y badges de estado (`COMPRADO` / `Cubierto por familia` / `Flag` en parcial).
+  4. **Manual de Diseño OPS (`docs/OPS_DESIGN_MANUAL.md`):**
+     - Documentar el estándar oficial de UI/UX para todo `/ops/*` (tokens Día/Noche, jerarquía sticky de 2 niveles, Semáforo Táctico 3AM, targets `>= 44px` y prohibición de hexadecimales hardcoded).
+
+---
+
+### Escenario 539: Calculadora Rápida Opcional en Modal de Compras (Conversión Persistente a `Kg` / `Unidad`)
+- **Estado:** 🟢 IMPLEMENTADO (ENMIENDA GOLDFISH PRE-VUELO APLICADA)
+- **Contexto del Gemba:**
+  - En Corabastos el mismo producto puede comprarse un día en `Kg` directo y otro día en `Bulto`, `Atado`, `Canastilla`, `Caja`, `Arroba` o `Paquete`, pero el costeo, la mediana semanal, el PPP y la recepción deben quedar siempre homologados en la unidad base (`Kg` o `Unidad`).
+- **Contrato Técnico (`src/app/ops/compras/page.tsx` + `supabase/migrations/20261204_product_conversions_unique_rls.sql`):**
+  1. **Unidad Base & Default Intacto:** La unidad base de la tarea se deriva explícitamente como `"Unidad"` si `(task.unit || "").trim().toLowerCase()` es `"unidad"` o `"und"`, y `"Kg"` en cualquier otro caso. Al abrir el modal de compra (`openTaskForPurchase`), `purchaseUnit` **siempre** inicia por defecto en esa unidad base (`Kg` o `Unidad`), nunca en `Bulto`/`Caja`/`Canastilla`, y limpia por completo el estado de la calculadora (`showCalc`, `calcUnit`, `calcQty`, `calcFactor`, `calcPrice`, `calcOrigin`). También se resetea al cerrar el modal.
+  2. **Botón `Calculadora` (`Calculator` de `lucide-react`):** Ubicado junto a la etiqueta `CANTIDAD` en el modal estándar; alterna un panel compacto inline con 4 campos:
+     - **Presentación:** `Bulto`, `Atado`, `Canastilla`, `Caja`, `Arroba`, `Paquete`.
+     - **Cantidad de presentaciones:** número positivo (ej. `7` atados), pre-sugiriendo `Math.ceil(pendiente / factor)` cuando exista factor guardado > 0 y `pendiente > 0`.
+     - **`{unidadBase}` por presentación:** número positivo (ej. `10`), **precargado automáticamente** desde `conversions` (`product_conversions`, ordenado por `created_at DESC`) cuando exista registro para `(product_id, from_unit = presentación, to_unit = unidadBase)`.
+     - **Precio por presentación (COP):** número positivo (ej. `24000`).
+  3. **Liquidación al dar `Enter` o `Aplicar`:**
+     - Calcula `liquidatedQty = Math.round((calcQty * factor) * 100) / 100` y `liquidatedUnitPrice = Math.round((calcPrice / factor) * 100) / 100`.
+     - Actualiza en el modal: `qty = String(liquidatedQty)`, `price = String(liquidatedUnitPrice)`, `purchaseUnit = unidadBase` (`Kg` o `Unidad`), guarda `calcOrigin = { unit, qty, factor, unit_price }`, cierra la calculadora y mantiene activas las alertas no bloqueantes de **Sobrecompra** y **Sobreprecio 7d** sobre la unidad base.
+     - Si el comprador edita manualmente `qty`, `price` o `purchaseUnit` después de haber dado `Aplicar`, `calcOrigin` se limpia a `null` para no registrar trazabilidad obsoleta.
+     - **Persistencia en `product_conversions` (Best-Effort / No Bloqueante):** Ejecuta `upsert` con `{ onConflict: 'product_id,from_unit,to_unit' }` sobre `product_conversions` (`product_id`, `from_unit`, `to_unit`, `conversion_factor`) y actualiza el estado local `conversions` para recordar el factor en futuras compras de esa presentación (sin alterar nunca el default `Kg`/`Unidad` al abrir el modal). Si el `upsert` falla por red o permisos, solo registra `console.warn` sin bloquear la liquidación ni el registro de la compra.
+     - **Trazabilidad en `purchases.notes` & Guarda en `handleSavePurchase`:** Si la compra se liquidó vía calculadora (`calcOrigin !== null`), adjunta `calc_origin` en el JSON `notes` junto a `buyer_id`/`buyer_name`. Además, en `handleSavePurchase`, la conversión adicional de `conversions.find(...)` solo se aplica cuando `purchaseUnit.toLowerCase() !== (selectedTask.unit || '').trim().toLowerCase()`.
+  4. **Migración SQL Aditiva (`supabase/migrations/20261204_product_conversions_unique_rls.sql`):**
+     - Deduplica filas existentes en `product_conversions` conservando la más reciente (`created_at DESC, id DESC`) por `(product_id, from_unit, to_unit)`.
+     - Crea el constraint `UNIQUE (product_id, from_unit, to_unit)` para habilitar `ON CONFLICT`.
+     - Garantiza RLS en `product_conversions` habilitando `SELECT`, `INSERT` y `UPDATE` (`USING (true) WITH CHECK (true)`) para `authenticated`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al abrir `#22 Cilantro` (`67.2 Kg`), el modal arranca en `Kg` con calculadora cerrada.
+  - **GC-2:** Al abrir `Calculadora`, elegir `Atado`, `7`, `10 Kg/Atado`, `$24.000` y dar `Enter`, el modal liquida `70 Kg` a `$2.400/Kg` (`Sobrecompra: +2.8 Kg`) y guarda `10` en `product_conversions`.
+  - **GC-3:** Al reabrir `#22 Cilantro`, sigue arrancando en `Kg`; al abrir `Calculadora` y elegir `Atado`, precarga automáticamente `10 Kg/Atado`.

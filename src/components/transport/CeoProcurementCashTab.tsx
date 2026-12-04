@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import Link from 'next/link';
 import {
   Wallet,
   Users,
@@ -12,16 +11,18 @@ import {
   Save,
   RefreshCw,
   Sliders,
-  ExternalLink,
   Banknote,
   CreditCard,
   Loader2,
   Search,
   X,
+  Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME, formatMoney } from '@/lib/adminTheme';
-import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { getBogotaDateString, getBogotaDayRangeUtcIso, addBogotaDays } from '@/lib/dateUtils';
+import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { ADMIN_EDIT_CUTOFF_HOUR } from '@/lib/constants';
 import {
   OPERATIONAL_BUYER_ROLES,
   DEFAULT_CASH_ROLLOVER_POLICY,
@@ -30,6 +31,7 @@ import {
   CashBudgetStatus,
   evaluateCashBalance,
   detectPurchaseAnomalies,
+  computeWeeklyMedianPriceByProduct,
   filterLivePurchases,
   parseAppSettingJson,
   PurchaseAnomaly,
@@ -62,6 +64,8 @@ interface CashBudgetRow {
 interface PurchaseRow {
   id: string;
   product_id: string;
+  purchase_unit?: string | null;
+  status?: string | null;
   provider_id: string | null;
   quantity: number;
   unit_price: number;
@@ -376,7 +380,7 @@ function BuyerSearchCombobox({
 }
 
 export default function CeoProcurementCashTab() {
-  const [selectedDate, setSelectedDate] = useState<string>(getBogotaDateString());
+  const [selectedDate, setSelectedDate] = useState<string>(() => getOperationalTargetDate(ADMIN_EDIT_CUTOFF_HOUR));
   const [loading, setLoading] = useState(true);
   const [savingAssignment, setSavingAssignment] = useState<string | null>(null);
   const [savingPolicy, setSavingPolicy] = useState(false);
@@ -393,11 +397,24 @@ export default function CeoProcurementCashTab() {
   const [productNameById, setProductNameById] = useState<Record<string, string>>({});
   const [providerTypeById, setProviderTypeById] = useState<Record<string, string>>({});
   const [refPriceByProduct, setRefPriceByProduct] = useState<Record<string, number>>({});
+  const [weeklyMedianByKey, setWeeklyMedianByKey] = useState<Record<string, number>>({});
+
+  // Modal Asignar Efectivo a Comprador (solo quienes tienen >= 1 sublista asignada)
+  const [showAssignCashModal, setShowAssignCashModal] = useState(false);
+  const [assignBuyerId, setAssignBuyerId] = useState<string>('');
+  const [assignAmountStr, setAssignAmountStr] = useState<string>('');
+  const [assignDate, setAssignDate] = useState<string>(() => getOperationalTargetDate(ADMIN_EDIT_CUTOFF_HOUR));
+  const [assignNotes, setAssignNotes] = useState<string>('');
+  const [isAssigningCash, setIsAssigningCash] = useState(false);
+  const [verifyingBudgetId, setVerifyingBudgetId] = useState<string | null>(null);
+  const [inlineAmounts, setInlineAmounts] = useState<Record<string, string>>({});
+  const [assigningInlineBuyerId, setAssigningInlineBuyerId] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(selectedDate);
+      const { startUtcIso: weekStartUtcIso } = getBogotaDayRangeUtcIso(addBogotaDays(selectedDate, -7));
 
       const [
         profilesRes,
@@ -406,6 +423,7 @@ export default function CeoProcurementCashTab() {
         settingsRes,
         budgetsRes,
         purchasesRes,
+        weekPurchasesRes,
         providersRes,
         costMatrixRes,
       ] = await Promise.all([
@@ -432,9 +450,14 @@ export default function CeoProcurementCashTab() {
         supabase
           .from('purchases')
           .select(
-            'id, product_id, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at, voided_at'
+            'id, product_id, purchase_unit, status, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at, voided_at'
           )
           .gte('created_at', startUtcIso)
+          .lte('created_at', endUtcIso),
+        supabase
+          .from('purchases')
+          .select('product_id, purchase_unit, unit_price, created_at, status, voided_at')
+          .gte('created_at', weekStartUtcIso)
           .lte('created_at', endUtcIso),
         supabase.from('providers').select('id, type'),
         supabase
@@ -554,6 +577,7 @@ export default function CeoProcurementCashTab() {
         }
       });
       setRefPriceByProduct(refMap);
+      setWeeklyMedianByKey(computeWeeklyMedianPriceByProduct((weekPurchasesRes.data || []) as any[]));
     } catch (err) {
       console.error('Error cargando CeoProcurementCashTab:', err);
     } finally {
@@ -603,8 +627,8 @@ export default function CeoProcurementCashTab() {
     setSavingPolicy(true);
     try {
       const cleanPolicy: CashRolloverPolicy = {
-        max_consecutive_days: Math.max(1, Number(policy.max_consecutive_days) || 2),
-        max_rollover_amount: Math.max(0, Number(policy.max_rollover_amount) || 0),
+        max_consecutive_days: 0,
+        max_rollover_amount: 0,
         price_alert_threshold_pct: Math.max(1, Number(policy.price_alert_threshold_pct) || 15),
       };
       setPolicy(cleanPolicy);
@@ -616,11 +640,134 @@ export default function CeoProcurementCashTab() {
         { onConflict: 'key' }
       );
       if (error) throw error;
-      showTempFeedback('Política de arrastre y alertas actualizada.');
+      showTempFeedback('Umbral de sobreprecio actualizado.');
     } catch (err: any) {
       alert('Error guardando política: ' + (err?.message || err));
     } finally {
       setSavingPolicy(false);
+    }
+  };
+
+  // Compradores elegibles para recibir efectivo: únicamente quienes tienen >= 1 sublista asignada
+  const eligibleBuyersForCash = useMemo(() => {
+    const byBuyer = new Map<string, { buyerId: string; buyerName: string; sublists: string[]; isProfile: boolean }>();
+    Object.entries(assignments).forEach(([sublist, entry]) => {
+      if (!entry?.buyer_id) return;
+      const bid = String(entry.buyer_id);
+      const staff = buyers.find((b) => b.id === bid);
+      const isProfile = staff ? staff.isProfile !== false : true;
+      const existing = byBuyer.get(bid);
+      if (existing) {
+        if (!existing.sublists.includes(sublist)) existing.sublists.push(sublist);
+      } else {
+        byBuyer.set(bid, {
+          buyerId: bid,
+          buyerName: entry.buyer_name || (staff ? getBuyerDisplayName(staff) : 'Comprador'),
+          sublists: [sublist],
+          isProfile,
+        });
+      }
+    });
+    return Array.from(byBuyer.values()).sort((a, b) => a.buyerName.localeCompare(b.buyerName, 'es'));
+  }, [assignments, buyers]);
+
+  const handleAssignCash = async () => {
+    const selectedBuyer = eligibleBuyersForCash.find((b) => b.buyerId === assignBuyerId);
+    if (!selectedBuyer) {
+      alert('Selecciona un comprador con al menos una sublista asignada.');
+      return;
+    }
+    if (!selectedBuyer.isProfile) {
+      alert(`${selectedBuyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
+      return;
+    }
+    const cleanAmount = Number(String(assignAmountStr).replace(/[^\d]/g, ''));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      alert('Ingresa un monto en COP mayor a $0.');
+      return;
+    }
+    setIsAssigningCash(true);
+    try {
+      const { error } = await supabase.from('cash_budgets').insert({
+        buyer_id: selectedBuyer.buyerId,
+        buyer_name: selectedBuyer.buyerName,
+        target_date: assignDate || selectedDate,
+        amount: cleanAmount,
+        rollover_in_amount: 0,
+        rollover_streak_days: 0,
+        status: 'pending_acceptance',
+        notes: assignNotes.trim() || null,
+      });
+      if (error) throw error;
+      setShowAssignCashModal(false);
+      setAssignAmountStr('');
+      setAssignNotes('');
+      showTempFeedback(`Caja de ${formatMoney(cleanAmount)} asignada a ${selectedBuyer.buyerName} (pendiente aceptar turno).`);
+      if ((assignDate || selectedDate) === selectedDate) {
+        await loadData();
+      } else {
+        setSelectedDate(assignDate);
+      }
+    } catch (err: any) {
+      alert('Error asignando efectivo: ' + (err?.message || err));
+    } finally {
+      setIsAssigningCash(false);
+    }
+  };
+
+  const handleInlineAssignCash = async (buyer: { buyerId: string; buyerName: string; isProfile: boolean }) => {
+    if (!buyer.isProfile) {
+      alert(`${buyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
+      return;
+    }
+    const raw = inlineAmounts[buyer.buyerId] || '';
+    const cleanAmount = Number(String(raw).replace(/[^\d]/g, ''));
+    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
+      alert(`Ingresa un monto en COP mayor a $0 para ${buyer.buyerName}.`);
+      return;
+    }
+    setAssigningInlineBuyerId(buyer.buyerId);
+    try {
+      const { error } = await supabase.from('cash_budgets').insert({
+        buyer_id: buyer.buyerId,
+        buyer_name: buyer.buyerName,
+        target_date: selectedDate,
+        amount: cleanAmount,
+        rollover_in_amount: 0,
+        rollover_streak_days: 0,
+        status: 'pending_acceptance',
+        notes: null,
+      });
+      if (error) throw error;
+      setInlineAmounts((prev) => ({ ...prev, [buyer.buyerId]: '' }));
+      showTempFeedback(`Caja de ${formatMoney(cleanAmount)} asignada a ${buyer.buyerName} (${selectedDate}, pendiente aceptar turno).`);
+      await loadData();
+    } catch (err: any) {
+      alert('Error asignando efectivo: ' + (err?.message || err));
+    } finally {
+      setAssigningInlineBuyerId(null);
+    }
+  };
+
+  const handleVerifyClose = async (budgetId: string) => {
+    setVerifyingBudgetId(budgetId);
+    try {
+      const { data: userRes } = await supabase.auth.getUser();
+      const { error } = await supabase
+        .from('cash_budgets')
+        .update({
+          status: 'closed_verified',
+          closed_verified_at: new Date().toISOString(),
+          closed_verified_by: userRes?.user?.id || null,
+        })
+        .eq('id', budgetId);
+      if (error) throw error;
+      showTempFeedback('Cierre de caja verificado y sellado.');
+      await loadData();
+    } catch (err: any) {
+      alert('Error verificando cierre: ' + (err?.message || err));
+    } finally {
+      setVerifyingBudgetId(null);
     }
   };
 
@@ -639,6 +786,8 @@ export default function CeoProcurementCashTab() {
         statuses: string[];
         purchases: PurchaseRow[];
         disputeNotes: string[];
+        pendingCloseBudgetIds: string[];
+        declaredReturnTotal: number;
       }
     >();
 
@@ -654,6 +803,8 @@ export default function CeoProcurementCashTab() {
           statuses: [],
           purchases: [],
           disputeNotes: [],
+          pendingCloseBudgetIds: [],
+          declaredReturnTotal: 0,
         });
       }
       return ledgerByBuyer.get(id)!;
@@ -671,6 +822,8 @@ export default function CeoProcurementCashTab() {
       entry.delivered += Number(b.amount) || 0;
       entry.statuses.push(b.status);
       if (b.dispute_note) entry.disputeNotes.push(b.dispute_note);
+      if (b.status === 'pending_close' && b.id) entry.pendingCloseBudgetIds.push(b.id);
+      if (b.declared_return_amount != null) entry.declaredReturnTotal += Number(b.declared_return_amount) || 0;
     });
 
     livePurchases.forEach((p) => {
@@ -708,13 +861,14 @@ export default function CeoProcurementCashTab() {
         })),
         receptionByProduct,
         referencePriceByProduct: refPriceByProduct,
+        weeklyMedianByProductUnit: weeklyMedianByKey,
         providerTypeById,
         priceAlertPct: policy.price_alert_threshold_pct,
       });
       const primaryStatus = entry.statuses[0] || 'pending';
       return { ...entry, balance, anomalies, primaryStatus };
     });
-  }, [budgets, purchases, receptionByPurchaseId, productNameById, refPriceByProduct, providerTypeById, policy]);
+  }, [budgets, purchases, receptionByPurchaseId, productNameById, refPriceByProduct, weeklyMedianByKey, providerTypeById, policy]);
 
   const allAnomalies: Array<PurchaseAnomaly & { buyerName: string }> = useMemo(() => {
     const out: Array<PurchaseAnomaly & { buyerName: string }> = [];
@@ -760,12 +914,38 @@ export default function CeoProcurementCashTab() {
               Gobernanza CEO: Sublistas Persistentes & Caja Partida Doble
             </h2>
             <p style={{ margin: '2px 0 0 0', fontSize: '0.76rem', color: THEME.colors.textSecondary }}>
-              Asigna listas a Julio, Camilo y Nelson, edita reglas de arrastre y audita efectivo/créditos al centavo.
+              Asigna sublistas y carga el efectivo diario sin arrastre; audita compras, devoluciones y sobreprecios al centavo.
             </p>
           </div>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+          <button
+            type="button"
+            onClick={() => {
+              setAssignDate(selectedDate);
+              if (!assignBuyerId && eligibleBuyersForCash.length > 0) {
+                const firstValid = eligibleBuyersForCash.find((b) => b.isProfile);
+                if (firstValid) setAssignBuyerId(firstValid.buyerId);
+              }
+              setShowAssignCashModal(true);
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              padding: '0.45rem 0.85rem',
+              borderRadius: '8px',
+              border: 'none',
+              backgroundColor: THEME.colors.primary,
+              color: 'white',
+              fontSize: '0.8rem',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            <Plus size={14} /> Asignar Efectivo
+          </button>
           <input
             type="date"
             value={selectedDate}
@@ -799,23 +979,6 @@ export default function CeoProcurementCashTab() {
           >
             <RefreshCw size={14} /> Actualizar
           </button>
-          <Link
-            href="/admin/procurement/treasury"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '0.45rem 0.85rem',
-              borderRadius: '8px',
-              backgroundColor: THEME.colors.primary,
-              color: 'white',
-              fontSize: '0.8rem',
-              fontWeight: 700,
-              textDecoration: 'none',
-            }}
-          >
-            <ExternalLink size={14} /> Ir a Tesorería
-          </Link>
         </div>
       </div>
 
@@ -921,63 +1084,17 @@ export default function CeoProcurementCashTab() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.75rem' }}>
                 <Sliders size={17} color={THEME.colors.primary} />
                 <h3 style={{ margin: 0, fontSize: '0.94rem', fontWeight: 800, color: THEME.colors.textMain }}>
-                  Regla Editable de Arrastre & Alertas
+                  Alertas de Sobreprecio & Caja Diaria
                 </h3>
               </div>
               <p style={{ margin: '0 0 1rem 0', fontSize: '0.75rem', color: THEME.colors.textSecondary }}>
-                Controla cuánto efectivo puede conservar un comprador de un día a otro y el umbral de sobreprecio.
+                Operación cero-arrastre: todo sobrante se devuelve al cierre. Configura el umbral vs mediana de los últimos 7 días.
               </p>
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                 <div>
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
-                    Máximo días consecutivos de arrastre
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    value={policy.max_consecutive_days}
-                    onChange={(e) =>
-                      setPolicy((prev) => ({ ...prev, max_consecutive_days: Number(e.target.value) || 1 }))
-                    }
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.7rem',
-                      borderRadius: '8px',
-                      border: `1px solid ${THEME.colors.border}`,
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
-                    Tope máximo de efectivo arrastrable (COP)
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50000}
-                    value={policy.max_rollover_amount}
-                    onChange={(e) =>
-                      setPolicy((prev) => ({ ...prev, max_rollover_amount: Number(e.target.value) || 0 }))
-                    }
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.7rem',
-                      borderRadius: '8px',
-                      border: `1px solid ${THEME.colors.border}`,
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                    }}
-                  />
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
-                    Umbral alerta sobreprecio vs referencia (%)
+                    Umbral alerta sobreprecio vs mediana 7d (%)
                   </label>
                   <input
                     type="number"
@@ -999,6 +1116,86 @@ export default function CeoProcurementCashTab() {
                       fontWeight: 700,
                     }}
                   />
+                </div>
+
+                <div style={{ padding: '0.75rem 0.85rem', borderRadius: '8px', backgroundColor: THEME.colors.background, border: `1px solid ${THEME.colors.border}` }}>
+                  <div style={{ fontSize: '0.74rem', fontWeight: 800, color: THEME.colors.textMain, marginBottom: '0.5rem' }}>
+                    Asignar Efectivo Diario ({selectedDate}) · Compradores habilitados ({eligibleBuyersForCash.length})
+                  </div>
+                  {eligibleBuyersForCash.length === 0 ? (
+                    <div style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
+                      Asigna al menos una sublista en el panel izquierdo para habilitar compradores.
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                      {eligibleBuyersForCash.map((eb) => {
+                        const rawVal = inlineAmounts[eb.buyerId] || '';
+                        const isBusy = assigningInlineBuyerId === eb.buyerId;
+                        return (
+                          <div
+                            key={eb.buyerId}
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: 'minmax(0, 1fr) 130px auto',
+                              alignItems: 'center',
+                              gap: '0.5rem',
+                              padding: '0.45rem 0.55rem',
+                              borderRadius: '8px',
+                              backgroundColor: 'white',
+                              border: `1px solid ${THEME.colors.border}`,
+                            }}
+                          >
+                            <div style={{ minWidth: 0 }}>
+                              <div style={{ fontSize: '0.74rem', color: eb.isProfile ? THEME.colors.textMain : '#B91C1C', fontWeight: 800, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {eb.buyerName}
+                              </div>
+                              <div style={{ fontSize: '0.67rem', color: eb.isProfile ? THEME.colors.textSecondary : '#B91C1C', fontWeight: 600 }}>
+                                {eb.sublists.length} listas{!eb.isProfile ? ' · Sin perfil de usuario' : ''}
+                              </div>
+                            </div>
+                            <input
+                              type="text"
+                              inputMode="numeric"
+                              disabled={!eb.isProfile || isBusy}
+                              placeholder="Monto COP"
+                              value={rawVal}
+                              onChange={(e) => {
+                                const digits = e.target.value.replace(/[^\d]/g, '');
+                                setInlineAmounts((prev) => ({ ...prev, [eb.buyerId]: digits }));
+                              }}
+                              style={{
+                                width: '100%',
+                                padding: '0.4rem 0.55rem',
+                                borderRadius: '6px',
+                                border: `1px solid ${THEME.colors.border}`,
+                                fontSize: '0.78rem',
+                                fontWeight: 800,
+                                textAlign: 'right',
+                              }}
+                            />
+                            <button
+                              type="button"
+                              disabled={!eb.isProfile || isBusy}
+                              onClick={() => handleInlineAssignCash(eb)}
+                              style={{
+                                padding: '0.42rem 0.7rem',
+                                borderRadius: '6px',
+                                border: 'none',
+                                backgroundColor: eb.isProfile ? THEME.colors.primary : '#CBD5E1',
+                                color: 'white',
+                                fontSize: '0.73rem',
+                                fontWeight: 800,
+                                cursor: !eb.isProfile || isBusy ? 'not-allowed' : 'pointer',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {isBusy ? '...' : 'Asignar'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1048,7 +1245,7 @@ export default function CeoProcurementCashTab() {
               </h3>
             </div>
             <span style={{ fontSize: '0.74rem', color: THEME.colors.textSecondary, fontWeight: 600 }}>
-              Fórmula: Arrastre + Entregado Tesorería − Gastado Efectivo = Saldo en Mano
+              Fórmula: Entregado Hoy − Gastado Efectivo = Saldo en Mano (a devolver)
             </span>
           </div>
 
@@ -1094,10 +1291,6 @@ export default function CeoProcurementCashTab() {
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontSize: '0.76rem' }}>
                       <div style={{ color: THEME.colors.textSecondary }}>
-                        Arrastre previo:
-                        <div style={{ fontWeight: 800, color: THEME.colors.textMain }}>{formatMoney(card.rolloverIn)}</div>
-                      </div>
-                      <div style={{ color: THEME.colors.textSecondary }}>
                         Entregado hoy:
                         <div style={{ fontWeight: 800, color: THEME.colors.textMain }}>{formatMoney(card.delivered)}</div>
                       </div>
@@ -1114,6 +1307,12 @@ export default function CeoProcurementCashTab() {
                           }}
                         >
                           {formatMoney(card.balance.expectedCashInHand)}
+                        </div>
+                      </div>
+                      <div style={{ color: THEME.colors.textSecondary }}>
+                        Devolución declarada:
+                        <div style={{ fontWeight: 800, color: THEME.colors.textMain }}>
+                          {card.declaredReturnTotal > 0 ? formatMoney(card.declaredReturnTotal) : '—'}
                         </div>
                       </div>
                     </div>
@@ -1135,6 +1334,28 @@ export default function CeoProcurementCashTab() {
                         {card.purchases.length} compras
                       </span>
                     </div>
+
+                    {card.pendingCloseBudgetIds.length > 0 && (
+                      <button
+                        type="button"
+                        disabled={verifyingBudgetId === card.pendingCloseBudgetIds[0]}
+                        onClick={() => handleVerifyClose(card.pendingCloseBudgetIds[0])}
+                        style={{
+                          padding: '0.45rem 0.7rem',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: '#059669',
+                          color: 'white',
+                          fontSize: '0.74rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {verifyingBudgetId === card.pendingCloseBudgetIds[0]
+                          ? 'Verificando...'
+                          : 'Verificar Cierre y Sellar'}
+                      </button>
+                    )}
 
                     {card.disputeNotes.length > 0 && (
                       <div
@@ -1192,6 +1413,168 @@ export default function CeoProcurementCashTab() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {showAssignCashModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              padding: '1.35rem',
+              width: '100%',
+              maxWidth: '440px',
+              boxShadow: '0 20px 35px rgba(0,0,0,0.2)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.9rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: THEME.colors.textMain }}>
+                Asignar Efectivo Diario a Comprador
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAssignCashModal(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', color: THEME.colors.textSecondary }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
+                Comprador habilitado (con sublista asignada)
+              </label>
+              <select
+                value={assignBuyerId}
+                onChange={(e) => setAssignBuyerId(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '0.55rem 0.7rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${THEME.colors.border}`,
+                  fontSize: '0.84rem',
+                  fontWeight: 700,
+                }}
+              >
+                <option value="">Selecciona un comprador...</option>
+                {eligibleBuyersForCash.map((eb) => (
+                  <option key={eb.buyerId} value={eb.buyerId} disabled={!eb.isProfile}>
+                    {eb.buyerName} ({eb.sublists.length} listas){!eb.isProfile ? ' - Sin perfil' : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
+                  Monto a entregar (COP)
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="Ej: 5000000"
+                  value={assignAmountStr}
+                  onChange={(e) => setAssignAmountStr(e.target.value.replace(/[^\d]/g, ''))}
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.7rem',
+                    borderRadius: '8px',
+                    border: `1px solid ${THEME.colors.border}`,
+                    fontSize: '0.85rem',
+                    fontWeight: 800,
+                  }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
+                  Fecha operativa
+                </label>
+                <input
+                  type="date"
+                  value={assignDate}
+                  onChange={(e) => setAssignDate(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '0.55rem 0.7rem',
+                    borderRadius: '8px',
+                    border: `1px solid ${THEME.colors.border}`,
+                    fontSize: '0.84rem',
+                    fontWeight: 700,
+                  }}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
+                Nota (opcional, ej. Caja menor Camilo)
+              </label>
+              <input
+                type="text"
+                value={assignNotes}
+                onChange={(e) => setAssignNotes(e.target.value)}
+                placeholder="Ej: Base plaza / Caja menor"
+                style={{
+                  width: '100%',
+                  padding: '0.55rem 0.7rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${THEME.colors.border}`,
+                  fontSize: '0.82rem',
+                }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', marginTop: '0.25rem' }}>
+              <button
+                type="button"
+                onClick={() => setShowAssignCashModal(false)}
+                style={{
+                  padding: '0.5rem 0.9rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${THEME.colors.border}`,
+                  backgroundColor: 'white',
+                  fontSize: '0.8rem',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isAssigningCash}
+                onClick={handleAssignCash}
+                style={{
+                  padding: '0.5rem 1rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: THEME.colors.primary,
+                  color: 'white',
+                  fontSize: '0.8rem',
+                  fontWeight: 800,
+                  cursor: isAssigningCash ? 'not-allowed' : 'pointer',
+                }}
+              >
+                {isAssigningCash ? 'Asignando...' : 'Entregar Caja (Pendiente Aceptar)'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -35,8 +35,8 @@ export interface CashRolloverPolicy {
 }
 
 export const DEFAULT_CASH_ROLLOVER_POLICY: CashRolloverPolicy = {
-  max_consecutive_days: 2,
-  max_rollover_amount: 500000,
+  max_consecutive_days: 0,
+  max_rollover_amount: 0,
   price_alert_threshold_pct: 15,
 };
 
@@ -54,6 +54,7 @@ export interface EvaluablePurchase {
   id?: string;
   product_id: string;
   product_name?: string;
+  purchase_unit?: string | null;
   provider_id?: string | null;
   quantity?: number | null;
   unit_price?: number | null;
@@ -92,53 +93,56 @@ export function evaluateCashBalance(input: {
   };
 }
 
-export function validateRolloverRequest(input: {
-  declaredRollover: number;
-  currentStreakDays: number;
-  policy: CashRolloverPolicy;
-}): { allowed: boolean; reason?: string } {
-  const declaredRollover = Number(input.declaredRollover) || 0;
-  const currentStreakDays = Number(input.currentStreakDays) || 0;
-  const policy = input.policy || DEFAULT_CASH_ROLLOVER_POLICY;
+export function buildWeeklyMedianKey(productId: string, purchaseUnit?: string | null): string {
+  const normUnit = String(purchaseUnit || 'kg').trim().toLowerCase() || 'kg';
+  return `${productId}__${normUnit}`;
+}
 
-  if (declaredRollover < 0) {
-    return {
-      allowed: false,
-      reason: 'El monto de arrastre no puede ser negativo.',
-    };
+export function computeWeeklyMedianPriceByProduct(
+  purchases: Array<{
+    product_id: string;
+    purchase_unit?: string | null;
+    unit_price?: number | null;
+    created_at?: string | null;
+    status?: string | null;
+    voided_at?: string | null;
+  }>
+): Record<string, number> {
+  const pricesByKey: Record<string, number[]> = {};
+  for (const p of purchases || []) {
+    if (!p || p.voided_at != null) continue;
+    if (String(p.status || '').toLowerCase() === 'rejected') continue;
+    const price = Number(p.unit_price) || 0;
+    if (!p.product_id || price <= 0) continue;
+    const key = buildWeeklyMedianKey(p.product_id, p.purchase_unit);
+    if (!pricesByKey[key]) pricesByKey[key] = [];
+    pricesByKey[key].push(price);
   }
 
-  if (declaredRollover === 0) {
-    return { allowed: true };
+  const medians: Record<string, number> = {};
+  for (const [key, arr] of Object.entries(pricesByKey)) {
+    arr.sort((a, b) => a - b);
+    const mid = Math.floor(arr.length / 2);
+    medians[key] =
+      arr.length % 2 === 1
+        ? arr[mid]
+        : (arr[mid - 1] + arr[mid]) / 2;
   }
-
-  if (declaredRollover > policy.max_rollover_amount) {
-    return {
-      allowed: false,
-      reason: `El arrastre solicitado ($${declaredRollover.toLocaleString('es-CO')}) supera el tope máximo permitido ($${policy.max_rollover_amount.toLocaleString('es-CO')}).`,
-    };
-  }
-
-  if (currentStreakDays >= policy.max_consecutive_days) {
-    return {
-      allowed: false,
-      reason: `Límite de arrastre consecutivo alcanzado (${currentStreakDays}/${policy.max_consecutive_days} días). Debe entregar el efectivo físico a Tesorería.`,
-    };
-  }
-
-  return { allowed: true };
+  return medians;
 }
 
 export function detectPurchaseAnomalies(input: {
   purchases: EvaluablePurchase[];
   receptionByProduct?: Record<string, number>;
   referencePriceByProduct?: Record<string, number>;
+  weeklyMedianByProductUnit?: Record<string, number>;
   providerTypeById?: Record<string, string>;
   priceAlertPct?: number;
 }): PurchaseAnomaly[] {
   const livePurchases = filterLivePurchases(input.purchases);
   const receptionByProduct = input.receptionByProduct || {};
   const referencePriceByProduct = input.referencePriceByProduct || {};
+  const weeklyMedianByProductUnit = input.weeklyMedianByProductUnit || {};
   const providerTypeById = input.providerTypeById || {};
   const priceAlertPct = Number(input.priceAlertPct) > 0 ? Number(input.priceAlertPct) : 15;
 
@@ -156,8 +160,11 @@ export function detectPurchaseAnomalies(input: {
     }
     purchasedQtyByProduct[prodId].qty += qty;
 
-    // (a) Sobreprecio vs referencia (> +priceAlertPct%)
-    const refPrice = Number(referencePriceByProduct[prodId]) || 0;
+    // (a) Sobreprecio vs mediana 7 días por (product_id, purchase_unit) con fallback a referencia (> +priceAlertPct%)
+    const medianKey = buildWeeklyMedianKey(prodId, p.purchase_unit);
+    const weeklyMedian = Number(weeklyMedianByProductUnit[medianKey]) || 0;
+    const refPrice = weeklyMedian > 0 ? weeklyMedian : (Number(referencePriceByProduct[prodId]) || 0);
+    const refLabel = weeklyMedian > 0 ? 'mediana 7d' : 'ref';
     if (refPrice > 0 && unitPrice > refPrice * (1 + priceAlertPct / 100)) {
       const pctOver = Math.round(((unitPrice - refPrice) / refPrice) * 100);
       anomalies.push({
@@ -167,7 +174,7 @@ export function detectPurchaseAnomalies(input: {
         productId: prodId,
         productName: p.product_name,
         diffValue: pctOver,
-        message: `Sobreprecio +${pctOver}% ($${unitPrice.toLocaleString('es-CO')} vs ref $${refPrice.toLocaleString('es-CO')})`,
+        message: `Sobreprecio +${pctOver}% ($${unitPrice.toLocaleString('es-CO')} vs ${refLabel} $${Math.round(refPrice).toLocaleString('es-CO')})`,
       });
     }
 

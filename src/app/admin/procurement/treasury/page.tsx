@@ -847,19 +847,17 @@ export default function TreasuryPage() {
                         >
                             <Coins size={16} strokeWidth={1.5} style={{ color: THEME.colors.primary }} /> Ver Caja Menor
                         </Link>
-                        <button 
-                            onClick={() => { setModalError(null); setShowModal(true); }}
-                            style={{ 
-                                padding: '0.65rem 1.25rem', borderRadius: THEME.radius.md, backgroundColor: THEME.colors.primary, 
-                                color: 'white', border: 'none', fontWeight: '700', cursor: 'pointer', 
-                                display: 'flex', alignItems: 'center', gap: '0.5rem', transition: 'background-color 0.2s',
-                                fontSize: '0.88rem', boxShadow: '0 2px 8px rgba(16, 185, 129, 0.2)'
+                        <Link
+                            href="/admin/transport?tab=procurement_cash"
+                            style={{
+                                padding: '0.65rem 1.25rem', borderRadius: THEME.radius.md, backgroundColor: THEME.colors.surface,
+                                color: THEME.colors.textMain, border: `1px solid ${THEME.colors.border}`, fontWeight: '700',
+                                display: 'flex', alignItems: 'center', gap: '0.5rem', textDecoration: 'none',
+                                fontSize: '0.88rem', boxShadow: THEME.shadow.sm
                             }}
-                            onMouseOver={e => e.currentTarget.style.backgroundColor = THEME.colors.primaryHover}
-                            onMouseOut={e => e.currentTarget.style.backgroundColor = THEME.colors.primary}
                         >
-                            <Plus size={16} strokeWidth={2} /> Asignar Presupuesto
-                        </button>
+                            Ir a Compras & Caja
+                        </Link>
                     </div>
                 </header>
 
@@ -903,30 +901,9 @@ export default function TreasuryPage() {
                     ))}
                 </div>
 
-                {/* TAB 1: Budgets & Plaza Cash Management (100% ancho) */}
+                {/* TAB 1: Budgets & Plaza Cash Consultation (Solo lectura; asignación en Compras & Caja) */}
                 {activeTab === 'budgets' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-
-                        {actionRequiredBudgets.length > 0 && (
-                            <div style={{
-                                padding: '0.85rem 1.15rem',
-                                borderRadius: THEME.radius.md,
-                                backgroundColor: '#FFFBEB',
-                                border: '1px solid #FDE68A',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                                flexWrap: 'wrap',
-                                gap: '0.75rem'
-                            }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', color: '#92400E', fontSize: '0.84rem', fontWeight: '800' }}>
-                                    <AlertTriangle size={17} color="#D97706" />
-                                    <span>
-                                        Requiere Acción de Tesorería Hoy: {actionRequiredBudgets.filter(b => b.status === 'pending_close').length} cierres por contar billete y {actionRequiredBudgets.filter(b => b.status === 'disputed').length} diferencias reportadas.
-                                    </span>
-                                </div>
-                            </div>
-                        )}
 
                         <div style={{
                             padding: '0.6rem 1rem',
@@ -1046,7 +1023,7 @@ export default function TreasuryPage() {
                                     <AlertCircle size={36} strokeWidth={1.5} color={THEME.colors.textSecondary} style={{ margin: '0 auto 1rem auto' }} />
                                     <div style={{ fontSize: '1rem', fontWeight: '700', color: THEME.colors.textMain }}>No hay presupuestos registrados</div>
                                     <div style={{ fontSize: '0.8rem', color: THEME.colors.textSecondary, marginTop: '4px' }}>
-                                        Haz clic en "Asignar Presupuesto" para habilitar efectivo a las cuadrillas de plaza.
+                                        Las entregas diarias de efectivo se asignan desde Transporte → Compras & Caja.
                                     </div>
                                 </div>
                             ) : (
@@ -1058,7 +1035,6 @@ export default function TreasuryPage() {
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>ESTADO</th>
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'left', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>OBSERVACIONES</th>
                                             <th style={{ padding: '0.75rem 1.5rem', textAlign: 'right', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>MONTO ASIGNADO</th>
-                                            <th style={{ padding: '0.75rem 1.5rem', textAlign: 'right', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary }}>ACCIÓN</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -1112,43 +1088,6 @@ export default function TreasuryPage() {
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontSize: '0.95rem', fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums' }}>
                                                     {formatMoney(b.amount)}
-                                                </td>
-                                                <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
-                                                    {b.status === 'pending_close' ? (
-                                                        <button
-                                                            onClick={() => handleVerifyCloseBudget(b)}
-                                                            style={{
-                                                                padding: '0.35rem 0.75rem',
-                                                                fontSize: '0.72rem',
-                                                                fontWeight: '800',
-                                                                backgroundColor: '#0D7A57',
-                                                                color: '#FFFFFF',
-                                                                border: 'none',
-                                                                borderRadius: THEME.radius.sm,
-                                                                cursor: 'pointer'
-                                                            }}
-                                                            title="Verificar efectivo físico y sellar cierre"
-                                                        >
-                                                            Verificar Billete y Sellar Cierre
-                                                        </button>
-                                                    ) : (b.status === 'authorized' || b.status === 'accepted') && (
-                                                        <button
-                                                            onClick={() => handleCloseBudget(b.id)}
-                                                            style={{
-                                                                padding: '0.35rem 0.75rem',
-                                                                fontSize: '0.72rem',
-                                                                fontWeight: '700',
-                                                                backgroundColor: '#F8FAFC',
-                                                                color: '#475569',
-                                                                border: '1px solid #CBD5E1',
-                                                                borderRadius: THEME.radius.sm,
-                                                                cursor: 'pointer'
-                                                            }}
-                                                            title="Cerrar bolsa y liquidar"
-                                                        >
-                                                            Cerrar
-                                                        </button>
-                                                    )}
                                                 </td>
                                             </tr>
                                         ))}
