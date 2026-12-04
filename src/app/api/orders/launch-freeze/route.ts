@@ -61,8 +61,8 @@ export async function POST(req: Request) {
         const auth = await verifyStaffBearer(req, supabaseAdmin);
         if (!auth.ok) {
             return NextResponse.json(
-                { success: false, error: auth.error },
-                { status: auth.status }
+                { success: false, error: 'error' in auth ? auth.error : 'No autorizado' },
+                { status: 'status' in auth ? auth.status : 401 }
             );
         }
 
@@ -74,7 +74,8 @@ export async function POST(req: Request) {
                 order_items (id, product_id, quantity, unit, unit_price, variant_label, nickname, selected_options)
                 `
             )
-            .in('id', orderIds);
+            .in('id', orderIds)
+            .returns<FreezeOrderRow[]>();
 
         if (ordersErr) {
             return NextResponse.json(
@@ -83,7 +84,7 @@ export async function POST(req: Request) {
             );
         }
 
-        const orders = (ordersData || []) as unknown as FreezeOrderRow[];
+        const orders = ordersData || [];
         const nowIso = new Date().toISOString();
         let frozenCount = 0;
         let skippedCount = 0;

@@ -1,4 +1,5 @@
 import { addBogotaDays } from '@/lib/dateUtils';
+import { DispatchSnapshotItem, extractDispatchSnapshot, OrderDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
 
 export interface SerializedUnitGroup {
     units: number;
@@ -13,9 +14,12 @@ export interface SerializedCommittedSale {
 }
 
 export interface SerializedPostCutoffSaleDetail {
+    orderId: string;
+    orderItemId: string | null;
     orderSeq: number | null;
     clientName: string;
     kg: number;
+    reason: 'order_post_cutoff' | 'post_launch_delta';
 }
 
 export interface SerializedPostCutoffSale {
@@ -36,13 +40,196 @@ export interface DailySalesApiPayload {
         itemsCount: number;
         cutoffHour: number;
         enableCutoffRules: boolean;
+        launchCutoffIso: string | null;
     };
+}
+
+interface AggregableOrderItem {
+    id?: string;
+    order_id?: string | null;
+    product_id?: string | null;
+    quantity?: number | string | null;
+    unit?: string | null;
+    variant_label?: string | null;
+    selected_options?: Record<string, unknown> | null;
+}
+
+interface ParsedItemUnit {
+    rawQty: number;
+    unitStr: string;
+    isUnit: boolean;
+    extractedUnits: number;
+    grammageOrDesc: string;
+    variantLabel: string;
+}
+
+function parseItemUnitMetadata(it: {
+    quantity?: number | string | null;
+    unit?: string | null;
+    variant_label?: string | null;
+    selected_options?: Record<string, unknown> | null;
+}): ParsedItemUnit {
+    const rawQty = Number(it.quantity) || 0;
+    const unitStr = (it.unit || '').trim().toLowerCase();
+    const sel: Record<string, unknown> | null =
+        it.selected_options && typeof it.selected_options === 'object' ? it.selected_options : null;
+    const variantLabel = it.variant_label ? String(it.variant_label).trim() : '';
+
+    let isUnit = false;
+    let extractedUnits = 0;
+    let grammageOrDesc = '';
+
+    if (sel) {
+        if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
+            isUnit = true;
+            extractedUnits = Number(sel._original_qty) || 0;
+        } else if (sel._original_qty && (sel['Presentación'] || sel._conversion_factor)) {
+            isUnit = true;
+            extractedUnits = Number(sel._original_qty) || 0;
+        }
+        if (sel._physical_instruction) {
+            const m = String(sel._physical_instruction).match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
+            if (m) grammageOrDesc = m[1];
+        } else if (sel['Presentación']) {
+            grammageOrDesc = String(sel['Presentación']).replace(/unidad\s*/i, '').trim();
+        }
+    }
+
+    if (!isUnit && variantLabel) {
+        const match = variantLabel.match(/(\d+)\s*(?:unidades|unds?|und)\b/i);
+        if (match) {
+            isUnit = true;
+            extractedUnits = parseInt(match[1], 10);
+            const mGram = variantLabel.match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
+            if (mGram) grammageOrDesc = mGram[1];
+        }
+    }
+
+    if (!isUnit && ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes(unitStr)) {
+        isUnit = true;
+        extractedUnits = rawQty;
+    }
+
+    if (variantLabel && !grammageOrDesc) {
+        const mGram = variantLabel.match(/([0-9.,]+\s*(?:gr|g|kg|ml))/i);
+        if (mGram) grammageOrDesc = mGram[1];
+    }
+
+    return {
+        rawQty,
+        unitStr,
+        isUnit,
+        extractedUnits,
+        grammageOrDesc,
+        variantLabel,
+    };
+}
+
+function accumulateCommitted(
+    committedSales: Record<string, SerializedCommittedSale>,
+    productId: string,
+    it: {
+        quantity?: number | string | null;
+        unit?: string | null;
+        variant_label?: string | null;
+        selected_options?: Record<string, unknown> | null;
+    }
+): void {
+    const parsed = parseItemUnitMetadata(it);
+    const prev = committedSales[productId] ?? {
+        pureKg: 0,
+        totalUnits: 0,
+        totalUnitWeightKg: 0,
+        unitGroups: {},
+    };
+
+    if (parsed.isUnit) {
+        const u = parsed.extractedUnits > 0 ? parsed.extractedUnits : parsed.rawQty;
+        const w = parsed.unitStr === 'kg' && parsed.rawQty > 0 ? parsed.rawQty : 0;
+        const keyDesc = parsed.grammageOrDesc || (parsed.variantLabel ? parsed.variantLabel : 'und');
+        const gPrev = prev.unitGroups[keyDesc] ?? { units: 0, weightKg: 0 };
+        prev.unitGroups[keyDesc] = {
+            units: gPrev.units + u,
+            weightKg: gPrev.weightKg + w,
+        };
+        prev.totalUnits += u;
+        prev.totalUnitWeightKg += w;
+    } else {
+        prev.pureKg += parsed.rawQty;
+    }
+
+    committedSales[productId] = prev;
+}
+
+function accumulatePostCutoff(
+    postCutoffSales: Record<string, SerializedPostCutoffSale>,
+    productId: string,
+    orderId: string,
+    orderItemId: string | null,
+    meta: { seq: number | null; client: string } | undefined,
+    it: {
+        quantity?: number | string | null;
+        unit?: string | null;
+        variant_label?: string | null;
+        selected_options?: Record<string, unknown> | null;
+    },
+    reason: 'order_post_cutoff' | 'post_launch_delta'
+): void {
+    const parsed = parseItemUnitMetadata(it);
+    const prevPost = postCutoffSales[productId] ?? {
+        pureKg: 0,
+        totalUnits: 0,
+        totalUnitWeightKg: 0,
+        details: [],
+    };
+
+    const hasOriginalQtyMeta = Boolean(
+        it.selected_options &&
+            typeof it.selected_options === 'object' &&
+            '_original_qty' in it.selected_options &&
+            it.selected_options._original_qty != null
+    );
+    const treatDeltaAsPureKg =
+        reason === 'post_launch_delta' &&
+        (parsed.unitStr === 'kg' || parsed.unitStr === 'kilo' || parsed.unitStr === 'kilogramo') &&
+        !hasOriginalQtyMeta;
+
+    let addedKg = parsed.rawQty;
+    if (!treatDeltaAsPureKg && parsed.isUnit) {
+        const u = parsed.extractedUnits > 0 ? parsed.extractedUnits : parsed.rawQty;
+        let w = parsed.unitStr === 'kg' && parsed.rawQty > 0 ? parsed.rawQty : 0;
+        if (w === 0 && parsed.grammageOrDesc) {
+            const gMatch = parsed.grammageOrDesc.match(/([0-9.,]+)\s*(gr|g|kg)/i);
+            if (gMatch) {
+                const gVal = parseFloat(gMatch[1].replace(',', '.')) || 0;
+                w = gMatch[2].toLowerCase() === 'kg' ? gVal * u : (gVal / 1000) * u;
+            }
+        }
+        prevPost.totalUnits += u;
+        prevPost.totalUnitWeightKg += w;
+        addedKg = w;
+    } else {
+        prevPost.pureKg += parsed.rawQty;
+    }
+
+    if (meta) {
+        prevPost.details.push({
+            orderId,
+            orderItemId,
+            orderSeq: meta.seq,
+            clientName: meta.client,
+            kg: addedKg,
+            reason,
+        });
+    }
+
+    postCutoffSales[productId] = prevPost;
 }
 
 /**
  * Pure deterministic aggregator for Balance Diario 24 Columns sales (`H`, `I/J`, `M`).
- * Uses `addBogotaDays(date, -1)` for America/Bogota cutoff sovereignty and returns
- * strictly JSON-serializable `Record` structures (zero `Map` objects).
+ * Uses `addBogotaDays(date, -1)` for America/Bogota cutoff sovereignty and enforces
+ * Escenario 542 dispatch_snapshot immutability + operational_launch_cutoff routing to Col M.
  */
 export function aggregateDailyOrderSales(params: {
     date: string;
@@ -50,27 +237,28 @@ export function aggregateDailyOrderSales(params: {
         id: string;
         sequence_id?: number | null;
         created_at?: string | null;
-        profiles?: { company_name?: string | null; contact_name?: string | null } | Array<{ company_name?: string | null; contact_name?: string | null }> | null;
+        logistics_data?: Record<string, unknown> | null;
+        profiles?:
+            | { company_name?: string | null; contact_name?: string | null }
+            | Array<{ company_name?: string | null; contact_name?: string | null }>
+            | null;
     }>;
-    orderItems: Array<{
-        id?: string;
-        order_id?: string | null;
-        product_id?: string | null;
-        quantity?: number | string | null;
-        unit?: string | null;
-        variant_label?: string | null;
-        selected_options?: Record<string, unknown> | null;
-    }>;
+    orderItems: AggregableOrderItem[];
     cutoffHour: number;
     enableCutoffRules: boolean;
+    launchCutoffIso?: string | null;
 }): DailySalesApiPayload {
     const { date, orders, orderItems, enableCutoffRules } = params;
     const safeCutoffHour = Math.min(23, Math.max(0, Number.isFinite(params.cutoffHour) ? Math.trunc(params.cutoffHour) : 20));
     const dMinus1Str = addBogotaDays(date, -1);
     const cutoffTimestampMs = new Date(`${dMinus1Str}T${String(safeCutoffHour).padStart(2, '0')}:00:00-05:00`).getTime();
 
+    const parsedLaunchMs = params.launchCutoffIso ? Date.parse(params.launchCutoffIso) : NaN;
+    const launchCutoffMs = Number.isFinite(parsedLaunchMs) ? parsedLaunchMs : null;
+
     const launchedOrderMeta = new Map<string, { seq: number | null; client: string }>();
     const postCutoffOrderIdsSet = new Set<string>();
+    const orderSnapshots = new Map<string, OrderDispatchSnapshot>();
 
     for (const o of orders) {
         if (!o?.id) continue;
@@ -79,120 +267,103 @@ export function aggregateDailyOrderSales(params: {
             seq: o.sequence_id ?? null,
             client: prof?.company_name || prof?.contact_name || 'Cliente',
         });
-        if (enableCutoffRules && o.created_at && new Date(o.created_at).getTime() > cutoffTimestampMs) {
+
+        const createdMs = o.created_at ? new Date(o.created_at).getTime() : NaN;
+        if (launchCutoffMs !== null) {
+            if (Number.isFinite(createdMs) && createdMs > launchCutoffMs) {
+                postCutoffOrderIdsSet.add(o.id);
+            }
+        } else if (enableCutoffRules && Number.isFinite(createdMs) && createdMs > cutoffTimestampMs) {
             postCutoffOrderIdsSet.add(o.id);
+        }
+
+        const snapshot = extractDispatchSnapshot(o.logistics_data);
+        if (snapshot) {
+            orderSnapshots.set(o.id, snapshot);
         }
     }
 
     const committedSales: Record<string, SerializedCommittedSale> = {};
     const postCutoffSales: Record<string, SerializedPostCutoffSale> = {};
 
+    const itemsByOrder = new Map<string, AggregableOrderItem[]>();
     for (const it of orderItems) {
-        if (!it?.product_id) continue;
-        const rawQty = Number(it.quantity) || 0;
-        const isPostCutoff = Boolean(it.order_id && postCutoffOrderIdsSet.has(it.order_id));
-        const unitStr = (it.unit || '').toLowerCase();
-        const sel: any = it.selected_options;
-        const vl = it.variant_label ? String(it.variant_label).trim() : '';
+        if (!it?.product_id || !it.order_id) continue;
+        const list = itemsByOrder.get(it.order_id) || [];
+        list.push(it);
+        itemsByOrder.set(it.order_id, list);
+    }
 
-        let isUnit = false;
-        let extractedUnits = 0;
-        let grammageOrDesc = '';
+    for (const o of orders) {
+        if (!o?.id) continue;
+        const meta = launchedOrderMeta.get(o.id);
+        const liveItems = itemsByOrder.get(o.id) || [];
 
-        // 1. Extraer unidades desde selected_options
-        if (sel && typeof sel === 'object') {
-            if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
-                isUnit = true;
-                extractedUnits = Number(sel._original_qty) || 0;
-            } else if (sel._original_qty && (sel['Presentación'] || sel._conversion_factor)) {
-                isUnit = true;
-                extractedUnits = Number(sel._original_qty) || 0;
+        if (postCutoffOrderIdsSet.has(o.id)) {
+            for (const it of liveItems) {
+                if (!it.product_id) continue;
+                accumulatePostCutoff(postCutoffSales, it.product_id, o.id, it.id ?? null, meta, it, 'order_post_cutoff');
             }
-            if (sel._physical_instruction) {
-                const m = String(sel._physical_instruction).match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-                if (m) grammageOrDesc = m[1];
-            } else if (sel['Presentación']) {
-                grammageOrDesc = String(sel['Presentación']).replace(/unidad\s*/i, '').trim();
-            }
-        }
-
-        // 2. Extraer unidades desde variant_label
-        if (!isUnit && vl) {
-            const match = vl.match(/(\d+)\s*(?:unidades|unds?|und)\b/i);
-            if (match) {
-                isUnit = true;
-                extractedUnits = parseInt(match[1], 10);
-                const mGram = vl.match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-                if (mGram) grammageOrDesc = mGram[1];
-            }
-        }
-
-        // 3. Si la unidad del item es Unidad
-        if (!isUnit && ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes(unitStr)) {
-            isUnit = true;
-            extractedUnits = rawQty;
-        }
-
-        if (vl && !grammageOrDesc) {
-            const mGram = vl.match(/([0-9.,]+\s*(?:gr|g|kg|ml))/i);
-            if (mGram) grammageOrDesc = mGram[1];
-        }
-
-        if (isPostCutoff) {
-            const prevPost = postCutoffSales[it.product_id] ?? {
-                pureKg: 0,
-                totalUnits: 0,
-                totalUnitWeightKg: 0,
-                details: [],
-            };
-            let addedKg = rawQty;
-            if (isUnit) {
-                const u = extractedUnits > 0 ? extractedUnits : rawQty;
-                let w = unitStr === 'kg' && rawQty > 0 ? rawQty : 0;
-                if (w === 0 && grammageOrDesc) {
-                    const gMatch = grammageOrDesc.match(/([0-9.,]+)\s*(gr|g|kg)/i);
-                    if (gMatch) {
-                        const gVal = parseFloat(gMatch[1].replace(',', '.')) || 0;
-                        w = gMatch[2].toLowerCase() === 'kg' ? gVal * u : (gVal / 1000) * u;
-                    }
-                }
-                prevPost.totalUnits += u;
-                prevPost.totalUnitWeightKg += w;
-                addedKg = w;
-            } else {
-                prevPost.pureKg += rawQty;
-            }
-            const meta = it.order_id ? launchedOrderMeta.get(it.order_id) : undefined;
-            if (meta) {
-                prevPost.details.push({ orderSeq: meta.seq, clientName: meta.client, kg: addedKg });
-            }
-            postCutoffSales[it.product_id] = prevPost;
             continue;
         }
 
-        const prev = committedSales[it.product_id] ?? {
-            pureKg: 0,
-            totalUnits: 0,
-            totalUnitWeightKg: 0,
-            unitGroups: {},
-        };
-
-        if (isUnit) {
-            const u = extractedUnits > 0 ? extractedUnits : rawQty;
-            const w = unitStr === 'kg' && rawQty > 0 ? rawQty : 0;
-            const keyDesc = grammageOrDesc || (vl ? vl : 'und');
-            const gPrev = prev.unitGroups[keyDesc] ?? { units: 0, weightKg: 0 };
-            prev.unitGroups[keyDesc] = {
-                units: gPrev.units + u,
-                weightKg: gPrev.weightKg + w,
-            };
-            prev.totalUnits += u;
-            prev.totalUnitWeightKg += w;
-        } else {
-            prev.pureKg += rawQty;
+        const snapshot = orderSnapshots.get(o.id);
+        if (!snapshot) {
+            for (const it of liveItems) {
+                if (!it.product_id) continue;
+                accumulateCommitted(committedSales, it.product_id, it);
+            }
+            continue;
         }
 
-        committedSales[it.product_id] = prev;
+        // Regla B: Consumo 1:1 de dispatch_snapshot.items
+        const consumedSnapIndices = new Set<number>();
+
+        for (const it of liveItems) {
+            if (!it.product_id) continue;
+            let matchIdx = -1;
+            if (it.id) {
+                matchIdx = snapshot.items.findIndex((s, idx) => !consumedSnapIndices.has(idx) && s.order_item_id === it.id);
+            }
+            if (matchIdx === -1) {
+                matchIdx = snapshot.items.findIndex((s, idx) => !consumedSnapIndices.has(idx) && s.product_id === it.product_id);
+            }
+
+            if (matchIdx >= 0) {
+                consumedSnapIndices.add(matchIdx);
+                const snapItem: DispatchSnapshotItem = snapshot.items[matchIdx];
+                accumulateCommitted(committedSales, snapItem.product_id, snapItem);
+
+                const currentQty = Number(it.quantity) || 0;
+                const snapQty = Number(snapItem.quantity) || 0;
+                if (currentQty > snapQty) {
+                    const deltaQty = Number((currentQty - snapQty).toFixed(4));
+                    accumulatePostCutoff(
+                        postCutoffSales,
+                        it.product_id,
+                        o.id,
+                        it.id ?? null,
+                        meta,
+                        {
+                            quantity: deltaQty,
+                            unit: it.unit ?? snapItem.unit,
+                            variant_label: it.variant_label ?? snapItem.variant_label,
+                            selected_options: it.selected_options ?? snapItem.selected_options,
+                        },
+                        'post_launch_delta'
+                    );
+                }
+            } else {
+                // Ítem agregado post-lanzamiento (snapQty = 0) -> 100% Col M
+                accumulatePostCutoff(postCutoffSales, it.product_id, o.id, it.id ?? null, meta, it, 'post_launch_delta');
+            }
+        }
+
+        // Ítems del snapshot eliminados posteriormente (currentQty = 0) -> conservan snapQty en Col H/I
+        snapshot.items.forEach((snapItem, idx) => {
+            if (consumedSnapIndices.has(idx)) return;
+            accumulateCommitted(committedSales, snapItem.product_id, snapItem);
+        });
     }
 
     return {
@@ -206,6 +377,7 @@ export function aggregateDailyOrderSales(params: {
             itemsCount: orderItems.length,
             cutoffHour: safeCutoffHour,
             enableCutoffRules,
+            launchCutoffIso: launchCutoffMs !== null ? new Date(launchCutoffMs).toISOString() : null,
         },
     };
 }

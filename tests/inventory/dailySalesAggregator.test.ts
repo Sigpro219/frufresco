@@ -1,59 +1,179 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { aggregateDailyOrderSales } from '../../src/lib/inventory/dailySalesAggregator';
+import { buildOrderDispatchSnapshot } from '../../src/lib/orders/dispatchSnapshot';
 
-test('Escenario 529: aggregates pure KG, unit presentations, and post-cutoff Venta Adicional using Bogota cutoff', () => {
-    const orders = [
-        // 2026-11-29 19:00 COT (00:00Z on Nov 30) -> BEFORE 23:00 COT cutoff
-        {
-            id: 'ord-1',
-            sequence_id: 101,
-            created_at: '2026-11-30T00:00:00.000Z',
-            profiles: { company_name: 'Cliente A' },
-        },
-        // 2026-11-29 23:30 COT (04:30Z on Nov 30) -> AFTER 23:00 COT cutoff (Venta Adicional)
-        {
-            id: 'ord-2',
-            sequence_id: 102,
-            created_at: '2026-11-30T04:30:00.000Z',
-            profiles: { company_name: 'Cliente B' },
-        },
-    ];
+test('GC-2: Caso #0112_2644 routes 210 Kg to Col H and +91 Kg delta to Col M even if _original_* stripped', () => {
+    const snapshot = buildOrderDispatchSnapshot(
+        { total: 5183300, subtotal: 5183300, tax: 0, total_weight_kg: 1386 },
+        [
+            {
+                id: 'item-44',
+                product_id: 'prod-44',
+                quantity: 210,
+                unit: 'Kg',
+                unit_price: 2990,
+                variant_label: 'und de 700 gr',
+                nickname: 'und de 700 gr',
+                selected_options: {
+                    Presentación: 'Unidad 700 gr',
+                    _original_qty: 300,
+                    _original_unit: 'Unidad',
+                    _conversion_factor: 0.7,
+                },
+            },
+        ],
+        { id: 'fabian', name: 'Fabian' },
+        'launch_operation',
+        '2026-12-02T03:00:00.000Z'
+    );
 
-    const orderItems = [
-        { id: 'i1', order_id: 'ord-1', product_id: 'prod-kg', quantity: 12.5, unit: 'Kg', variant_label: null, selected_options: null },
-        {
-            id: 'i2',
-            order_id: 'ord-1',
-            product_id: 'prod-un',
-            quantity: 3,
-            unit: 'Kg',
-            variant_label: '2 Unidades 1500 gr',
-            selected_options: { _original_unit: 'Unidad', _original_qty: 2, _physical_instruction: '2 und de 1500 gr' },
-        },
-        { id: 'i3', order_id: 'ord-2', product_id: 'prod-kg', quantity: 6, unit: 'Kg', variant_label: null, selected_options: null },
-    ];
-
-    const res = aggregateDailyOrderSales({
-        date: '2026-11-30',
-        orders,
-        orderItems,
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-02',
+        launchCutoffIso: '2026-12-02T03:00:00.000Z',
         cutoffHour: 23,
         enableCutoffRules: true,
+        orders: [
+            {
+                id: 'order-2644',
+                sequence_id: 2644,
+                created_at: '2026-12-01T22:48:40.000Z', // 17:48 COT (before launch)
+                logistics_data: { dispatch_snapshot: snapshot },
+                profiles: { company_name: 'EL CARNAL' },
+            },
+        ],
+        orderItems: [
+            {
+                id: 'item-44',
+                order_id: 'order-2644',
+                product_id: 'prod-44',
+                quantity: 301,
+                unit: 'Kg',
+                variant_label: 'und de 700 gr',
+                // Simulating updateItemQuantity stripping _original_* metadata
+                selected_options: { Presentación: 'Unidad 700 gr' },
+            },
+        ],
     });
 
-    assert.equal(res.committedSales['prod-kg'].pureKg, 12.5);
-    assert.equal(res.committedSales['prod-un'].totalUnits, 2);
-    assert.equal(res.committedSales['prod-un'].totalUnitWeightKg, 3);
-    assert.deepEqual(res.committedSales['prod-un'].unitGroups['1500 gr'], { units: 2, weightKg: 3 });
+    const committed = payload.committedSales['prod-44'];
+    assert.ok(committed);
+    assert.equal(committed.totalUnits, 300);
+    assert.equal(committed.totalUnitWeightKg, 210);
 
-    assert.equal(res.postCutoffSales['prod-kg'].pureKg, 6);
-    assert.equal(res.postCutoffSales['prod-kg'].details.length, 1);
-    assert.equal(res.postCutoffSales['prod-kg'].details[0].clientName, 'Cliente B');
+    const post = payload.postCutoffSales['prod-44'];
+    assert.ok(post);
+    assert.equal(post.pureKg, 91);
+    assert.equal(post.totalUnits, 0);
+    assert.equal(post.details.length, 1);
+    assert.equal(post.details[0].orderId, 'order-2644');
+    assert.equal(post.details[0].orderItemId, 'item-44');
+    assert.equal(post.details[0].reason, 'post_launch_delta');
+    assert.equal(post.details[0].kg, 91);
+});
 
-    // Must be 100% JSON-serializable without Map data loss
-    const roundTrip = JSON.parse(JSON.stringify(res));
-    assert.deepEqual(roundTrip.committedSales['prod-un'].unitGroups['1500 gr'], { units: 2, weightKg: 3 });
-    assert.equal(roundTrip.meta.ordersCount, 2);
-    assert.equal(roundTrip.meta.itemsCount, 3);
+test('GC-3: New order created after operational_launch_cutoff goes 100% to Col M even before 23:00 COT', () => {
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-02',
+        launchCutoffIso: '2026-12-02T01:30:00.000Z', // 20:30 COT on Dec 1
+        cutoffHour: 23,
+        enableCutoffRules: true,
+        orders: [
+            {
+                id: 'order-late',
+                sequence_id: 2660,
+                created_at: '2026-12-02T02:15:00.000Z', // 21:15 COT (before 23:00 COT, after 20:30 launch)
+                logistics_data: {},
+                profiles: { company_name: 'RESTAURANTE LATE' },
+            },
+        ],
+        orderItems: [
+            {
+                id: 'item-late-1',
+                order_id: 'order-late',
+                product_id: 'prod-tomate',
+                quantity: 45,
+                unit: 'Kg',
+                variant_label: null,
+                selected_options: null,
+            },
+        ],
+    });
+
+    assert.equal(payload.committedSales['prod-tomate'], undefined);
+    const post = payload.postCutoffSales['prod-tomate'];
+    assert.ok(post);
+    assert.equal(post.pureKg, 45);
+    assert.equal(post.details[0].reason, 'order_post_cutoff');
+    assert.equal(post.details[0].orderId, 'order-late');
+});
+
+test('GC-4 & 1:1 consumption: Added item goes 100% to Col M, deleted item preserves Col H, and duplicate product lines match 1:1', () => {
+    const snapshot = buildOrderDispatchSnapshot(
+        { total: 100000, subtotal: 100000, tax: 0, total_weight_kg: 30 },
+        [
+            {
+                id: 'snap-a1',
+                product_id: 'prod-dup',
+                quantity: 10,
+                unit: 'Kg',
+                unit_price: 2000,
+                variant_label: null,
+                nickname: null,
+                selected_options: null,
+            },
+            {
+                id: 'snap-a2',
+                product_id: 'prod-dup',
+                quantity: 12,
+                unit: 'Kg',
+                unit_price: 2000,
+                variant_label: null,
+                nickname: null,
+                selected_options: null,
+            },
+            {
+                id: 'snap-deleted',
+                product_id: 'prod-del',
+                quantity: 8,
+                unit: 'Kg',
+                unit_price: 3000,
+                variant_label: null,
+                nickname: null,
+                selected_options: null,
+            },
+        ],
+        { id: 'fabian', name: 'Fabian' },
+        'launch_operation',
+        '2026-12-02T03:00:00.000Z'
+    );
+
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-02',
+        launchCutoffIso: '2026-12-02T03:00:00.000Z',
+        cutoffHour: 23,
+        enableCutoffRules: true,
+        orders: [
+            {
+                id: 'order-multi',
+                sequence_id: 2650,
+                created_at: '2026-12-01T22:00:00.000Z',
+                logistics_data: { dispatch_snapshot: snapshot },
+                profiles: { company_name: 'HOTEL TEST' },
+            },
+        ],
+        orderItems: [
+            { id: 'snap-a1', order_id: 'order-multi', product_id: 'prod-dup', quantity: 10, unit: 'Kg' },
+            { id: 'snap-a2', order_id: 'order-multi', product_id: 'prod-dup', quantity: 17, unit: 'Kg' }, // +5 delta
+            { id: 'new-item', order_id: 'order-multi', product_id: 'prod-new', quantity: 6, unit: 'Kg' }, // +6 new
+        ],
+    });
+
+    assert.equal(payload.committedSales['prod-dup'].pureKg, 22);
+    assert.equal(payload.postCutoffSales['prod-dup'].pureKg, 5);
+    assert.equal(payload.committedSales['prod-del'].pureKg, 8);
+    assert.equal(payload.postCutoffSales['prod-del'], undefined);
+    assert.equal(payload.committedSales['prod-new'], undefined);
+    assert.equal(payload.postCutoffSales['prod-new'].pureKg, 6);
+    assert.equal(payload.postCutoffSales['prod-new'].details[0].reason, 'post_launch_delta');
 });

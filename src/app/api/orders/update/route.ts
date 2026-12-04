@@ -3,8 +3,13 @@ import { createClient } from '@supabase/supabase-js';
 import { generateOrderConfirmationHtml, generateOrderConfirmationText, OrderEmailItem } from '@/lib/emailTemplates';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { isSandboxMode, isSandboxEmailAllowed } from '@/lib/sandboxGuard';
-import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
+import {
+  computePostLaunchItemDiffs,
+  extractDispatchSnapshot,
+  PostLaunchAdjustmentEntry,
+} from '@/lib/orders/dispatchSnapshot';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -37,10 +42,10 @@ export async function POST(req: Request) {
 
     const supabaseAdmin = getSupabaseAdmin();
     const auth = await verifyStaffBearer(req, supabaseAdmin);
-    if ('error' in auth) {
+    if (!auth.ok) {
       return NextResponse.json(
-        { success: false, error: auth.error },
-        { status: auth.status }
+        { success: false, error: 'error' in auth ? auth.error : 'No autorizado' },
+        { status: 'status' in auth ? auth.status : 401 }
       );
     }
 
@@ -51,16 +56,24 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     // 0. Consultar estado previo de la orden para auditoría y cálculo de diff
-    const { data: previousOrder } = await supabaseAdmin
+    const { data: previousOrder, error: prevErr } = await supabaseAdmin
       .from('orders')
       .select(`
-        id, created_at, client_id, delivery_date, delivery_slot, shipping_address, source_email,
-        total, total_weight_kg, client_po_number,
+        id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
+        total, total_weight_kg, purchase_order_number, logistics_data,
         profiles (company_name, contact_name, contact_phone, email, nit),
-        order_items (id, product_id, quantity, unit_price, nickname, variant_label, products (name, sku, unit_of_measure))
+        order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
       `)
       .eq('id', orderId)
       .single();
+
+    if (prevErr) {
+      console.error('[Order Update API] Error consultando orden previa:', prevErr);
+      return NextResponse.json(
+        { success: false, error: `Error consultando orden previa: ${prevErr.message}` },
+        { status: 500 }
+      );
+    }
 
     // 1. Ejecutar eliminaciones de ítems si existen
     if (Array.isArray(idsToDelete) && idsToDelete.length > 0) {
@@ -144,11 +157,82 @@ export async function POST(req: Request) {
       }
     }
 
-    // 3. Actualizar cabecera de la orden
-    if (updates && Object.keys(updates).length > 0) {
+    // 2.5. Re-consultar los ítems actualizados para auditoría post-lanzamiento y respuesta
+    const { data: finalItems, error: fetchErr } = await supabaseAdmin
+      .from('order_items')
+      .select(`
+        *,
+        products (
+          name, sku, accounting_id, unit_of_measure, weight_kg, image_url, iva_rate
+        )
+      `)
+      .eq('order_id', orderId);
+
+    if (fetchErr) {
+      console.warn('[Order Update API] Advertencia al re-consultar ítems actualizados:', fetchErr);
+    }
+
+    // 3. Actualizar cabecera de la orden preservando forzosamente dispatch_snapshot si existe
+    const existingLogistics: Record<string, any> =
+      previousOrder?.logistics_data && typeof previousOrder.logistics_data === 'object'
+        ? { ...(previousOrder.logistics_data as Record<string, any>) }
+        : {};
+    const existingSnapshot = extractDispatchSnapshot(existingLogistics);
+    const postLaunchDiffs = existingSnapshot
+      ? computePostLaunchItemDiffs(
+          ((previousOrder?.order_items as any[]) || []).map((pi: any) => ({
+            id: pi.id,
+            product_id: pi.product_id,
+            quantity: pi.quantity,
+          })),
+          ((finalItems as any[]) || []).map((fi: any) => ({
+            id: fi.id,
+            product_id: fi.product_id,
+            quantity: fi.quantity,
+          }))
+        )
+      : [];
+
+    let effectiveUpdates: Record<string, any> | null =
+      updates && typeof updates === 'object' ? { ...updates } : null;
+
+    if (existingSnapshot && (effectiveUpdates || postLaunchDiffs.length > 0)) {
+      const incomingLogistics =
+        effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object'
+          ? effectiveUpdates.logistics_data
+          : {};
+      const mergedLogistics: Record<string, any> = {
+        ...existingLogistics,
+        ...incomingLogistics,
+        dispatch_snapshot: existingSnapshot,
+      };
+
+      if (postLaunchDiffs.length > 0) {
+        const prevAdjustments: PostLaunchAdjustmentEntry[] = Array.isArray(
+          existingLogistics.post_launch_adjustments
+        )
+          ? existingLogistics.post_launch_adjustments
+          : [];
+        const adjustmentEntry: PostLaunchAdjustmentEntry = {
+          adjusted_at: new Date().toISOString(),
+          adjusted_by_id: auth.userId,
+          adjusted_by_name: auth.actorName,
+          reason: auditLog?.reason || 'Edición contable post-lanzamiento',
+          diffs: postLaunchDiffs,
+        };
+        mergedLogistics.post_launch_adjustments = [...prevAdjustments, adjustmentEntry];
+      }
+
+      effectiveUpdates = {
+        ...(effectiveUpdates || {}),
+        logistics_data: mergedLogistics,
+      };
+    }
+
+    if (effectiveUpdates && Object.keys(effectiveUpdates).length > 0) {
       const { error: orderErr } = await supabaseAdmin
         .from('orders')
-        .update(updates)
+        .update(effectiveUpdates)
         .eq('id', orderId);
 
       if (orderErr) {
@@ -160,15 +244,28 @@ export async function POST(req: Request) {
       }
     }
 
-    // 4. Inserción de registro de auditoría si se proveyó
+    if (existingSnapshot && postLaunchDiffs.length > 0) {
+      await insertAuditLogSafe(supabaseAdmin, {
+        action: 'POST_LAUNCH_ACCOUNTING_EDIT',
+        module: 'ORDERS',
+        collaboratorId: auth.userId,
+        collaboratorName: auth.actorName,
+        details: {
+          order_id: orderId,
+          sequence_id: previousOrder?.sequence_id ?? null,
+          reason: auditLog?.reason || 'Edición contable post-lanzamiento',
+          diffs: postLaunchDiffs,
+        },
+      });
+    }
+
+    // 4. Inserción de registro de auditoría si se proveyó (columnas físicas reales)
     if (auditLog) {
       const { error: auditErr } = await supabaseAdmin
         .from('order_audit_logs')
         .insert([{
           order_id: orderId,
-          changed_by: auditLog.changed_by || null,
-          change_type: auditLog.change_type || 'modification',
-          reason: auditLog.reason || 'Edición desde Control Tower / Detalle de Pedido',
+          action: auditLog.action || auditLog.change_type || 'modification',
           old_data: auditLog.old_data || null,
           new_data: auditLog.new_data || null
         }]);
@@ -188,21 +285,6 @@ export async function POST(req: Request) {
       console.warn('[Order Update API] Advertencia rebalanceando espacios:', rebErr);
     }
 
-    // 5. Devolver los ítems actualizados y limpios directamente desde la base de datos
-    const { data: finalItems, error: fetchErr } = await supabaseAdmin
-      .from('order_items')
-      .select(`
-        *,
-        products (
-          name, sku, accounting_id, unit_of_measure, weight_kg, image_url, iva_rate
-        )
-      `)
-      .eq('order_id', orderId);
-
-    if (fetchErr) {
-      console.warn('[Order Update API] Advertencia al re-consultar ítems actualizados:', fetchErr);
-    }
-
     // 6. DETECCIÓN DE CAMBIOS & ENCOLAMIENTO DE REMISIÓN CORREGIDA (DIFF VISUAL)
     try {
       const prevItems: any[] = previousOrder?.order_items || [];
@@ -210,7 +292,7 @@ export async function POST(req: Request) {
                              (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0);
 
       const profileObj: any = Array.isArray(previousOrder?.profiles) ? (previousOrder?.profiles[0] || {}) : (previousOrder?.profiles || {});
-      const targetEmail = (previousOrder?.source_email || profileObj?.email || '').trim().toLowerCase();
+      const targetEmail = (profileObj?.email || '').trim().toLowerCase();
 
       if (hasItemChanges && targetEmail) {
         const emailItems: OrderEmailItem[] = [];
@@ -263,7 +345,7 @@ export async function POST(req: Request) {
           client: profileObj?.company_name || profileObj?.contact_name || 'Cliente FruFresco',
           client_nit: profileObj?.nit || undefined,
           order_number: friendlyOrderNumber,
-          client_po_number: previousOrder?.client_po_number || undefined,
+          client_po_number: previousOrder?.purchase_order_number || undefined,
           delivery_date: updates?.delivery_date || previousOrder?.delivery_date || 'A programar',
           delivery_slot: updates?.delivery_slot || previousOrder?.delivery_slot || '06:30 AM - 11:00 AM',
           delivery_address: updates?.shipping_address || previousOrder?.shipping_address || profileObj?.address || 'Dirección registrada',

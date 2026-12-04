@@ -18,6 +18,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { resolveRemissionPaymentSeal, buildRemissionItemSpecLine } from '@/lib/storefront/storefrontEngine';
+import { projectOrderFromDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
 
 interface OrderItem {
     id: string;
@@ -737,6 +738,25 @@ function ContingencyPrintContent() {
                             rawOrders.map(o => o.delivery_date),
                             { lockOrderIds: rawOrders.map(o => o.id), lockReason: 'contingency_print' }
                         );
+                        // Escenario 542: Sellar dispatch_snapshot de respaldo en pedidos sin congelación previa
+                        if (rawOrders.length > 0) {
+                            const { data: { session: freezeSession } } = await supabase.auth.getSession();
+                            if (freezeSession?.access_token) {
+                                await fetch('/api/orders/launch-freeze', {
+                                    method: 'POST',
+                                    headers: {
+                                        'Content-Type': 'application/json',
+                                        Authorization: `Bearer ${freezeSession.access_token}`,
+                                    },
+                                    body: JSON.stringify({
+                                        orderIds: rawOrders.map(o => o.id),
+                                        reason: 'contingency_print',
+                                    }),
+                                }).catch((freezeErr) => {
+                                    console.warn('Advertencia sellando dispatch_snapshot en contingency-print:', freezeErr);
+                                });
+                            }
+                        }
                     } catch (spaceErr: any) {
                         const msg = spaceErr?.message || 'Error al asignar/persistir espacios de bodega en Supabase.';
                         console.error('Error asignando espacios en impresión (lote preservado):', spaceErr);
@@ -955,10 +975,11 @@ function ContingencyPrintContent() {
 
     // Pedidos activos para remisiones o despachos (excluye FAC-IMP por defecto en lote de remisiones: 1 documento por carga)
     const activePrintOrders = useMemo(() => {
-        if (mode === 'remissions' && !isSingleExplicitOrder && !includeFacImpGuides) {
-            return orders.filter(o => !isOrderInvoiceRequiredForPrint(o));
-        }
-        return orders;
+        const base = (mode === 'remissions' && !isSingleExplicitOrder && !includeFacImpGuides)
+            ? orders.filter(o => !isOrderInvoiceRequiredForPrint(o))
+            : orders;
+        if (mode !== 'remissions') return base;
+        return base.map((o) => projectOrderFromDispatchSnapshot(o));
     }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides]);
 
     const totalRemissionSheets = useMemo(() => {

@@ -96,7 +96,8 @@ const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
     return <Package size={size} />;
 };
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
-import type { DailySalesApiPayload } from '@/lib/inventory/dailySalesAggregator';
+import type { DailySalesApiPayload, SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
+import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
 import { getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
 import InventoryPayrollModal from '@/components/InventoryPayrollModal';
@@ -935,7 +936,7 @@ interface CommittedSaleData {
     const [products, setProducts] = useState<ProductItem[]>([]);
     const [movements, setMovements] = useState<RawMovement[]>([]);
     const [committedSalesMap, setCommittedSalesMap] = useState<Map<string, CommittedSaleData>>(new Map());
-    const [postCutoffSalesMap, setPostCutoffSalesMap] = useState<Map<string, { pureKg: number; totalUnits: number; totalUnitWeightKg: number; details: Array<{ orderSeq: number | null; clientName: string; kg: number }> }>>(new Map());
+    const [postCutoffSalesMap, setPostCutoffSalesMap] = useState<Map<string, SerializedPostCutoffSale>>(new Map());
     const [salesLoadError, setSalesLoadError] = useState<string | null>(null);
     const [salesLoaded, setSalesLoaded] = useState<boolean>(false);
     const loadRequestIdRef = useRef<number>(0);
@@ -1373,7 +1374,7 @@ interface CommittedSaleData {
                     });
                 });
 
-                const postCutoffMap = new Map<string, { pureKg: number; totalUnits: number; totalUnitWeightKg: number; details: Array<{ orderSeq: number | null; clientName: string; kg: number }> }>();
+                const postCutoffMap = new Map<string, SerializedPostCutoffSale>();
                 Object.entries(salesPayload.postCutoffSales || {}).forEach(([productId, item]) => {
                     postCutoffMap.set(productId, {
                         pureKg: Number(item.pureKg) || 0,
@@ -1486,6 +1487,7 @@ interface CommittedSaleData {
             const evidenceQ: string[] = [];
             const evidenceR: string[] = [];
             const evidenceX: string[] = [];
+            const manualAdditionalRefIds = new Set<string>();
 
             const isProductBaseUnit = ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes((p.unit_of_measure || '').toLowerCase());
 
@@ -1580,6 +1582,8 @@ interface CommittedSaleData {
                     m_additionalSales += rawQty;
                     if (!m.reference_id) {
                         hasManualAdditionalSale = true;
+                    } else {
+                        manualAdditionalRefIds.add(String(m.reference_id));
                     }
                     const cleanNote = (m.notes || '').replace(/^\[SANDBOX\]\s*/i, '').trim();
                     m_additionalDetails.push(
@@ -1630,18 +1634,20 @@ interface CommittedSaleData {
 
             // DT-17: Columna G (COMPRAS (+)) se alimenta exclusivamente de Recepción de Bodega (/ops/recepcion -> purchase_reception) o planilla física/manual; se excluye /ops/compras (opsPurchasesMap) para no inflar con compras aún no recibidas en bodega.
 
-            // DT-14 (SDD Escenario 389): Sumar masa neta (Kg) de pedidos extemporáneos post-corte en Columna M (Venta Adicional)
+            // DT-14 (SDD Escenario 389 & Escenario 542): Sumar masa neta (Kg) de pedidos extemporáneos post-corte y deltas post-lanzamiento en Columna M sin doble conteo con Escenario 488
             const postCutoffData = postCutoffSalesMap.get(p.id);
             if (postCutoffData) {
                 const fallbackUnitWeightKg = Number(p.weight_kg) || (isProductBaseUnit ? 1 : 0.16);
-                const postCutoffUnitKg = postCutoffData.totalUnitWeightKg > 0
-                    ? postCutoffData.totalUnitWeightKg
-                    : postCutoffData.totalUnits * fallbackUnitWeightKg;
-                const postKg = postCutoffData.pureKg + postCutoffUnitKg;
+                const { effectiveKg: postKg, activeDetails } = computeDedupedPostCutoffKg(
+                    postCutoffData,
+                    fallbackUnitWeightKg,
+                    manualAdditionalRefIds
+                );
                 m_additionalSales += postKg;
-                if (postCutoffData.details.length > 0) {
-                    postCutoffData.details.forEach(d => {
-                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}: ${formatNumber(d.kg, 2)} kg`);
+                if (activeDetails.length > 0) {
+                    activeDetails.forEach(d => {
+                        const tag = d.reason === 'post_launch_delta' ? ' · Δ Post-Cierre' : '';
+                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}${tag}: ${formatNumber(d.kg, 2)} kg`);
                     });
                 } else if (postKg > 0) {
                     m_additionalDetails.push(`Pedidos post-corte: ${formatNumber(postKg, 2)} kg`);
@@ -2994,8 +3000,15 @@ interface CommittedSaleData {
                     const pObj = products.find(pr => pr.id === productId);
                     const isUomUnit = (pObj?.unit_of_measure || '').toLowerCase().startsWith('un');
                     const fallbackU = Number(pObj?.weight_kg) || (isUomUnit ? 1 : 0.16);
-                    const postUnitKg = postData.totalUnitWeightKg > 0 ? postData.totalUnitWeightKg : postData.totalUnits * fallbackU;
-                    const autoPostKg = postData.pureKg + postUnitKg;
+                    const manualRefs = new Set<string>();
+                    movements.forEach((m) => {
+                        if (m.product_id !== productId || !m.reference_id) return;
+                        const ref = (m.reference_type || '').toLowerCase();
+                        if (ref === INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE}`)) {
+                            manualRefs.add(String(m.reference_id));
+                        }
+                    });
+                    const { effectiveKg: autoPostKg } = computeDedupedPostCutoffKg(postData, fallbackU, manualRefs);
                     effectiveNewVal = Math.max(0, Number((newVal - autoPostKg).toFixed(2)));
                 }
             }

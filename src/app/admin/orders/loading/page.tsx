@@ -23,6 +23,7 @@ import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeli
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
+import { extractDispatchSnapshot, getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
 import { 
     MessageSquare, 
     Phone, 
@@ -520,7 +521,42 @@ function OrderLoadingContent() {
     const [showCancelledSection, setShowCancelledSection] = useState(false);
     const [loadingItems, setLoadingItems] = useState(false);
     const [editMode, setEditMode] = useState(false);
+    const [selectedOrderLaunchCutoffIso, setSelectedOrderLaunchCutoffIso] = useState<string | null>(null);
     const [updateLoading, setUpdateLoading] = useState(false);
+
+    useEffect(() => {
+        let active = true;
+        const dDate = typeof selectedOrder?.delivery_date === 'string' ? selectedOrder.delivery_date.trim() : '';
+        if (!selectedOrder?.id || !dDate) {
+            setSelectedOrderLaunchCutoffIso(null);
+            return;
+        }
+        supabase
+            .from('app_settings')
+            .select('value')
+            .eq('key', getLaunchCutoffSettingKey(dDate))
+            .maybeSingle()
+            .then(({ data }) => {
+                if (!active) return;
+                if (typeof data?.value === 'string' && data.value.trim()) {
+                    try {
+                        const parsed = JSON.parse(data.value) as Partial<OperationalLaunchCutoff>;
+                        setSelectedOrderLaunchCutoffIso(
+                            typeof parsed.launched_at === 'string' && parsed.launched_at.trim()
+                                ? parsed.launched_at.trim()
+                                : null
+                        );
+                        return;
+                    } catch {
+                        // Ignore malformed JSON
+                    }
+                }
+                setSelectedOrderLaunchCutoffIso(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [selectedOrder?.id, selectedOrder?.delivery_date]);
 
     // Formalización de Orden de Compra (OC) para Colsubsidio / Pedidos con SOLPED
     const [showFormalizeOcModal, setShowFormalizeOcModal] = useState(false);
@@ -3608,6 +3644,28 @@ useEffect(() => {
             if (targetStatus === 'para_compra' && updatedCount === 0) {
                 alert('No se actualizó ningún pedido en base de datos. Verifica los permisos o el estado actual.');
                 return null;
+            }
+
+            if (targetStatus === 'para_compra' && targetIds.length > 0) {
+                const { data: { session: freezeSession } } = await supabase.auth.getSession();
+                const freezeRes = await fetch('/api/orders/launch-freeze', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(freezeSession?.access_token ? { Authorization: `Bearer ${freezeSession.access_token}` } : {})
+                    },
+                    body: JSON.stringify({
+                        orderIds: targetIds,
+                        deliveryDate: /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : undefined,
+                        reason: 'launch_operation'
+                    })
+                });
+                const freezeJson = await freezeRes.json().catch(() => null);
+                if (!freezeRes.ok || !freezeJson?.success) {
+                    const freezeErrMsg = freezeJson?.error || `HTTP ${freezeRes.status} congelando snapshot de despacho`;
+                    alert(`Error al sellar Remisión Inmutable (launch-freeze): ${freezeErrMsg}`);
+                    return null;
+                }
             }
 
             let allocatedSpacesMap: Record<string, number[]> = {};
@@ -7516,6 +7574,30 @@ useEffect(() => {
                                                 </div>
                                             )}
                                         </div>
+                                    </div>
+                                )}
+
+                                {editMode && (
+                                    Boolean(extractDispatchSnapshot(selectedOrder?.logistics_data)) ||
+                                    (selectedOrderLaunchCutoffIso !== null &&
+                                        Boolean(selectedOrder?.created_at) &&
+                                        Date.parse(selectedOrder.created_at) > Date.parse(selectedOrderLaunchCutoffIso))
+                                ) && (
+                                    <div style={{
+                                        marginBottom: '0.75rem',
+                                        padding: '0.65rem 0.9rem',
+                                        backgroundColor: '#FEF3C7',
+                                        border: '1px solid #F59E0B',
+                                        borderRadius: '10px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        color: '#92400E',
+                                        fontSize: '0.8rem',
+                                        fontWeight: '700'
+                                    }}>
+                                        <Lock size={15} style={{ flexShrink: 0, color: '#D97706' }} />
+                                        <span>Remisión Congelada — Edición solo para efectos contables (deltas positivos entran automáticamente a Col M Venta Adicional)</span>
                                     </div>
                                 )}
 

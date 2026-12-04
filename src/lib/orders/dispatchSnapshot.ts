@@ -170,22 +170,33 @@ export function computePostLaunchItemDiffs(
 }
 
 export interface RemissionProjectableItem {
-    id?: string;
-    product_id: string;
+    id: string;
+    product_id?: string;
     quantity: number;
-    unit?: string | null;
-    unit_price: number;
-    variant_label?: string | null;
-    nickname?: string | null;
+    unit?: string;
+    unit_price?: number;
+    variant_label?: string;
+    nickname?: string;
     selected_options?: Record<string, unknown> | null;
-    products?: Record<string, unknown> | null;
+    products?: {
+        id?: string;
+        name: string;
+        sku?: string;
+        accounting_id?: string | number;
+        unit_of_measure?: string;
+        iva_rate?: number;
+        weight_kg?: number;
+        purchase_sublist?: string;
+        parent_id?: string;
+        min_inventory_level?: number;
+    } | null;
 }
 
 export interface RemissionProjectableOrder {
-    total?: number | null;
-    subtotal?: number | null;
-    tax?: number | null;
-    total_weight_kg?: number | null;
+    total?: number;
+    subtotal?: number;
+    tax?: number;
+    total_weight_kg?: number;
     logistics_data?: Record<string, unknown> | null;
     order_items?: RemissionProjectableItem[];
 }
@@ -214,10 +225,10 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
             quantity: snapIt.quantity,
             unit: snapIt.unit,
             unit_price: snapIt.unit_price,
-            variant_label: snapIt.variant_label,
-            nickname: snapIt.nickname,
+            variant_label: snapIt.variant_label ?? undefined,
+            nickname: snapIt.nickname ?? undefined,
             selected_options: snapIt.selected_options,
-            products: matchedLive?.products ?? null,
+            products: matchedLive?.products ?? { name: snapIt.nickname || 'Producto' },
         };
     });
 

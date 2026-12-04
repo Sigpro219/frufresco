@@ -3,6 +3,7 @@ import { createAdminClient, fetchAllRows } from '@/lib/supabase';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
 import { OPERATIONAL_STATUSES } from '@/lib/constants';
 import { aggregateDailyOrderSales } from '@/lib/inventory/dailySalesAggregator';
+import { getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,18 +24,19 @@ export async function GET(req: Request) {
 
         const supabaseAdmin = createAdminClient();
         const auth = await verifyStaffBearer(req, supabaseAdmin);
-        if ('error' in auth) {
+        if (!auth.ok) {
             return NextResponse.json(
-                { success: false, error: auth.error },
-                { status: auth.status, headers: NO_STORE_HEADERS }
+                { success: false, error: 'error' in auth ? auth.error : 'No autorizado' },
+                { status: 'status' in auth ? auth.status : 401, headers: NO_STORE_HEADERS }
             );
         }
 
         // 1. Cutoff rules from app_settings (fail-loud on DB error)
+        const launchCutoffKey = getLaunchCutoffSettingKey(date);
         const { data: cutoffSettings, error: settingsErr } = await supabaseAdmin
             .from('app_settings')
             .select('key, value')
-            .in('key', ['cutoff_hour_admin', 'enable_cutoff_rules']);
+            .in('key', ['cutoff_hour_admin', 'enable_cutoff_rules', launchCutoffKey]);
 
         if (settingsErr) {
             throw new Error(`Error consultando app_settings: ${settingsErr.message}`);
@@ -45,12 +47,25 @@ export async function GET(req: Request) {
         const parsedHour = parseInt(String(settingsMap.get('cutoff_hour_admin') ?? '20'), 10);
         const cutoffHour = Math.min(23, Math.max(0, Number.isNaN(parsedHour) ? 20 : parsedHour));
 
+        let launchCutoffIso: string | null = null;
+        const rawLaunchCutoff = settingsMap.get(launchCutoffKey);
+        if (typeof rawLaunchCutoff === 'string' && rawLaunchCutoff.trim()) {
+            try {
+                const parsed = JSON.parse(rawLaunchCutoff) as Partial<OperationalLaunchCutoff>;
+                if (typeof parsed.launched_at === 'string' && parsed.launched_at.trim()) {
+                    launchCutoffIso = parsed.launched_at.trim();
+                }
+            } catch {
+                // Ignorar JSON malformado y usar fallback cutoff_hour_admin
+            }
+        }
+
         // 2. Paginated fetch of all operational orders for the date (1,000-row safe)
         const { data: launchedOrders, error: ordersErr } = await fetchAllRows<any>(
             (from, to) =>
                 supabaseAdmin
                     .from('orders')
-                    .select('id, sequence_id, created_at, profiles(company_name, contact_name)')
+                    .select('id, sequence_id, created_at, logistics_data, profiles(company_name, contact_name)')
                     .eq('delivery_date', date)
                     .in('status', [...OPERATIONAL_STATUSES])
                     .order('id', { ascending: true })
@@ -97,6 +112,7 @@ export async function GET(req: Request) {
             orderItems: allOrderItems,
             cutoffHour,
             enableCutoffRules,
+            launchCutoffIso,
         });
 
         return NextResponse.json(payload, { status: 200, headers: NO_STORE_HEADERS });
