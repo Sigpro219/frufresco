@@ -41,13 +41,13 @@ export async function generateMetadata(): Promise<Metadata> {
           siteName: 'FruFresco',
           locale: 'es_CO',
           type: 'website',
-          images: [{ url: '/hero_fresh_produce.png', width: 1200, height: 630, alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
+          images: [{ url: '/og-whatsapp.jpg?v=2', width: 1200, height: 630, type: 'image/jpeg', alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
         },
         twitter: {
           card: 'summary_large_image',
           title,
           description,
-          images: ['/hero_fresh_produce.png'],
+          images: ['/og-whatsapp.jpg?v=2'],
         },
       };
     }
@@ -68,13 +68,13 @@ export async function generateMetadata(): Promise<Metadata> {
       siteName: 'FruFresco',
       locale: 'es_CO',
       type: 'website',
-      images: [{ url: '/hero_fresh_produce.png', width: 1200, height: 630, alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
+      images: [{ url: '/og-whatsapp.jpg?v=2', width: 1200, height: 630, type: 'image/jpeg', alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
     },
     twitter: {
       card: 'summary_large_image',
       title: defaultTitle,
       description: defaultDescription,
-      images: ['/hero_fresh_produce.png'],
+      images: ['/og-whatsapp.jpg?v=2'],
     },
   };
 }
