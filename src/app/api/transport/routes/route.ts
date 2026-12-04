@@ -31,7 +31,7 @@ export async function GET(request: Request) {
         const { data: assignedOrders, error: ordersErr } = await supabase
             .from('orders')
             .select(
-                'id, assigned_route_id, delivery_date, shipping_address, latitude, longitude, total_weight_kg, crates_count, warehouse_spaces, logistics_data, status, admin_notes, profiles:profiles(role, company_name, contact_name, latitude, longitude, address_complement)'
+                'id, profile_id, assigned_route_id, delivery_date, shipping_address, latitude, longitude, total_weight_kg, crates_count, warehouse_spaces, logistics_data, status, admin_notes, profiles:profiles(role, company_name, contact_name, latitude, longitude, address_complement)'
             )
             .eq('delivery_date', date)
             .not('assigned_route_id', 'is', null);
@@ -126,6 +126,7 @@ export async function GET(request: Request) {
                 const spaces = Array.isArray(order?.warehouse_spaces) ? order.warehouse_spaces : [];
                 return {
                     id: String(s.order_id),
+                    profile_id: order?.profile_id ? String(order.profile_id) : null,
                     stop_id: s.id,
                     sequence_number: s.sequence_number,
                     stop_status: s.status,

@@ -24,7 +24,7 @@ if (
   process.exit(1);
 }
 
-const port = process.env.SANDBOX_PORT || '3001';
+const port = process.env.SANDBOX_PORT || '3015';
 const nets = os.networkInterfaces();
 const lanAddresses = [];
 

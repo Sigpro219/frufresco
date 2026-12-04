@@ -48,6 +48,28 @@ async function fetchJson(url, headers) {
   return res.json();
 }
 
+async function fetchAllJson(url, headers, pageSize = 1000) {
+  const all = [];
+  let offset = 0;
+  while (true) {
+    const res = await fetch(url, {
+      headers: {
+        ...headers,
+        Range: `${offset}-${offset + pageSize - 1}`,
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`GET ${url} [Range ${offset}-${offset + pageSize - 1}] failed (${res.status}): ${await res.text()}`);
+    }
+    const chunk = await res.json();
+    if (!Array.isArray(chunk) || chunk.length === 0) break;
+    all.push(...chunk);
+    if (chunk.length < pageSize) break;
+    offset += pageSize;
+  }
+  return all;
+}
+
 async function upsertRows(table, rows, onConflict = 'id') {
   if (!rows || rows.length === 0) return 0;
   const batchSize = 100;
@@ -76,8 +98,8 @@ async function main() {
   console.log(`[SYNC] Hoy Bogotá: ${todayBogota} | Ayer: ${yesterdayBogota}`);
 
   // 1. Copy orders from Prod (delivery_date >= todayBogota, non-cancelled) forced to pending_approval
-  const prodOrders = await fetchJson(
-    `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/orders?delivery_date=gte.${todayBogota}&status=neq.cancelled&select=*`,
+  const prodOrders = await fetchAllJson(
+    `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/orders?delivery_date=gte.${todayBogota}&status=neq.cancelled&select=*&order=id.asc`,
     prodHeaders
   );
   console.log(`[SYNC] Pedidos en Prod >= ${todayBogota}: ${prodOrders.length}`);
@@ -111,10 +133,16 @@ async function main() {
     await upsertRows('orders', ordersForSandbox, 'id');
 
     const orderIds = prodOrders.map((o) => o.id);
-    const prodItems = await fetchJson(
-      `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/order_items?order_id=in.(${orderIds.join(',')})&select=*`,
-      prodHeaders
-    );
+    const prodItems = [];
+    const orderIdChunkSize = 40;
+    for (let i = 0; i < orderIds.length; i += orderIdChunkSize) {
+      const idSlice = orderIds.slice(i, i + orderIdChunkSize);
+      const chunkItems = await fetchAllJson(
+        `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/order_items?order_id=in.(${idSlice.join(',')})&select=*&order=id.asc`,
+        prodHeaders
+      );
+      prodItems.push(...chunkItems);
+    }
 
     // Ensure referenced products exist in Sandbox
     const productIds = Array.from(new Set(prodItems.map((it) => it.product_id).filter(Boolean)));
@@ -152,8 +180,8 @@ async function main() {
   }
 
   // 3. Copy blind_count / blind_count_shift_close movements from yesterdayBogota onward
-  const prodMovements = await fetchJson(
-    `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/inventory_movements?created_at=gte.${encodeURIComponent(yesterdayStartUtc)}&reference_type=in.(blind_count,blind_count_shift_close)&select=*`,
+  const prodMovements = await fetchAllJson(
+    `${prod.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/inventory_movements?created_at=gte.${encodeURIComponent(yesterdayStartUtc)}&reference_type=in.(blind_count,blind_count_shift_close)&select=*&order=id.asc`,
     prodHeaders
   );
   if (prodMovements.length > 0) {

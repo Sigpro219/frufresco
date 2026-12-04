@@ -6339,46 +6339,12 @@ useEffect(() => {
                                                     fontWeight: '700',
                                                     lineHeight: '1.5'
                                                 }}>
-                                                    Cambio de estado confirmado en base de datos ({updatedCount} pedidos en <strong>COMPRAS / QA</strong>). Elige a qué estación deseas pasar ahora:
+                                                    Cambio de estado confirmado en base de datos ({updatedCount} pedidos en <strong>COMPRAS / QA</strong>). Los pedidos quedaron listos para Compras y Alistamiento.
                                                 </div>
                                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', borderTop: '1px solid #E2E8F0', paddingTop: '0.9rem' }}>
                                                     <button
                                                         type="button"
                                                         onClick={handleCloseToGallery}
-                                                        style={{
-                                                            padding: '9px 15px',
-                                                            backgroundColor: '#FFFFFF',
-                                                            color: '#475569',
-                                                            borderRadius: '9px',
-                                                            fontSize: '0.80rem',
-                                                            fontWeight: '800',
-                                                            border: '1px solid #CBD5E1',
-                                                            cursor: 'pointer'
-                                                        }}
-                                                    >
-                                                        Volver a Cargue de Pedidos
-                                                    </button>
-                                                    <Link
-                                                        href={`/ops/picking/dashboard?date=${batchDate}`}
-                                                        style={{
-                                                            padding: '9px 16px',
-                                                            backgroundColor: '#EFF6FF',
-                                                            color: '#1D4ED8',
-                                                            borderRadius: '9px',
-                                                            fontSize: '0.80rem',
-                                                            fontWeight: '800',
-                                                            border: '1px solid #BFDBFE',
-                                                            textDecoration: 'none',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '6px'
-                                                        }}
-                                                    >
-                                                        <span>Ver Avance en Planta</span>
-                                                        <ArrowRight size={14} />
-                                                    </Link>
-                                                    <Link
-                                                        href="/admin/procurement"
                                                         style={{
                                                             padding: '9px 18px',
                                                             backgroundColor: '#0D7A57',
@@ -6387,16 +6353,12 @@ useEffect(() => {
                                                             fontSize: '0.82rem',
                                                             fontWeight: '900',
                                                             border: 'none',
-                                                            textDecoration: 'none',
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '6px',
+                                                            cursor: 'pointer',
                                                             boxShadow: '0 4px 12px rgba(13, 122, 87, 0.28)'
                                                         }}
                                                     >
-                                                        <span>Ir a Compras</span>
-                                                        <ArrowRight size={15} />
-                                                    </Link>
+                                                        Volver a Cargue de Pedidos
+                                                    </button>
                                                 </div>
                                             </div>
                                         ) : (

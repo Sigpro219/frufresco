@@ -1115,38 +1115,14 @@ export default function ManualDispatchWizardModal({
                                     onClose();
                                 }}
                                 style={{
-                                    padding: '10px 18px', backgroundColor: '#FFFFFF', color: '#475569',
-                                    borderRadius: '10px', fontSize: '0.85rem', fontWeight: '800',
-                                    border: '1px solid #CBD5E1', cursor: 'pointer'
+                                    padding: '10px 20px', backgroundColor: '#0D7A57', color: '#FFFFFF',
+                                    borderRadius: '10px', fontSize: '0.88rem', fontWeight: '900',
+                                    border: 'none', cursor: 'pointer',
+                                    boxShadow: '0 4px 14px rgba(13, 122, 87, 0.3)'
                                 }}
                             >
                                 Volver a Cargue de Pedidos
                             </button>
-                            <Link
-                                href={`/ops/picking/dashboard?date=${launchSummary.batchDate}`}
-                                style={{
-                                    padding: '10px 18px', backgroundColor: '#EFF6FF', color: '#1D4ED8',
-                                    borderRadius: '10px', fontSize: '0.85rem', fontWeight: '800',
-                                    border: '1px solid #BFDBFE', textDecoration: 'none',
-                                    display: 'inline-flex', alignItems: 'center', gap: '6px'
-                                }}
-                            >
-                                <span>Ver Avance en Planta</span>
-                                <ArrowRight size={15} />
-                            </Link>
-                            <Link
-                                href="/admin/procurement"
-                                style={{
-                                    padding: '10px 20px', backgroundColor: '#0D7A57', color: '#FFFFFF',
-                                    borderRadius: '10px', fontSize: '0.88rem', fontWeight: '900',
-                                    border: 'none', textDecoration: 'none',
-                                    display: 'inline-flex', alignItems: 'center', gap: '6px',
-                                    boxShadow: '0 4px 14px rgba(13, 122, 87, 0.3)'
-                                }}
-                            >
-                                <span>Ir a Compras</span>
-                                <ArrowRight size={16} />
-                            </Link>
                         </div>
                     </div>
                 ) : (

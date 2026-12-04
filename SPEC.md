@@ -19601,3 +19601,37 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2 (Prioridad Absoluta Flota Propia):** Con 95 pedidos del `2026-12-01` (~13.82 t) en 1 sola corrida de `Auto-Asignar`, los 7 camiones propios se asignan primero antes de activar apoyo externo (0 camiones propios ociosos si hay demanda compatible por ventana horaria).
   - **GC-3 (Pool Elástico + Poda + Persistencia + Re-corrida):** Sin usar `+ Flota Apoyo` manualmente, `Auto-Asignar` resuelve el déficit en 1 sola corrida, poda los virtuales con `0` paradas, sobrevive recarga de página (borrador rehidratado con `vehicle_plate` válido para `/api/transport/confirm`) y permite volver a presionar `Auto-Asignar` regenerando un pool elástico limpio.
   - **GC-4 (Reserva para Escenario Proteína):** Solo si `logistic_parameters.enable_cold_chain_routing` normaliza a `true` y existe al menos un camión propio refrigerado, se activa la segregación `refrigerated`.
+
+---
+
+### Escenario 534: Clientes Prioritarios por Defecto (Estrella), Claridad Visual de Planeación, Poda Modal Post-Lanzamiento y Aislamiento Sandbox
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)
+- **Contexto del Gemba:**
+  1. Los despachadores debían marcar manualmente la estrella de prioridad cada jornada para los mismos ~19 clientes institucionales VIP, y no existía match confiable por texto porque `profiles` mezcla razón social padre, sedes cortas (`CESNE`, `HOTEL WYNDHAM`) y perfiles de obsequios/muestras.
+  2. En la tabla de planeación los badges `B2B` y `B2C` tenían colores casi idénticos, y en las tarjetas de flota mostrar solo `ETA` ocultaba la hora de salida y el tiempo/distancia de desplazamiento entre paradas.
+  3. Respuestas controladas `503`/`4xx` de `/api/transport/optimize` disparaban `console.error` (overlay rojo en Next.js Dev).
+  4. El modal de confirmación post-lanzamiento en Cargue conservaba enlaces redundantes (`Ver Avance en Planta`, `Ir a Compras`).
+  5. El script de hidratación Prod → Sandbox sufría truncamiento silencioso a 1,000 filas en PostgREST, y el servidor Sandbox local compartía el puerto `3001` con Producción local.
+- **Contrato Técnico:**
+  1. **Clientes Prioritarios por Defecto (`src/components/RoutePlanner.tsx` + `logistic_parameters`):**
+     - Persistencia en `logistic_parameters` bajo la llave `default_priority_profile_ids` (JSON array de `profile.id: string[]`), evitando matching por texto libre.
+     - `Order` tipa `profile_id?: string | null`. En `fetchInitialData`, al cargar `logistic_parameters` y `orders`, todo pedido cuyo `profile_id` pertenezca a `default_priority_profile_ids` (y su familia de split `is_off_agreement_split`) se precarga en `priorityOrderIds`, manteniendo editable la estrella por jornada sin alterar la lista maestra.
+     - En el drawer `Ajustes del Optimizador` (`showSettings`), carga perezosa de `profiles` (roles cliente) con buscador por `company_name` / `razon_social` / `nit`, alta con 1 clic y baja con `×` sincronizada contra `logistic_parameters` y los pedidos en pantalla.
+  2. **Claridad Visual y Manejo de Errores en `src/components/RoutePlanner.tsx`:**
+     - Badges de tipo en tabla: `B2B` (`#DBEAFE` / `#1D4ED8` / borde `#93C5FD`) y `B2C` (`#F3E8FF` / `#7E22CE` / borde `#D8B4FE`).
+     - Tarjetas de flota: cuando `etaStr` es `HH:MM` y `service_min > 0` en parada principal (`!is_same_site_followup`), renderiza `ETA HH:MM → HH:MM` (llegada y salida estimada) y chip `+XXm · X.X km` del trayecto anterior; en seguimientos conserva `Misma parada (#N)`.
+     - En `handleAutoOptimize`, `!response.ok` y `catch` usan `console.warn` y muestran `optimizerErrorBanner` sin disparar overlay de error en Next.js Dev.
+     - **Auto-colapso Post-Sellado & Estrellas en `RUTAS CONFIRMADAS`:**
+       - Cuando `!showAllDates && sealedRoutes.length > 0 && orders.length === 0`, se colapsan automáticamente `PEDIDOS PICKING` y `FLOTA Y RUTAS` en una barra compacta verde con selector de fecha, `Ver Todos` y botón `Expandir Planeación` / `Colapsar Mesa Vacía`.
+       - `src/app/api/transport/routes/route.ts` expone `profile_id` por parada; en `RUTAS CONFIRMADAS`, los pedidos cuyo `profile_id` pertenezca a `default_priority_profile_ids` se resaltan con estrella ámbar, círculo `#N` (`#D97706`) y fila `#FFFBEB`.
+       - Las tarjetas de `RUTAS CONFIRMADAS` eliminan `maxHeight: '220px'` y `overflowY: 'auto'` para mostrar todas las paradas sin scroll interno.
+  3. **Poda Modal Post-Lanzamiento (`src/app/admin/orders/loading/page.tsx` y `src/components/ManualDispatchWizardModal.tsx`):**
+     - Se eliminan los enlaces secundarios `Ver Avance en Planta` e `Ir a Compras` en el footer de confirmación post-lanzamiento, conservando únicamente el botón primario `Volver a Cargue de Pedidos`.
+  4. **Herramientas Sandbox (`scripts/sync-prod-to-sandbox.mjs` y `scripts/dev-sandbox.mjs`):**
+     - `sync-prod-to-sandbox.mjs` usa paginación `Range` (`fetchAllJson`) y lotes de 40 IDs en `order_items` para evitar el límite de 1,000 filas de PostgREST.
+     - `dev-sandbox.mjs` usa el puerto `3015` por defecto (aislado del `3001` normal).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al abrir `/admin/transport?tab=planner`, los pedidos de perfiles en `default_priority_profile_ids` arrancan con la estrella activa y pueden desmarcarse manualmente para la jornada sin borrar la configuración.
+  - **GC-2:** Desde `Ajustes del Optimizador` se puede buscar, agregar y quitar clientes prioritarios persistiendo en `logistic_parameters`.
+  - **GC-3:** En tarjetas de flota, una parada con `ETA 06:19` y `134m servicio` muestra `ETA 06:19 → 08:33` y su trayecto `+11m · 3.6 km`.
+  - **GC-4:** Un error controlado `503`/`4xx` del optimizador muestra el banner sin overlay `Console Error`.

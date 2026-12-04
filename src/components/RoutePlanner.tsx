@@ -67,6 +67,7 @@ import {
 
 interface Order {
     id: string;
+    profile_id?: string | null;
     customer_name: string;
     status: string;
     total_weight_kg: number;
@@ -145,6 +146,58 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             return Array.from(next);
         });
     };
+
+    const [defaultPriorityProfileIds, setDefaultPriorityProfileIds] = useState<string[]>([]);
+    const [allClientProfiles, setAllClientProfiles] = useState<Array<{
+        id: string;
+        company_name: string | null;
+        razon_social?: string | null;
+        nit?: string | null;
+        role?: string | null;
+    }>>([]);
+    const [priorityClientSearch, setPriorityClientSearch] = useState<string>('');
+    const [savingPriorityProfiles, setSavingPriorityProfiles] = useState<boolean>(false);
+
+    const persistDefaultPriorityProfiles = async (nextIds: string[]) => {
+        if (readOnly) return;
+        setDefaultPriorityProfileIds(nextIds);
+        setSavingPriorityProfiles(true);
+        try {
+            await supabase
+                .from('logistic_parameters')
+                .upsert({ id: 'default_priority_profile_ids', value: JSON.stringify(nextIds) });
+        } finally {
+            setSavingPriorityProfiles(false);
+        }
+    };
+
+    const addDefaultPriorityProfile = async (profileId: string) => {
+        if (readOnly || !profileId) return;
+        if (defaultPriorityProfileIds.includes(profileId)) return;
+        const nextIds = [...defaultPriorityProfileIds, profileId];
+        await persistDefaultPriorityProfiles(nextIds);
+        const matchingOrderIds = orders
+            .filter(o => String(o.profile_id || '') === profileId)
+            .map(o => String(o.id));
+        if (matchingOrderIds.length > 0) {
+            setPriorityOrderIds(prev => Array.from(new Set([...prev, ...matchingOrderIds])));
+        }
+        setPriorityClientSearch('');
+    };
+
+    const removeDefaultPriorityProfile = async (profileId: string) => {
+        if (readOnly || !profileId) return;
+        const nextIds = defaultPriorityProfileIds.filter(id => id !== profileId);
+        await persistDefaultPriorityProfiles(nextIds);
+        const matchingOrderIds = new Set(
+            orders
+                .filter(o => String(o.profile_id || '') === profileId)
+                .map(o => String(o.id))
+        );
+        if (matchingOrderIds.size > 0) {
+            setPriorityOrderIds(prev => prev.filter(id => !matchingOrderIds.has(id)));
+        }
+    };
     const [vehicles, setVehicles] = useState<Vehicle[]>([]);
     const [virtualSupportVehicles, setVirtualSupportVehicles] = useState<VirtualSupportVehicle[]>([]);
     const [supportMix, setSupportMix] = useState<SupportFleetMix>(() => createInitialSupportMix());
@@ -197,6 +250,25 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
     const [showAllDates, setShowAllDates] = useState<boolean>(false);
 
     const [showSettings, setShowSettings] = useState(false);
+    const [expandPlannerWhenSealed, setExpandPlannerWhenSealed] = useState(false);
+    const defaultPriorityProfileSet = useMemo(() => new Set(defaultPriorityProfileIds), [defaultPriorityProfileIds]);
+
+    useEffect(() => {
+        if (!showSettings || allClientProfiles.length > 0) return;
+        let cancelled = false;
+        supabase
+            .from('profiles')
+            .select('id, company_name, razon_social, nit, role')
+            .in('role', ['b2b_client', 'b2b', 'b2c_client', 'customer', 'client'])
+            .order('company_name', { ascending: true })
+            .limit(1000)
+            .then(({ data, error }) => {
+                if (!cancelled && !error && Array.isArray(data)) {
+                    setAllClientProfiles(data);
+                }
+            });
+        return () => { cancelled = true; };
+    }, [showSettings, allClientProfiles.length]);
     const [params, setParams] = useState<Record<string, any>>({
         b2b_kg_min: 10,
         b2c_kg_min: 5,
@@ -233,6 +305,8 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
     const [spaghettiOpen, setSpaghettiOpen] = useState<boolean>(false);
     const [spaghettiVehicleId, setSpaghettiVehicleId] = useState<string | null>(null);
     const [sealedRoutes, setSealedRoutes] = useState<any[]>([]);
+    const isOperationFullySealed = !showAllDates && sealedRoutes.length > 0 && orders.length === 0;
+    const isPlannerCollapsed = isOperationFullySealed && !expandPlannerWhenSealed;
     const [manifestDeliveryDate, setManifestDeliveryDate] = useState<string | null>(null);
     const [spaghettiOverride, setSpaghettiOverride] = useState<{
         vehicles: any[];
@@ -312,9 +386,24 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             if (pErr) console.warn('Note: Could not fetch logistic parameters:', pErr.message);
             
             let avgCrateWeight = 12.5; // default fallback
+            let loadedPriorityProfileSet = new Set<string>();
             if (paramData && isMounted.current && fetchSeqRef.current === mySeq) {
                 const pMap: Record<string, any> = {};
                 paramData.forEach((p: any) => {
+                    if (p.id === 'default_priority_profile_ids') {
+                        try {
+                            const parsed = JSON.parse(String(p.value || '[]'));
+                            if (Array.isArray(parsed)) {
+                                const cleanIds = parsed.map(String).filter(Boolean);
+                                loadedPriorityProfileSet = new Set(cleanIds);
+                                setDefaultPriorityProfileIds(cleanIds);
+                            }
+                        } catch {
+                            loadedPriorityProfileSet = new Set();
+                            setDefaultPriorityProfileIds([]);
+                        }
+                        return;
+                    }
                     const valFloat = parseFloat(p.value);
                     pMap[p.id] = isNaN(valFloat) || p.value.includes(':') ? p.value : valFloat;
                 });
@@ -487,6 +576,29 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 };
             });
             setOrders(mappedOrders);
+            if (loadedPriorityProfileSet.size > 0) {
+                const defaultStarIds = new Set<string>();
+                const parentByChild = new Map<string, string>();
+                mappedOrders.forEach((o: any) => {
+                    if (o?.logistics_data?.is_off_agreement_split && o?.logistics_data?.parent_order_id) {
+                        parentByChild.set(String(o.id), String(o.logistics_data.parent_order_id));
+                    }
+                    if (o.profile_id && loadedPriorityProfileSet.has(String(o.profile_id))) {
+                        defaultStarIds.add(String(o.id));
+                    }
+                });
+                mappedOrders.forEach((o: any) => {
+                    const parentId = parentByChild.get(String(o.id));
+                    if (parentId && defaultStarIds.has(parentId)) {
+                        defaultStarIds.add(String(o.id));
+                    }
+                });
+                const validIdSet = new Set(mappedOrders.map((o: any) => String(o.id)));
+                setPriorityOrderIds(prev => Array.from(new Set([
+                    ...prev.filter(id => validIdSet.has(id)),
+                    ...Array.from(defaultStarIds)
+                ])));
+            }
 
             // Cargar asignaciones guardadas (Sandbox: app_settings + localStorage por fecha; Prod: localStorage legado)
             try {
@@ -779,7 +891,11 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
 
             if (!response.ok) {
                 const errData = await response.json().catch(() => ({}));
-                throw new Error(errData.detail || errData.error || errData.title || `Error en el servidor de optimización (código ${response.status})`);
+                const msg = errData.detail || errData.error || errData.title || `Error en el servidor de optimización (código ${response.status})`;
+                console.warn(`Optimization blocked (${response.status}):`, msg);
+                setOptimizationError(msg);
+                setOptimizerErrorBanner(msg);
+                return;
             }
 
             const result = await response.json();
@@ -822,7 +938,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             }
 
         } catch (err: any) {
-            console.error('Optimization failed:', err);
+            console.warn('Optimization failed:', err);
             const msg = err?.message || 'Ocurrió un error al procesar las rutas.';
             setOptimizationError(msg);
             setOptimizerErrorBanner(msg);
@@ -1360,7 +1476,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     borderRadius: '14px',
                     border: dragOverSidebar ? '2px dashed #0D7A57' : '1px solid #E2E8F0',
                     boxShadow: '0 2px 8px rgba(0,0,0,0.03)',
-                    display: 'flex',
+                    display: isPlannerCollapsed ? 'none' : 'flex',
                     flexDirection: 'column',
                     overflow: 'visible',
                     transition: 'border-color 0.2s, background-color 0.2s'
@@ -1697,10 +1813,10 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                 </button>
                                                 <div style={{ 
                                                     width: '28px', height: '22px', borderRadius: '6px', 
-                                                    backgroundColor: order.is_b2b ? '#E0F2FE' : '#F1F5F9', 
-                                                    color: order.is_b2b ? '#0369A1' : '#334155', 
+                                                    backgroundColor: order.is_b2b ? '#DBEAFE' : '#F3E8FF', 
+                                                    color: order.is_b2b ? '#1D4ED8' : '#7E22CE', 
                                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                                    fontWeight: '900', fontSize: '0.60rem', border: `1px solid ${order.is_b2b ? '#BAE6FD' : '#CBD5E1'}`,
+                                                    fontWeight: '900', fontSize: '0.60rem', border: `1px solid ${order.is_b2b ? '#93C5FD' : '#D8B4FE'}`,
                                                     flexShrink: 0
                                                 }}>
                                                     {order.is_b2b ? 'B2B' : 'B2C'}
@@ -1839,7 +1955,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     position: 'sticky',
                     top: '133px',
                     zIndex: 40,
-                    display: 'flex',
+                    display: isPlannerCollapsed ? 'none' : 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     flexWrap: 'wrap',
@@ -2192,6 +2308,76 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     </div>
                 )}
 
+                {/* Barra compacta cuando la operación está 100% sellada y sin pedidos pendientes */}
+                {isOperationFullySealed && (
+                    <div style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.75rem',
+                        flexWrap: 'wrap',
+                        padding: '0.6rem 0.9rem',
+                        borderRadius: '12px',
+                        backgroundColor: '#F0FDF4',
+                        border: '1px solid #BBF7D0'
+                    }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.74rem', fontWeight: '900', color: '#166534' }}>
+                                <CheckCircle2 size={14} /> Operación 100% sellada · 0 pedidos pendientes
+                            </span>
+                            <input
+                                type="date"
+                                value={selectedDeliveryDate}
+                                onChange={(e) => {
+                                    setSelectedDeliveryDate(e.target.value);
+                                    setShowAllDates(false);
+                                }}
+                                style={{
+                                    padding: '0.25rem 0.5rem',
+                                    borderRadius: '8px',
+                                    border: '1px solid #86EFAC',
+                                    backgroundColor: '#FFFFFF',
+                                    fontSize: '0.72rem',
+                                    fontWeight: '700',
+                                    color: '#0F172A'
+                                }}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => setShowAllDates(true)}
+                                style={{
+                                    padding: '0.25rem 0.55rem',
+                                    borderRadius: '8px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    fontSize: '0.7rem',
+                                    fontWeight: '700',
+                                    color: '#334155',
+                                    cursor: 'pointer'
+                                }}
+                            >
+                                Ver Todos
+                            </button>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => setExpandPlannerWhenSealed(prev => !prev)}
+                            style={{
+                                padding: '0.3rem 0.7rem',
+                                borderRadius: '8px',
+                                border: '1px solid #86EFAC',
+                                backgroundColor: '#FFFFFF',
+                                fontSize: '0.71rem',
+                                fontWeight: '800',
+                                color: '#166534',
+                                cursor: 'pointer'
+                            }}
+                        >
+                            {expandPlannerWhenSealed ? 'Colapsar Mesa Vacía' : 'Expandir Planeación'}
+                        </button>
+                    </div>
+                )}
+
                 {/* SECCIÓN 3: RUTAS CONFIRMADAS DEL DÍA (Solo lectura + Mapa Espagueti + Manifiesto) */}
                 {showAllDates ? (
                     <div style={{
@@ -2423,34 +2609,45 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                 <span>{r.stops_count} par. · {formatNumber(r.total_kilos || 0, 1)} kg · {r.total_crates} can.</span>
                                             </div>
 
-                                            <div style={{ padding: '0.5rem 0.8rem', display: 'flex', flexDirection: 'column', gap: '0.28rem', maxHeight: '220px', overflowY: 'auto' }}>
+                                            <div style={{ padding: '0.5rem 0.8rem', display: 'flex', flexDirection: 'column', gap: '0.28rem' }}>
                                                 {(r.stops || []).map((st: any, idx: number) => {
                                                     const spaceLabel = getOrderSpaceDisplayLabel({
                                                         warehouse_spaces: st.warehouse_spaces,
                                                         logistics_data: st.logistics_data
                                                     });
+                                                    const isPriorityStop = Boolean(st.profile_id && defaultPriorityProfileSet.has(String(st.profile_id)));
                                                     return (
                                                         <div key={st.id || idx} style={{
                                                             display: 'grid',
                                                             gridTemplateColumns: '18px minmax(0, 1fr) auto auto',
                                                             alignItems: 'center',
                                                             gap: '0.45rem',
-                                                            fontSize: '0.73rem'
+                                                            fontSize: '0.73rem',
+                                                            backgroundColor: isPriorityStop ? '#FFFBEB' : 'transparent',
+                                                            border: isPriorityStop ? '1px solid #FDE68A' : '1px solid transparent',
+                                                            borderRadius: '6px',
+                                                            padding: isPriorityStop ? '2px 4px' : '1px 0'
                                                         }}>
                                                             <span style={{
                                                                 width: '18px', height: '18px', borderRadius: '50%',
-                                                                backgroundColor: '#E2E8F0', color: '#475569',
+                                                                backgroundColor: isPriorityStop ? '#D97706' : '#E2E8F0',
+                                                                color: isPriorityStop ? '#FFFFFF' : '#475569',
                                                                 fontSize: '0.62rem', fontWeight: '800',
                                                                 display: 'flex', alignItems: 'center', justifyContent: 'center'
                                                             }}>{idx + 1}</span>
                                                             <span
                                                                 title={st.customer_name}
                                                                 style={{
-                                                                    fontWeight: '700', color: '#1E293B',
-                                                                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis'
+                                                                    fontWeight: isPriorityStop ? '800' : '700',
+                                                                    color: isPriorityStop ? '#78350F' : '#1E293B',
+                                                                    whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                                                                    display: 'flex', alignItems: 'center', gap: '4px'
                                                                 }}
                                                             >
-                                                                {st.customer_name}
+                                                                {isPriorityStop && (
+                                                                    <Star size={11} fill="#F59E0B" stroke="#B45309" strokeWidth={2} style={{ flexShrink: 0 }} />
+                                                                )}
+                                                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{st.customer_name}</span>
                                                             </span>
                                                             <span style={{ color: '#64748B', fontSize: '0.69rem', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>
                                                                 {st.estimated_arrival ? `${st.estimated_arrival} · ` : ''}{formatNumber(st.total_weight_kg || 0, 1)} kg
@@ -2750,6 +2947,156 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                             <div style={{ marginTop: '1.5rem', padding: '1rem', backgroundColor: '#F8FAFC', borderRadius: '16px', fontSize: '0.65rem', color: '#64748B', lineHeight: '1.4' }}>
                                 Estos valores afectan el cálculo de `service_duration` enviado a Google Maps.
                             </div>
+
+                            <div style={{ borderTop: '1px solid #F1F5F9', paddingTop: '1.25rem', marginTop: '1.5rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
+                                    <span style={{ fontSize: '0.75rem', fontWeight: '900', color: '#B45309', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <Star size={14} fill="#F59E0B" color="#F59E0B" />
+                                        Clientes Prioritarios por Defecto ({defaultPriorityProfileIds.length})
+                                    </span>
+                                    {savingPriorityProfiles && (
+                                        <span style={{ fontSize: '0.62rem', fontWeight: '700', color: '#64748B' }}>Guardando...</span>
+                                    )}
+                                </div>
+                                <p style={{ fontSize: '0.65rem', color: '#64748B', marginBottom: '0.75rem', lineHeight: '1.35' }}>
+                                    Los pedidos de estos clientes arrancan con la estrella activa cada jornada. Puedes quitar la estrella a un pedido puntual en la tabla sin alterar esta lista.
+                                </p>
+
+                                {!readOnly && (
+                                    <div style={{ position: 'relative', marginBottom: '0.75rem' }}>
+                                        <div style={{ position: 'relative' }}>
+                                            <Search size={13} color="#94A3B8" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                                            <input
+                                                type="text"
+                                                value={priorityClientSearch}
+                                                onChange={(e) => setPriorityClientSearch(e.target.value)}
+                                                placeholder="Buscar cliente o sede para agregar..."
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '0.5rem 0.75rem 0.5rem 2rem',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid #E2E8F0',
+                                                    fontSize: '0.72rem',
+                                                    fontWeight: '600',
+                                                    outline: 'none'
+                                                }}
+                                            />
+                                        </div>
+                                        {priorityClientSearch.trim().length >= 2 && (() => {
+                                            const q = priorityClientSearch.trim().toUpperCase();
+                                            const activeSet = new Set(defaultPriorityProfileIds);
+                                            const suggestions = allClientProfiles
+                                                .filter(p => !activeSet.has(p.id))
+                                                .filter(p => {
+                                                    const hay = `${p.company_name || ''} ${p.razon_social || ''} ${p.nit || ''}`.toUpperCase();
+                                                    return hay.includes(q);
+                                                })
+                                                .slice(0, 8);
+                                            if (suggestions.length === 0) {
+                                                return (
+                                                    <div style={{ marginTop: '4px', padding: '0.5rem 0.75rem', fontSize: '0.68rem', color: '#94A3B8', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                                                        Sin coincidencias disponibles.
+                                                    </div>
+                                                );
+                                            }
+                                            return (
+                                                <div style={{
+                                                    marginTop: '4px',
+                                                    maxHeight: '180px',
+                                                    overflowY: 'auto',
+                                                    backgroundColor: 'white',
+                                                    border: '1px solid #E2E8F0',
+                                                    borderRadius: '10px',
+                                                    boxShadow: '0 8px 20px rgba(15, 23, 42, 0.08)'
+                                                }}>
+                                                    {suggestions.map(p => (
+                                                        <button
+                                                            key={p.id}
+                                                            type="button"
+                                                            onClick={() => addDefaultPriorityProfile(p.id)}
+                                                            style={{
+                                                                width: '100%',
+                                                                textAlign: 'left',
+                                                                padding: '0.45rem 0.7rem',
+                                                                borderBottom: '1px solid #F1F5F9',
+                                                                background: 'white',
+                                                                cursor: 'pointer',
+                                                                display: 'flex',
+                                                                flexDirection: 'column',
+                                                                gap: '1px'
+                                                            }}
+                                                        >
+                                                            <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#0F172A' }}>
+                                                                {p.company_name || p.razon_social || p.id}
+                                                            </span>
+                                                            {p.razon_social && p.razon_social !== p.company_name && (
+                                                                <span style={{ fontSize: '0.6rem', color: '#64748B' }}>{p.razon_social}</span>
+                                                            )}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()}
+                                    </div>
+                                )}
+
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', maxHeight: '220px', overflowY: 'auto' }}>
+                                    {defaultPriorityProfileIds.length === 0 ? (
+                                        <span style={{ fontSize: '0.68rem', color: '#94A3B8', fontStyle: 'italic' }}>
+                                            No hay clientes prioritarios configurados.
+                                        </span>
+                                    ) : defaultPriorityProfileIds.map(pid => {
+                                        const prof = allClientProfiles.find(p => p.id === pid);
+                                        const label = prof?.company_name || prof?.razon_social || pid.slice(0, 8);
+                                        const sub = prof?.razon_social && prof.razon_social !== prof.company_name ? prof.razon_social : null;
+                                        return (
+                                            <div
+                                                key={pid}
+                                                style={{
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    gap: '6px',
+                                                    padding: '0.4rem 0.6rem',
+                                                    backgroundColor: '#FFFBEB',
+                                                    border: '1px solid #FDE68A',
+                                                    borderRadius: '8px'
+                                                }}
+                                            >
+                                                <div style={{ minWidth: 0, flex: 1 }}>
+                                                    <div style={{ fontSize: '0.68rem', fontWeight: '800', color: '#78350F', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                        {label}
+                                                    </div>
+                                                    {sub && (
+                                                        <div style={{ fontSize: '0.58rem', color: '#B45309', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                            {sub}
+                                                        </div>
+                                                    )}
+                                                </div>
+                                                {!readOnly && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeDefaultPriorityProfile(pid)}
+                                                        title="Quitar de prioritarios por defecto"
+                                                        style={{
+                                                            background: 'none',
+                                                            border: 'none',
+                                                            cursor: 'pointer',
+                                                            color: '#B45309',
+                                                            padding: '2px',
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            flexShrink: 0
+                                                        }}
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        );
+                                    })}
+                                </div>
+                            </div>
                         </div>
                     </div>
                 )}
@@ -2775,7 +3122,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                     </div>
                 )}
 
-                {(() => {
+                {!isPlannerCollapsed && (() => {
                     const sortedVehicles = [...effectiveVehicles].sort((a, b) => {
                         const aOrders = assignments[a.id] || [];
                         const bOrders = assignments[b.id] || [];
@@ -3084,36 +3431,50 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                                         </div>
                                                                     )}
                                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px', flexWrap: 'wrap', fontVariantNumeric: 'tabular-nums' }}>
-                                                                        {etaStr && (
-                                                                            <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', padding: '1px 5px', borderRadius: '4px' }}>
-                                                                                ETA {etaStr}
-                                                                            </span>
-                                                                        )}
                                                                         {(() => {
                                                                             const legMetric = stopLegMetrics[oid];
-                                                                            if (!legMetric) return null;
-                                                                            if (legMetric.is_same_site_followup) {
-                                                                                let leaderStopNum = stopNumber;
-                                                                                for (let i = realStopIndex - 1; i >= 0; i--) {
-                                                                                    if (!stopLegMetrics[assignedOrders[i]]?.is_same_site_followup) {
-                                                                                        leaderStopNum = i + 1;
-                                                                                        break;
-                                                                                    }
-                                                                                }
-                                                                                return (
-                                                                                    <span style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#F1F5F9', color: '#475569', border: '1px solid #CBD5E1', padding: '1px 5px', borderRadius: '4px' }}>
-                                                                                        Misma parada (#{leaderStopNum})
-                                                                                    </span>
-                                                                                );
+                                                                            const serviceMins = (!legMetric?.is_same_site_followup && typeof legMetric?.service_min === 'number') ? legMetric.service_min : 0;
+                                                                            let etaDisplay = etaStr || '';
+                                                                            if (etaStr && /^\d{2}:\d{2}$/.test(etaStr) && serviceMins > 0) {
+                                                                                const [eh, em] = etaStr.split(':').map(Number);
+                                                                                const depTotal = (eh * 60 + em + Math.round(serviceMins)) % 1440;
+                                                                                const dh = Math.floor(depTotal / 60).toString().padStart(2, '0');
+                                                                                const dm = (depTotal % 60).toString().padStart(2, '0');
+                                                                                etaDisplay = `${etaStr} → ${dh}:${dm}`;
                                                                             }
-                                                                            if (typeof legMetric.service_min === 'number' && legMetric.service_min > 0) {
-                                                                                return (
-                                                                                    <span style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', padding: '1px 5px', borderRadius: '4px' }}>
-                                                                                        ~{legMetric.service_min}m servicio{legMetric.cluster_size && legMetric.cluster_size > 1 ? ` (${legMetric.cluster_size} pedidos)` : ''}
-                                                                                    </span>
-                                                                                );
-                                                                            }
-                                                                            return null;
+                                                                            return (
+                                                                                <>
+                                                                                    {etaDisplay && (
+                                                                                        <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                                            ETA {etaDisplay}
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {legMetric && !legMetric.is_same_site_followup && (legMetric.travel_min > 0 || legMetric.distance_km > 0) && (
+                                                                                        <span style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#F8FAFC', color: '#475569', border: '1px solid #CBD5E1', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                                            +{legMetric.travel_min}m · {Number(legMetric.distance_km || 0).toFixed(1)} km
+                                                                                        </span>
+                                                                                    )}
+                                                                                    {legMetric?.is_same_site_followup && (() => {
+                                                                                        let leaderStopNum = stopNumber;
+                                                                                        for (let i = realStopIndex - 1; i >= 0; i--) {
+                                                                                            if (!stopLegMetrics[assignedOrders[i]]?.is_same_site_followup) {
+                                                                                                leaderStopNum = i + 1;
+                                                                                                break;
+                                                                                            }
+                                                                                        }
+                                                                                        return (
+                                                                                            <span style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#F1F5F9', color: '#475569', border: '1px solid #CBD5E1', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                                                Misma parada (#{leaderStopNum})
+                                                                                            </span>
+                                                                                        );
+                                                                                    })()}
+                                                                                    {legMetric && !legMetric.is_same_site_followup && typeof legMetric.service_min === 'number' && legMetric.service_min > 0 && (
+                                                                                        <span style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#EFF6FF', color: '#1D4ED8', border: '1px solid #BFDBFE', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                                            ~{legMetric.service_min}m servicio{legMetric.cluster_size && legMetric.cluster_size > 1 ? ` (${legMetric.cluster_size} pedidos)` : ''}
+                                                                                        </span>
+                                                                                    )}
+                                                                                </>
+                                                                            );
                                                                         })()}
                                                                         {(() => {
                                                                             const resolvedWin = order ? resolveOrderDisplayWindow(order, params) : null;
