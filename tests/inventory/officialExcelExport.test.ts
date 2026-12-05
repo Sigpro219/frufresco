@@ -197,3 +197,27 @@ test('GC-3: Strict Spanish alphabetical sorting on parents A-Z and children A-Z 
         ]
     );
 });
+
+test('Escenario 546 GC-1: #663 Cubeta huevos exports Peso Venta UN = 100, Calculado = -3, Sobrantes = 9', () => {
+    const huevos663 = makeRow({
+        productId: 'prod-663',
+        colB_idProducto: 663,
+        colD_productName: 'Cubeta huevos tipo AA x 30 unds.',
+        colE_initialStock: 99,
+        colI_salesUnits: 100,
+        colJ_weightSalesUnits: 100, // 1:1 discrete unit deduction (not 195 kg)
+        colN_employeeSales: 1,
+        colQ_damageWaste: 1,
+        colS_calculated: 99 - 100 - 1 - 1, // -3
+        colT_physicalCount: 6,
+    });
+
+    const { rowsForExcel, rowCells } = buildOfficialExcelExportData([makeStandardFamily(huevos663)]);
+    assert.equal(rowsForExcel[0]['Venta del día (UN)'], 100);
+    assert.equal(rowsForExcel[0]['Peso Venta UN'], 100);
+    assert.equal(rowsForExcel[0]['Inventario calculado'], -3);
+    assert.equal(rowsForExcel[0]['Faltantes'], 0);
+    assert.equal(rowsForExcel[0]['Sobrantes'], 9);
+    assert.deepEqual(rowCells[0].X, { t: 'n', f: 'IF(V2<U2, U2-V2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].Y, { t: 'n', f: 'IF(V2>U2, V2-U2, 0)', v: 9 });
+});

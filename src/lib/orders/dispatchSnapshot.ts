@@ -261,7 +261,8 @@ export interface PostCutoffSummaryForDedup {
 export function computeDedupedPostCutoffKg(
     postData: PostCutoffSummaryForDedup | undefined,
     fallbackUnitWeightKg: number,
-    manualAdditionalRefIds: Set<string>
+    manualAdditionalRefIds: Set<string>,
+    isBaseDiscreteUnit: boolean = false
 ): {
     effectiveKg: number;
     activeDetails: PostCutoffDetailForDedup[];
@@ -271,10 +272,11 @@ export function computeDedupedPostCutoffKg(
         return { effectiveKg: 0, activeDetails: [], skippedDupDetails: [] };
     }
 
-    const postCutoffUnitKg =
-        postData.totalUnitWeightKg > 0
+    const postCutoffUnitKg = isBaseDiscreteUnit
+        ? postData.totalUnits
+        : (postData.totalUnitWeightKg > 0
             ? postData.totalUnitWeightKg
-            : postData.totalUnits * fallbackUnitWeightKg;
+            : postData.totalUnits * fallbackUnitWeightKg);
     const rawTotalKg = postData.pureKg + postCutoffUnitKg;
 
     if (!Array.isArray(postData.details) || postData.details.length === 0) {

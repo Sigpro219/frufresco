@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregateDailyOrderSales } from '../../src/lib/inventory/dailySalesAggregator';
-import { buildOrderDispatchSnapshot } from '../../src/lib/orders/dispatchSnapshot';
+import { aggregateDailyOrderSales, isBaseDiscreteInventoryUnit } from '../../src/lib/inventory/dailySalesAggregator';
+import { buildOrderDispatchSnapshot, computeDedupedPostCutoffKg } from '../../src/lib/orders/dispatchSnapshot';
 
 test('GC-2: Caso #0112_2644 routes 210 Kg to Col H and +91 Kg delta to Col M even if _original_* stripped', () => {
     const snapshot = buildOrderDispatchSnapshot(
@@ -176,4 +176,62 @@ test('GC-4 & 1:1 consumption: Added item goes 100% to Col M, deleted item preser
     assert.equal(payload.committedSales['prod-new'], undefined);
     assert.equal(payload.postCutoffSales['prod-new'].pureKg, 6);
     assert.equal(payload.postCutoffSales['prod-new'].details[0].reason, 'post_launch_delta');
+});
+
+test('Escenario 546 GC-3: Discrete base unit prevents 30x _original_qty inflation and strips |1000 suffix', () => {
+    assert.equal(isBaseDiscreteInventoryUnit('Unidad'), true);
+    assert.equal(isBaseDiscreteInventoryUnit('Litro'), true);
+    assert.equal(isBaseDiscreteInventoryUnit('Kg'), false);
+    assert.equal(isBaseDiscreteInventoryUnit('Lb'), false);
+
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-04',
+        cutoffHour: 23,
+        enableCutoffRules: true,
+        orders: [
+            {
+                id: 'order-eggs',
+                sequence_id: 2700,
+                created_at: '2026-12-04T01:00:00.000Z',
+                logistics_data: {},
+                profiles: { company_name: 'HOTEL TEST' },
+            },
+        ],
+        orderItems: [
+            {
+                id: 'item-eggs',
+                order_id: 'order-eggs',
+                product_id: 'prod-663',
+                quantity: 70,
+                unit: 'Unidad',
+                selected_options: {
+                    Presentación: 'Cubeta 1000 gr|1000',
+                    _original_qty: 2100,
+                    _original_unit: 'Unidad',
+                },
+            },
+        ],
+    });
+
+    const committed = payload.committedSales['prod-663'];
+    assert.ok(committed);
+    assert.equal(committed.totalUnits, 70);
+    assert.ok(committed.unitGroups['Cubeta 1000 gr']);
+    assert.equal(committed.unitGroups['Cubeta 1000 gr'].units, 70);
+    assert.equal(committed.unitGroups['Cubeta 1000 gr|1000'], undefined);
+});
+
+test('Escenario 546 GC-4: computeDedupedPostCutoffKg with isBaseDiscreteUnit=true deducts units 1:1', () => {
+    const res = computeDedupedPostCutoffKg(
+        {
+            pureKg: 0,
+            totalUnits: 12,
+            totalUnitWeightKg: 23.4, // 12 * 1.95 kg must NOT be used when base unit is discrete
+            details: [],
+        },
+        1.95,
+        new Set<string>(),
+        true
+    );
+    assert.equal(res.effectiveKg, 12);
 });

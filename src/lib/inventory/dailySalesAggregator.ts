@@ -1,5 +1,11 @@
 import { addBogotaDays } from '@/lib/dateUtils';
 import { DispatchSnapshotItem, extractDispatchSnapshot, OrderDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
+import { isDiscreteUnitName, normalizeCanonicalUnit } from '@/lib/orders/unitConversionEngine';
+
+export function isBaseDiscreteInventoryUnit(unit?: string | null): boolean {
+    if (!unit) return false;
+    return isDiscreteUnitName(unit) || normalizeCanonicalUnit(unit) === 'Litro';
+}
 
 export interface SerializedUnitGroup {
     units: number;
@@ -78,9 +84,13 @@ function parseItemUnitMetadata(it: {
     let isUnit = false;
     let extractedUnits = 0;
     let grammageOrDesc = '';
+    const itemIsDiscreteBase = isBaseDiscreteInventoryUnit(it.unit);
 
     if (sel) {
-        if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
+        if (itemIsDiscreteBase) {
+            isUnit = true;
+            extractedUnits = rawQty;
+        } else if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
             isUnit = true;
             extractedUnits = Number(sel._original_qty) || 0;
         } else if (sel._original_qty && (sel['Presentación'] || sel._conversion_factor)) {
@@ -91,7 +101,10 @@ function parseItemUnitMetadata(it: {
             const m = String(sel._physical_instruction).match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);
             if (m) grammageOrDesc = m[1];
         } else if (sel['Presentación']) {
-            grammageOrDesc = String(sel['Presentación']).replace(/unidad\s*/i, '').trim();
+            grammageOrDesc = String(sel['Presentación'])
+                .replace(/unidad\s*/i, '')
+                .replace(/\|\d+.*$/, '')
+                .trim();
         }
     }
 
@@ -105,7 +118,7 @@ function parseItemUnitMetadata(it: {
         }
     }
 
-    if (!isUnit && ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes(unitStr)) {
+    if (!isUnit && itemIsDiscreteBase) {
         isUnit = true;
         extractedUnits = rawQty;
     }

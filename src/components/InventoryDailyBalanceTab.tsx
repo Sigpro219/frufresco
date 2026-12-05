@@ -97,7 +97,7 @@ const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
     return <Package size={size} />;
 };
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
-import type { DailySalesApiPayload, SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
+import { isBaseDiscreteInventoryUnit, type DailySalesApiPayload, type SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
 import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
 import { buildOfficialExcelExportData } from '@/lib/inventory/officialExcelExport';
 import { getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
@@ -1575,23 +1575,16 @@ interface CommittedSaleData {
             const evidenceX: string[] = [];
             const manualAdditionalRefIds = new Set<string>();
 
-            const isProductBaseUnit = ['un', 'und', 'unidad', 'bandeja', 'atado', 'paquete'].includes((p.unit_of_measure || '').toLowerCase());
+            const isProductBaseUnit = isBaseDiscreteInventoryUnit(p.unit_of_measure);
 
             // Venta del día (Comprometida por lanzamiento de tanda de pedidos para_compra)
             const saleData = committedSalesMap.get(p.id);
             if (saleData) {
                 if (isProductBaseUnit) {
-                    // Producto cuya unidad de catálogo es UNIDAD (ej. Cubeta de huevos):
+                    // Producto discreto (ej. Cubeta de huevos / Unidad / Litro): 1:1 en unidades (sin multiplicar por weight_kg)
                     const totalUnits = saleData.totalUnits > 0 ? saleData.totalUnits : saleData.pureKg;
                     i_salesUnits += totalUnits;
-                    const unitWeight = Number(p.weight_kg) || 1;
-                    j_weightSalesUnits += (saleData.totalUnitWeightKg > 0 ? saleData.totalUnitWeightKg : totalUnits * unitWeight);
-                    if (saleData.unitGroups && saleData.unitGroups.size > 0) {
-                        saleData.unitGroups.forEach((val, desc) => {
-                            const badge = (desc && desc !== 'und') ? `${val.units} und de ${desc}` : `${val.units} und`;
-                            if (!i_salesNotes.includes(badge)) i_salesNotes.push(badge);
-                        });
-                    }
+                    j_weightSalesUnits += totalUnits;
                 } else {
                     // Producto cuya unidad de catálogo es KILOS (ej. Banano urabá, Mandarina arrayana):
                     // 1. Kilos puros vendidos por peso -> Col H: VENTA (KG)
@@ -1639,18 +1632,20 @@ interface CommittedSaleData {
                     const weightMatch = (m.notes || '').match(/peso:\s*([0-9.,]+)/i);
                     const unitMatch = (m.notes || '').match(/(\d+)\s*(?:unds?|unidades?)(?:\s*de\s*([0-9.,]+\s*(?:gr|g|kg)))?/i);
 
-                    if (isProductBaseUnit || unitMatch) {
+                    if (isProductBaseUnit) {
                         const parsedUnits = unitMatch ? parseInt(unitMatch[1], 10) : rawQty;
+                        i_salesUnits += parsedUnits;
+                        j_weightSalesUnits += parsedUnits;
+                    } else if (unitMatch) {
+                        const parsedUnits = parseInt(unitMatch[1], 10);
                         i_salesUnits += parsedUnits;
                         if (weightMatch) {
                             j_weightSalesUnits += parseFloat(weightMatch[1].replace(',', '.'));
                         } else {
                             j_weightSalesUnits += (rawQty * (Number(p.weight_kg) || 1));
                         }
-                        if (unitMatch) {
-                            const badge = unitMatch[2] ? `${parsedUnits} und de ${unitMatch[2]}` : `${parsedUnits} und`;
-                            if (!i_salesNotes.includes(badge)) i_salesNotes.push(badge);
-                        }
+                        const badge = unitMatch[2] ? `${parsedUnits} und de ${unitMatch[2]}` : `${parsedUnits} und`;
+                        if (!i_salesNotes.includes(badge)) i_salesNotes.push(badge);
                     } else {
                         h_salesKg += rawQty;
                     }
@@ -1730,16 +1725,18 @@ interface CommittedSaleData {
                 const { effectiveKg: postKg, activeDetails } = computeDedupedPostCutoffKg(
                     postCutoffData,
                     fallbackUnitWeightKg,
-                    manualAdditionalRefIds
+                    manualAdditionalRefIds,
+                    isProductBaseUnit
                 );
                 m_additionalSales += postKg;
+                const postUnitLabel = isProductBaseUnit ? 'und' : 'kg';
                 if (activeDetails.length > 0) {
                     activeDetails.forEach(d => {
                         const tag = d.reason === 'post_launch_delta' ? ' · Δ Post-Cierre' : '';
-                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}${tag}: ${formatNumber(d.kg, 2)} kg`);
+                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}${tag}: ${formatNumber(d.kg, 2)} ${postUnitLabel}`);
                     });
                 } else if (postKg > 0) {
-                    m_additionalDetails.push(`Pedidos post-corte: ${formatNumber(postKg, 2)} kg`);
+                    m_additionalDetails.push(`Pedidos post-corte: ${formatNumber(postKg, 2)} ${postUnitLabel}`);
                 }
             }
 
@@ -3004,7 +3001,7 @@ interface CommittedSaleData {
                 const postData = postCutoffSalesMap.get(productId);
                 if (postData) {
                     const pObj = products.find(pr => pr.id === productId);
-                    const isUomUnit = (pObj?.unit_of_measure || '').toLowerCase().startsWith('un');
+                    const isUomUnit = isBaseDiscreteInventoryUnit(pObj?.unit_of_measure);
                     const fallbackU = Number(pObj?.weight_kg) || (isUomUnit ? 1 : 0.16);
                     const manualRefs = new Set<string>();
                     movements.forEach((m) => {
@@ -3014,7 +3011,7 @@ interface CommittedSaleData {
                             manualRefs.add(String(m.reference_id));
                         }
                     });
-                    const { effectiveKg: autoPostKg } = computeDedupedPostCutoffKg(postData, fallbackU, manualRefs);
+                    const { effectiveKg: autoPostKg } = computeDedupedPostCutoffKg(postData, fallbackU, manualRefs, isUomUnit);
                     effectiveNewVal = Math.max(0, Number((newVal - autoPostKg).toFixed(2)));
                 }
             }

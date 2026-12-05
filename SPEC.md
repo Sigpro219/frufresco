@@ -20262,3 +20262,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - **GC-1:** En `Modo Edición` (Oficial o Sandbox), hacer clic/Enter sobre `Col O` permite digitar y persistir devoluciones tanto en la línea principal como en presentaciones.
   - **GC-2:** En `Modo Edición` (Oficial o Sandbox), pulsar `+` en `Col N` abre el mini-modal, permite registrar empleado + cantidad aditiva sin borrar registros previos y muestra el desglose en tooltip.
+
+---
+
+### Escenario 546: Coherencia Dimensional 1:1 en Productos Discretos (Huevos/Unidades/Litros) en Balance Diario, Col M Post-Corte y Excel Oficial
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (`Escenario 477 §1`, `SPEC.md:17729`):**
+  - Autorización acotada exclusivamente sobre `src/components/InventoryDailyBalanceTab.tsx`, `src/lib/inventory/dailySalesAggregator.ts` y `src/lib/orders/dispatchSnapshot.ts` (más sus suites de prueba en `tests/inventory/`).
+- **Enmienda `Escenario 385` (Coherencia Dimensional de Unidades Discretas):**
+  - Para todo producto cuya unidad de catálogo es discreta o líquida (`isBaseDiscreteInventoryUnit(u) = isDiscreteUnitName(u) || normalizeCanonicalUnit(u) === 'Litro'`, excluyendo `Kg`, `Lb`, `g`):
+    1. La deducción de ventas (`Col I / colJ_weightSalesUnits` en pantalla y `Col K — Peso Venta UN` en el Excel) opera **1:1 en unidades** (`100 und = 100`, sin multiplicar por `products.weight_kg`), conservando la fórmula nativa de Excel `U = F+G+H-I-K-...` uniforme en todas las filas.
+    2. `Col M` post-corte (`computeDedupedPostCutoffKg(..., isBaseDiscreteUnit = true)`) deduce en **unidades** (`pureKg + totalUnits`) sin convertir a `kg`.
+    3. En `dailySalesAggregator.ts`, cuando `isBaseDiscreteInventoryUnit(it.unit)` es `true`, `extractedUnits` prevalece en `rawQty` (evitando inflación `30×` desde `_original_qty`) y se limpia el sufijo `|1000` en `sel['Presentación']`.
+    4. Los productos pesables (`Kg`/`Lb`/`g`) vendidos por unidad conservan intacta su conversión a `Kg`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (`#663 Cubeta huevos tipo AA`, `unit = Unidad`, `weight_kg = 1.95`):** Con `Inv. Inicial = 99`, `Venta UN = 100`, `Vta. Emp = 1`, `Desperdicio = 1`, `Bodega = 6`, pantalla y Excel muestran `Peso Venta UN = 100`, `Calculado = -3` y `Sobrantes = 9` (en lugar de `195`, `-98` y `104`).
+  - **GC-2 (Producto pesable `Kg` vendido por unidad):** Conserva su deducción física en `Kg` en `colJ_weightSalesUnits` / `Col K` y sus micro-badges limpios.
+  - **GC-3 (Protección anti-inflación `30×` & limpieza `|1000`):** Un ítem con `unit = 'Unidad'`, `quantity = 70` y `_original_qty = 2100` en `selected_options` reporta `70` unidades (no `2100`), y `Presentación: Cubeta 1000 gr|1000` limpia el `|1000`.
+  - **GC-4 (`Col M` post-corte en producto discreto):** `computeDedupedPostCutoffKg` con `isBaseDiscreteUnit = true` retorna unidades exactas sin multiplicar por `weight_kg`.
