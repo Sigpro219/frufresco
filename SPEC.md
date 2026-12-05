@@ -20073,7 +20073,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 544: Arquitectura Integral de Ventas a Empleados (Landing 5% + Tienda Interna/Segundas con Lista Centralizada), Tope Mensual de Nómina, Conservación de Masa Padre–Hijo y Desprendible Quincenal Golden Print
-- **Estado:** `🟡 CONTRATO EN REVISIÓN (/GOLDFISH PRE-VUELO, SIN CÓDIGO)`
+- **Estado:** `🟢 IMPLEMENTADO EN LOCAL (\`tsc\` + \`payrollEngine\` + \`audit-bogota-dates\` EXIT 0 — PENDIENTE SQL MIGRATION EN SUPABASE)`
 - **Alcance Contractual:**
 
 #### 1. Derogación y Alcance de Canales
@@ -20101,6 +20101,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `syncAllPricingModels` (`L489–720`) y `recalculateAndSyncProductPrices` (`L331–401`) deben **excluir y saltar** todo modelo con `pricing_mode === 'manual_fixed'`, impidiendo que el motor de márgenes sobre costo sobreescriba o lleve a `$0` los precios fijados por Comercial.
 - **Blindaje Anti-Spoofing (`src/app/api/orders/public/route.ts` `L187–193`):**
   - En la validación de precios del checkout público, `basePrices` debe excluir todo modelo con `pricing_mode === 'manual_fixed'` y validar únicamente contra el `pricingModelId` autorizado del cliente público, impidiendo que clientes externos manipulen el payload para comprar a precios de `Lista Colaboradores & Segundas`.
+  - Cuando `order.payment_method === 'payroll_deduction'`, `POST /api/orders/public` verifica obligatoriamente en servidor que el comprador exista como colaborador activo en `collaborators` (por `collaborator_id`, documento, teléfono o correo; si no, retorna `HTTP 403`). Solo cuando el colaborador está verificado en servidor se admite el precio con 5% de descuento (`Math.round(ap * 0.95)` o `Math.ceil((ap * 0.95) / 50) * 50`) sobre `basePrices` y se recalcula/valida `delivery_fee` y `total` en servidor.
 
 #### 3. Parámetros Globales, Variables Laborales y Tope Mensual
 - **Ajustes Globales (`/admin/settings` — *Operación de Tienda*):**
@@ -20123,9 +20124,9 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Fórmula de Tope Mensual:**
   - `baseSalaryRef = base_salary > 0 ? base_salary : hr_payroll_smlv`
   - `monthlyCapCop = Math.round(baseSalaryRef * (hr_payroll_purchase_cap_pct / 100))`
-  - `consumoMesCop`: suma de `COALESCE(payroll_amount_cop, 0)` (con fallback regex `$` para histórico) sobre `inventory_movements` (`reference_type = 'employee_sale'`) dentro del mes calendario vigente en zona horaria `America/Bogota`.
+  - `consumoMesCop`: suma de `COALESCE(payroll_amount_cop, 0)` (con fallback regex `$` para histórico) sobre `inventory_movements` (`reference_type = 'employee_sale'`) **+** `orders.delivery_fee` de órdenes activas `payroll_deduction` dentro del mes calendario vigente de `delivery_date` (o fecha de creación para ventas directas) en zona horaria `America/Bogota`.
 - **Privacidad y Validación Server-Side:**
-  - `GET /api/checkout/lookup` tiene **estrictamente prohibido** retornar `base_salary` o datos salariales; retorna únicamente `{ is_collaborator, collaborator_id, contact_name, role, monthly_cap_available_cop, monthly_cap_exceeded }`.
+  - `POST /api/checkout/lookup` (preservando el método HTTP y contrato `{ verified, is_collaborator, collaborator_info }`) tiene **estrictamente prohibido** retornar `base_salary` o datos salariales; retorna únicamente dentro de `collaborator_info`: `{ id, contact_name, document_id, role, monthly_cap_available_cop, monthly_cap_exceeded }`.
   - Tanto `POST /api/orders/public` como `POST /api/hr/employee-sales` validan el tope mensual **obligatoriamente en servidor**: si `(consumoMesCop + montoNuevo) > monthlyCapCop`, rechazan la operación con `HTTP 422`.
 
 #### 4. Modalidad de Entrega (`fulfillment_mode`) y Cierre QR en Talento Humano
@@ -20133,13 +20134,14 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   ```sql
   ALTER TABLE public.orders
     ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT NOT NULL DEFAULT 'delivery'
-    CHECK (fulfillment_mode IN ('delivery', 'warehouse_pickup'));
+    CHECK (fulfillment_mode IN ('delivery', 'warehouse_pickup')),
+    ADD COLUMN IF NOT EXISTS delivery_fee NUMERIC(12,2) NOT NULL DEFAULT 0;
   ```
 - **`warehouse_pickup` (Recoger en Bodega):**
   - `delivery_fee = 0`.
   - Genera **Comprobante Digital Móvil con QR** (`order.id` / `sequence_id`, listado de productos, total a descontar en nómina y estado) visible desde el celular del colaborador.
   - Excluido de `RoutePlanner` (`src/app/api/transport/orders/route.ts` añade `.neq('fulfillment_mode', 'warehouse_pickup')`).
-  - Excluido de `rebalanceStagingSpacesForDates` (`src/app/api/orders/public/route.ts`) y del lote de impresión de remisiones de ruta (`src/app/admin/orders/contingency-print/page.tsx`).
+  - Excluido de `rebalanceSingleDateUnsafe` en `src/lib/server/rebalanceStagingSpacesServer.ts` (`L129–141`, `.neq('fulfillment_mode', 'warehouse_pickup')`), evitando reasignación de bahías tanto desde `orders/public` como desde `orders/update`, y excluido del lote de impresión de remisiones de ruta (`src/app/admin/orders/contingency-print/page.tsx`).
   - **Cierre de Entrega por Talento Humano (`/admin/hr`):** Sub-panel/escáner QR en `/admin/hr` respaldado por `POST /api/hr/pickup-deliver` (autenticado con `verifyStaffBearer`) que valida el código del comprobante, actualiza el pedido a `status = 'delivered'` y registra la trazabilidad en `audit_logs`.
 - **`delivery` (Domicilio):**
   - `delivery_fee = subtotalAfterDiscount >= employee_free_shipping_min ? 0 : employee_delivery_fee` (donde `employee_free_shipping_min` y `employee_delivery_fee` se leen en servidor desde `app_settings`).
@@ -20157,17 +20159,18 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **DDL `inventory_movements`:**
   ```sql
   ALTER TABLE public.inventory_movements
-    ADD COLUMN IF NOT EXISTS payroll_amount_cop NUMERIC(12,2);
+    ADD COLUMN IF NOT EXISTS payroll_amount_cop NUMERIC(12,2),
+    ADD COLUMN IF NOT EXISTS collaborator_id UUID REFERENCES public.collaborators(id);
   ```
-  - `src/app/admin/hr/page.tsx` utiliza `payroll_amount_cop` como fuente primaria de valorización (manteniendo el regex sobre `notes` con `$` únicamente como fallback para movimientos históricos previos a la migración).
+  - **Opción A (Separación Limpia Productos vs. Flete):** `inventory_movements` almacena únicamente kilos y `payroll_amount_cop` de **productos** (sin ensuciar inventarios con fletes). Tanto `src/app/admin/hr/page.tsx` como `payroll_payslips` suman `inventory_movements.payroll_amount_cop` (con fallback regex `$` sobre `notes` para históricos) **+** `orders.delivery_fee` de los pedidos `payroll_deduction` activos del periodo.
 - **Eliminación de Doble Descuento (`src/app/api/inventory/daily-sales/route.ts`):**
   - Agregar `.neq('payment_method', 'payroll_deduction')` en la consulta de `orders` para que los pedidos Landing/Admin de colaboradores salgan **una sola vez y exclusivamente por Columna N (`employee_sale`)** sin descontarse también en Columna H/J/M. (`/ops/compras` continúa leyendo `order_items` de `orders`, preservando intacta la demanda de compra D+1).
 - **Consolidación Padre–Hijo (`InventoryDailyBalanceTab.tsx`):**
   - Los hijos `"<Padre> Segunda"` descargan por Columna N (`colN_employeeSales`) y consolidan automáticamente su masa dentro del Padre sin traslados manuales ni negativos falsos.
 - **Trazabilidad Real en `POST /api/orders/public` y `/admin/orders/create`:**
-  - Los movimientos `inventory_movements` (`employee_sale`) se construyen desde `canonicalItemsToInsert` (kilos/unidades normalizados), aplicando el 5% de descuento sobre alimentos frescos + `delivery_fee` cuando aplique, persistiendo `payroll_amount_cop` y `Valor Nómina: $<monto>` en `notes`.
+  - Los movimientos `inventory_movements` (`employee_sale`) se construyen desde `canonicalItemsToInsert` (kilos/unidades normalizados), aplicando el 5% de descuento sobre alimentos frescos, persistiendo `payroll_amount_cop`, `collaborator_id` y `Valor Nómina: $<monto>` en `notes`. El flete (`delivery_fee`) se persiste en `orders.delivery_fee`.
 - **Sincronización y Reverso Atómico en `POST /api/orders/update` y Cancelación:**
-  - Si un pedido `payroll_deduction` es editado o cancelado, `POST /api/orders/update` recalcula, reemplaza o reversa atómicamente los registros `inventory_movements` vinculados (`reference_type = 'employee_sale'`, `reference_id = orderId`), evitando cobros fantasma en nómina y descuadres en Columna N.
+  - `POST /api/orders/update` amplía el `SELECT` de `previousOrder` con `payment_method, fulfillment_mode, delivery_fee, subtotal, tax`. Si el pedido es `payroll_deduction`: cuando el nuevo `status` sea `'cancelled'` o `'rejected'`, elimina sus `inventory_movements` (`reference_type = 'employee_sale'`, `reference_id = orderId`); cuando cambien ítems o cantidades, reemplaza atómicamente los `inventory_movements` (`employee_sale`) recalculando cantidades y `payroll_amount_cop` (conservando `orders.delivery_fee`).
 
 #### 7. Desprendible Quincenal Golden Print (`/admin/hr` — `INVESTMENTS CORTES SAS`)
 - **Identidad Membrete Oficial:** Razón Social `INVESTMENTS CORTES SAS`, `NIT 901393217-5`, `CEL: 313 398 9069`, logo corporativo y periodo `Nómina correspondiente al periodo del DD-MM-YYYY al DD-MM-YYYY`.
@@ -20234,6 +20237,28 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 #### 8. Criterios de Aceptación (Golden Cases)
 - **GC-1 (Landing 5% + Tope + `warehouse_pickup` vs. `delivery` + Facturación Normal):** Al ingresar un colaborador en `/checkout`, recibe 5% único y solo `payroll_deduction`; si supera su tope mensual (`30%` por defecto), `POST /api/orders/public` retorna `HTTP 422`. Si elige `warehouse_pickup`, obtiene comprobante QR ($0 flete, fuera de `RoutePlanner` y remisiones de ruta); si elige `delivery`, cobra flete si `subtotal < employee_free_shipping_min`. Ambos casos se facturan normalmente en `/admin/commercial/billing` y salen en inventarios **solo por Columna N** (excluidos de Col H/J/M en `daily-sales`).
 - **GC-2 (Tienda Interna / Segundas en `/admin/hr`):** TH selecciona colaborador, elige hijo `"Plátano maduro segunda"` (con `show_on_web = false`, `min_inventory_level = 0`) desde `Lista Colaboradores & Segundas` con precio de solo lectura; `POST /api/hr/employee-sales` valida tope en servidor y descarga Columna N consolidando en el Padre `#158` sin crear `orders` ni inflar `/ops/compras`.
-- **GC-3 (Blindaje `pricingUtils.ts` + Anti-Spoofing + Privacidad):** Al ejecutar `syncAllPricingModels` o `recalculateAndSyncProductPrices`, los precios de modelos `manual_fixed` permanecen intactos; un cliente externo en `POST /api/orders/public` no puede forzar precios de `Lista Colaboradores & Segundas`; `GET /api/checkout/lookup` nunca expone `base_salary`.
+- **GC-3 (Blindaje `pricingUtils.ts` + Anti-Spoofing + Privacidad):** Al ejecutar `syncAllPricingModels` o `recalculateAndSyncProductPrices`, los precios de modelos `manual_fixed` permanecen intactos; un cliente externo en `POST /api/orders/public` no puede forzar precios de `Lista Colaboradores & Segundas`; `POST /api/checkout/lookup` nunca expone `base_salary`.
 - **GC-4 (Ciclo de Vida `orders/update` + Cierre QR en TH):** Editar o cancelar un pedido `payroll_deduction` en `POST /api/orders/update` sincroniza/reversa atómicamente sus `inventory_movements` (`employee_sale`); en `/admin/hr`, al escanear/confirmar el QR de un pedido `warehouse_pickup` vía `POST /api/hr/pickup-deliver`, el pedido pasa a `status = 'delivered'` con registro en `audit_logs`.
 - **GC-5 (Desprendible Quincenal Golden Print — Caso Real `SALDARRIAGA COLORADO MARYURY`):** Periodo `01-11-2026` al `15-11-2026` (`1Q`), `SALARIO MES = $1.750.905`, `DIAS LAB = 15`, `VR. H. EXT ORDINARIA = $125.065`, `AUX. TRANSP = $124.548`, `OTROS DEVENGOS = $120.500` → `TOTAL DEVENGADO = $1.245.566`, `IBC = $1.000.518`, `SALUD (4%) = $40.021`, `PENSIÓN (4%) = $40.021`, `DESCUENTOS ORDINARIOS = $65.600`, `CANASTILLAS = $5.000`, `DESCUENTOS PRESTAMOS = $86.200` → `TOTAL DEDUCCIÓN = $236.842 ± $1`, `VALOR A PAGAR = $1.008.724 ± $1`.
+
+---
+
+### Escenario 545: Edición Manual Operativa en Balance Diario (`Col O Devoluciones` + `Col N Venta Nómina` Aditiva con Nombre de Empleado en Oficial y Sandbox)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (`Escenario 477 §1`, `SPEC.md:17729`):**
+  - Autorización acotada exclusivamente sobre `src/components/InventoryDailyBalanceTab.tsx` (celdas `Col N`, `Col O`, acumulador Sandbox y mini-modal rápido de Nómina).
+- **Contrato Técnico:**
+  1. **Columna `O` (`DEVOLUCIONES (+)`) Editable en Oficial y Sandbox:**
+     - En `InventoryDailyBalanceTab.tsx`, se habilita `'O'` en `EDITABLE_COLUMNS` (`editableSet`) y `isReadonly = false` en `renderEditableCell` para filas principales (Estándar/Familia) y presentaciones hijas, persistiendo en `inventory_movements` (`type: 'entry'`, `reference_type: 'route_return'` o `'sandbox_route_return'`).
+     - El acumulador `o_returns` lee tanto `route_return`/`return`/`devolucion` como `sandbox_route_return` en modo Sandbox.
+  2. **Columna `N` (`VTA. NÓMINA (-)`) Aditiva con Nombre de Empleado en Oficial y Sandbox:**
+     - Se agrega botón compacto `+` en `Col N` (visible cuando `canEditSheet && sheetMode === 'manual_edit' && !closingRecord?.is_locked`) para línea principal y presentaciones.
+     - Al pulsarlo, abre el mini-modal **"Pedido Adicional Nómina (Col N)"** solicitando **Nombre del Empleado** (obligatorio), **Cantidad** (`> 0`) y **Observación** opcional.
+     - Inserta un movimiento **aditivo** (`type: 'exit'`, `quantity: -qty`, `reference_type: 'employee_sale'` o `'sandbox_employee_sale'`, `notes` con `| Empleado: <Nombre>` y `| Valor Nómina: $<costo>`) sin sobrescribir remisiones previas de otros colaboradores.
+     - El acumulador `n_employeeSales` incluye `sandbox_employee_sale` y genera `colN_employeeTooltip` con el desglose por empleado (consolidado también en el padre).
+  3. **Micro-Blindaje UX del Botón Descargar Excel (`InventoryDailyBalanceTab.tsx`):**
+     - Muestra `"Cargando ventas..."` (y `title` contextual) mientras `loading || !salesLoaded` o `salesLoadError` mantenga el botón deshabilitado.
+     - En el `catch` de `handleExportOfficialExcel`, detecta `ChunkLoadError` / `Loading chunk` tras despliegues recientes e informa explícitamente: `"Nueva versión publicada — recarga con Ctrl + F5 e intenta descargar nuevamente."`.
+- **Criterios de Aceptación:**
+  - **GC-1:** En `Modo Edición` (Oficial o Sandbox), hacer clic/Enter sobre `Col O` permite digitar y persistir devoluciones tanto en la línea principal como en presentaciones.
+  - **GC-2:** En `Modo Edición` (Oficial o Sandbox), pulsar `+` en `Col N` abre el mini-modal, permite registrar empleado + cantidad aditiva sin borrar registros previos y muestra el desglose en tooltip.
