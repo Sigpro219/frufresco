@@ -10623,6 +10623,7 @@ El Command Center (`/admin/command-center`) es la consola técnica suprema reser
 ---
 
 #### Escenario 228: Protocolo Canónico de Pedidos para Colaboradores (Compras Hogar), Descuento Escalonado 5% / 10% y Enlace Automático con Deducciones de Nómina (SDD v1.9.196)
+> ⚠️ **Enmendado y derogado parcialmente por Escenario 544:** Se elimina el descuento escalonado del 10% en efectivo y los métodos Wompi/Contra Entrega para colaboradores tanto en Landing (`/checkout`) como en Mesa Administrativa (`/admin/orders/create`), unificándose a **5% único + pago exclusivo por Deducción de Nómina (`payroll_deduction`)**.
 - **Given** la Creación Manual de Pedidos (`/admin/orders/create`), el Directorio de Talento Humano y Deducciones de Nómina (`/admin/hr`), y la Columna N del Balance Diario de Masa.
 - **When** se crea un pedido del canal Hogar (`B2C`) para un Colaborador / Empleado de FruFresco registrado en el sistema:
 - **Then**:
@@ -10642,6 +10643,7 @@ El Command Center (`/admin/command-center`) es la consola técnica suprema reser
 
 
 #### Escenario 229: Checkout Web B2C para Colaboradores y Control Dual en Talento Humano (Wompi vs Nómina) (SDD v1.9.198)
+> ⚠️ **Enmendado y derogado parcialmente por Escenario 544:** Se elimina el descuento escalonado del 10% en efectivo y los métodos Wompi/Contra Entrega para colaboradores tanto en Landing (`/checkout`) como en Mesa Administrativa (`/admin/orders/create`), unificándose a **5% único + pago exclusivo por Deducción de Nómina (`payroll_deduction`)**.
 - **Given** el Checkout Web de la tienda FruFresco (/checkout), el módulo de Talento Humano (/admin/hr) y la Remisión de Entrega (/admin/orders/contingency-print).
 - **When** un colaborador de FruFresco ingresa su número de WhatsApp o correo en el Checkout:
 - **Then**:
@@ -12620,6 +12622,7 @@ Habiendo alcanzado la certificación plena de las 76 pantallas físicas de FruFr
 ---
 
 ### Escenario 317: Ratificación y Armonización del Descuento Escalonado de Colaboradores (5% Base + 5% Adicional Efectivo = 10%) en Landing Page Checkout y Mesa Administrativa (Gemba Detalles Pedidos: Hallazgo 8) (SDD v1.9.299)
+> ⚠️ **Enmendado y derogado parcialmente por Escenario 544:** Se elimina el descuento escalonado del 10% en efectivo y los métodos Wompi/Contra Entrega para colaboradores tanto en Landing (`/checkout`) como en Mesa Administrativa (`/admin/orders/create`), unificándose a **5% único + pago exclusivo por Deducción de Nómina (`payroll_deduction`)**.
 - **Given** la directriz operativa de compras de colaboradores (Hogar / B2C) tramitadas canónicamente a través de la Landing Page Web (`/checkout`) y el panel administrativo de pedidos (`/admin/orders/create`), el directorio de Talento Humano (`collaborators` en Supabase) y el módulo de deducciones de nómina (`/admin/hr`),
 - **When** un colaborador registrado de FruFresco tramita su pedido de mercado personal ingresando su número celular, cédula o correo electrónico:
 - **Then** el sistema ratifica y armoniza las siguientes cuatro (4) reglas transaccionales innegociables:
@@ -20030,3 +20033,207 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3 (Pedido Nuevo Post-Cierre Sin Ventana de Modificación):** Un pedido creado después de `operational_launch_cutoff:<D>.launched_at` (aunque sea antes de las `23:00 COT`) entra **100%** a `Col M (VENTA ADICIONAL)` con `reason: 'order_post_cutoff'`, y un segundo lanzamiento de pedidos rezagados NO altera el `launched_at` original.
   - **GC-4 (Ítem Nuevo Agregado a Pedido Congelado):** Agregar un producto nuevo (`snapQty = 0`) a un pedido ya congelado no modifica la remisión original y enruta el 100% del ítem nuevo a `Col M` (`post_launch_delta`).
   - **GC-5 (Fallback Impresión Directa & Anti-Doble-Conteo `Escenario 488`):** Un pedido en `pending_approval` impreso directamente en `contingency-print` sella automáticamente su `dispatch_snapshot` con `frozen_reason: 'contingency_print'` enviando Bearer token; y si un sobrepeso ya tiene `inventory_movements` (`reference_type = 'additional_sale'`, `reference_id = order_item.id`), `InventoryDailyBalanceTab.tsx` no lo duplica en `Col M`.
+
+---
+
+### Escenario 543: Exportador Excel Oficial de Inventarios Nativo (`Col V = 0` sin Conteo en Estándar/Familia, Fórmulas Activas `W/X/Y` con Caché Sincronizado y Orden Estricto `Padre A–Z → Hijos A–Z`)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (`Escenario 477 §1`, `SPEC.md:17729`):**
+  - Autorización acotada exclusivamente para `handleExportOfficialExcel` en `src/components/InventoryDailyBalanceTab.tsx` y el nuevo helper puro `src/lib/inventory/officialExcelExport.ts` (más su suite `tests/inventory/officialExcelExport.test.ts`).
+- **Contexto del Gemba & Excepción Explícita de Paridad Pantalla ↔ Excel (`Escenario 488` / `Escenario 489`):**
+  - La usuaria del módulo de inventario opera nativamente sobre Excel:
+    1. Cuando un producto `Estándar` o `Familia (Consolidado)` no tiene conteo físico registrado (`colT_physicalCount === null`), la celda `Col V (Inventario agregado bodega)` salía vacía (`""`) y las fórmulas de `Col X (Faltantes)` y `Col Y (Sobrantes)` se cortocircuitaban con `IF(OR(ISBLANK(V), V=""), 0, ...)`, ocultando faltantes reales (ej. `Arracacha` con `Col U = 0.2`, `Col V = ""`, `Col X = 0`).
+    2. El exportador iteraba sobre `filteredFamilies` en orden crudo de BD (`accounting_id`), intercalando productos como `Zanahoria baby` entre los ajíes (`Ají chirca` / `Ají sabanero`), e ignoraba filtros activos de pantalla (`displayedFamilies`).
+  - **Excepción Contractual Declarada:** En pantalla (`colV_missing`, `colW_surplus`) y en el Cierre Diario se conserva intacta la regla vigente (`colT_physicalCount === null -> 0`). **Exclusivamente en el `.xlsx` descargable**, toda fila `Estándar` o `Familia` sin conteo físico (`colT_physicalCount === null`) exporta **`0` numérico** en `Col V` y evalúa siempre `Col W`, `Col X` y `Col Y` contra `V` (`0` incluido), sincronizando el valor cacheado `.v` con la fórmula `.f`.
+- **Contrato Técnico:**
+  1. **Fuente y Ordenamiento Estricto A–Z (`displayedFamilies`):**
+     - `handleExportOfficialExcel` consume una copia de **`displayedFamilies`** (respetando todos los filtros activos en pantalla: búsqueda, célula, con movimiento, `selectedCellsFilter`, `hierarchyFilter`, `selectedUnitFilter` y `columnFilters`).
+     - Ordena los padres / productos independientes estrictamente **A → Z** por `colD_productName` usando `localeCompare(..., 'es', { sensitivity: 'base' })` (desempate determinista por `colB_idProducto` y `productId`).
+     - Dentro de cada familia padre (`f.isParent`), exporta primero `    ↳ <Padre> (Base / Estándar)` y debajo una copia de `f.children` ordenada estrictamente **A → Z** por `colD_productName` usando `localeCompare(..., 'es', { sensitivity: 'base' })` (reemplazando `compareChildProducts` exclusivamente en el archivo Excel).
+  2. **Fórmulas Nativas y Sincronización `.f` ↔ `.v` por Tipo de Fila (`src/lib/inventory/officialExcelExport.ts`):**
+     - **Filas `Estándar` y `Familia` (consolidado):**
+       - `calcU = Number(rowObj.colS_calculated.toFixed(2))`
+       - `effectiveV = rowObj.colT_physicalCount !== null ? Number(rowObj.colT_physicalCount.toFixed(2)) : 0`
+       - `cachedMissing = effectiveV < calcU ? Number((calcU - effectiveV).toFixed(2)) : 0`
+       - `cachedSurplus = effectiveV > calcU ? Number((effectiveV - calcU).toFixed(2)) : 0`
+       - `Col V` (`Inventario agregado bodega`): valor numérico `effectiveV` (nunca `""`).
+       - `Col W` (`Inventario en bodega`): `{ t: 'n', f: 'V${rNum}', v: effectiveV }`.
+       - `Col X` (`Faltantes`): `{ t: 'n', f: 'IF(V${rNum}<U${rNum}, U${rNum}-V${rNum}, 0)', v: cachedMissing }`.
+       - `Col Y` (`Sobrantes`): `{ t: 'n', f: 'IF(V${rNum}>U${rNum}, V${rNum}-U${rNum}, 0)', v: cachedSurplus }`.
+     - **Filas `↳ Presentación` (hijas):**
+       - Si `ch.colT_physicalCount !== null`: `effectiveV = Number(ch.colT_physicalCount.toFixed(2))`, `Col V = effectiveV`, `Col W = { t: 'n', f: 'V${rNum}', v: effectiveV }`.
+       - Si `ch.colT_physicalCount === null`: `Col V = ''`, `Col W = { t: 's', f: 'IF(OR(ISBLANK(V${rNum}), V${rNum}=""), "", V${rNum})', v: '' }` (erradicando la corrupción previa `{ t: 'n', v: 0 }`).
+       - `Col X` y `Col Y`: `{ t: 's', v: '' }` (excluidas de `TOTALES GENERALES` vía `SUMIF(D2:D{lastDataRow}, "<>↳ Presentación", ...)`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (`Arracacha` Estándar sin conteo):** Con `U = 0.2` y `colT_physicalCount = null`, el Excel genera `Col V = 0`, `Col W = { t:'n', f:'V...', v:0 }`, `Col X = { t:'n', f:'IF(V...<U..., U...-V..., 0)', v:0.2 }` y `Col Y = { t:'n', f:'IF(V...>U..., V...-U..., 0)', v:0 }`.
+  - **GC-2 (`Zanahoria (Consolidado)` + Hijas sin conteo):** Padre con `U = 78.5`, `colT_physicalCount = 0` genera `V = 0`, `W = 0`, `X = 78.5`, `Y = 0`; hijas `↳ Presentación` con `colT_physicalCount = null` generan `V = ''`, `W = { t:'s', v:'' }`, `X = ''`, `Y = ''`, y `SUMIF` excluye las hijas del total general.
+  - **GC-3 (Orden Alfabético Estricto Español):** `Ají casero`, `Ají chirca`, `Ají chivato`, `Ají sabanero`, `Arracacha`, `Remolacha cero (Consolidado)`, `Tomate chonto (Consolidado)`, `Zanahoria (Consolidado)`, `Zanahoria baby` (sin que `accounting_id` intercale `Zanahoria baby` entre los ajíes), y dentro de `Zanahoria (Consolidado)`: `(Base / Estándar)` primero seguido por sus hijas en estricto orden `A → Z`.
+  - **GC-4 (Respeto de Filtros Activos):** `handleExportOfficialExcel` consume `displayedFamilies` para reflejar los filtros de columna, unidad y jerarquía visibles en pantalla.
+
+---
+
+### Escenario 544: Arquitectura Integral de Ventas a Empleados (Landing 5% + Tienda Interna/Segundas con Lista Centralizada), Tope Mensual de Nómina, Conservación de Masa Padre–Hijo y Desprendible Quincenal Golden Print
+- **Estado:** `🟡 CONTRATO EN REVISIÓN (/GOLDFISH PRE-VUELO, SIN CÓDIGO)`
+- **Alcance Contractual:**
+
+#### 1. Derogación y Alcance de Canales
+- **Derogación Explícita:** Quedan derogados expresamente el descuento escalonado del 10% en efectivo y los métodos de pago `wompi` y `contra_entrega` para colaboradores contemplados en los **Escenarios 228, 229 y 317**.
+- **Paridad Total Landing (`/checkout`) y Mesa Administrativa (`/admin/orders/create`):** Todo pedido de un colaborador reconocido en el canal Hogar (`B2C`) aplica de forma unificada:
+  - **Descuento Único del 5%** sobre alimentos frescos (excluyendo canastillas e insumos).
+  - **Pago Exclusivo por Deducción de Nómina:** `payment_method = 'payroll_deduction'` y `payment_status = 'payroll_authorized'`.
+- **Facturación y World Office (`/admin/commercial/billing`):**
+  - Los pedidos de colaboradores creados por Landing o Mesa Administrativa (`payment_method = 'payroll_deduction'`, tanto `delivery` como `warehouse_pickup`) **se tratan igual que cualquier otro pedido** en facturación y exportación a World Office (contabilidad cruza la FV contra el descuento de nómina).
+  - Las ventas realizadas desde el submódulo de **Tienda Interna / Segundas (`/admin/hr`)** no generan registros en `orders` ni pasan por `/admin/commercial/billing`.
+
+#### 2. Gobernanza Central de `Lista Colaboradores & Segundas` y Blindajes
+- **DDL `pricing_models`:**
+  ```sql
+  ALTER TABLE public.pricing_models
+    ADD COLUMN IF NOT EXISTS pricing_mode TEXT NOT NULL DEFAULT 'margin_formula'
+    CHECK (pricing_mode IN ('margin_formula', 'manual_fixed'));
+  ```
+- **Lista Oficial Centralizada (`Lista Colaboradores & Segundas`):**
+  - Se crea en `pricing_models` con `pricing_mode = 'manual_fixed'`, administrada **exclusivamente por Comercial** en `/admin/commercial` (en `/admin/hr` el catálogo y sus precios son estrictamente de **solo lectura**).
+  - Incluye:
+    1. **Hijos `"<Padre> Segunda"`** (`products.parent_id = padre.id`, `is_active = true`, `show_on_web = false`, `min_inventory_level = 0`), reactivando los 4 históricos (`#1063`, `#1064`, `#1065`, `#1066`) y habilitando la creación de nuevos hijos Segunda bajo cualquier producto padre activo.
+    2. **Productos normales de alta rotación** para colaboradores.
+- **Blindaje Anti-Sobrescritura (`src/lib/pricingUtils.ts`):**
+  - `syncAllPricingModels` (`L489–720`) y `recalculateAndSyncProductPrices` (`L331–401`) deben **excluir y saltar** todo modelo con `pricing_mode === 'manual_fixed'`, impidiendo que el motor de márgenes sobre costo sobreescriba o lleve a `$0` los precios fijados por Comercial.
+- **Blindaje Anti-Spoofing (`src/app/api/orders/public/route.ts` `L187–193`):**
+  - En la validación de precios del checkout público, `basePrices` debe excluir todo modelo con `pricing_mode === 'manual_fixed'` y validar únicamente contra el `pricingModelId` autorizado del cliente público, impidiendo que clientes externos manipulen el payload para comprar a precios de `Lista Colaboradores & Segundas`.
+
+#### 3. Parámetros Globales, Variables Laborales y Tope Mensual
+- **Ajustes Globales (`/admin/settings` — *Operación de Tienda*):**
+  - Registrar `employee_free_shipping_min` (monto mínimo en COP para domicilio gratis a colaboradores) y `employee_delivery_fee` (valor del flete para colaboradores cuando no superen el mínimo) en `app_settings`, exponiéndolos en `opKeys` (`src/app/admin/settings/page.tsx`) y en `PUBLIC_APP_SETTINGS_KEYS` (`src/lib/data.ts`).
+- **Variables Laborales en RRHH (`/admin/hr` — subpestaña *Parámetros de Nómina*):**
+  - Persistidas en `app_settings`:
+    - `hr_payroll_smlv` (default `'1750905'`)
+    - `hr_payroll_transport_allowance` (default `'249095'`)
+    - `hr_payroll_health_employee_pct` (default `'4'`)
+    - `hr_payroll_pension_employee_pct` (default `'4'`)
+    - `hr_payroll_purchase_cap_pct` (default `'30'`)
+- **DDL `collaborators`:**
+  ```sql
+  ALTER TABLE public.collaborators
+    ADD COLUMN IF NOT EXISTS base_salary NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS has_transport_allowance BOOLEAN NOT NULL DEFAULT true,
+    ADD COLUMN IF NOT EXISTS bank_name TEXT,
+    ADD COLUMN IF NOT EXISTS bank_account TEXT;
+  ```
+- **Fórmula de Tope Mensual:**
+  - `baseSalaryRef = base_salary > 0 ? base_salary : hr_payroll_smlv`
+  - `monthlyCapCop = Math.round(baseSalaryRef * (hr_payroll_purchase_cap_pct / 100))`
+  - `consumoMesCop`: suma de `COALESCE(payroll_amount_cop, 0)` (con fallback regex `$` para histórico) sobre `inventory_movements` (`reference_type = 'employee_sale'`) dentro del mes calendario vigente en zona horaria `America/Bogota`.
+- **Privacidad y Validación Server-Side:**
+  - `GET /api/checkout/lookup` tiene **estrictamente prohibido** retornar `base_salary` o datos salariales; retorna únicamente `{ is_collaborator, collaborator_id, contact_name, role, monthly_cap_available_cop, monthly_cap_exceeded }`.
+  - Tanto `POST /api/orders/public` como `POST /api/hr/employee-sales` validan el tope mensual **obligatoriamente en servidor**: si `(consumoMesCop + montoNuevo) > monthlyCapCop`, rechazan la operación con `HTTP 422`.
+
+#### 4. Modalidad de Entrega (`fulfillment_mode`) y Cierre QR en Talento Humano
+- **DDL `orders`:**
+  ```sql
+  ALTER TABLE public.orders
+    ADD COLUMN IF NOT EXISTS fulfillment_mode TEXT NOT NULL DEFAULT 'delivery'
+    CHECK (fulfillment_mode IN ('delivery', 'warehouse_pickup'));
+  ```
+- **`warehouse_pickup` (Recoger en Bodega):**
+  - `delivery_fee = 0`.
+  - Genera **Comprobante Digital Móvil con QR** (`order.id` / `sequence_id`, listado de productos, total a descontar en nómina y estado) visible desde el celular del colaborador.
+  - Excluido de `RoutePlanner` (`src/app/api/transport/orders/route.ts` añade `.neq('fulfillment_mode', 'warehouse_pickup')`).
+  - Excluido de `rebalanceStagingSpacesForDates` (`src/app/api/orders/public/route.ts`) y del lote de impresión de remisiones de ruta (`src/app/admin/orders/contingency-print/page.tsx`).
+  - **Cierre de Entrega por Talento Humano (`/admin/hr`):** Sub-panel/escáner QR en `/admin/hr` respaldado por `POST /api/hr/pickup-deliver` (autenticado con `verifyStaffBearer`) que valida el código del comprobante, actualiza el pedido a `status = 'delivered'` y registra la trazabilidad en `audit_logs`.
+- **`delivery` (Domicilio):**
+  - `delivery_fee = subtotalAfterDiscount >= employee_free_shipping_min ? 0 : employee_delivery_fee` (donde `employee_free_shipping_min` y `employee_delivery_fee` se leen en servidor desde `app_settings`).
+  - Entra al flujo normal de picking, ruteo y remisión física con el banner Poka-Yoke: `NO COBRAR EN PUERTA — DEDUCCIÓN NÓMINA PRE-AUTORIZADA ($0 EN ENTREGA)`.
+
+#### 5. Canal 2 — Tienda Interna / Ventas Segundas (`/admin/hr`)
+- Nueva subpestaña en `/admin/hr` que despliega exclusivamente los ítems de `Lista Colaboradores & Segundas` (`pricing_mode = 'manual_fixed'`) con precios unitarios estrictamente de **solo lectura**.
+- El encargado de Talento Humano selecciona colaborador, productos y cantidades.
+- **Endpoint dedicado `POST /api/hr/employee-sales` (autenticado vía `verifyStaffBearer`):**
+  - Resuelve los precios exclusivamente en servidor desde `pricing_model_prices` de la `Lista Colaboradores & Segundas` (ignora cualquier precio enviado por el cliente).
+  - Valida el tope mensual del colaborador en servidor (`HTTP 422` si excede).
+  - Inserta en `inventory_movements` (`type: 'exit'`, `reference_type: 'employee_sale'`, `quantity: -qtyKg`, `payroll_amount_cop: lineTotalCop`, `notes: "[VENTA SEGUNDAS] ... | Empleado: <Nombre> (Doc: <CC>) | Valor Nómina: $<lineTotalCop>"`) sin crear filas en `orders`.
+
+#### 6. Impacto Único en Inventarios & Reparación de Bugs Vivos
+- **DDL `inventory_movements`:**
+  ```sql
+  ALTER TABLE public.inventory_movements
+    ADD COLUMN IF NOT EXISTS payroll_amount_cop NUMERIC(12,2);
+  ```
+  - `src/app/admin/hr/page.tsx` utiliza `payroll_amount_cop` como fuente primaria de valorización (manteniendo el regex sobre `notes` con `$` únicamente como fallback para movimientos históricos previos a la migración).
+- **Eliminación de Doble Descuento (`src/app/api/inventory/daily-sales/route.ts`):**
+  - Agregar `.neq('payment_method', 'payroll_deduction')` en la consulta de `orders` para que los pedidos Landing/Admin de colaboradores salgan **una sola vez y exclusivamente por Columna N (`employee_sale`)** sin descontarse también en Columna H/J/M. (`/ops/compras` continúa leyendo `order_items` de `orders`, preservando intacta la demanda de compra D+1).
+- **Consolidación Padre–Hijo (`InventoryDailyBalanceTab.tsx`):**
+  - Los hijos `"<Padre> Segunda"` descargan por Columna N (`colN_employeeSales`) y consolidan automáticamente su masa dentro del Padre sin traslados manuales ni negativos falsos.
+- **Trazabilidad Real en `POST /api/orders/public` y `/admin/orders/create`:**
+  - Los movimientos `inventory_movements` (`employee_sale`) se construyen desde `canonicalItemsToInsert` (kilos/unidades normalizados), aplicando el 5% de descuento sobre alimentos frescos + `delivery_fee` cuando aplique, persistiendo `payroll_amount_cop` y `Valor Nómina: $<monto>` en `notes`.
+- **Sincronización y Reverso Atómico en `POST /api/orders/update` y Cancelación:**
+  - Si un pedido `payroll_deduction` es editado o cancelado, `POST /api/orders/update` recalcula, reemplaza o reversa atómicamente los registros `inventory_movements` vinculados (`reference_type = 'employee_sale'`, `reference_id = orderId`), evitando cobros fantasma en nómina y descuadres en Columna N.
+
+#### 7. Desprendible Quincenal Golden Print (`/admin/hr` — `INVESTMENTS CORTES SAS`)
+- **Identidad Membrete Oficial:** Razón Social `INVESTMENTS CORTES SAS`, `NIT 901393217-5`, `CEL: 313 398 9069`, logo corporativo y periodo `Nómina correspondiente al periodo del DD-MM-YYYY al DD-MM-YYYY`.
+- **Tablas SQL de Persistencia e Inmutabilidad 1Q / 2Q:**
+  ```sql
+  CREATE TABLE IF NOT EXISTS public.payroll_periods (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    period_start DATE NOT NULL,
+    period_end DATE NOT NULL,
+    half_label TEXT NOT NULL CHECK (half_label IN ('1Q', '2Q')),
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'closed')),
+    smlv_snapshot NUMERIC(12,2) NOT NULL,
+    transport_allowance_snapshot NUMERIC(12,2) NOT NULL,
+    health_pct_snapshot NUMERIC(5,2) NOT NULL,
+    pension_pct_snapshot NUMERIC(5,2) NOT NULL,
+    closed_at TIMESTAMPTZ,
+    closed_by UUID,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (period_start, period_end)
+  );
+
+  CREATE TABLE IF NOT EXISTS public.payroll_payslips (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    period_id UUID NOT NULL REFERENCES public.payroll_periods(id) ON DELETE CASCADE,
+    collaborator_id UUID NOT NULL REFERENCES public.collaborators(id),
+    collaborator_name TEXT NOT NULL,
+    document_id TEXT,
+    salary_month NUMERIC(12,2) NOT NULL DEFAULT 0,
+    days_worked NUMERIC(5,2) NOT NULL DEFAULT 15,
+    salary_period NUMERIC(12,2) NOT NULL DEFAULT 0,
+    incapacity_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    overtime_ordinary_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    transport_allowance_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    salary_bonuses_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    other_earnings_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    total_earnings NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ibc_base NUMERIC(12,2) NOT NULL DEFAULT 0,
+    health_deduction NUMERIC(12,2) NOT NULL DEFAULT 0,
+    pension_deduction NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ordinary_deductions_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    crates_deduction_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    payroll_advances_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    loan_deductions_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    total_deductions NUMERIC(12,2) NOT NULL DEFAULT 0,
+    net_pay NUMERIC(12,2) NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'closed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (period_id, collaborator_id)
+  );
+  ```
+- **Fórmulas Legales Exactas:**
+  - `salary_period = Math.round((salary_month / 30) * days_worked)`
+  - `transport_allowance_amount = (has_transport_allowance && salary_month > 0 && salary_month <= 2 * smlv_snapshot) ? Math.round((transport_allowance_snapshot / 30) * days_worked) : 0`
+  - `total_earnings = salary_period + incapacity_amount + overtime_ordinary_amount + transport_allowance_amount + salary_bonuses_amount + other_earnings_amount`
+  - `ibc_base = salary_period + incapacity_amount + overtime_ordinary_amount + salary_bonuses_amount` *(excluye `transport_allowance_amount` y `other_earnings_amount` no salariales)*
+  - `health_deduction = Math.round(ibc_base * (health_pct_snapshot / 100))`
+  - `pension_deduction = Math.round(ibc_base * (pension_pct_snapshot / 100))`
+  - `ordinary_deductions_amount`: pre-cargado automáticamente con la suma de `inventory_movements` (`employee_sale` en el rango `period_start..period_end` Bogotá) + cobros RNC imputados del periodo (editable con trazabilidad mientras `status === 'draft'`, bloqueado al cerrar `status === 'closed'`).
+  - `total_deductions = health_deduction + pension_deduction + ordinary_deductions_amount + crates_deduction_amount + payroll_advances_amount + loan_deductions_amount`
+  - `net_pay = total_earnings - total_deductions`
+- **Golden Print:** Impresión individual por colaborador o en lote completo de la quincena con los 19 rubros oficiales del desprendible.
+
+#### 8. Criterios de Aceptación (Golden Cases)
+- **GC-1 (Landing 5% + Tope + `warehouse_pickup` vs. `delivery` + Facturación Normal):** Al ingresar un colaborador en `/checkout`, recibe 5% único y solo `payroll_deduction`; si supera su tope mensual (`30%` por defecto), `POST /api/orders/public` retorna `HTTP 422`. Si elige `warehouse_pickup`, obtiene comprobante QR ($0 flete, fuera de `RoutePlanner` y remisiones de ruta); si elige `delivery`, cobra flete si `subtotal < employee_free_shipping_min`. Ambos casos se facturan normalmente en `/admin/commercial/billing` y salen en inventarios **solo por Columna N** (excluidos de Col H/J/M en `daily-sales`).
+- **GC-2 (Tienda Interna / Segundas en `/admin/hr`):** TH selecciona colaborador, elige hijo `"Plátano maduro segunda"` (con `show_on_web = false`, `min_inventory_level = 0`) desde `Lista Colaboradores & Segundas` con precio de solo lectura; `POST /api/hr/employee-sales` valida tope en servidor y descarga Columna N consolidando en el Padre `#158` sin crear `orders` ni inflar `/ops/compras`.
+- **GC-3 (Blindaje `pricingUtils.ts` + Anti-Spoofing + Privacidad):** Al ejecutar `syncAllPricingModels` o `recalculateAndSyncProductPrices`, los precios de modelos `manual_fixed` permanecen intactos; un cliente externo en `POST /api/orders/public` no puede forzar precios de `Lista Colaboradores & Segundas`; `GET /api/checkout/lookup` nunca expone `base_salary`.
+- **GC-4 (Ciclo de Vida `orders/update` + Cierre QR en TH):** Editar o cancelar un pedido `payroll_deduction` en `POST /api/orders/update` sincroniza/reversa atómicamente sus `inventory_movements` (`employee_sale`); en `/admin/hr`, al escanear/confirmar el QR de un pedido `warehouse_pickup` vía `POST /api/hr/pickup-deliver`, el pedido pasa a `status = 'delivered'` con registro en `audit_logs`.
+- **GC-5 (Desprendible Quincenal Golden Print — Caso Real `SALDARRIAGA COLORADO MARYURY`):** Periodo `01-11-2026` al `15-11-2026` (`1Q`), `SALARIO MES = $1.750.905`, `DIAS LAB = 15`, `VR. H. EXT ORDINARIA = $125.065`, `AUX. TRANSP = $124.548`, `OTROS DEVENGOS = $120.500` → `TOTAL DEVENGADO = $1.245.566`, `IBC = $1.000.518`, `SALUD (4%) = $40.021`, `PENSIÓN (4%) = $40.021`, `DESCUENTOS ORDINARIOS = $65.600`, `CANASTILLAS = $5.000`, `DESCUENTOS PRESTAMOS = $86.200` → `TOTAL DEDUCCIÓN = $236.842 ± $1`, `VALOR A PAGAR = $1.008.724 ± $1`.

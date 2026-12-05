@@ -98,6 +98,7 @@ const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
 import type { DailySalesApiPayload, SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
 import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
+import { buildOfficialExcelExportData } from '@/lib/inventory/officialExcelExport';
 import { getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
 import InventoryPayrollModal from '@/components/InventoryPayrollModal';
@@ -2733,108 +2734,18 @@ interface CommittedSaleData {
         }
         try {
             const XLSX = await import('xlsx');
-            const rowsForExcel: any[] = [];
-
-            filteredFamilies.forEach(f => {
-                const p = f.parent;
-                const rowObj = f.isParent ? f.consolidated : p;
-
-                rowsForExcel.push({
-                    'Fecha inventario': p.colA_date,
-                    'idProducto': p.colB_idProducto,
-                    'Lista de Inventario': p.colC_inventoryGroup,
-                    'Tipo Registro': f.isParent ? 'Familia' : 'Estándar',
-                    'Producto': f.isParent ? `${p.colD_productName} (Consolidado)` : p.colD_productName,
-                    'Inventario inicial': Number(rowObj.colE_initialStock.toFixed(2)),
-                    'Corrección de inventario': Number(rowObj.colF_corrections.toFixed(2)),
-                    'Compra del día': Number(rowObj.colG_purchases.toFixed(2)),
-                    'Venta del día (KG)': Number(rowObj.colH_salesKg.toFixed(2)),
-                    'Venta del día (UN)': rowObj.colI_salesUnits > 0 ? Number(rowObj.colI_salesUnits.toFixed(0)) : 0,
-                    'Peso Venta UN': Number(rowObj.colJ_weightSalesUnits.toFixed(2)),
-                    'Producto escaso': Number(rowObj.colK_shortage.toFixed(2)),
-                    'Producto sin enviar': Number(rowObj.colL_unshipped.toFixed(2)),
-                    'Venta Adicional': Number(rowObj.colM_additionalSales.toFixed(2)),
-                    'Venta adicional empleado': Number(rowObj.colN_employeeSales.toFixed(2)),
-                    'Devoluciones': Number(rowObj.colO_returns.toFixed(2)),
-                    'Faltante de devoluciones': Number(rowObj.colO2_returnShortage.toFixed(2)),
-                    'Pesada': Number(rowObj.colP_weighingWaste.toFixed(2)),
-                    'Desperdicio': Number(rowObj.colQ_damageWaste.toFixed(2)),
-                    'Basura': Number(rowObj.colR_cleaningWaste.toFixed(2)),
-                    'Inventario calculado': Number(rowObj.colS_calculated.toFixed(2)),
-                    'Inventario agregado bodega': rowObj.colT_physicalCount !== null ? Number(rowObj.colT_physicalCount.toFixed(2)) : '',
-                    'Inventario en bodega': rowObj.colU_bodegaPost10am !== null ? Number(rowObj.colU_bodegaPost10am.toFixed(2)) : '',
-                    'Faltantes': rowObj.colV_missing > 0 ? Number(rowObj.colV_missing.toFixed(2)) : 0,
-                    'Sobrantes': rowObj.colW_surplus > 0 ? Number(rowObj.colW_surplus.toFixed(2)) : 0,
-                    'Banco de alimentos': Number(rowObj.colX_foodBank.toFixed(2))
-                });
-
-                // Si tiene presentaciones hijas, exportar primero la base (Base / Estándar) y luego cada hija anidada (paridad 1:1 pantalla)
-                if (f.isParent) {
-                    const presentationRows = [
-                        { row: p, label: `    ↳ ${p.colD_productName} (Base / Estándar)` },
-                        ...f.children.map(ch => ({ row: ch, label: `    ↳ ${ch.colD_productName}` }))
-                    ];
-                    presentationRows.forEach(({ row: ch, label }) => {
-                        rowsForExcel.push({
-                            'Fecha inventario': ch.colA_date,
-                            'idProducto': ch.colB_idProducto,
-                            'Lista de Inventario': ch.colC_inventoryGroup,
-                            'Tipo Registro': '↳ Presentación',
-                            'Producto': label,
-                            'Inventario inicial': Number(ch.colE_initialStock.toFixed(2)),
-                            'Corrección de inventario': Number(ch.colF_corrections.toFixed(2)),
-                            'Compra del día': Number(ch.colG_purchases.toFixed(2)),
-                            'Venta del día (KG)': Number(ch.colH_salesKg.toFixed(2)),
-                            'Venta del día (UN)': ch.colI_salesUnits > 0 ? Number(ch.colI_salesUnits.toFixed(0)) : 0,
-                            'Peso Venta UN': Number(ch.colJ_weightSalesUnits.toFixed(2)),
-                            'Producto escaso': Number(ch.colK_shortage.toFixed(2)),
-                            'Producto sin enviar': Number(ch.colL_unshipped.toFixed(2)),
-                            'Venta Adicional': Number(ch.colM_additionalSales.toFixed(2)),
-                            'Venta adicional empleado': Number(ch.colN_employeeSales.toFixed(2)),
-                            'Devoluciones': Number(ch.colO_returns.toFixed(2)),
-                            'Faltante de devoluciones': Number(ch.colO2_returnShortage.toFixed(2)),
-                            'Pesada': Number(ch.colP_weighingWaste.toFixed(2)),
-                            'Desperdicio': Number(ch.colQ_damageWaste.toFixed(2)),
-                            'Basura': Number(ch.colR_cleaningWaste.toFixed(2)),
-                            'Inventario calculado': Number(ch.colS_calculated.toFixed(2)),
-                            'Inventario agregado bodega': ch.colT_physicalCount !== null ? Number(ch.colT_physicalCount.toFixed(2)) : '',
-                            'Inventario en bodega': ch.colU_bodegaPost10am !== null ? Number(ch.colU_bodegaPost10am.toFixed(2)) : '',
-                            'Faltantes': '',
-                            'Sobrantes': '',
-                            'Banco de alimentos': Number(ch.colX_foodBank.toFixed(2))
-                        });
-                    });
-                }
-            });
+            const { rowsForExcel, rowCells } = buildOfficialExcelExportData(displayedFamilies);
 
             const ws = XLSX.utils.json_to_sheet(rowsForExcel);
 
-            // Inyectar Fórmulas Nativas de Excel fila por fila (Row 2 a Row N)
-            for (let i = 0; i < rowsForExcel.length; i++) {
+            // Inyectar Fórmulas Nativas de Excel sincronizadas fila por fila (Row 2 a Row N)
+            for (let i = 0; i < rowCells.length; i++) {
                 const rNum = i + 2; // Fila 1 es cabecera (1-indexed)
-                
-                // Col U: Inventario Calculado (S = E + F + G - H - J - K + L - M - N + O - O2 - P - Q - R - X)
-                // En columnas Excel: U = F + G + H - I - K - L + M - N - O + P - Q - R - S - T - Z
-                const calcFormula = `F${rNum}+G${rNum}+H${rNum}-I${rNum}-K${rNum}-L${rNum}+M${rNum}-N${rNum}-O${rNum}+P${rNum}-Q${rNum}-R${rNum}-S${rNum}-T${rNum}-Z${rNum}`;
-                ws[`U${rNum}`] = { t: 'n', f: calcFormula, v: rowsForExcel[i]['Inventario calculado'] };
-
-                // Col W: Inventario en bodega (DT-17 Unificación Contable: igual a Conteo Físico V)
-                const post10Formula = `IF(OR(ISBLANK(V${rNum}), V${rNum}=""), "", V${rNum})`;
-                ws[`W${rNum}`] = { t: 'n', f: post10Formula, v: rowsForExcel[i]['Inventario en bodega'] };
-
-                const isPresentationRow = rowsForExcel[i]['Tipo Registro'] === '↳ Presentación';
-                if (isPresentationRow) {
-                    ws[`X${rNum}`] = { t: 's', v: '' };
-                    ws[`Y${rNum}`] = { t: 's', v: '' };
-                } else {
-                    // Col X: Faltantes (Si V < U => U - V)
-                    const missingFormula = `IF(OR(ISBLANK(V${rNum}), V${rNum}=""), 0, IF(V${rNum}<U${rNum}, U${rNum}-V${rNum}, 0))`;
-                    ws[`X${rNum}`] = { t: 'n', f: missingFormula, v: rowsForExcel[i]['Faltantes'] };
-
-                    // Col Y: Sobrantes (Si V > U => V - U)
-                    const surplusFormula = `IF(OR(ISBLANK(V${rNum}), V${rNum}=""), 0, IF(V${rNum}>U${rNum}, V${rNum}-U${rNum}, 0))`;
-                    ws[`Y${rNum}`] = { t: 'n', f: surplusFormula, v: rowsForExcel[i]['Sobrantes'] };
-                }
+                const cells = rowCells[i];
+                ws[`U${rNum}`] = cells.U;
+                ws[`W${rNum}`] = cells.W;
+                ws[`X${rNum}`] = cells.X;
+                ws[`Y${rNum}`] = cells.Y;
             }
 
             // Agregar Fila de Totales Matemáticos al pie
