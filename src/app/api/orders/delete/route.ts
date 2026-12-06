@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
+import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -26,15 +28,42 @@ export async function POST(req: Request) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+    const auth = await verifyStaffBearer(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json(
+        { success: false, error: 'error' in auth ? auth.error : 'No autorizado' },
+        { status: 'status' in auth ? auth.status : 401 }
+      );
+    }
+
     let deletedDeliveryDate: string | null = null;
 
-    // 1. Audit log previo a la eliminación
+    // 1. Validar candado monetario (Escenario 547) y registrar audit log previo a la eliminación
+    const { data: currentOrder, error: fetchOrderErr } = await supabaseAdmin
+      .from('orders')
+      .select('*')
+      .eq('id', orderId)
+      .maybeSingle();
+
+    if (fetchOrderErr) {
+      return NextResponse.json(
+        { success: false, error: `Error consultando pedido: ${fetchOrderErr.message}` },
+        { status: 500 }
+      );
+    }
+
+    if (isOrderMonetarilyLocked(currentOrder)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'PREPAID_DELETE_LOCKED',
+          error: 'No se puede eliminar un pedido prepagado/pagado. Gestiona la anulación mediante PQR / Nota Crédito / Reembolso.',
+        },
+        { status: 409 }
+      );
+    }
+
     try {
-      const { data: currentOrder } = await supabaseAdmin
-        .from('orders')
-        .select('*')
-        .eq('id', orderId)
-        .single();
       deletedDeliveryDate = currentOrder?.delivery_date || null;
 
       const { data: currentItems } = await supabaseAdmin
@@ -44,12 +73,23 @@ export async function POST(req: Request) {
 
       await supabaseAdmin.from('order_audit_logs').insert([{
         order_id: orderId,
-        changed_by: deletedBy || null,
-        change_type: 'cancellation',
-        reason: reason || 'Eliminación completa desde Control Tower',
+        action: 'cancellation',
         old_data: { order: currentOrder, items: currentItems },
         new_data: { status: 'deleted', friendlyId }
       }]);
+
+      await insertAuditLogSafe(supabaseAdmin, {
+        action: 'DELETE_ORDER',
+        module: 'ORDERS',
+        collaboratorId: auth.userId,
+        collaboratorName: auth.actorName,
+        details: {
+          order_id: orderId,
+          friendly_id: friendlyId || null,
+          reason: reason || 'Eliminación completa desde Control Tower',
+          deleted_by: deletedBy || auth.actorName,
+        },
+      });
     } catch (auditErr) {
       console.warn('[Order Delete API] Advertencia al registrar log de auditoría:', auditErr);
     }

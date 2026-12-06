@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { getFriendlyOrderId, formatStructuredSpecification, getOrderReplacementInfo } from '@/lib/orderUtils';
 import { useParams } from 'next/navigation';
 import { ADMIN_EDIT_CUTOFF_HOUR } from '@/lib/constants';
+import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import Link from 'next/link';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
@@ -61,6 +62,7 @@ export default function OrderDetailPage() {
         created_at: string;
         total: number;
         status: string;
+        payment_status?: string | null;
         delivery_date: string;
         delivery_slot: string;
         shipping_address: string;
@@ -502,6 +504,21 @@ export default function OrderDetailPage() {
             const { data: { session } } = await supabase.auth.getSession();
             const authUser = session?.user;
 
+            const isPrepaidLocked = isOrderMonetarilyLocked(order);
+            const updatesPayload: Record<string, any> = {
+                delivery_date: editForm.delivery_date,
+                delivery_slot: editForm.delivery_slot,
+                shipping_address: editForm.shipping_address,
+                admin_notes: editForm.admin_notes !== undefined ? editForm.admin_notes : order?.admin_notes,
+                status: editForm.status
+            };
+            if (!isPrepaidLocked) {
+                updatesPayload.total = saveSummary.total;
+                updatesPayload.subtotal = saveSummary.subtotal;
+                updatesPayload.tax = saveSummary.tax;
+                updatesPayload.total_weight_kg = editForm.total_weight_kg;
+            }
+
             // Llamada segura al backend para actualización atómica sin bloqueo de RLS
             const response = await fetch('/api/orders/update', {
                 method: 'POST',
@@ -511,19 +528,9 @@ export default function OrderDetailPage() {
                 },
                 body: JSON.stringify({
                     orderId: id,
-                    updates: {
-                        delivery_date: editForm.delivery_date,
-                        delivery_slot: editForm.delivery_slot,
-                        shipping_address: editForm.shipping_address,
-                        admin_notes: editForm.admin_notes !== undefined ? editForm.admin_notes : order?.admin_notes,
-                        total: saveSummary.total,
-                        subtotal: saveSummary.subtotal,
-                        tax: saveSummary.tax,
-                        total_weight_kg: editForm.total_weight_kg,
-                        status: editForm.status
-                    },
-                    idsToDelete: toDelete,
-                    itemsToUpsert: upsertPayload,
+                    updates: updatesPayload,
+                    idsToDelete: isPrepaidLocked ? [] : toDelete,
+                    itemsToUpsert: isPrepaidLocked ? [] : upsertPayload,
                     auditLog: {
                         changed_by: authUser?.id || null,
                         reason: `Edición manual en detalle de orden por ${userEmail || 'Usuario'}`
@@ -1318,7 +1325,7 @@ export default function OrderDetailPage() {
                                     <option value="approved">APROBADO</option>
                                     <option value="shipped">EN TRANSPORTE</option>
                                     <option value="delivered">ENTREGADO</option>
-                                    <option value="cancelled">CANCELADO</option>
+                                    <option value="cancelled" disabled={isOrderMonetarilyLocked(order)}>CANCELADO</option>
                                 </select>
                             )}
                         </div>
@@ -1380,8 +1387,12 @@ export default function OrderDetailPage() {
                 </div>
 
                 {isEditing && (
-                    <div style={{ backgroundColor: '#FFFBEB', padding: '0.85rem 1.25rem', borderRadius: '12px', marginBottom: '1.25rem', border: '1px solid #FCD34D', color: '#92400E', fontWeight: '800', fontSize: '0.82rem' }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><AlertTriangle size={16} /> Modo Edición Activo. Recuerda guardar los cambios al finalizar.</span>
+                    <div style={{ backgroundColor: isOrderMonetarilyLocked(order) ? '#EFF6FF' : '#FFFBEB', padding: '0.85rem 1.25rem', borderRadius: '12px', marginBottom: '1.25rem', border: isOrderMonetarilyLocked(order) ? '1px solid #3B82F6' : '1px solid #FCD34D', color: isOrderMonetarilyLocked(order) ? '#1E3A8A' : '#92400E', fontWeight: '800', fontSize: '0.82rem' }}>
+                        {isOrderMonetarilyLocked(order) ? (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><Lock size={16} /> Pedido Prepagado — Edición monetaria bloqueada (solo cambios logísticos; adiciones en pedido separado y devoluciones por PQR / Nota Crédito).</span>
+                        ) : (
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}><AlertTriangle size={16} /> Modo Edición Activo. Recuerda guardar los cambios al finalizar.</span>
+                        )}
                     </div>
                 )}
 
@@ -1490,7 +1501,7 @@ export default function OrderDetailPage() {
                                                     {formatMoney(item.unit_price)} / {item.product?.unit_of_measure || 'Kg'}
                                                 </td>
                                                 <td style={{ padding: '12px', textAlign: 'right' }}>
-                                                    {isEditing ? (
+                                                    {isEditing && !isOrderMonetarilyLocked(order) ? (
                                                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.5rem' }}>
                                                             <input
                                                                 type="number"
@@ -1585,7 +1596,7 @@ export default function OrderDetailPage() {
                             </table>
 
                             {/* SEARCH ADD PRODUCT */}
-                            {isEditing && (
+                            {isEditing && !isOrderMonetarilyLocked(order) && (
                                 <div style={{ padding: '1rem 1.25rem', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC' }}>
                                     <div style={{ fontSize: '0.72rem', fontWeight: '800', marginBottom: '0.4rem', color: '#475569', textTransform: 'uppercase' }}>Agregar Producto a la Canasta</div>
                                     <input

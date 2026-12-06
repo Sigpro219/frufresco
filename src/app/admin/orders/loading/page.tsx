@@ -24,6 +24,7 @@ import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/date
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
 import { extractDispatchSnapshot, getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
+import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 import { 
     MessageSquare, 
     Phone, 
@@ -3368,6 +3369,24 @@ useEffect(() => {
             const updatedLogisticsData = baseUpdatedLogistics;
 
             const { data: { session } } = await supabase.auth.getSession();
+            const isPrepaidLocked = isOrderMonetarilyLocked(selectedOrder);
+            const logisticsUpdates: Record<string, any> = {
+                status: editStatus,
+                delivery_date: editDeliveryDate,
+                shipping_address: editShippingAddress,
+                latitude: editLatitude,
+                longitude: editLongitude,
+                geocoding_status: editLatitude && editLongitude ? 'SUCCESS' : 'PENDING',
+                purchase_order_number: effectivePoNumber,
+                admin_notes: finalAdminNotes,
+                logistics_data: updatedLogisticsData
+            };
+            if (!isPrepaidLocked) {
+                logisticsUpdates.total = currentTotal;
+                logisticsUpdates.total_weight_kg = currentWeight;
+                logisticsUpdates.subtotal = currentSubtotal;
+                logisticsUpdates.tax = currentTax;
+            }
             const response = await fetch('/api/orders/update', {
                 method: 'POST',
                 headers: {
@@ -3376,23 +3395,9 @@ useEffect(() => {
                 },
                 body: JSON.stringify({
                     orderId: selectedOrder.id,
-                    updates: {
-                        status: editStatus,
-                        delivery_date: editDeliveryDate,
-                        shipping_address: editShippingAddress,
-                        latitude: editLatitude,
-                        longitude: editLongitude,
-                        geocoding_status: editLatitude && editLongitude ? 'SUCCESS' : 'PENDING',
-                        purchase_order_number: effectivePoNumber,
-                        total: currentTotal,
-                        total_weight_kg: currentWeight,
-                        subtotal: currentSubtotal,
-                        tax: currentTax,
-                        admin_notes: finalAdminNotes,
-                        logistics_data: updatedLogisticsData
-                    },
-                    idsToDelete,
-                    itemsToUpsert,
+                    updates: logisticsUpdates,
+                    idsToDelete: isPrepaidLocked ? [] : idsToDelete,
+                    itemsToUpsert: isPrepaidLocked ? [] : itemsToUpsert,
                     auditLog
                 })
             });
@@ -3407,7 +3412,20 @@ useEffect(() => {
                 setOrderItems(result.items);
             }
 
-            // 7. Refrescar pedidos y pedido seleccionado
+            // 7. Refrescar pedidos y pedido seleccionado (preservando totales/flete intactos si es prepagado)
+            const preservedTotals = isPrepaidLocked
+                ? {
+                    total: selectedOrder.total,
+                    total_weight_kg: selectedOrder.total_weight_kg,
+                    subtotal: selectedOrder.subtotal,
+                    tax: selectedOrder.tax,
+                }
+                : {
+                    total: currentTotal,
+                    total_weight_kg: currentWeight,
+                    subtotal: currentSubtotal,
+                    tax: currentTax,
+                };
             setOrders(orders.map(o => o.id === selectedOrder.id ? { 
                 ...o, 
                 status: editStatus, 
@@ -3417,10 +3435,7 @@ useEffect(() => {
                 longitude: editLongitude,
                 geocoding_status: editLatitude && editLongitude ? 'SUCCESS' : 'PENDING',
                 purchase_order_number: effectivePoNumber,
-                total: currentTotal,
-                total_weight_kg: currentWeight,
-                subtotal: currentSubtotal,
-                tax: currentTax,
+                ...preservedTotals,
                 admin_notes: updatedAdminNotes,
                 logistics_data: updatedLogisticsData
             } : o));
@@ -3434,10 +3449,7 @@ useEffect(() => {
                 longitude: editLongitude,
                 geocoding_status: editLatitude && editLongitude ? 'SUCCESS' : 'PENDING',
                 purchase_order_number: effectivePoNumber,
-                total: currentTotal,
-                total_weight_kg: currentWeight,
-                subtotal: currentSubtotal,
-                tax: currentTax,
+                ...preservedTotals,
                 admin_notes: updatedAdminNotes,
                 logistics_data: updatedLogisticsData
             });
@@ -3454,6 +3466,10 @@ useEffect(() => {
 
     const handleDeleteOrder = async () => {
         if (!selectedOrder) return;
+        if (isOrderMonetarilyLocked(selectedOrder)) {
+            alert('Pedido prepagado bloqueado: no se puede eliminar un pedido ya pagado. Gestiona la anulación mediante PQR / Nota Crédito / Reembolso.');
+            return;
+        }
 
         const friendlyId = getFriendlyOrderId(selectedOrder);
         const confirmDelete = window.confirm(
@@ -3492,9 +3508,13 @@ useEffect(() => {
             }
 
             // 2. Llamada segura al backend para eliminación atómica (sin bloqueo RLS de cliente)
+            const { data: { session: delSession } } = await supabase.auth.getSession();
             const response = await fetch('/api/orders/delete', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(delSession?.access_token ? { Authorization: `Bearer ${delSession.access_token}` } : {})
+                },
                 body: JSON.stringify({
                     orderId: selectedOrder.id,
                     reason: deleteReason,
@@ -6897,32 +6917,34 @@ useEffect(() => {
                                             </button>
                                         ) : (
                                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                                                <button 
-                                                    type="button"
-                                                    onClick={handleDeleteOrder}
-                                                    disabled={updateLoading}
-                                                    style={{
-                                                        backgroundColor: '#FEF2F2',
-                                                        color: '#DC2626',
-                                                        border: '1px solid #FCA5A5',
-                                                        padding: '5px 10px',
-                                                        borderRadius: '8px',
-                                                        fontSize: '0.78rem',
-                                                        fontWeight: '800',
-                                                        cursor: updateLoading ? 'not-allowed' : 'pointer',
-                                                        opacity: updateLoading ? 0.7 : 1,
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '4px',
-                                                        transition: 'all 0.15s'
-                                                    }}
-                                                    onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#FEE2E2'; }}
-                                                    onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
-                                                    title="Eliminar completamente este pedido y sus ítems vinculados"
-                                                >
-                                                    <Trash2 size={13} strokeWidth={2} />
-                                                    <span>Eliminar</span>
-                                                </button>
+                                                {!isOrderMonetarilyLocked(selectedOrder) && (
+                                                    <button 
+                                                        type="button"
+                                                        onClick={handleDeleteOrder}
+                                                        disabled={updateLoading}
+                                                        style={{
+                                                            backgroundColor: '#FEF2F2',
+                                                            color: '#DC2626',
+                                                            border: '1px solid #FCA5A5',
+                                                            padding: '5px 10px',
+                                                            borderRadius: '8px',
+                                                            fontSize: '0.78rem',
+                                                            fontWeight: '800',
+                                                            cursor: updateLoading ? 'not-allowed' : 'pointer',
+                                                            opacity: updateLoading ? 0.7 : 1,
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px',
+                                                            transition: 'all 0.15s'
+                                                        }}
+                                                        onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#FEE2E2'; }}
+                                                        onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
+                                                        title="Eliminar completamente este pedido y sus ítems vinculados"
+                                                    >
+                                                        <Trash2 size={13} strokeWidth={2} />
+                                                        <span>Eliminar</span>
+                                                    </button>
+                                                )}
                                                 <button 
                                                     onClick={handleUpdateOrder}
                                                     disabled={updateLoading}
@@ -7014,7 +7036,7 @@ useEffect(() => {
                                             </div>
                                         )}
                                     </div>
-                                    {editMode && (
+                                    {editMode && !isOrderMonetarilyLocked(selectedOrder) && (
                                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                             <button
                                                 type="button"
@@ -7460,7 +7482,8 @@ useEffect(() => {
                                             </div>
                                         </div>
 
-                                        {/* Product Search */}
+                                        {/* Product Search (oculto en pedidos prepagados bloqueados monetariamente) */}
+                                        {!isOrderMonetarilyLocked(selectedOrder) && (
                                         <div style={{ position: 'relative' }}>
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
                                                 <label style={{ fontSize: '0.72rem', fontWeight: '800', color: '#065F46' }}>
@@ -7574,10 +7597,30 @@ useEffect(() => {
                                                 </div>
                                             )}
                                         </div>
+                                        )}
                                     </div>
                                 )}
 
-                                {editMode && (
+                                {editMode && isOrderMonetarilyLocked(selectedOrder) && (
+                                    <div style={{
+                                        marginBottom: '0.75rem',
+                                        padding: '0.65rem 0.9rem',
+                                        backgroundColor: '#EFF6FF',
+                                        border: '1px solid #3B82F6',
+                                        borderRadius: '10px',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        color: '#1E3A8A',
+                                        fontSize: '0.8rem',
+                                        fontWeight: '700'
+                                    }}>
+                                        <Lock size={15} style={{ flexShrink: 0, color: '#2563EB' }} />
+                                        <span>Pedido Prepagado — Edición monetaria bloqueada (solo cambios logísticos; adiciones en pedido separado y devoluciones por PQR / Nota Crédito)</span>
+                                    </div>
+                                )}
+
+                                {editMode && !isOrderMonetarilyLocked(selectedOrder) && (
                                     Boolean(extractDispatchSnapshot(selectedOrder?.logistics_data)) ||
                                     (selectedOrderLaunchCutoffIso !== null &&
                                         Boolean(selectedOrder?.created_at) &&
@@ -7615,7 +7658,7 @@ useEffect(() => {
                                                 <th style={{ padding: '0.45rem 0.65rem', fontSize: '0.72rem', fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'center', width: '140px' }}>CANTIDAD</th>
                                                 <th style={{ padding: '0.45rem 0.65rem', fontSize: '0.72rem', fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'right', width: '120px' }}>PRECIO U.</th>
                                                 <th style={{ padding: '0.45rem 0.85rem', fontSize: '0.72rem', fontWeight: '800', color: '#475569', textTransform: 'uppercase', textAlign: 'right', width: '120px' }}>SUBTOTAL</th>
-                                                {editMode && <th style={{ width: '40px', padding: '0.45rem 0.5rem' }}></th>}
+                                                {editMode && !isOrderMonetarilyLocked(selectedOrder) && <th style={{ width: '40px', padding: '0.45rem 0.5rem' }}></th>}
                                             </tr>
                                         </thead>
                                         <tbody>
@@ -7634,7 +7677,7 @@ useEffect(() => {
                                                                  {item.products?.name}
                                                                  {item.isNew && <span style={{ marginLeft: '6px', fontSize: '0.6rem', backgroundColor: '#0EA5E9', color: 'white', padding: '1px 5px', borderRadius: '4px' }}>NUEVO</span>}
                                                              </div>
-                                                             {editMode && (
+                                                             {editMode && !isOrderMonetarilyLocked(selectedOrder) && (
                                                                  <button
                                                                      type="button"
                                                                      onClick={() => openEditItemModal(item, idx)}
@@ -7736,7 +7779,7 @@ useEffect(() => {
                                                          </div>
                                                     </td>
                                                     <td style={{ padding: '0.4rem 0.65rem', textAlign: 'center' }}>
-                                                        {editMode ? (
+                                                        {editMode && !isOrderMonetarilyLocked(selectedOrder) ? (
                                                             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '3px' }}>
                                                                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
                                                                     <input 
@@ -7826,7 +7869,7 @@ useEffect(() => {
                                                         )}
                                                     </td>
                                                     <td style={{ padding: '0.4rem 0.65rem', textAlign: 'right', color: '#1E293B', fontWeight: '800', fontSize: '0.88rem' }}>
-                                                        {editMode ? (
+                                                        {editMode && !isOrderMonetarilyLocked(selectedOrder) ? (
                                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '3px' }}>
                                                                 <span style={{ fontSize: '0.75rem', color: '#64748B', fontWeight: '700' }}>$</span>
                                                                 <input 
@@ -7860,7 +7903,7 @@ useEffect(() => {
                                                     <td style={{ padding: '0.4rem 0.85rem', textAlign: 'right', fontWeight: '900', color: '#059669', fontSize: '0.92rem' }}>
                                                         {formatMoney((item.unit_price || 0) * item.quantity)}
                                                     </td>
-                                                    {editMode && (
+                                                    {editMode && !isOrderMonetarilyLocked(selectedOrder) && (
                                                         <td style={{ padding: '0.4rem 0.5rem', textAlign: 'center' }}>
                                                             <button 
                                                                 onClick={() => removeItemFromOrder(idx)}

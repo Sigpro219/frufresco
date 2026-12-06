@@ -20280,3 +20280,40 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2 (Producto pesable `Kg` vendido por unidad):** Conserva su deducción física en `Kg` en `colJ_weightSalesUnits` / `Col K` y sus micro-badges limpios.
   - **GC-3 (Protección anti-inflación `30×` & limpieza `|1000`):** Un ítem con `unit = 'Unidad'`, `quantity = 70` y `_original_qty = 2100` en `selected_options` reporta `70` unidades (no `2100`), y `Presentación: Cubeta 1000 gr|1000` limpia el `|1000`.
   - **GC-4 (`Col M` post-corte en producto discreto):** `computeDedupedPostCutoffKg` con `isBaseDiscreteUnit = true` retorna unidades exactas sin multiplicar por `weight_kg`.
+
+---
+
+### Escenario 547: Candado Monetario Inmutable para Pedidos Prepagados (`payment_status = Pagado`) + Preservación de Flete y Bloqueo de Puertas Traseras
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)`
+- **Enmienda Acotada al `READ-ONLY LOCK` (`Escenario 477 §1`, `SPEC.md:17732`):**
+  - Autorización acotada exclusivamente para `src/app/admin/orders/loading/page.tsx`, `src/app/admin/orders/[id]/page.tsx`, `src/app/api/orders/update/route.ts`, `src/app/api/orders/delete/route.ts`, el nuevo helper `src/lib/orders/prepaidLock.ts` y su suite `tests/orders/prepaidLock.test.ts`.
+- **Precedencia sobre `Escenario 542` (`dispatch_snapshot`):**
+  - El candado monetario de pedidos pagados tiene **precedencia absoluta** sobre las ediciones contables post-lanzamiento del `Escenario 542`: un pedido en `Pagado`/`paid`/`approved` no puede sufrir mutaciones en `order_items` ni totales, ni siquiera tras congelar `dispatch_snapshot`.
+- **Contrato Técnico:**
+  1. **Predicado Canónico Único (`src/lib/orders/prepaidLock.ts`):**
+     - `LOCKED_PAYMENT_STATUSES = new Set(['pagado', 'paid', 'approved'])` (normalizado `trim().toLowerCase()`).
+     - `isOrderMonetarilyLocked(order)` retorna `true` únicamente si `payment_status` pertenece a `LOCKED_PAYMENT_STATUSES`. Pedidos en `'Pendiente'`, `'Rechazado'`, `'payroll_authorized'` (`Escenario 544`) o `'Exonerado'` permanecen editables según sus reglas propias.
+     - `MONETARY_UPDATE_KEYS`: `['total', 'subtotal', 'tax', 'total_weight_kg', 'delivery_fee']`.
+     - `validatePrepaidOrderUpdate` bloquea (`allowed: false`) cuando `isOrderMonetarilyLocked(previousOrder)` y se intenta:
+       - `idsToDelete.length > 0` o `itemsToUpsert.length > 0` (`PREPAID_ITEMS_LOCKED`),
+       - `updates.status === 'cancelled'` (`PREPAID_CANCEL_LOCKED`),
+       - cambiar `updates.profile_id` respecto a `previousOrder.profile_id` (`PREPAID_CLIENT_LOCKED`),
+       - activar `updates.logistics_data.is_replacement === true` o `document_type_override === 'gift_remission'` (`PREPAID_REPLACEMENT_LOCKED`),
+       - enviar cualquier llave de `MONETARY_UPDATE_KEYS` (`PREPAID_TOTALS_LOCKED`).
+  2. **Backend (`POST /api/orders/update` y `POST /api/orders/delete`):**
+     - `POST /api/orders/update`: amplía `SELECT` de `previousOrder` con `payment_status`; antes de borrar/upsert ítems o actualizar cabecera, valida `validatePrepaidOrderUpdate` y responde **`HTTP 409 Conflict`** con `{ success: false, code, error }` si falla.
+     - `POST /api/orders/delete`: exige `verifyStaffBearer(req, supabaseAdmin)` (`if (!auth.ok)` → `401`/`403`); consulta `orders.select('id, delivery_date, payment_status')` antes de borrar y rechaza con **`HTTP 409 Conflict`** (`PREPAID_DELETE_LOCKED`) si `isOrderMonetarilyLocked(currentOrder)` es `true`. Usa columnas físicas de `order_audit_logs` (`order_id`, `action`, `old_data`, `new_data`).
+  3. **Frontend (`loading/page.tsx` y `orders/[id]/page.tsx`) — Regla Anti-Absorción de Flete:**
+     - Cuando `isOrderMonetarilyLocked(order)` es `true`:
+       - Ambos editores **omiten** `total`, `subtotal`, `tax`, `total_weight_kg` de `updates` y envían `idsToDelete: []`, `itemsToUpsert: []`, preservando intacto el monto cobrado (incluido `delivery_fee`, ej. `$3.200`).
+       - En `loading/page.tsx` (`editMode`): muestra banner `<Lock />` **"Pedido Prepagado — Edición monetaria bloqueada (solo cambios logísticos; adiciones en pedido separado y devoluciones por PQR / Nota Crédito)"**, oculta `Eliminar`, `Reasignar Cliente`, `Marcar Reposición ($0 COP)`, buscador para agregar ítems, inputs de cantidad/precio y botón eliminar ítem, y deshabilita la opción `'cancelled'` en estado.
+       - En `orders/[id]/page.tsx`: muestra aviso de bloqueo monetario en modo edición y deshabilita controles de ítems y estado `'cancelled'`.
+  4. **Frontera PQR / Facturación (`PARKING LOT` explícito):**
+     - **PQR Opción 3 (Nota Crédito):** compatible e intacta (no muta `orders.total`).
+     - **PQR Opción 4 (Ajuste de Factura)**, **Escasez en Bodega** (`PqrAuditModal` / `FinancialAdjustmentModal`) y `billing/page.tsx` quedan registrados en `PARKING LOT` fuera de este alcance inmediato.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (`#2595` Prepagado `Pagado`):** Editar fecha de entrega o dirección desde `loading/page.tsx` o `orders/[id]/page.tsx` guarda `HTTP 200` sin enviar ni alterar `total` (`$165.450` + flete intactos).
+  - **GC-2 (Bloqueo Backend `409` en `/api/orders/update`):** Cualquier intento de `idsToDelete`, `itemsToUpsert`, cambio de `total`/`subtotal`/`tax`, `status: 'cancelled'`, cambio de `profile_id` o `is_replacement: true` retorna `HTTP 409`.
+  - **GC-3 (Bloqueo `POST /api/orders/delete`):** Sin Bearer token retorna `401`; con staff token sobre pedido `Pagado` retorna `HTTP 409` (`PREPAID_DELETE_LOCKED`).
+  - **GC-4 (Wompi `Pendiente`/`Rechazado` o `Contra Entrega`):** Siguen permitiendo edición completa de ítems y totales.
+  - **GC-5 (UI `loading/page.tsx`):** En pedido `Pagado`, los controles monetarios, `Eliminar`, `Reasignar Cliente`, `Marcar Reposición ($0 COP)` y opción `cancelled` permanecen ocultos/deshabilitados.

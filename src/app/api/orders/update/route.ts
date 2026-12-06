@@ -10,6 +10,7 @@ import {
   extractDispatchSnapshot,
   PostLaunchAdjustmentEntry,
 } from '@/lib/orders/dispatchSnapshot';
+import { validatePrepaidOrderUpdate } from '@/lib/orders/prepaidLock';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -56,22 +57,55 @@ export async function POST(req: Request) {
       .maybeSingle();
 
     // 0. Consultar estado previo de la orden para auditoría y cálculo de diff
-    const { data: previousOrder, error: prevErr } = await supabaseAdmin
-      .from('orders')
-      .select(`
+    const prevOrderSelectFull = `
         id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
-        total, total_weight_kg, purchase_order_number, logistics_data,
+        total, subtotal, tax, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, fulfillment_mode, delivery_fee,
         profiles (company_name, contact_name, contact_phone, email, nit),
         order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
-      `)
+      `;
+    const prevOrderSelectFallback = `
+        id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
+        total, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status,
+        profiles (company_name, contact_name, contact_phone, email, nit),
+        order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
+      `;
+
+    let prevRes: any = await supabaseAdmin
+      .from('orders')
+      .select(prevOrderSelectFull)
       .eq('id', orderId)
       .single();
+
+    if (prevRes.error && prevRes.error.code === '42703') {
+      prevRes = await supabaseAdmin
+        .from('orders')
+        .select(prevOrderSelectFallback)
+        .eq('id', orderId)
+        .single();
+    }
+
+    const previousOrder = prevRes.data;
+    const prevErr = prevRes.error;
 
     if (prevErr) {
       console.error('[Order Update API] Error consultando orden previa:', prevErr);
       return NextResponse.json(
         { success: false, error: `Error consultando orden previa: ${prevErr.message}` },
         { status: 500 }
+      );
+    }
+
+    // 0.5. Candado Monetario para Pedidos Prepagados (Escenario 547 — precedencia sobre Escenario 542)
+    const prepaidCheck = validatePrepaidOrderUpdate({
+      previousOrder,
+      updates,
+      idsToDelete,
+      itemsToUpsert,
+    });
+    if ('error' in prepaidCheck) {
+      return NextResponse.json(
+        { success: false, code: prepaidCheck.code, error: prepaidCheck.error },
+        { status: 409 }
       );
     }
 
@@ -283,6 +317,77 @@ export async function POST(req: Request) {
       ]);
     } catch (rebErr) {
       console.warn('[Order Update API] Advertencia rebalanceando espacios:', rebErr);
+    }
+
+    // 4.6. Escenario 544: Sincronización / Reverso atómico de employee_sale en inventory_movements para pedidos payroll_deduction
+    try {
+      const effectivePaymentMethod = effectiveUpdates?.payment_method ?? previousOrder?.payment_method;
+      const effectiveStatus = effectiveUpdates?.status ?? previousOrder?.status;
+      if (effectivePaymentMethod === 'payroll_deduction') {
+        if (effectiveStatus === 'cancelled' || effectiveStatus === 'rejected') {
+          await supabaseAdmin
+            .from('inventory_movements')
+            .delete()
+            .eq('reference_type', 'employee_sale')
+            .eq('reference_id', orderId);
+        } else if (
+          (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
+          (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0)
+        ) {
+          const { data: currentOrderItems } = await supabaseAdmin
+            .from('order_items')
+            .select('id, product_id, quantity, unit, unit_price')
+            .eq('order_id', orderId);
+
+          const { data: whData } = await supabaseAdmin.from('warehouses').select('id').limit(1).maybeSingle();
+          const warehouseId = whData?.id || null;
+          const seqId = previousOrder?.sequence_id;
+          const orderTag = seqId ? `#PED-${seqId}` : `#${String(orderId).slice(0, 6).toUpperCase()}`;
+          const effectiveDeliveryDate = effectiveUpdates?.delivery_date ?? previousOrder?.delivery_date;
+          const deliveryIso = effectiveDeliveryDate ? `${effectiveDeliveryDate}T17:00:00.000Z` : new Date().toISOString();
+          const logData: any = effectiveUpdates?.logistics_data ?? previousOrder?.logistics_data ?? {};
+          const collabId = logData?.collaborator_id || null;
+          const collabName = logData?.collaborator_name || 'Colaborador FruFresco';
+          const collabDoc = logData?.collaborator_document_id || 'S/N';
+
+          await supabaseAdmin
+            .from('inventory_movements')
+            .delete()
+            .eq('reference_type', 'employee_sale')
+            .eq('reference_id', orderId);
+
+          const rebuiltMovs = (currentOrderItems || [])
+            .filter((it: any) => Number(it.quantity) > 0)
+            .map((it: any) => {
+              const qtyNum = Number(it.quantity) || 0;
+              const unitPrice = Number(it.unit_price) || 0;
+              const lineTotal = Math.round(qtyNum * unitPrice);
+              const uom = it.unit || 'Kg';
+              return {
+                product_id: it.product_id,
+                warehouse_id: warehouseId,
+                quantity: -qtyNum,
+                type: 'exit',
+                reference_type: 'employee_sale',
+                reference_id: orderId,
+                payroll_amount_cop: lineTotal,
+                collaborator_id: collabId,
+                notes: `[VENTA NÓMINA] Pedido ${orderTag} | Columna N: ${qtyNum.toFixed(2)} ${uom} | Empleado: ${collabName} (Doc: ${collabDoc}) | Valor Nómina: $${lineTotal.toLocaleString('es-CO')}`,
+                created_at: deliveryIso,
+              };
+            });
+
+          if (rebuiltMovs.length > 0) {
+            const insRes = await supabaseAdmin.from('inventory_movements').insert(rebuiltMovs);
+            if (insRes.error && insRes.error.code === '42703') {
+              const stripped = rebuiltMovs.map(({ payroll_amount_cop: _a, collaborator_id: _c, ...rest }) => rest);
+              await supabaseAdmin.from('inventory_movements').insert(stripped);
+            }
+          }
+        }
+      }
+    } catch (empSyncErr) {
+      console.warn('[Order Update API] Advertencia sincronizando employee_sale:', empSyncErr);
     }
 
     // 6. DETECCIÓN DE CAMBIOS & ENCOLAMIENTO DE REMISIÓN CORREGIDA (DIFF VISUAL)
