@@ -9,6 +9,7 @@ import ExcelTableViewer from '@/components/ExcelTableViewer';
 import PhysicalSheetStagingTable from '@/components/PhysicalSheetStagingTable';
 import { PhysicalSheetType, TargetBalanceColumn, CatalogProductOption, ReconciledSheetRow, RawExtractedSheetRow, ArbitrationResolution, buildReconciledSheetRows, classifyWasteTargetColumn } from '@/lib/inventory/physical-sheet-parser';
 import { replaceBlindCountMovementsForDate, getDailyManualChecklistStatus, saveDailyNovedadZero, type DailyChecklistStatus, type NovedadColumnKey } from '@/lib/inventory/resolveInitialInventory';
+import { detectCrossColumnClone, extractOppositeColumnQuantities, getSheetCommitButtonLabel, type CrossColumnCloneResult } from '@/lib/inventory/physicalSheetCloneGuard';
 
 interface PdfJsViewport {
   width: number;
@@ -68,7 +69,8 @@ interface CommitSummaryData {
 
 interface PhysicalSheetIngestModalProps { isOpen: boolean; onClose: () => void; balanceDate: string; catalog: CatalogProductOption[]; opsCurrentByProductAndCol: Map<string, { G: number; T: number; Q: number; R: number; X?: number }>; supervisorName: string; onSuccess: () => void; }
 export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate, catalog, opsCurrentByProductAndCol, supervisorName, onSuccess }: PhysicalSheetIngestModalProps) {
-  const [sheetType, setSheetType] = useState<PhysicalSheetType>('entrada');
+  const [sheetType, setSheetType] = useState<PhysicalSheetType | null>(null);
+  const [pendingCloneAlert, setPendingCloneAlert] = useState<CrossColumnCloneResult | null>(null);
   const [aiInputTab, setAiInputTab] = useState<'file' | 'text'>('file');
   const [files, setFiles] = useState<File[]>([]);
   const [previewUrls, setPreviewUrls] = useState<string[]>([]);
@@ -93,7 +95,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   const appendFileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<string[]>([]);
   previewUrlsRef.current = previewUrls;
-  const isStaging = reconciledRows.length > 0 && !commitSummary;
+  const isStaging = sheetType !== null && reconciledRows.length > 0 && !commitSummary;
 
   useEffect(() => {
     return () => {
@@ -470,6 +472,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     }
   };
   const handleInitialFilesSelected = (selectedList: FileList | null) => {
+    if (!sheetType) {
+      setErrorMsg('Paso 1 obligatorio: elige arriba qué tipo de planilla vas a cargar (Compras Col G o Conteo Físico Col T).');
+      return;
+    }
     if (!selectedList || selectedList.length === 0) return;
     previewUrls.forEach(u => URL.revokeObjectURL(u));
     const newFiles = Array.from(selectedList);
@@ -479,19 +485,27 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     setZoom(1);
     setRotation(0);
     setShowSideDocPreview(true);
+    setPendingCloneAlert(null);
     void executeAiExtraction(newFiles, '', sheetType, false);
   };
   const handleAppendFilesSelected = (selectedList: FileList | null) => {
+    if (!sheetType) {
+      setErrorMsg('Paso 1 obligatorio: elige arriba qué tipo de planilla vas a cargar antes de añadir hojas.');
+      return;
+    }
     if (!selectedList || selectedList.length === 0) return;
     const newFiles = Array.from(selectedList);
     const nextIdx = files.length;
     setFiles(prev => [...prev, ...newFiles]);
     setPreviewUrls(prev => [...prev, ...newFiles.map(f => URL.createObjectURL(f))]);
     setActiveFileIdx(nextIdx);
+    setPendingCloneAlert(null);
     void executeAiExtraction(newFiles, '', sheetType, true);
   };
   const handleResetWorkspace = () => {
     previewUrls.forEach(u => URL.revokeObjectURL(u));
+    setSheetType(null);
+    setPendingCloneAlert(null);
     setFiles([]);
     setPreviewUrls([]);
     setRawText('');
@@ -504,8 +518,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     setCollapseStatsBar(false);
   };
   const handleCloseModal = () => {
-    previewUrls.forEach(u => URL.revokeObjectURL(u));
-    setCommitSummary(null);
+    handleResetWorkspace();
     onClose();
   };
   const handleRowProductChange = (rowId: string, newProductId: string) => {
@@ -556,6 +569,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     );
   };
   const handleAddManualRow = () => {
+    if (!sheetType) {
+      setErrorMsg('Paso 1 obligatorio: elige arriba el tipo de planilla antes de agregar filas.');
+      return;
+    }
     const defaultCol: TargetBalanceColumn =
       sheetType === 'entrada' ? 'G' : sheetType === 'inv_manual' ? 'T' : sheetType === 'donaciones' ? 'X' : 'Q';
     setReconciledRows(prev => [
@@ -585,15 +602,21 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   };
   const stats = useMemo(() => {
     const active = reconciledRows.filter(r => r.selected && r.matchedProductId && r.quantity > 0);
+    const readyToCommit = active.filter(r => r.resolution === 'use_sheet');
     return {
       total: reconciledRows.length,
       active: active.length,
+      readyToCommit: readyToCommit.length,
       newEntries: active.filter(r => r.conciliationStatus === 'new_entry').length,
       matched: active.filter(r => r.conciliationStatus === 'matched_ops').length,
       discrepancies: active.filter(r => r.conciliationStatus === 'discrepancy').length
     };
   }, [reconciledRows]);
-  const handleApproveAndCommit = async () => {
+  const handleApproveAndCommit = async (skipCloneCheck = false) => {
+    if (!sheetType) {
+      setErrorMsg('Paso 1 obligatorio: elige arriba qué tipo de planilla estás cargando.');
+      return;
+    }
     const rowsToApply = reconciledRows.filter(
       r => r.selected && r.matchedProductId && r.quantity > 0 && r.resolution === 'use_sheet'
     );
@@ -603,6 +626,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     }
     setIsSaving(true);
     setErrorMsg(null);
+    setPendingCloneAlert(null);
     const commitStartMs = performance.now();
     try {
       const { data: whData } = await supabase.from('warehouses').select('id').limit(1).single();
@@ -656,6 +680,38 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       const validItems = Array.from(grouped.values()).filter(item => item.totalQuantity > 0);
       const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(balanceDate);
       const timestampIso = new Date(`${balanceDate}T12:00:00.000-05:00`).toISOString();
+
+      // Poka-Yoke Anti-Clon Cruzado (Escenario 548): evitar inyectar la misma planilla en Col G y Col T por error
+      if (!skipCloneCheck) {
+        for (const targetCol of ['G', 'T'] as const) {
+          const itemsForCol = validItems.filter(i => i.targetColumn === targetCol);
+          if (itemsForCol.length < 3) continue;
+          const oppCol: 'G' | 'T' = targetCol === 'G' ? 'T' : 'G';
+          const oppRefTypes = oppCol === 'T'
+            ? [INVENTORY_MOVEMENT_SUBTYPES.BLIND_COUNT, 'blind_count']
+            : ['purchase_reception'];
+          const { data: oppMovs } = await supabase
+            .from('inventory_movements')
+            .select('product_id, reference_type, quantity, notes, status_to')
+            .in('product_id', itemsForCol.map(i => i.productId))
+            .in('reference_type', oppRefTypes)
+            .gte('created_at', startIso)
+            .lte('created_at', endIso)
+            .order('created_at', { ascending: false });
+
+          const oppQuantities = extractOppositeColumnQuantities(oppMovs || [], oppCol);
+          const cloneCheck = detectCrossColumnClone({
+            items: itemsForCol,
+            oppositeQuantitiesByProductId: oppQuantities,
+            targetColumn: targetCol,
+          });
+          if (cloneCheck.isSuspicious) {
+            setPendingCloneAlert(cloneCheck);
+            setIsSaving(false);
+            return;
+          }
+        }
+      }
 
       const getRefType = (col: TargetBalanceColumn): string =>
         col === 'G'
@@ -958,6 +1014,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 <button key={card.id} type="button" onClick={() => {
                     const prevType = sheetType;
                     setSheetType(card.id);
+                    setErrorMsg(null);
+                    setPendingCloneAlert(null);
                     setCommitSummary(null);
                     if (reconciledRows.length > 0 && prevType !== 'pedidos_desperdicio' && card.id !== 'pedidos_desperdicio') {
                       setReconciledRows(prev =>
@@ -1033,7 +1091,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                   <button type="button" onClick={() => appendFileInputRef.current?.click()} title="Añadir Otra Hoja / Foto" style={{ padding: '4px 9px', backgroundColor: '#FFFFFF', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#0F766E', border: '1px solid #99F6E4', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
                     <Plus size={12} /><span>+ Hoja</span>
                   </button>
-                  <button type="button" disabled={isExtracting} onClick={() => void executeAiExtraction(files, rawText, sheetType, false)} title="Re-analizar con IA" style={{ padding: '4px 9px', backgroundColor: '#F8FAFC', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#334155', border: '1px solid #CBD5E1', cursor: isExtracting ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
+                  <button type="button" disabled={isExtracting || !sheetType} onClick={() => { if (sheetType) void executeAiExtraction(files, rawText, sheetType, false); }} title="Re-analizar con IA" style={{ padding: '4px 9px', backgroundColor: '#F8FAFC', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#334155', border: '1px solid #CBD5E1', cursor: isExtracting || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
                     <RefreshCw size={12} className={isExtracting ? 'animate-spin' : ''} />
                     <span>{isExtracting ? '...' : 'Re-analizar'}</span>
                   </button>
@@ -1223,10 +1281,16 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 <span>{errorMsg}</span>
               </div>
             )}
+            {!sheetType && (
+              <div style={{ padding: '0.85rem 1.25rem', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1.5px solid #FCD34D', color: '#92400E', fontSize: '0.84rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} color="#D97706" />
+                <span>Paso 1 obligatorio: elige arriba qué tipo de planilla vas a cargar (1. Entradas Muelle Col G o 2. Conteo Fin Turno Col T...).</span>
+              </div>
+            )}
             {aiInputTab === 'file' ? (
-              <div style={{ flex: 1, minHeight: '360px', padding: '3rem', border: isExtracting ? '3px solid #3B82F6' : '2px dashed #CBD5E1', borderRadius: '24px', backgroundColor: isExtracting ? '#EFF6FF' : '#F8FAFC', textAlign: 'center', cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }} onClick={() => fileInputRef.current?.click()}
-                onDragOver={e => { e.preventDefault(); e.currentTarget.style.borderColor = '#3B82F6'; e.currentTarget.style.backgroundColor = '#EFF6FF'; }}
-                onDragLeave={e => { e.preventDefault(); e.currentTarget.style.borderColor = '#CBD5E1'; e.currentTarget.style.backgroundColor = '#F8FAFC'; }}
+              <div style={{ flex: 1, minHeight: '360px', padding: '3rem', border: !sheetType ? '2px dashed #E2E8F0' : isExtracting ? '3px solid #3B82F6' : '2px dashed #CBD5E1', borderRadius: '24px', backgroundColor: !sheetType ? '#F1F5F9' : isExtracting ? '#EFF6FF' : '#F8FAFC', opacity: !sheetType ? 0.65 : 1, textAlign: 'center', cursor: !sheetType ? 'not-allowed' : 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center' }} onClick={() => { if (!sheetType) { setErrorMsg('Paso 1 obligatorio: elige arriba el tipo de planilla antes de subir archivos.'); return; } fileInputRef.current?.click(); }}
+                onDragOver={e => { e.preventDefault(); if (!sheetType) return; e.currentTarget.style.borderColor = '#3B82F6'; e.currentTarget.style.backgroundColor = '#EFF6FF'; }}
+                onDragLeave={e => { e.preventDefault(); if (!sheetType) return; e.currentTarget.style.borderColor = '#CBD5E1'; e.currentTarget.style.backgroundColor = '#F8FAFC'; }}
                 onDrop={e => { e.preventDefault(); handleInitialFilesSelected(e.dataTransfer.files); }}
               >
                 {isExtracting ? (
@@ -1249,9 +1313,9 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               </div>
             ) : (
               <div style={{ padding: '1.75rem', border: isExtracting ? '3px solid #16A34A' : '2px solid #BBF7D0', borderRadius: '24px', backgroundColor: isExtracting ? '#F0FDF4' : '#F8FAFC', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-                <textarea value={rawText} onChange={e => setRawText(e.target.value)} placeholder="Pega aquí el texto de WhatsApp o listado de entradas/conteos/mermas..." rows={9} style={{ width: '100%', padding: '1rem', borderRadius: '14px', border: '1.5px solid #CBD5E1', fontSize: '0.88rem', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', color: '#0F172A', backgroundColor: '#FFFFFF', outline: 'none' }} />
+                <textarea disabled={!sheetType} value={rawText} onChange={e => setRawText(e.target.value)} placeholder={!sheetType ? 'Primero selecciona arriba el tipo de planilla (Paso 1)...' : 'Pega aquí el texto de WhatsApp o listado de entradas/conteos/mermas...'} rows={9} style={{ width: '100%', padding: '1rem', borderRadius: '14px', border: '1.5px solid #CBD5E1', fontSize: '0.88rem', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace', color: '#0F172A', backgroundColor: !sheetType ? '#F1F5F9' : '#FFFFFF', outline: 'none' }} />
                 <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <button type="button" disabled={!rawText.trim() || isExtracting} onClick={() => void executeAiExtraction([], rawText, sheetType, false)} style={{ padding: '0.75rem 1.75rem', borderRadius: '12px', border: 'none', backgroundColor: !rawText.trim() || isExtracting ? '#94A3B8' : '#16A34A', color: '#FFFFFF', fontSize: '0.9rem', fontWeight: 800, cursor: !rawText.trim() || isExtracting ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+                  <button type="button" disabled={!sheetType || !rawText.trim() || isExtracting} onClick={() => { if (sheetType) void executeAiExtraction([], rawText, sheetType, false); }} style={{ padding: '0.75rem 1.75rem', borderRadius: '12px', border: 'none', backgroundColor: !sheetType || !rawText.trim() || isExtracting ? '#94A3B8' : '#16A34A', color: '#FFFFFF', fontSize: '0.9rem', fontWeight: 800, cursor: !sheetType || !rawText.trim() || isExtracting ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
                     <Sparkles size={17} />
                     <span>{isExtracting ? 'Interpretando con IA...' : 'Interpretar Planilla con IA'}</span>
                   </button>
@@ -1291,7 +1355,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                   <button type="button" onClick={() => appendFileInputRef.current?.click()} style={{ padding: '5px 11px', backgroundColor: '#FFFFFF', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#0F766E', border: '1.5px solid #99F6E4', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                     <Plus size={12} /><span>Añadir Otra Hoja / Foto</span>
                   </button>
-                  <button type="button" disabled={isExtracting} onClick={() => void executeAiExtraction(files, rawText, sheetType, false)} style={{ padding: '5px 12px', backgroundColor: '#F8FAFC', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#334155', border: '1.5px solid #CBD5E1', cursor: isExtracting ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                  <button type="button" disabled={isExtracting || !sheetType} onClick={() => { if (sheetType) void executeAiExtraction(files, rawText, sheetType, false); }} style={{ padding: '5px 12px', backgroundColor: '#F8FAFC', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#334155', border: '1.5px solid #CBD5E1', cursor: isExtracting || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                     <RefreshCw size={12} className={isExtracting ? 'animate-spin' : ''} />
                     <span>{isExtracting ? 'Re-analizando...' : 'Re-analizar con IA'}</span>
                   </button>
@@ -1379,7 +1443,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 </div>
               )}
               <PhysicalSheetStagingTable
-                sheetType={sheetType}
+                sheetType={sheetType as PhysicalSheetType}
                 reconciledRows={reconciledRows}
                 filteredCatalog={catalog}
                 onToggleSelect={(rowId, selected) =>
@@ -1400,6 +1464,24 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 onDeleteRow={rowId => setReconciledRows(prev => prev.filter(r => r.rowId !== rowId))}
               />
             </div>
+            {pendingCloneAlert && (
+              <div style={{ padding: '0.75rem 1.25rem', backgroundColor: '#FFFBEB', borderTop: '2px solid #F59E0B', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#92400E', fontSize: '0.82rem', fontWeight: 800 }}>
+                  <AlertTriangle size={18} color="#D97706" />
+                  <span>
+                    Alerta Poka-Yoke: {pendingCloneAlert.matchedCount} de {pendingCloneAlert.evaluatedCount} productos ya tienen exactamente la misma cantidad registrada hoy en {pendingCloneAlert.oppositeColumn === 'G' ? 'COMPRAS (Col G)' : 'CONTEO FÍSICO (Col T)'}. ¿Seguro que no estás cargando la misma planilla en la columna equivocada?
+                  </span>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <button type="button" onClick={() => setPendingCloneAlert(null)} style={{ padding: '6px 12px', borderRadius: '8px', border: '1px solid #D97706', backgroundColor: '#FFFFFF', color: '#92400E', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}>
+                    Cancelar y revisar
+                  </button>
+                  <button type="button" disabled={isSaving} onClick={() => void handleApproveAndCommit(true)} style={{ padding: '6px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#D97706', color: '#FFFFFF', fontSize: '0.76rem', fontWeight: 900, cursor: isSaving ? 'not-allowed' : 'pointer' }}>
+                    Sí, inyectar de todas formas
+                  </button>
+                </div>
+              </div>
+            )}
             <div style={{ padding: '0.6rem 1.25rem', backgroundColor: '#F8FAFC', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <button type="button" onClick={handleResetWorkspace} style={{ padding: '7px 14px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#64748B', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
                 Cancelar y Limpiar
@@ -1407,10 +1489,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontSize: '0.64rem', fontWeight: 800, color: '#94A3B8', textTransform: 'uppercase' }}>Renglones Homologados a Inyectar</div>
-                  <div style={{ fontSize: '0.9rem', fontWeight: 900, color: '#0F172A' }}>{stats.active} de {stats.total} productos listos ({balanceDate})</div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 900, color: '#0F172A' }}>{stats.readyToCommit} de {stats.total} productos listos ({balanceDate})</div>
                 </div>
-                <button type="button" disabled={isSaving || stats.active === 0} onClick={handleApproveAndCommit} style={{ padding: '9px 20px', borderRadius: '12px', border: 'none', backgroundColor: stats.active === 0 || isSaving ? '#94A3B8' : '#16A34A', color: '#FFFFFF', fontSize: '0.86rem', fontWeight: 900, cursor: stats.active === 0 || isSaving ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: stats.active === 0 || isSaving ? 'none' : '0 4px 12px rgba(22, 163, 74, 0.3)' }}>
-                  <span>{isSaving ? 'Inyectando a la Sábana...' : 'Confirmar e Inyectar a la Sábana'}</span>
+                <button type="button" disabled={isSaving || !sheetType || stats.readyToCommit === 0} onClick={() => void handleApproveAndCommit(false)} style={{ padding: '9px 20px', borderRadius: '12px', border: 'none', backgroundColor: stats.readyToCommit === 0 || isSaving || !sheetType ? '#94A3B8' : '#16A34A', color: '#FFFFFF', fontSize: '0.86rem', fontWeight: 900, cursor: stats.readyToCommit === 0 || isSaving || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: stats.readyToCommit === 0 || isSaving || !sheetType ? 'none' : '0 4px 12px rgba(22, 163, 74, 0.3)' }}>
+                  <span>{getSheetCommitButtonLabel(sheetType, stats.readyToCommit, isSaving)}</span>
                   <ArrowRight size={15} />
                 </button>
               </div>

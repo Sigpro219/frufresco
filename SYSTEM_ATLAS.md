@@ -379,3 +379,7 @@ flowchart TD
   - **UI Blindada (`<Lock />`):** [`src/app/admin/orders/loading/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/loading/page.tsx) y [`src/app/admin/orders/[id]/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/%5Bid%5D/page.tsx).
   - **Pruebas Unitarias:** [`tests/orders/prepaidLock.test.ts`](file:///c:/Projects/frufresco/tests/orders/prepaidLock.test.ts) (`4/4` PASS).
   - **Parking Lot Registrado:** Escrituras directas cliente→Supabase en `FinancialAdjustmentModal.tsx` (PQR Opción 4), `PqrAuditModal.tsx` y `billing/page.tsx` (PQR Opción 3 Nota Crédito es 100% compatible).
+- **Escenario 548 (Poka-Yoke Anti-Columna Equivocada en Planillas Físicas `PhysicalSheetIngestModal`):**
+  - **Guardia Pura:** [`src/lib/inventory/physicalSheetCloneGuard.ts`](file:///c:/Projects/frufresco/src/lib/inventory/physicalSheetCloneGuard.ts) (`extractOppositeColumnQuantities`, `detectCrossColumnClone` leyendo `Col T` con `parseBlindCountQuantity`, `getSheetCommitButtonLabel`).
+  - **Modal Blindado:** [`src/components/PhysicalSheetIngestModal.tsx`](file:///c:/Projects/frufresco/src/components/PhysicalSheetIngestModal.tsx) (`sheetType = null` obligatorio al abrir/cerrar, botón con destino explícito y alerta inline `pendingCloneAlert` `Col G ↔ Col T`).
+  - **Pruebas Unitarias:** [`tests/inventory/physicalSheetCloneGuard.test.ts`](file:///c:/Projects/frufresco/tests/inventory/physicalSheetCloneGuard.test.ts) (`4/4` PASS).

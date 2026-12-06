@@ -20317,3 +20317,80 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3 (Bloqueo `POST /api/orders/delete`):** Sin Bearer token retorna `401`; con staff token sobre pedido `Pagado` retorna `HTTP 409` (`PREPAID_DELETE_LOCKED`).
   - **GC-4 (Wompi `Pendiente`/`Rechazado` o `Contra Entrega`):** Siguen permitiendo edición completa de ítems y totales.
   - **GC-5 (UI `loading/page.tsx`):** En pedido `Pagado`, los controles monetarios, `Eliminar`, `Reasignar Cliente`, `Marcar Reposición ($0 COP)` y opción `cancelled` permanecen ocultos/deshabilitados.
+
+---
+
+### Escenario 548: Poka-Yoke Anti-Columna Equivocada en Planillas Físicas (`PhysicalSheetIngestModal`)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO /GOLDFISH POST-VUELO)`
+- **Origen Gemba (Hallazgo Bodega 04–05 Dic 2026):** `PhysicalSheetIngestModal.tsx` inicializaba `sheetType` por defecto en `'entrada'` (`Col G — Compras`). Al escanear planillas de Conteo Físico (`CamScanner 5-12-26 14.22`) sin cambiar la tarjeta superior a `'inv_manual'` (`Col T`), el sistema inyectó `116` productos en `Compra del día (Col G)` y dejó `Conteo Físico (Col T)` en vacío (`-`).
+- **Contrato Técnico:**
+  1. **Cero Preselección por Defecto (`sheetType: PhysicalSheetType | null = null`) y Reset al Cerrar:**
+     - En [`src/components/PhysicalSheetIngestModal.tsx`](file:///c:/Projects/frufresco/src/components/PhysicalSheetIngestModal.tsx), `sheetType` inicia en `null`.
+     - Tanto `handleResetWorkspace()` como `handleCloseModal()` (dado que el componente permanece montado cuando `isOpen === false`) reinician `sheetType` a `null` y `pendingCloneAlert` a `null` (junto con `files`, `previewUrls`, `rawText`, `reconciledRows`, `errorMsg`, `commitSummary`).
+     - Guards estrictos de nulidad:
+       - `isStaging` requiere `sheetType !== null && reconciledRows.length > 0 && !commitSummary`.
+       - `executeAiExtraction`, `handleFileSelect`, `handleAddManualRow` y `handleApproveAndCommit` retornan temprano con `setErrorMsg` si `sheetType === null`.
+       - Mientras `sheetType === null`, la zona de carga de archivos (dropzone e `<input>`), el `<textarea>` de texto, el botón de extracción IA y el botón de guardado permanecen deshabilitados con aviso explícito: **"Paso 1 obligatorio: elige arriba qué tipo de planilla vas a cargar (`1. Entradas Muelle Col G` o `2. Conteo Fin Turno Col T`...)"**.
+       - Si el operador cambia de tarjeta cuando ya existen filas en staging o archivos cargados, se limpia `pendingCloneAlert = null` y se conserva la lógica existente de remapeo / re-extracción con el nuevo `PhysicalSheetType` no nulo.
+  2. **Sello Explícito de Destino en Confirmación (`{N} = rowsToApplyCount`):**
+     - `rowsToApplyCount` cuenta las filas listas para inyectar (`selected && matchedProductId && quantity > 0 && resolution === 'use_sheet'`).
+     - El botón de guardado en el pie (`disabled={isSaving || !sheetType || rowsToApplyCount === 0}`) muestra explícitamente la columna destino:
+       - `entrada` → **`Inyectar {N} filas en COMPRAS (Col G)`**
+       - `inv_manual` → **`Inyectar {N} filas en CONTEO FÍSICO (Col T)`**
+       - `pedidos_desperdicio` / `desperdicio` → **`Inyectar {N} filas en DESPERDICIO / BASURA (Cols Q-R)`**
+       - `donaciones` → **`Inyectar {N} filas en DONACIONES (Col X)`**
+  3. **Alerta Anti-Clon Cruzado (`Col G` ↔ `Col T` en la misma jornada, Helper Puro):**
+     - Extraer helper puro testeable (en `src/lib/inventory/physicalSheetCloneGuard.ts` o exportado desde `physical-sheet-parser.ts`) `detectCrossColumnClone({ items, oppositeQuantitiesByProductId, targetColumn })`.
+     - Antes de insertar/actualizar en `handleApproveAndCommit(skipCloneCheck = false)`, si `!skipCloneCheck` y `validItems` contiene ítems con `targetColumn === 'G'` o `'T'`:
+       - Consultar `inventory_movements` del día (`balanceDate`, rango Bogotá `getBogotaDayRangeUtcIso(balanceDate)`, excluyendo movimientos `sandbox_*` / `[SANDBOX]`).
+       - Para comparar contra **`Col T` existente** (cuando se va a inyectar en `Col G`): consultar `reference_type` en `['blind_count_shift_close', 'blind_count']` y extraer la cantidad real con **`parseBlindCountQuantity(m.notes)`** (`src/lib/pricingUtils.ts`, tomando el conteo más reciente por `product_id`, pues `quantity` SQL en `Col T` siempre es `0`).
+       - Para comparar contra **`Col G` existente** (cuando se va a inyectar en `Col T`): consultar `reference_type = 'purchase_reception'` (excluyendo `status_to` `'in_process'` y `'rejected'`) y **sumar** `Math.abs(Number(m.quantity) || 0)` por `product_id`.
+     - Si `>= 3` productos y `>= 50%` de los ítems de esa columna tienen `Math.abs(item.totalQuantity - oppositeQty) <= 0.001`:
+       - Detener el guardado, restaurar `setIsSaving(false)`, y activar estado inline `pendingCloneAlert` (banner con botones **"Cancelar y revisar"** / **"Sí, inyectar de todas formas"** que invoca `handleApproveAndCommit(true)` — **cero `window.confirm()`**).
+  4. **Reglas de Integridad:**
+     - `'use client';` en línea 1, cero `window.confirm()`, cero emojis unicode (solo iconos `lucide-react`), `npx.cmd tsc --noEmit` con 0 errores.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Apertura y reapertura limpia):** Al abrir o reabrir `PhysicalSheetIngestModal`, ninguna de las 5 tarjetas está activa (`sheetType === null`) y no permite subir archivos hasta seleccionar una tarjeta.
+  - **GC-2 (Etiqueta explícita de destino):** Al seleccionar `inv_manual`, el botón final muestra `Inyectar {N} filas en CONTEO FÍSICO (Col T)` (y al cambiar a `entrada`, muestra `COMPRAS (Col G)`).
+  - **GC-3 (Anti-clon `Col G` ↔ `Col T` con `parseBlindCountQuantity`):** Si `Col G` del día ya tiene `202`, `0.7`, `1`... y se intenta inyectar `>= 3` productos (`>= 50%`) con cantidades idénticas en `Col T` (o si `Col T` con `quantity=0` y `[BLIND_COUNT_META]` ya tiene esas cantidades y se intenta inyectar en `Col G`), se detiene en alerta inline `pendingCloneAlert` antes de escribir en `inventory_movements`.
+  - **GC-4 (Operación normal distinta):** Si `Col G` y `Col T` tienen cantidades distintas (ej. `2026-12-04`, solo `2/106` coinciden), guarda directo sin mostrar falsa alarma.
+
+---
+
+### Escenario 549: Guardrail Antierrores Human-in-the-Loop en `RoutePlanner` (Pre-Cálculo & Post-Cálculo Google + Invitación a Limpiar)
+- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R3`, SIN CÓDIGO)
+- **Contexto del Gemba:**
+  - El coordinador puede fijar pedidos manualmente antes o después de `Auto-Asignar` de Google, sin que Google sobrescriba sus decisiones, sin que el humano rompa la capacidad del camión ni el orden lógico `A → B → C → D → E`, y con una invitación clara para limpiar rutas y volver a intentar si el resultado no lo convence.
+- **Contrato Técnico:**
+  1. **Motor Puro de Guardrails (`src/lib/transport/routeGuardrails.ts`):**
+     - `haversineKm(lat1, lng1, lat2, lng2)` y `resolveOrderCoords(order)` (usando `order.latitude ?? order.profiles?.latitude` y `order.longitude ?? order.profiles?.longitude` con fallback a `BODEGA_CENTRAL` de `src/lib/transport/gpsHygiene.ts`).
+     - `computeOrderCrates(order, avgKgPerCrate = 12.5)`: replica exactamente `getOrderCrates` (`Math.max(1, Math.ceil((Number(order?.total_weight_kg) || 0) / avgKgPerCrate))`).
+     - `evaluateDropFit({ order, vehicle, currentVehicleOrderIds, ordersById, avgKgPerCrate })`:
+       - Usa las propiedades reales de `Vehicle`: `capacity_kg` y `max_crates_capacity` (tratando `max_crates_capacity <= 0` como sin límite de canastillas, igual que `RoutePlanner.tsx:3167, 3333`).
+       - Calcula `nextKg`, `nextCrates` y desvío geográfico en km respecto al centroide de las paradas actuales del vehículo.
+       - Retorna `{ fit: 'ok' | 'warn' | 'blocked', reason: string | null, detourKm: number, nextKg: number, nextCrates: number }`.
+     - `findOptimalInsertionIndex({ order, currentVehicleOrderIds, ordersById, depotCoords })`:
+       - Opera siempre sobre el arreglo canónico `assignments[vehicleId]` en orden de entrega (`delivery`, independiente de `routeViewMode === 'lifo'`).
+       - Evalúa cada índice `0..N` minimizando el incremento de distancia Haversine + penalización por inversión de ventana horaria (`resolveOrderDisplayWindow`), retornando el índice óptimo para preservar `A → B → C → D → E`.
+  2. **Pre-Cálculo (`handleAutoOptimize` en `src/components/RoutePlanner.tsx` + `src/app/api/transport/optimize/route.ts`):**
+     - Firma ampliada: `handleAutoOptimize(options?: { overrideVehicles?: Vehicle[]; overrideOrders?: Order[]; mergeVehicleIds?: string[] })`, actualizando explícitamente los dos call sites existentes en `RoutePlanner.tsx` (`L3849` y `L4043`) a `handleAutoOptimize({ overrideVehicles: [...vehicles, ...nextVirtual] })`.
+     - **Modo Global (`Auto-Asignar` sin `mergeVehicleIds`):**
+       - Recolecta `pinnedAssignments` (`assignments` actuales con al menos 1 pedido) y el conjunto `pinnedOrderIds`.
+       - Filtra `ordersToOptimize = orders.filter(o => !pinnedOrderIds.has(String(o.id)))`. Si `ordersToOptimize.length === 0`, hace cortocircuito sin llamar a `/api/transport/optimize` y muestra toast `"Todos los pedidos ya tienen camión asignado."`.
+       - Para cada vehículo en `fleetToOptimize`, descuenta el peso (`total_weight_kg`) y canastillas (`computeOrderCrates`) de sus pedidos fijados: `remKg = vehicle.capacity_kg - pinnedKg`, `remCrates = vehicle.max_crates_capacity > 0 ? Math.max(0, vehicle.max_crates_capacity - pinnedCrates) : 0`.
+       - **Protección contra cupo `0` y trampa `|| 483`:** Todo vehículo que quede con `remKg <= 0` o `(vehicle.max_crates_capacity > 0 && remCrates <= 0)` **se excluye de `fleetToOptimize`** antes de llamar `/api/transport/optimize`; además, en `src/app/api/transport/optimize/route.ts` (`L448, L451, L729, L732`) se reemplaza `|| 483` por `Number(v.max_crates_capacity) > 0 ? Number(v.max_crates_capacity) : 483` (y si un vehículo llegara con `capacity_kg <= 0`, se omite de `vehicles` en el solver). Si tras excluir vehículos llenos no queda ningún vehículo con cupo para `ordersToOptimize`, muestra aviso explícito para habilitar Flota de Apoyo o limpiar rutas.
+       - Preserva en `virtualSupportVehicles` cualquier vehículo virtual que tenga pedidos fijados en `pinnedAssignments` aunque `result.routes[v.id]` venga vacío.
+       - Al recibir `result.routes`, fusiona por vehículo las paradas de `pinnedAssignments[vid]` con `result.routes[vid]` insertando cada parada fijada mediante `findOptimalInsertionIndex` para mantener el orden lógico `A → B → C → D → E`.
+  3. **Post-Cálculo, Merge 1-Camión, Poka-Yokes e Invitación a Limpiar (`src/components/RoutePlanner.tsx`):**
+     - **Estado `dirtyVehicleIds: Set<string>` & `clearGoogleRouteTelemetry(targetVehicleId?: string)`:**
+       - Cuando se modifica manualmente un camión (`handleDropOnVehicle` o `toggleAssignment`), marca ese `vehicleId` (y el camión origen si cambió de vehículo) en `dirtyVehicleIds` y limpia telemetría (`routePolylines`, `routeMetrics`, `stopEtas`, `stopLegMetrics`) **solo** para ese `targetVehicleId` (conservando intactos los ETAs y métricas de los demás camiones).
+     - **Semáforo Pre-Drop & Bloqueo de Sobrecupo:**
+       - Estado `draggingOrderId` al arrastrar; tarjetas de camión muestran badge/borde según `evaluateDropFit` (`ok` verde, `warn` ámbar `+X km`, `blocked` rojo).
+       - Tanto `handleDropOnVehicle` como `toggleAssignment` (selector `<select>` `CAMIÓN` en tabla) validan `evaluateDropFit`: si `fit === 'blocked'`, abortan y muestran toast de capacidad excedida; si pasa, insertan en `findOptimalInsertionIndex(...)` sobre el array canónico `delivery`.
+     - **Candado de Secuencia (`allowManualReorder`):** Por defecto `allowManualReorder = false` (impide `targetIndex` manual intra-camión; solo aplica en `routeViewMode === 'delivery'`). Se habilita únicamente si el operador activa el toggle **"Edición manual de secuencia"**.
+     - **Re-optimizar 1 Camión (`mergeVehicleIds: [vehicleId]`):** Para camiones en `dirtyVehicleIds` con `>= 2` paradas, botón **"Re-optimizar camión"** llama `handleAutoOptimize({ overrideVehicles: [vehicleWithFullCapacity], overrideOrders: vehicleOrders, mergeVehicleIds: [vehicleId] })`, haciendo *merge* no destructivo únicamente para ese `vehicleId` en `assignments`, `routeStartTimes`, `stopEtas`, `routePolylines`, `routeMetrics` y `stopLegMetrics` (y limpiándolo de `dirtyVehicleIds`).
+     - **Invitación a Limpiar y Reintentar:** Cuando `dirtyVehicleIds.size > 0` o `Object.values(assignments).some(a => a.length > 0)`, muestra una barra de invitación visible en `FLOTA Y RUTAS`: *"¿No te convence este orden? Limpiar rutas y volver a intentar"*, que limpia `assignments`, `dirtyVehicleIds` y telemetría de Google en un clic (sin `window.confirm()`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Pre-cálculo):** Si el coordinador asigna manualmente 2 pedidos a 2 camiones (ej. Piscilago en `NHP287` y otro en `PMW071`) y luego pulsa `Auto-Asignar`, Google optimiza solo los pedidos restantes respetando el cupo ya consumido (sin disparar `0 || 483`) y fusiona todo en orden lógico.
+  - **GC-2 (Post-cálculo Antierrores):** Al arrastrar o cambiar en `<select>` un pedido hacia un camión con ruta `A → B → C → D → E`, se inserta automáticamente en su posición óptima, bloquea si `fit === 'blocked'`, y no borra la telemetría de los otros camiones.
+  - **GC-3 (Re-optimizar 1 camión + Invitación a Limpiar):** Al pulsar *"Re-optimizar camión"* sobre un vehículo en `dirtyVehicleIds`, Google recalcula solo ese camión sin alterar los demás; y si el operador pulsa *"Limpiar rutas y volver a intentar"*, reinicia el tablero limpiamente.
