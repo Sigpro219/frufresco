@@ -15,6 +15,8 @@ export const PUBLIC_APP_SETTINGS_KEYS = [
   'cutoff_hour_public',
   'min_order_hogar',
   'delivery_fee',
+  'employee_free_shipping_min',
+  'employee_delivery_fee',
   'store_vacation_config',
   'global_banner',
   'global_banner_en',

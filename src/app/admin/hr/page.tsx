@@ -7,7 +7,7 @@ import {
     FileSpreadsheet, LayoutGrid, List, Truck, Eye, EyeOff, HelpCircle, Archive, FolderOpen,
     QrCode, Printer, RefreshCw, Shield, Save, Check, AlertTriangle, Sparkles,
     DollarSign, ChevronDown, ChevronUp, Edit3, ShoppingBag, ShieldAlert, CreditCard,
-    ArrowUp, ArrowDown, ArrowUpDown
+    ArrowUp, ArrowDown, ArrowUpDown, Sliders
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { QRCodeSVG } from 'qrcode.react';
@@ -15,6 +15,10 @@ import { THEME, formatNumber } from '@/lib/adminTheme';
 import { parseRcaFromRecord } from '@/lib/rcaTaxonomy';
 import { formatBogotaDate, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import SearchableSelect from '@/components/common/SearchableSelect';
+import HrInternalStoreTab from '@/components/hr/HrInternalStoreTab';
+import HrPayrollSettingsTab from '@/components/hr/HrPayrollSettingsTab';
+import HrPayslipsTab from '@/components/hr/HrPayslipsTab';
+import { DEFAULT_PAYROLL_PARAMS } from '@/lib/hr/payrollEngine';
 
 const styles = {
     th: {
@@ -61,6 +65,8 @@ interface Profile {
     avatar_url?: string;
     qr_token?: string;
     login_requested?: boolean;
+    base_salary?: number;
+    has_transport_allowance?: boolean;
 }
 
 interface Role {
@@ -170,7 +176,14 @@ export default function HRManagement() {
     // ========================================================
     // SUBMÓDULO DEDUCCIONES DE NÓMINA (COL N INVENTARIO)
     // ========================================================
-    const [mainTab, setMainTab] = useState<'staff' | 'payroll_deductions'>('staff');
+    const [mainTab, setMainTab] = useState<'staff' | 'payroll_deductions' | 'internal_store' | 'payslips' | 'payroll_settings'>('staff');
+    const [hrPayrollParams, setHrPayrollParams] = useState({
+        smlv: DEFAULT_PAYROLL_PARAMS.smlv,
+        transportAllowance: DEFAULT_PAYROLL_PARAMS.transportAllowance,
+        healthPct: DEFAULT_PAYROLL_PARAMS.healthPct,
+        pensionPct: DEFAULT_PAYROLL_PARAMS.pensionPct,
+        purchaseCapPct: DEFAULT_PAYROLL_PARAMS.purchaseCapPct,
+    });
     const todayStr = getBogotaDateString();
     const firstDayOfMonth = `${todayStr.slice(0, 8)}01`;
 
@@ -205,10 +218,10 @@ export default function HRManagement() {
             const { startUtcIso: startIso } = getBogotaDayRangeUtcIso(payrollStartDate);
             const { endUtcIso: endIso } = getBogotaDayRangeUtcIso(payrollEndDate);
 
-            const { data, error } = await supabase
+            let movRes: any = await supabase
                 .from('inventory_movements')
                 .select(`
-                    id, product_id, quantity, notes, created_at,
+                    id, product_id, quantity, notes, payroll_amount_cop, collaborator_id, created_at,
                     products (id, name, sku, accounting_id, unit_of_measure)
                 `)
                 .eq('reference_type', 'employee_sale')
@@ -216,7 +229,53 @@ export default function HRManagement() {
                 .lte('created_at', endIso)
                 .order('created_at', { ascending: false });
 
+            if (movRes.error && movRes.error.code === '42703') {
+                movRes = await supabase
+                    .from('inventory_movements')
+                    .select(`
+                        id, product_id, quantity, notes, created_at,
+                        products (id, name, sku, accounting_id, unit_of_measure)
+                    `)
+                    .eq('reference_type', 'employee_sale')
+                    .gte('created_at', startIso)
+                    .lte('created_at', endIso)
+                    .order('created_at', { ascending: false });
+            }
+
+            const { data, error } = movRes;
             if (error) throw error;
+
+            // Consultar fletes de pedidos payroll_deduction del periodo (Opción A: flete separado de inventory_movements)
+            const syntheticDeliveryFees: any[] = [];
+            try {
+                const { data: empOrders } = await supabase
+                    .from('orders')
+                    .select('id, sequence_id, delivery_fee, delivery_date, status, logistics_data, created_at')
+                    .eq('payment_method', 'payroll_deduction')
+                    .gt('delivery_fee', 0)
+                    .gte('delivery_date', payrollStartDate)
+                    .lte('delivery_date', payrollEndDate)
+                    .not('status', 'in', '("cancelled","rejected")');
+
+                (empOrders || []).forEach((ord: any) => {
+                    const empName = ord.logistics_data?.collaborator_name || 'Colaborador FruFresco';
+                    const empDoc = ord.logistics_data?.collaborator_document_id || '';
+                    const feeVal = Math.round(Number(ord.delivery_fee) || 0);
+                    if (feeVal > 0) {
+                        syntheticDeliveryFees.push({
+                            id: `fee_${ord.id}`,
+                            product_id: `delivery_fee_${ord.id}`,
+                            quantity: -1,
+                            payroll_amount_cop: feeVal,
+                            notes: `[FLETE DOMICILIO NÓMINA] Pedido #PED-${ord.sequence_id || ord.id.slice(0, 6)} | Empleado: ${empName}${empDoc ? ` (Doc: ${empDoc})` : ''} | Valor Nómina: $${feeVal.toLocaleString('es-CO')}`,
+                            created_at: `${ord.delivery_date}T17:00:00.000Z`,
+                            products: { name: 'Flete Domicilio Empleado', accounting_id: 'FLETE', unit_of_measure: 'Viaje' },
+                        });
+                    }
+                });
+            } catch {
+                // Silencioso si delivery_fee aún no existe en BD
+            }
 
             // Consultar órdenes pagadas con Wompi por colaboradores para auditoría dual en Talento Humano
             const { data: wompiOrders } = await supabase
@@ -320,7 +379,7 @@ export default function HRManagement() {
                 }
             });
             setPayrollCostMap(costMap);
-            setPayrollSales([...(data || []), ...syntheticPqrItems, ...syntheticWompiItems]);
+            setPayrollSales([...(data || []), ...syntheticPqrItems, ...syntheticWompiItems, ...syntheticDeliveryFees]);
         } catch (err: any) {
             console.error('Error fetching payroll sales in HR:', err);
         } finally {
@@ -379,10 +438,14 @@ export default function HRManagement() {
             // Si fue pagado por Wompi, el total a deducir en nómina es estrictamente $0
             let totalVal = isWompiPaid ? 0 : isPqrDeduction ? (item.deduction_amount || 0) : Math.round(qty * unitCost);
             if (!isWompiPaid && !isPqrDeduction) {
-                const valMatch = notes.match(/Valor Nómina:\s*\$([0-9.,]+)/i);
-                if (valMatch) {
-                    const parsed = parseInt(valMatch[1].replace(/\./g, ''), 10);
-                    if (!isNaN(parsed)) totalVal = parsed;
+                if (item.payroll_amount_cop !== null && item.payroll_amount_cop !== undefined && Number(item.payroll_amount_cop) >= 0) {
+                    totalVal = Math.round(Number(item.payroll_amount_cop));
+                } else {
+                    const valMatch = notes.match(/Valor Nómina:\s*\$?([0-9.,]+)/i);
+                    if (valMatch) {
+                        const parsed = parseInt(valMatch[1].replace(/\./g, ''), 10);
+                        if (!isNaN(parsed)) totalVal = parsed;
+                    }
                 }
             }
 
@@ -1270,6 +1333,69 @@ export default function HRManagement() {
                                 {payrollUnassignedCount} pendientes
                             </span>
                         )}
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setMainTab('internal_store')}
+                        style={{
+                            padding: '0.55rem 1.15rem',
+                            borderRadius: '10px',
+                            border: mainTab === 'internal_store' ? '1px solid #A7F3D0' : '1px solid transparent',
+                            backgroundColor: mainTab === 'internal_store' ? '#ECFDF5' : 'transparent',
+                            color: mainTab === 'internal_store' ? '#065F46' : '#64748B',
+                            fontWeight: mainTab === 'internal_store' ? '800' : '600',
+                            fontSize: '0.82rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px'
+                        }}
+                    >
+                        <ShoppingBag size={16} style={{ color: mainTab === 'internal_store' ? '#0D7A57' : '#94A3B8' }} />
+                        <span>Tienda Interna / Segundas &amp; QR</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setMainTab('payslips')}
+                        style={{
+                            padding: '0.55rem 1.15rem',
+                            borderRadius: '10px',
+                            border: mainTab === 'payslips' ? '1px solid #A7F3D0' : '1px solid transparent',
+                            backgroundColor: mainTab === 'payslips' ? '#ECFDF5' : 'transparent',
+                            color: mainTab === 'payslips' ? '#065F46' : '#64748B',
+                            fontWeight: mainTab === 'payslips' ? '800' : '600',
+                            fontSize: '0.82rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px'
+                        }}
+                    >
+                        <Printer size={16} style={{ color: mainTab === 'payslips' ? '#0D7A57' : '#94A3B8' }} />
+                        <span>Desprendibles Quincenales</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={() => setMainTab('payroll_settings')}
+                        style={{
+                            padding: '0.55rem 1.15rem',
+                            borderRadius: '10px',
+                            border: mainTab === 'payroll_settings' ? '1px solid #A7F3D0' : '1px solid transparent',
+                            backgroundColor: mainTab === 'payroll_settings' ? '#ECFDF5' : 'transparent',
+                            color: mainTab === 'payroll_settings' ? '#065F46' : '#64748B',
+                            fontWeight: mainTab === 'payroll_settings' ? '800' : '600',
+                            fontSize: '0.82rem',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px'
+                        }}
+                    >
+                        <Sliders size={16} style={{ color: mainTab === 'payroll_settings' ? '#0D7A57' : '#94A3B8' }} />
+                        <span>Parámetros Nómina</span>
                     </button>
                 </div>
 
@@ -3101,6 +3227,29 @@ export default function HRManagement() {
                     </div>
                 </div>
             )}
+
+            {mainTab === 'internal_store' && (
+                <HrInternalStoreTab
+                    collaborators={users.filter((u) => u.is_active)}
+                    smlv={hrPayrollParams.smlv}
+                    purchaseCapPct={hrPayrollParams.purchaseCapPct}
+                    onNotify={(msg, type) => showToast(msg, type === 'warning' ? 'info' : (type || 'info'))}
+                    onSaleCompleted={() => fetchPayrollSales()}
+                />
+            )}
+
+            {mainTab === 'payslips' && (
+                <HrPayslipsTab
+                    onNotify={(msg, type) => showToast(msg, type === 'warning' ? 'info' : (type || 'info'))}
+                />
+            )}
+
+            {mainTab === 'payroll_settings' && (
+                <HrPayrollSettingsTab
+                    onNotify={(msg, type) => showToast(msg, type === 'warning' ? 'info' : (type || 'info'))}
+                    onSaved={(p) => setHrPayrollParams(p)}
+                />
+            )}
             </div>
 
             {/* MODAL EDITAR */}
@@ -3175,6 +3324,29 @@ export default function HRManagement() {
                                 </div>
                             </div>
 
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                                <div>
+                                    <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: '800', color: '#64748B', marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Salario Base Mes (COP)</label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        value={editingUser.base_salary ?? 0}
+                                        onChange={e => setEditingUser({ ...editingUser, base_salary: Number(e.target.value) || 0 })}
+                                        style={{ width: '100%', padding: '0.6rem 0.85rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontWeight: '700', color: '#1A231E', boxSizing: 'border-box', outline: 'none', fontSize: '0.82rem' }}
+                                    />
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.65rem 0.85rem', backgroundColor: '#F8FAF9', borderRadius: '8px', border: '1px solid #E2E8F0', alignSelf: 'end' }}>
+                                    <input
+                                        type="checkbox"
+                                        id="edit_has_transport"
+                                        checked={editingUser.has_transport_allowance !== false}
+                                        onChange={e => setEditingUser({ ...editingUser, has_transport_allowance: e.target.checked })}
+                                        style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#0D7A57' }}
+                                    />
+                                    <label htmlFor="edit_has_transport" style={{ fontSize: '0.78rem', fontWeight: '700', color: '#1A231E', cursor: 'pointer' }}>Aux. Transporte</label>
+                                </div>
+                            </div>
 
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.65rem 0.85rem', backgroundColor: '#F8FAF9', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
@@ -3325,6 +3497,30 @@ export default function HRManagement() {
                                         <option value="" disabled>Seleccionar Sede...</option>
                                         {dynamicSpecialties.map(s => <option key={s} value={s}>{s}</option>)}
                                     </select>
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                                <div>
+                                    <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: '800', color: '#64748B', marginBottom: '0.4rem', textTransform: 'uppercase', letterSpacing: '0.04em' }}>Salario Base Mes (COP)</label>
+                                    <input
+                                        type="number"
+                                        min="0"
+                                        placeholder="Ej. 1750905"
+                                        value={newUser.base_salary ?? ''}
+                                        onChange={e => setNewUser({ ...newUser, base_salary: Number(e.target.value) || 0 })}
+                                        style={{ width: '100%', padding: '0.6rem 0.85rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontWeight: '700', color: '#1A231E', boxSizing: 'border-box', outline: 'none', fontSize: '0.82rem' }}
+                                    />
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', padding: '0.65rem 0.85rem', backgroundColor: '#F8FAF9', borderRadius: '8px', border: '1px solid #E2E8F0', alignSelf: 'end' }}>
+                                    <input
+                                        type="checkbox"
+                                        id="add_has_transport"
+                                        checked={newUser.has_transport_allowance !== false}
+                                        onChange={e => setNewUser({ ...newUser, has_transport_allowance: e.target.checked })}
+                                        style={{ width: '16px', height: '16px', cursor: 'pointer', accentColor: '#0D7A57' }}
+                                    />
+                                    <label htmlFor="add_has_transport" style={{ fontSize: '0.78rem', fontWeight: '700', color: '#1A231E', cursor: 'pointer' }}>Aux. Transporte</label>
                                 </div>
                             </div>
 

@@ -60,8 +60,10 @@ import {
     UserPlus,
     CalendarClock,
     BookmarkCheck,
-    LocateFixed
+    LocateFixed,
+    QrCode
 } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../../lib/authContext';
 import { getNextValidDeliveryDate, isValidDeliveryDate, parseStoreVacationConfig, StoreVacationConfig, getMaxFutureDeliveryDate, formatDateToYYYYMMDD } from '@/lib/colombianHolidays';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
@@ -89,7 +91,18 @@ export default function CheckoutPage() {
     const [loadingLastOrder, setLoadingLastOrder] = useState(false);
     const [paymentMethod, setPaymentMethod] = useState<'wompi' | 'contra_entrega' | 'payroll_deduction'>(isWompiEnabled ? 'wompi' : 'contra_entrega');
     const [isCollaborator, setIsCollaborator] = useState(false);
-    const [collaboratorInfo, setCollaboratorInfo] = useState<{ id?: string; contact_name?: string; document_id?: string; role?: string } | null>(null);
+    const [collaboratorInfo, setCollaboratorInfo] = useState<{
+        id?: string;
+        contact_name?: string;
+        document_id?: string;
+        role?: string;
+        monthly_cap_available_cop?: number | null;
+        monthly_cap_exceeded?: boolean;
+    } | null>(null);
+    const [fulfillmentMode, setFulfillmentMode] = useState<'delivery' | 'warehouse_pickup'>('delivery');
+    const [empFreeShippingMin, setEmpFreeShippingMin] = useState(100000);
+    const [empDeliveryFee, setEmpDeliveryFee] = useState(5000);
+    const [createdPickupOrder, setCreatedPickupOrder] = useState<{ id: string; sequence_id?: number | null; total: number } | null>(null);
     const [name, setName] = useState('');
     const [identification, setIdentification] = useState('');
     const [email, setEmail] = useState('');
@@ -369,15 +382,23 @@ export default function CheckoutPage() {
     const previewPlasticFeeAmount = packagingFeeEnabled ? Math.round(foodItemsTotalPrice * (packagingFeePercentage / 100)) : 0;
     const packagingFeeAmount = (packagingFeeEnabled && packagingMode === 'plastic_bags') ? previewPlasticFeeAmount : 0;
 
-    // Lógica Canónica de Domicilio B2C ($150.000 umbral gratis / $20.000 flete)
-    const isFreeShipping = isB2B || foodItemsTotalPrice >= minOrder;
-    const deliveryFeeAmount = isB2B ? 0 : (isFreeShipping ? 0 : deliveryFee);
-    const missingForFreeShipping = Math.max(0, minOrder - foodItemsTotalPrice);
-    const freeShippingProgress = minOrder > 0 ? Math.min(100, Math.round((foodItemsTotalPrice / minOrder) * 100)) : 100;
-
-    // Beneficio Canónico Colaborador FruFresco: 5% base + 5% adicional por pago en efectivo contra entrega (Escenarios 228 y 229 SDD)
-    const collaboratorDiscountPct = isCollaborator ? (paymentMethod === 'contra_entrega' ? 10 : 5) : 0;
+    // Beneficio Canónico Colaborador FruFresco: 5% único + pago exclusivo Nómina (Escenario 544 SDD)
+    const collaboratorDiscountPct = isCollaborator ? 5 : 0;
     const collaboratorDiscountAmount = isCollaborator ? Math.round(foodItemsTotalPrice * (collaboratorDiscountPct / 100)) : 0;
+
+    // Lógica Canónica de Domicilio B2C (Estándar vs Colaborador Recogida en Bodega / Domicilio)
+    const isFreeShipping = isB2B
+        ? true
+        : isCollaborator
+            ? (fulfillmentMode === 'warehouse_pickup' || (foodItemsTotalPrice - collaboratorDiscountAmount) >= empFreeShippingMin)
+            : foodItemsTotalPrice >= minOrder;
+    const deliveryFeeAmount = isB2B
+        ? 0
+        : (isFreeShipping ? 0 : (isCollaborator ? empDeliveryFee : deliveryFee));
+    const missingForFreeShipping = Math.max(0, (isCollaborator ? empFreeShippingMin : minOrder) - (isCollaborator ? (foodItemsTotalPrice - collaboratorDiscountAmount) : foodItemsTotalPrice));
+    const freeShippingProgress = (isCollaborator ? empFreeShippingMin : minOrder) > 0
+        ? Math.min(100, Math.round((foodItemsTotalPrice / (isCollaborator ? empFreeShippingMin : minOrder)) * 100))
+        : 100;
 
     // Redondear el total final de compra hacia abajo al próximo múltiplo de 50 (beneficio al usuario)
     const rawTotal = Math.max(0, (totalPrice - collaboratorDiscountAmount) + packagingFeeAmount + deliveryFeeAmount);
@@ -825,6 +846,10 @@ export default function CheckoutPage() {
                                 setEmail(prev => prev || data.email);
                                 localStorage.setItem('checkout_email', data.email);
                             }
+                            if (data.nit && data.nit !== '222222222222') {
+                                setIdentification(prev => prev || data.nit);
+                                localStorage.setItem('checkout_identification', data.nit);
+                            }
                             setOriginalAddress(data.address);
                             setMatchedProfileId((data.profile_id && data.profile_id !== 'matched') ? data.profile_id : null);
                             localStorage.setItem('checkout_is_profile_autofilled', 'true');
@@ -848,6 +873,7 @@ export default function CheckoutPage() {
                             if (data.is_collaborator) {
                                 setIsCollaborator(true);
                                 setCollaboratorInfo(data.collaborator_info || null);
+                                setPaymentMethod('payroll_deduction');
                             } else {
                                 setIsCollaborator(false);
                                 setCollaboratorInfo(null);
@@ -1147,7 +1173,7 @@ export default function CheckoutPage() {
                 const { data: settingsData } = await supabase
                     .from('app_settings')
                     .select('key, value')
-                    .in('key', ['min_order_hogar', 'delivery_fee', 'max_order_hogar_cod']);
+                    .in('key', ['min_order_hogar', 'delivery_fee', 'max_order_hogar_cod', 'employee_free_shipping_min', 'employee_delivery_fee']);
 
                 if (settingsData) {
                     settingsData.forEach(s => {
@@ -1162,6 +1188,14 @@ export default function CheckoutPage() {
                         if (s.key === 'max_order_hogar_cod') {
                             const val = parseInt(s.value, 10);
                             if (!isNaN(val) && val > 0) setMaxOrderHogarCod(val);
+                        }
+                        if (s.key === 'employee_free_shipping_min') {
+                            const val = parseInt(s.value, 10);
+                            if (!isNaN(val) && val >= 0) setEmpFreeShippingMin(val);
+                        }
+                        if (s.key === 'employee_delivery_fee') {
+                            const val = parseInt(s.value, 10);
+                            if (!isNaN(val) && val >= 0) setEmpDeliveryFee(val);
                         }
                     });
                 }
@@ -1252,6 +1286,11 @@ export default function CheckoutPage() {
         }
         if ((isB2B || requiresInvoiceWithNit) && (!identification.trim() && !companyNit.trim())) {
             notify(locale === 'es' ? 'Por favor ingresa el NIT o Cédula para la factura corporativa.' : 'Please enter the NIT/ID for company invoice.', 'error');
+            return;
+        }
+        const rawDoc = (companyNit.trim() || identification.trim());
+        if (!isB2B && (!rawDoc || rawDoc === '222222222222')) {
+            notify(locale === 'es' ? 'Por favor ingresa tu número de Cédula (CC).' : 'Please enter your ID number.', 'error');
             return;
         }
         if (!phone || !phone.trim()) {
@@ -1388,32 +1427,47 @@ export default function CheckoutPage() {
                         ? `\n[EMPAQUE: RECAMBIO CANASTILLA NARANJA PROPIA (${suggestedCrates} requeridas para ~${produceWeightKg.toFixed(1)} kg) - SIN BOLSAS PLÁSTICAS]`
                         : `\n[EMPAQUE PLÁSTICO (${packagingFeePercentage}%): +$${packagingFeeAmount.toLocaleString('es-CO')} COP]`;
 
+            const effectiveDeliveryMode = isCollaborator ? fulfillmentMode : 'delivery';
             const deliveryNoteTag = isB2B
                 ? ''
-                : isFreeShipping
-                    ? '\n[DOMICILIO: GRATIS (PEDIDO >= $150.000)]'
-                    : `\n[DOMICILIO (< $150.000): +$${deliveryFeeAmount.toLocaleString('es-CO')} COP]`;
+                : effectiveDeliveryMode === 'warehouse_pickup'
+                    ? '\n[RECOGIDA EN BODEGA: $0 ENVÍO — COMPROBANTE QR]'
+                    : isFreeShipping
+                        ? `\n[DOMICILIO: GRATIS (PEDIDO >= $${(isCollaborator ? empFreeShippingMin : minOrder).toLocaleString('es-CO')})]`
+                        : `\n[DOMICILIO: +$${deliveryFeeAmount.toLocaleString('es-CO')} COP]`;
 
             const orderDataToInsert = {
                 type: isB2B ? 'b2b_client' : 'b2c_client',
                 status: paymentMethod === 'wompi' ? 'pending_payment' : 'pending_approval',
                 delivery_date: date,
-                shipping_address: fullShippingAddress,
+                shipping_address: effectiveDeliveryMode === 'warehouse_pickup' ? 'RECOGIDA EN BODEGA CENTRAL FRUFRESCO' : fullShippingAddress,
                 subtotal: roundedSubtotal,
                 tax: roundedTaxAmount,
                 total: finalOrderTotal,
+                delivery_fee: deliveryFeeAmount,
+                fulfillment_mode: effectiveDeliveryMode,
                 latitude: safeLat,
                 longitude: safeLng,
                 profile_id: isValidUuid(matchedProfileId) ? matchedProfileId : null,
-                payment_method: paymentMethod,
-                payment_status: paymentMethod === 'payroll_deduction' ? 'payroll_authorized' : 'Pendiente',
-                special_notes: `${paymentMethod === 'payroll_deduction' ? '[NO COBRAR EN PUERTA — VENTA EMPLEADO DEDUCCIÓN NÓMINA PRE-AUTORIZADA]\n' : ''}${clientNotesHeader}${deliveryNoteTag}${packagingNoteTag}\n[ORIGIN: web]${isCollaborator ? `\n[COLABORADOR FRUFRESCO: ${collaboratorInfo?.contact_name || name} (Doc: ${collaboratorInfo?.document_id || finalIdentification}) - Beneficio ${collaboratorDiscountPct}% Descuento Aplicado${paymentMethod === 'contra_entrega' ? ' (5% Base + 5% Efectivo)' : ' (Nómina)'}]` : ''}${specialNotes ? `\n[RECOMENDACIÓN / NOTA DE ENTREGA: ${specialNotes}]` : ''}`
+                payment_method: isCollaborator ? 'payroll_deduction' : paymentMethod,
+                payment_status: (isCollaborator || paymentMethod === 'payroll_deduction') ? 'payroll_authorized' : 'Pendiente',
+                logistics_data: isCollaborator ? {
+                    is_employee_order: true,
+                    collaborator_id: collaboratorInfo?.id || null,
+                    collaborator_name: collaboratorInfo?.contact_name || name,
+                    collaborator_document_id: collaboratorInfo?.document_id || finalIdentification,
+                    collaborator_discount_pct: 5,
+                    fulfillment_mode: effectiveDeliveryMode,
+                } : undefined,
+                special_notes: `${(isCollaborator || paymentMethod === 'payroll_deduction') ? '[NO COBRAR EN PUERTA — VENTA EMPLEADO DEDUCCIÓN NÓMINA PRE-AUTORIZADA]\n' : ''}${clientNotesHeader}${deliveryNoteTag}${packagingNoteTag}\n[ORIGIN: web]${isCollaborator ? `\n[COLABORADOR FRUFRESCO: ${collaboratorInfo?.contact_name || name} (Doc: ${collaboratorInfo?.document_id || finalIdentification}) - Beneficio 5% Descuento Aplicado (Nómina)]` : ''}${specialNotes ? `\n[RECOMENDACIÓN / NOTA DE ENTREGA: ${specialNotes}]` : ''}`
             };
 
             const orderItemsData = items.map(item => ({
                 product_id: (item as { id: string }).id,
                 quantity: item.quantity,
-                unit_price: item.price,
+                unit_price: (isCollaborator && (item as { id: string }).id !== CRATE_PRODUCT_ID)
+                    ? Math.round(item.price * 0.95)
+                    : item.price,
                 unit: item.unit,
                 variant_label: item.variant_label || null,
                 nickname: item.variant_label || null,
@@ -1480,6 +1534,14 @@ export default function CheckoutPage() {
                 }
                 clearCart();
                 submittingRef.current = false;
+                if (isCollaborator && fulfillmentMode === 'warehouse_pickup') {
+                    setCreatedPickupOrder({
+                        id: orderData.id,
+                        sequence_id: orderData.sequence_id ?? null,
+                        total: Number(orderData.total ?? finalOrderTotal),
+                    });
+                    return;
+                }
                 router.push(`/checkout/result?reference=${orderData.id}&sequence=${orderData.sequence_id}&created_at=${encodeURIComponent(orderData.created_at)}&status=cod_success`);
                 return;
             }
@@ -1954,7 +2016,10 @@ export default function CheckoutPage() {
                                             Colaborador FruFresco — Beneficio Activo
                                         </div>
                                         <div style={{ fontSize: '0.68rem', color: '#047857', fontWeight: '600' }}>
-                                            {collaboratorInfo?.contact_name || name} {collaboratorInfo?.role ? `• ${collaboratorInfo.role}` : ''} | <strong>{collaboratorDiscountPct}% de descuento directo</strong> aplicado en tus alimentos{paymentMethod === "contra_entrega" ? " (5% Base + 5% Efectivo)" : ""}
+                                            {collaboratorInfo?.contact_name || name} {collaboratorInfo?.role ? `• ${collaboratorInfo.role}` : ''} | <strong>5% de descuento directo</strong> aplicado (Solo Nómina)
+                                            {typeof collaboratorInfo?.monthly_cap_available_cop === 'number' && (
+                                                <> · Cupo mes disponible: <strong>${collaboratorInfo.monthly_cap_available_cop.toLocaleString('es-CO')}</strong></>
+                                            )}
                                         </div>
                                     </div>
                                 </div>
@@ -2207,6 +2272,14 @@ export default function CheckoutPage() {
                                                     style={{ width: '100%', padding: '0.35rem 0.65rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.76rem' }}
                                                 />
                                                 <input
+                                                    type="text"
+                                                    placeholder="Tu Cédula (CC) *"
+                                                    value={identification}
+                                                    onChange={(e) => handleIdChange(e.target.value)}
+                                                    className="checkout-input-modern"
+                                                    style={{ width: '100%', padding: '0.35rem 0.65rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.76rem' }}
+                                                />
+                                                <input
                                                     type="tel"
                                                     placeholder="Tu WhatsApp / Celular *"
                                                     value={phone}
@@ -2288,6 +2361,20 @@ export default function CheckoutPage() {
                                                 placeholder={t.fullNamePlaceholder + " *"}
                                                 value={name}
                                                 onChange={(e) => handleNameChange(e.target.value)}
+                                                className="checkout-input-modern"
+                                                style={{ width: '100%', padding: '0.5rem 0.75rem 0.5rem 2.1rem', borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '0.82rem', fontWeight: '500' }}
+                                            />
+                                        </div>
+
+                                        <div style={{ position: 'relative' }}>
+                                            <div style={{ position: 'absolute', left: '10px', top: 0, bottom: 0, display: 'flex', alignItems: 'center', color: 'var(--primary)', opacity: 0.5, pointerEvents: 'none' }}>
+                                                <CreditCard size={14} />
+                                            </div>
+                                            <input
+                                                type="text"
+                                                placeholder={locale === 'es' ? 'Cédula / CC *' : 'ID Number *'}
+                                                value={identification}
+                                                onChange={(e) => handleIdChange(e.target.value)}
                                                 className="checkout-input-modern"
                                                 style={{ width: '100%', padding: '0.5rem 0.75rem 0.5rem 2.1rem', borderRadius: '10px', border: '1px solid #E2E8F0', fontSize: '0.82rem', fontWeight: '500' }}
                                             />
@@ -2408,6 +2495,14 @@ export default function CheckoutPage() {
                                                     placeholder="Tu nombre completo *"
                                                     value={name}
                                                     onChange={(e) => handleNameChange(e.target.value)}
+                                                    className="checkout-input-modern"
+                                                    style={{ width: '100%', padding: '0.35rem 0.65rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.76rem' }}
+                                                />
+                                                <input
+                                                    type="text"
+                                                    placeholder="Tu Cédula (CC) *"
+                                                    value={identification}
+                                                    onChange={(e) => handleIdChange(e.target.value)}
                                                     className="checkout-input-modern"
                                                     style={{ width: '100%', padding: '0.35rem 0.65rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.76rem' }}
                                                 />
@@ -2911,7 +3006,8 @@ export default function CheckoutPage() {
                         </div>
 
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '8px' }}>
-                            {/* Wompi Online */}
+                            {/* Wompi Online (solo clientes externos) */}
+                            {!isCollaborator && (
                             <div
                                 onClick={() => handlePaymentMethodChange('wompi')}
                                 style={{
@@ -2973,9 +3069,10 @@ export default function CheckoutPage() {
                                     ))}
                                 </div>
                             </div>
+                            )}
 
-                            {/* Contra Entrega */}
-                            {(() => {
+                            {/* Contra Entrega (solo clientes externos) */}
+                            {!isCollaborator && (() => {
                                 const isCodExceeded = !isB2B && totalPrice > maxOrderHogarCod;
                                 return (
                                     <div
@@ -3021,7 +3118,45 @@ export default function CheckoutPage() {
                                 );
                             })()}
 
-                            {/* Opción Exclusiva: Deducción de Nómina (Crédito Empleado) - Escenario 229 SDD */}
+                            {/* Selector Recoger en Bodega vs Domicilio para Colaboradores (Escenario 544) */}
+                            {isCollaborator && (
+                                <div style={{ gridColumn: '1 / -1', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginTop: '4px' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setFulfillmentMode('warehouse_pickup')}
+                                        style={{
+                                            padding: '0.65rem 0.8rem', borderRadius: '10px', textAlign: 'left', cursor: 'pointer',
+                                            border: `2px solid ${fulfillmentMode === 'warehouse_pickup' ? '#047857' : '#CBD5E1'}`,
+                                            backgroundColor: fulfillmentMode === 'warehouse_pickup' ? '#ECFDF5' : '#FFFFFF'
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '800', fontSize: '0.8rem', color: '#064E3B' }}>
+                                            <QrCode size={15} /> Recoger en Bodega ($0 envío)
+                                        </div>
+                                        <div style={{ fontSize: '0.68rem', color: '#047857', marginTop: '2px' }}>
+                                            Genera comprobante QR para reclamar en bodega.
+                                        </div>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setFulfillmentMode('delivery')}
+                                        style={{
+                                            padding: '0.65rem 0.8rem', borderRadius: '10px', textAlign: 'left', cursor: 'pointer',
+                                            border: `2px solid ${fulfillmentMode === 'delivery' ? '#047857' : '#CBD5E1'}`,
+                                            backgroundColor: fulfillmentMode === 'delivery' ? '#ECFDF5' : '#FFFFFF'
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: '800', fontSize: '0.8rem', color: '#064E3B' }}>
+                                            <Truck size={15} /> Domicilio a Casa
+                                        </div>
+                                        <div style={{ fontSize: '0.68rem', color: '#047857', marginTop: '2px' }}>
+                                            Gratis desde ${empFreeShippingMin.toLocaleString('es-CO')} (si no, +${empDeliveryFee.toLocaleString('es-CO')}).
+                                        </div>
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* Opción Exclusiva: Deducción de Nómina (Crédito Empleado) - Escenario 229 / 544 SDD */}
                             {isCollaborator && (
                                 <div
                                     onClick={() => handlePaymentMethodChange('payroll_deduction')}
@@ -4384,6 +4519,48 @@ export default function CheckoutPage() {
                     }
                 }
             `}</style>
+            {/* Modal Comprobante Digital Móvil QR para Recogida en Bodega (Escenario 544) */}
+            {createdPickupOrder && (
+                <div style={{
+                    position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.72)', backdropFilter: 'blur(6px)',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999, padding: '1rem'
+                }}>
+                    <div style={{
+                        backgroundColor: '#FFFFFF', borderRadius: '20px', maxWidth: '400px', width: '100%',
+                        padding: '1.5rem', textAlign: 'center', border: '2px solid #10B981', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)'
+                    }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#ECFDF5', color: '#065F46', padding: '4px 12px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: '800', marginBottom: '0.75rem' }}>
+                            <CheckCircle2 size={14} /> COMPROBANTE RECOGIDA EN BODEGA
+                        </div>
+                        <h3 style={{ margin: '0 0 4px 0', fontSize: '1.2rem', fontWeight: '900', color: '#0F172A' }}>
+                            {createdPickupOrder.sequence_id ? `#PED-${createdPickupOrder.sequence_id}` : `#${createdPickupOrder.id.slice(0, 8).toUpperCase()}`}
+                        </h3>
+                        <p style={{ margin: '0 0 1rem 0', fontSize: '0.78rem', color: '#475569' }}>
+                            Muestra este código QR en bodega (Talento Humano) para retirar tu mercado. Descuento por nómina: <strong>${createdPickupOrder.total.toLocaleString('es-CO')} COP</strong>.
+                        </p>
+                        <div style={{ display: 'inline-block', padding: '14px', backgroundColor: '#FFFFFF', borderRadius: '14px', border: '1.5px solid #E2E8F0', marginBottom: '1rem' }}>
+                            <QRCodeSVG value={createdPickupOrder.id} size={180} level="M" />
+                        </div>
+                        <div style={{ fontSize: '0.74rem', color: '#047857', backgroundColor: '#F0FDF4', padding: '0.55rem 0.75rem', borderRadius: '10px', marginBottom: '1rem', fontWeight: '600' }}>
+                            {collaboratorInfo?.contact_name || name} · Envío: $0 · Cargo a Nómina Quincenal
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                const target = `/checkout/result?reference=${createdPickupOrder.id}&sequence=${createdPickupOrder.sequence_id || ''}&status=cod_success`;
+                                setCreatedPickupOrder(null);
+                                router.push(target);
+                            }}
+                            style={{
+                                width: '100%', padding: '0.75rem 1rem', borderRadius: '12px', border: 'none',
+                                backgroundColor: '#0D7A57', color: '#FFFFFF', fontWeight: '800', fontSize: '0.88rem', cursor: 'pointer'
+                            }}
+                        >
+                            Continuar al Resumen
+                        </button>
+                    </div>
+                </div>
+            )}
         </main>
     );
 }

@@ -974,10 +974,14 @@ function ContingencyPrintContent() {
     }, [orders, mode, isSingleExplicitOrder]);
 
     // Pedidos activos para remisiones o despachos (excluye FAC-IMP por defecto en lote de remisiones: 1 documento por carga)
+    // Escenario 544: En lote de remisiones de ruta, excluir pedidos warehouse_pickup (se entregan por QR en TH)
     const activePrintOrders = useMemo(() => {
-        const base = (mode === 'remissions' && !isSingleExplicitOrder && !includeFacImpGuides)
-            ? orders.filter(o => !isOrderInvoiceRequiredForPrint(o))
+        const withoutPickup = (mode === 'remissions' && !isSingleExplicitOrder)
+            ? orders.filter(o => (o as any).fulfillment_mode !== 'warehouse_pickup' && o.logistics_data?.fulfillment_mode !== 'warehouse_pickup')
             : orders;
+        const base = (mode === 'remissions' && !isSingleExplicitOrder && !includeFacImpGuides)
+            ? withoutPickup.filter(o => !isOrderInvoiceRequiredForPrint(o))
+            : withoutPickup;
         if (mode !== 'remissions') return base;
         return base.map((o) => projectOrderFromDispatchSnapshot(o));
     }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides]);

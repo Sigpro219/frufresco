@@ -68,6 +68,7 @@ export async function GET(req: Request) {
                     .select('id, sequence_id, created_at, logistics_data, profiles(company_name, contact_name)')
                     .eq('delivery_date', date)
                     .in('status', [...OPERATIONAL_STATUSES])
+                    .neq('payment_method', 'payroll_deduction')
                     .order('id', { ascending: true })
                     .range(from, to),
             1000

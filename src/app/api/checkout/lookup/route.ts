@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { getCollaboratorMonthlyQuota } from '@/lib/hr/employeeQuota';
 
 export const dynamic = 'force-dynamic';
 
@@ -44,6 +45,7 @@ export async function POST(request: Request) {
             address: string;
             phone: string;
             email?: string;
+            nit?: string;
             latitude: number | null;
             longitude: number | null;
         } | null = null;
@@ -89,7 +91,7 @@ export async function POST(request: Request) {
         if (rawPhone && rawPhone.length >= 10) {
             const { data: profByPhone } = await supabase
                 .from('profiles')
-                .select('id, contact_name, address, phone, contact_phone, email, latitude, longitude, logistics_data')
+                .select('id, contact_name, address, phone, contact_phone, email, nit, latitude, longitude, logistics_data')
                 .or(`phone.eq.${rawPhone},contact_phone.eq.${rawPhone}`)
                 .order('created_at', { ascending: false })
                 .limit(1);
@@ -102,6 +104,7 @@ export async function POST(request: Request) {
                     address: matchedProfile.address || '',
                     phone: matchedProfile.contact_phone || matchedProfile.phone || rawPhone,
                     email: matchedProfile.email || undefined,
+                    nit: matchedProfile.nit && matchedProfile.nit !== '222222222222' ? matchedProfile.nit : undefined,
                     latitude: matchedProfile.latitude ? parseFloat(matchedProfile.latitude) : null,
                     longitude: matchedProfile.longitude ? parseFloat(matchedProfile.longitude) : null
                 };
@@ -246,6 +249,18 @@ export async function POST(request: Request) {
 
                 const compiledBeneficiaries = Array.from(beneficiariesMap.values());
 
+                let quotaInfo: { availableCop: number; exceeded: boolean } | null = null;
+                if (matchedCollaborator?.id) {
+                    try {
+                        const q = await getCollaboratorMonthlyQuota(supabase, matchedCollaborator.id);
+                        if (q) {
+                            quotaInfo = { availableCop: q.availableCop, exceeded: q.exceeded };
+                        }
+                    } catch (qErr) {
+                        console.warn('Error computing collaborator monthly quota in lookup:', qErr);
+                    }
+                }
+
                 return NextResponse.json({
                     verified: true,
                     profile_id: clientRecord.id,
@@ -253,6 +268,7 @@ export async function POST(request: Request) {
                     address: clientRecord.address,
                     phone: clientRecord.phone,
                     email: clientRecord.email,
+                    nit: (clientRecord as any).nit || undefined,
                     latitude: clientRecord.latitude,
                     longitude: clientRecord.longitude,
                     beneficiaries: compiledBeneficiaries,
@@ -261,7 +277,9 @@ export async function POST(request: Request) {
                         id: matchedCollaborator.id,
                         contact_name: matchedCollaborator.contact_name,
                         document_id: matchedCollaborator.document_id,
-                        role: matchedCollaborator.role
+                        role: matchedCollaborator.role,
+                        monthly_cap_available_cop: quotaInfo?.availableCop ?? null,
+                        monthly_cap_exceeded: quotaInfo?.exceeded ?? false
                     } : null
                 });
             } else {

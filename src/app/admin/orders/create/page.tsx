@@ -372,10 +372,11 @@ function CreateOrderContent() {
     const [isContractExpired, setIsContractExpired] = useState(false);
     const [activeEquivalenceRow, setActiveEquivalenceRow] = useState<number | null>(null);
 
-    // Escenario 228: Colaboradores FruFresco & Descuento Nómina / Efectivo
+    // Escenario 544: Colaboradores FruFresco (5% único + solo Deducción de Nómina + Modalidad Bodega/Domicilio)
     const [collaboratorsList, setCollaboratorsList] = useState<any[]>([]);
     const [isCollaboratorOrder, setIsCollaboratorOrder] = useState(false);
     const [selectedCollaboratorInfo, setSelectedCollaboratorInfo] = useState<any>(null);
+    const [collabFulfillmentMode, setCollabFulfillmentMode] = useState<'delivery' | 'warehouse_pickup'>('delivery');
 
     // Form State
     const [clientType, setClientType] = useState(searchParams.get('type')?.toUpperCase() === 'B2C' ? 'B2C' : 'B2B');
@@ -1864,7 +1865,8 @@ function CreateOrderContent() {
         if (matchedCollab) {
             setIsCollaboratorOrder(true);
             setSelectedCollaboratorInfo(matchedCollab);
-            showToast(`Colaborador Reconocido: ${matchedCollab.contact_name} (${matchedCollab.role || 'Personal FruFresco'}). Beneficio del 5% aplicado.`, 'success');
+            setPaymentMethod('payroll_deduction');
+            showToast(`Colaborador Reconocido: ${matchedCollab.contact_name} (${matchedCollab.role || 'Personal FruFresco'}). Beneficio del 5% aplicado (Solo Nómina).`, 'success');
         } else {
             setIsCollaboratorOrder(false);
             setSelectedCollaboratorInfo(null);
@@ -2985,11 +2987,10 @@ function CreateOrderContent() {
         });
     };
 
-    // Escenario 228: Cálculo de porcentaje de descuento para colaboradores (5% base + 5% efectivo adicional)
+    // Escenario 544: Descuento único del 5% para colaboradores (solo pago por nómina)
     const getCollaboratorDiscountPct = () => {
         if (clientType !== 'B2C' || !isCollaboratorOrder) return 0;
-        const isCash = paymentMethod === 'contra_entrega';
-        return isCash ? 10 : 5; // 10% si paga contra entrega (efectivo), 5% si paga por nómina/transferencia/wompi
+        return 5;
     };
 
     const calculateGrossTotal = () => {
@@ -5463,39 +5464,51 @@ ${primaryAdminNotes}`.trim();
                     collaborator_name: collabEmployeeName,
                     collaborator_document_id: collabDocId,
                     collaborator_discount_pct: collabDiscountPct,
-                    is_payroll_deduction: isCollabPayroll
+                    is_payroll_deduction: isCollabPayroll,
+                    fulfillment_mode: collabFulfillmentMode,
                 } : {})
             };
 
-            const { data: order, error: orderError } = await supabase
+            const baseOrderInsert: Record<string, any> = {
+                profile_id: finalProfileId,
+                purchase_order_number: effectivePo || (effectiveSolped ? `SOLPED: ${effectiveSolped}` : null),
+                total: primaryForceZero ? 0 : primaryFin.total,
+                total_weight_kg: primaryFin.weight,
+                subtotal: primaryForceZero ? 0 : primaryFin.subtotal,
+                tax: primaryForceZero ? 0 : primaryFin.tax,
+                status: 'pending_approval',
+                payment_status: isExoneratedZero ? 'Exonerado' : (isCollabPayroll ? 'payroll_authorized' : 'Pendiente'),
+                payment_method: orderNature === 'replacement' ? 'reposicion_garantia' : isGiftRemissionClient ? 'obsequio_cortesia' : (isCollaboratorOrder ? 'payroll_deduction' : paymentMethod),
+                origin: 'Admin Panel',
+                origin_source: orderNature === 'replacement' && originSource === 'phone' ? 'customer_service' : originSource,
+                delivery_date: deliveryDate,
+                delivery_slot: finalDeliverySlot,
+                admin_notes: primaryAdminNotes,
+                shipping_address: (isCollaboratorOrder && collabFulfillmentMode === 'warehouse_pickup') ? 'RECOGIDA EN BODEGA CENTRAL FRUFRESCO' : shippingAddress,
+                latitude: latitude,
+                longitude: longitude,
+                is_manual_delivery: isManualDelivery,
+                manual_delivery_time: manualDeliveryTime || null,
+                manual_delivery_margin: manualDeliveryMargin,
+                manual_delivery_note: manualDeliveryNote || null,
+                logistics_data: enrichedLogisticsData,
+                document_url: permanentDocumentUrl || documentUrl || null,
+                fulfillment_mode: (clientType === 'B2C' && isCollaboratorOrder) ? collabFulfillmentMode : 'delivery',
+                delivery_fee: 0,
+            };
+
+            let { data: order, error: orderError } = await supabase
                 .from('orders')
-                .insert({
-                    profile_id: finalProfileId,
-                    purchase_order_number: effectivePo || (effectiveSolped ? `SOLPED: ${effectiveSolped}` : null),
-                    total: primaryForceZero ? 0 : primaryFin.total,
-                    total_weight_kg: primaryFin.weight,
-                    subtotal: primaryForceZero ? 0 : primaryFin.subtotal,
-                    tax: primaryForceZero ? 0 : primaryFin.tax,
-                    status: 'pending_approval',
-                    payment_status: isExoneratedZero ? 'Exonerado' : 'Pendiente',
-                    payment_method: orderNature === 'replacement' ? 'reposicion_garantia' : isGiftRemissionClient ? 'obsequio_cortesia' : paymentMethod,
-                    origin: 'Admin Panel',
-                    origin_source: orderNature === 'replacement' && originSource === 'phone' ? 'customer_service' : originSource,
-                    delivery_date: deliveryDate,
-                    delivery_slot: finalDeliverySlot,
-                    admin_notes: primaryAdminNotes,
-                    shipping_address: shippingAddress,
-                    latitude: latitude,
-                    longitude: longitude,
-                    is_manual_delivery: isManualDelivery,
-                    manual_delivery_time: manualDeliveryTime || null,
-                    manual_delivery_margin: manualDeliveryMargin,
-                    manual_delivery_note: manualDeliveryNote || null,
-                    logistics_data: enrichedLogisticsData,
-                    document_url: permanentDocumentUrl || documentUrl || null
-                })
+                .insert(baseOrderInsert)
                 .select()
                 .single();
+
+            if (orderError && orderError.code === '42703') {
+                const { fulfillment_mode: _fm, delivery_fee: _df, ...coreOrder } = baseOrderInsert;
+                const retry = await supabase.from('orders').insert(coreOrder).select().single();
+                order = retry.data;
+                orderError = retry.error;
+            }
 
             if (orderError) {
                 console.error('Order Insert Error Detail:', orderError);
@@ -5563,14 +5576,21 @@ ${primaryAdminNotes}`.trim();
                             type: "exit",
                             reference_type: "employee_sale",
                             reference_id: order.id,
+                            payroll_amount_cop: lineTotal,
+                            collaborator_id: selectedCollaboratorInfo?.id || null,
                             notes: `[VENTA NÓMINA HOGAR] Pedido ${orderTag} | Columna N: ${formatNumber(qtyNum, 2)} ${uom} | Empleado: ${collabEmployeeName} (Doc: ${collabDocId}) | Valor Nómina: $${formatNumber(lineTotal)}`,
                             created_at: deliveryIso
                         };
                     });
 
-                    const { error: payrollErr } = await supabase
+                    let { error: payrollErr } = await supabase
                         .from("inventory_movements")
                         .insert(payrollMovements);
+                    if (payrollErr && payrollErr.code === '42703') {
+                        const stripped = payrollMovements.map(({ payroll_amount_cop: _a, collaborator_id: _c, ...rest }) => rest);
+                        const fb = await supabase.from("inventory_movements").insert(stripped);
+                        payrollErr = fb.error;
+                    }
 
                     if (payrollErr) {
                         console.error("Error insertando movimientos de nómina de colaborador:", payrollErr);
@@ -11350,13 +11370,43 @@ ${primaryAdminNotes}`.trim();
                                                 cursor: 'pointer'
                                             }}
                                         >
-                                            <option value="contra_entrega">Contra Entrega / Efectivo {isCollaboratorOrder ? '(10% Descuento Total)' : ''}</option>
-                                            {isCollaboratorOrder && (
-                                                <option value="payroll_deduction">Deducción de Nómina (5% Descuento • Cuentas x Cobrar)</option>
+                                            {isCollaboratorOrder ? (
+                                                <option value="payroll_deduction">Deducción de Nómina (5% Descuento • Único método colaborador)</option>
+                                            ) : (
+                                                <>
+                                                    <option value="contra_entrega">Contra Entrega / Efectivo</option>
+                                                    <option value="transferencia">Transferencia Anticipada</option>
+                                                    <option value="wompi">Wompi / Link Digital</option>
+                                                </>
                                             )}
-                                            <option value="transferencia">Transferencia Anticipada {isCollaboratorOrder ? '(5% Descuento)' : ''}</option>
-                                            <option value="wompi">Wompi / Link Digital {isCollaboratorOrder ? '(5% Descuento)' : ''}</option>
                                         </select>
+
+                                        {isCollaboratorOrder && (
+                                            <div style={{ marginTop: '0.45rem', display: 'flex', gap: '8px' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setCollabFulfillmentMode('delivery')}
+                                                    style={{
+                                                        flex: 1, padding: '0.4rem 0.6rem', borderRadius: '7px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer',
+                                                        border: `1.5px solid ${collabFulfillmentMode === 'delivery' ? '#047857' : '#CBD5E1'}`,
+                                                        backgroundColor: collabFulfillmentMode === 'delivery' ? '#ECFDF5' : '#FFFFFF', color: '#065F46'
+                                                    }}
+                                                >
+                                                    Domicilio
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setCollabFulfillmentMode('warehouse_pickup')}
+                                                    style={{
+                                                        flex: 1, padding: '0.4rem 0.6rem', borderRadius: '7px', fontSize: '0.74rem', fontWeight: '700', cursor: 'pointer',
+                                                        border: `1.5px solid ${collabFulfillmentMode === 'warehouse_pickup' ? '#047857' : '#CBD5E1'}`,
+                                                        backgroundColor: collabFulfillmentMode === 'warehouse_pickup' ? '#ECFDF5' : '#FFFFFF', color: '#065F46'
+                                                    }}
+                                                >
+                                                    Recoger en Bodega (QR)
+                                                </button>
+                                            </div>
+                                        )}
 
                                         {/* Escenario 228: Desglose Visual de Beneficio para Colaboradores */}
                                         {isCollaboratorOrder && (

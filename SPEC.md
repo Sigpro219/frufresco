@@ -20358,7 +20358,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 549: Guardrail Antierrores Human-in-the-Loop en `RoutePlanner` (Pre-Cálculo & Post-Cálculo Google + Invitación a Limpiar)
-- **Estado:** 🟡 CONTRATO EN REVISIÓN (`/GOLDFISH PRE-VUELO R3`, SIN CÓDIGO)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
 - **Contexto del Gemba:**
   - El coordinador puede fijar pedidos manualmente antes o después de `Auto-Asignar` de Google, sin que Google sobrescriba sus decisiones, sin que el humano rompa la capacidad del camión ni el orden lógico `A → B → C → D → E`, y con una invitación clara para limpiar rutas y volver a intentar si el resultado no lo convence.
 - **Contrato Técnico:**

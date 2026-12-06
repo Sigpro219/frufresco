@@ -328,9 +328,19 @@ export async function recalculateAndSyncProductPrices(
             console.warn('commercial_overrides upsert notice:', coErr);
         }
 
-        const { data: models, error: mErr } = await supabaseClient
+        const modelsRes = await supabaseClient
             .from('pricing_models')
-            .select('id, name, base_margin_percent, is_base_model');
+            .select('id, name, base_margin_percent, is_base_model, pricing_mode');
+
+        let models: any[] | null = modelsRes.data;
+        let mErr: any = modelsRes.error;
+        if (mErr && mErr.code === '42703') {
+            const fbModels = await supabaseClient
+                .from('pricing_models')
+                .select('id, name, base_margin_percent, is_base_model');
+            models = fbModels.data;
+            mErr = fbModels.error;
+        }
 
         if (mErr || !models || models.length === 0) {
             return { success: false, error: mErr?.message || 'No pricing models found' };
@@ -356,7 +366,11 @@ export async function recalculateAndSyncProductPrices(
 
         const pmpUpdates: Array<{ model_id: string; product_id: string; price: number; updated_at: string }> = [];
 
-        models.forEach((m: { id: string; name: string; base_margin_percent: number }) => {
+        models.forEach((m: { id: string; name: string; base_margin_percent: number; pricing_mode?: string }) => {
+            // Escenario 544: Blindaje anti-sobrescritura para listas de precio manuales fijas (ej. Lista Colaboradores & Segundas)
+            if (m.pricing_mode === 'manual_fixed' || m.name === 'Lista Colaboradores & Segundas') {
+                return;
+            }
             const explicitRuleMargin = rulesMap.get(m.id);
             const isZeroMarginCorporate = m.id === FAMILIA_CORTES_CORPORATIVO_ID;
             let marginPct: number;
@@ -486,9 +500,17 @@ export async function batchRecalculateAndSyncPrices(
             return { success: false, processed: 0, error: 'No products found' };
         }
 
-        const { data: rawModels } = await supabaseClient
+        const rawModelsRes = await supabaseClient
             .from('pricing_models')
-            .select('id, name, base_margin_percent, is_base_model, b2c_autosync_enabled, autosync_days');
+            .select('id, name, base_margin_percent, is_base_model, b2c_autosync_enabled, autosync_days, pricing_mode');
+
+        let rawModels: any[] | null = rawModelsRes.data;
+        if (rawModelsRes.error && rawModelsRes.error.code === '42703') {
+            const fbRaw = await supabaseClient
+                .from('pricing_models')
+                .select('id, name, base_margin_percent, is_base_model, b2c_autosync_enabled, autosync_days');
+            rawModels = fbRaw.data;
+        }
 
         if (!rawModels || rawModels.length === 0) {
             return { success: false, processed: 0, error: 'No pricing models found' };
@@ -498,7 +520,9 @@ export async function batchRecalculateAndSyncPrices(
         const bogotaNowStr = new Date().toLocaleString('en-US', { timeZone: 'America/Bogota' });
         const bogotaDayOfWeek = new Date(bogotaNowStr).getDay();
 
-        const models = (rawModels as PricingModelRow[]).filter((m) => {
+        const models = (rawModels as Array<PricingModelRow & { pricing_mode?: string }>).filter((m) => {
+            // Escenario 544: Jamás recalcular ni sobrescribir listas con pricing_mode = 'manual_fixed'
+            if (m.pricing_mode === 'manual_fixed' || m.name === 'Lista Colaboradores & Segundas') return false;
             if (!options?.isMidnightCron) return true;
             if (m.b2c_autosync_enabled === false) return false;
             const days = Array.isArray(m.autosync_days) ? m.autosync_days : [0, 1, 2, 3, 4, 5, 6];

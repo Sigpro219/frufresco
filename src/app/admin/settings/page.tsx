@@ -282,6 +282,8 @@ export default function AdminSettingsPage() {
 
         const defaultSettings = [
             { key: 'delivery_fee', value: '5000', description: 'Costo de envío estándar' },
+            { key: 'employee_free_shipping_min', value: '100000', description: 'Monto mínimo de pedido (COP) para domicilio gratis a colaboradores' },
+            { key: 'employee_delivery_fee', value: '5000', description: 'Valor del domicilio (COP) para colaboradores cuando no superan el mínimo' },
             { key: 'email_notifications_mode', value: 'sandbox', description: 'Modo de Notificaciones por Correo Saliente' },
             { key: 'email_sandbox_recipient', value: 'auditoria.investment@gmail.com', description: 'Correo Destino para Modo Pruebas / Sandbox' },
             { key: 'min_order_hogar', value: '150000', description: 'Pedido mínimo para la Línea Hogar' },
@@ -678,7 +680,7 @@ export default function AdminSettingsPage() {
                             boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.01)'
                         }}>
                             {(() => {
-                                const opKeys = ['store_status', 'friogan_storefront_mode', 'store_vacation_config', 'email_notifications_mode', 'email_sandbox_recipient', 'delivery_fee', 'min_order_hogar', 'max_order_hogar_cod', 'min_order_institucional', 'enable_b2b_lead_capture', 'enable_cutoff_rules', 'allow_sunday_deliveries', 'allow_holiday_deliveries', 'b2c_delivery_allowed_days', 'max_future_delivery_days', 'packaging_fee_enabled', 'packaging_fee_percentage', 'packaging_fee_note'];
+                                const opKeys = ['store_status', 'friogan_storefront_mode', 'store_vacation_config', 'email_notifications_mode', 'email_sandbox_recipient', 'delivery_fee', 'employee_free_shipping_min', 'employee_delivery_fee', 'min_order_hogar', 'max_order_hogar_cod', 'min_order_institucional', 'enable_b2b_lead_capture', 'enable_cutoff_rules', 'allow_sunday_deliveries', 'allow_holiday_deliveries', 'b2c_delivery_allowed_days', 'max_future_delivery_days', 'packaging_fee_enabled', 'packaging_fee_percentage', 'packaging_fee_note'];
                                 return settings
                                     .filter(s => opKeys.includes(s.key))
                                     .sort((a, b) => opKeys.indexOf(a.key) - opKeys.indexOf(b.key))
@@ -1002,6 +1004,8 @@ export default function AdminSettingsPage() {
                                         }}>
                                             <h4 style={{ margin: '0 0 8px 0', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textMain, textTransform: 'uppercase', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                 {setting.key === 'delivery_fee' ? 'Costo de Envío' :
+                                                 setting.key === 'employee_free_shipping_min' ? 'Mínimo Envío Gratis Empleados' :
+                                                 setting.key === 'employee_delivery_fee' ? 'Costo Envío Empleados' :
                                                  setting.key === 'email_notifications_mode' ? <><Mail size={14} style={{ color: 'var(--primary)' }} /> Notificaciones por Correo Saliente</> :
                                                  setting.key === 'email_sandbox_recipient' ? <><Mail size={14} style={{ color: '#D97706' }} /> Correo Destino Modo Pruebas (Sandbox)</> :
                                                  setting.key === 'min_order_hogar' ? 'Mínimo Hogar' :

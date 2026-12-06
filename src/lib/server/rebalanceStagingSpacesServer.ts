@@ -126,19 +126,32 @@ async function rebalanceSingleDateUnsafe(
     supabaseAdmin: SupabaseClient,
     targetDate: string
 ): Promise<{ spacesMap: Record<string, number[]>; updatedCount: number }> {
-    const { data: ordersForDate, error } = await supabaseAdmin
-        .from('orders')
-        .select(
+    const runQuery = (excludePickup: boolean) => {
+        let q = supabaseAdmin
+            .from('orders')
+            .select(
+                `
+                id, sequence_id, status, delivery_date, warehouse_spaces, total_weight_kg, logistics_data,
+                order_items (
+                    quantity,
+                    unit,
+                    products ( unit_of_measure, weight_kg )
+                )
             `
-            id, sequence_id, status, delivery_date, warehouse_spaces, total_weight_kg, logistics_data,
-            order_items (
-                quantity,
-                unit,
-                products ( unit_of_measure, weight_kg )
             )
-        `
-        )
-        .eq('delivery_date', targetDate);
+            .eq('delivery_date', targetDate);
+        if (excludePickup) {
+            q = q.neq('fulfillment_mode', 'warehouse_pickup');
+        }
+        return q;
+    };
+
+    let { data: ordersForDate, error } = await runQuery(true);
+    if (error && error.code === '42703') {
+        const fb = await runQuery(false);
+        ordersForDate = fb.data;
+        error = fb.error;
+    }
 
     if (error) {
         throw new Error(

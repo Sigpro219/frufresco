@@ -34,18 +34,22 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
     useEffect(() => {
         setIsMounted(true);
         if (typeof window !== 'undefined') {
-            const name = localStorage.getItem('checkout_name') || '';
-            const phone = localStorage.getItem('checkout_phone') || '';
-            const email = localStorage.getItem('checkout_email') || '';
-            const id = localStorage.getItem('checkout_identification') || '';
+            const name = (localStorage.getItem('checkout_name') || '').trim();
+            const phone = (localStorage.getItem('checkout_phone') || '').trim();
+            const email = (localStorage.getItem('checkout_email') || '').trim();
+            const id = (localStorage.getItem('checkout_identification') || '').trim();
 
-            if (name && (phone || email || id)) {
+            const hasValidPhone = phone.replace(/\D/g, '').length >= 7;
+            const hasValidEmail = email.includes('@');
+            const hasValidId = id.length >= 4;
+
+            if (name && (hasValidPhone || hasValidEmail || hasValidId)) {
                 // Get clean first name
                 const firstName = name.split(' ')[0];
                 setSavedName(firstName);
-                setSavedPhone(phone);
-                setSavedEmail(email);
-                setSavedId(id);
+                setSavedPhone(hasValidPhone ? phone : '');
+                setSavedEmail(hasValidEmail ? email : '');
+                setSavedId(hasValidId ? id : '');
             }
         }
     }, []);
@@ -63,6 +67,10 @@ export default function ReorderHeroBanner({ variant = 'banner' }: { variant?: 'b
     }, [showRecentModal, showLookupModal]);
 
     const handleQuickReorder = async (targetOrderId?: string) => {
+        if (!savedEmail && !savedPhone && !savedId) {
+            setShowLookupModal(true);
+            return;
+        }
         setLoading(true);
         setFeedbackMsg(null);
         try {
