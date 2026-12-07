@@ -5,6 +5,7 @@ import Link from "next/link";
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useAuth } from "../../../lib/authContext";
 import { isAbortError } from "@/lib/errorUtils";
+import { reportErrorToBlackBox } from "@/lib/telemetry/gembaBlackBox";
 import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
@@ -1723,6 +1724,14 @@ export default function ProcurementPage() {
 
         if (newP) providerId = newP.id;
       } catch (err: any) {
+        reportErrorToBlackBox({
+          source: 'ops',
+          severity: 'error',
+          module: 'ops-compras-provider-create',
+          error: err,
+          userId: user?.id,
+          userRole: profile?.role,
+        });
         setFormError("Error creando proveedor: " + err.message);
         setSubmitting(false);
         return;
@@ -1847,22 +1856,12 @@ export default function ProcurementPage() {
           });
           if (sumQuantity > 0 && sumTotalCost > 0) {
             const pppCost = Math.round((sumTotalCost / sumQuantity) * 100) / 100;
-            const { error: cmErr } = await supabase.from('commercial_cost_matrix').upsert({
+            await supabase.from('commercial_cost_matrix').upsert({
               product_id: selectedTask.product_id,
               manual_cost: pppCost,
-              effective_date: operationDate,
-              notes: 'Calculado reactivamente vía PPP diario desde /ops/compras (DT-11)',
               is_active: true,
               updated_at: new Date().toISOString()
             }, { onConflict: 'product_id' });
-            if (cmErr) {
-              await supabase.from('commercial_cost_matrix').upsert({
-                product_id: selectedTask.product_id,
-                manual_cost: pppCost,
-                is_active: true,
-                updated_at: new Date().toISOString()
-              }, { onConflict: 'product_id' });
-            }
           }
         }
       } catch (pppErr) {
@@ -1886,6 +1885,14 @@ export default function ProcurementPage() {
         setSelectedTask(null);
       }, 600);
     } catch (e: any) {
+      reportErrorToBlackBox({
+        source: 'ops',
+        severity: 'error',
+        module: 'ops-compras-register-purchase',
+        error: e,
+        userId: user?.id,
+        userRole: profile?.role,
+      });
       showToast("Error: " + (e?.message || e), "error");
     } finally {
       submitLockRef.current = false;

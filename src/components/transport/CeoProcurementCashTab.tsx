@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import { THEME, formatMoney } from '@/lib/adminTheme';
 import { getBogotaDateString, getBogotaDayRangeUtcIso, addBogotaDays } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
@@ -601,6 +602,12 @@ export default function CeoProcurementCashTab() {
       setWeeklyMedianByKey(computeWeeklyMedianPriceByProduct((weekPurchasesRes.data || []) as any[]));
     } catch (err) {
       console.error('Error cargando CeoProcurementCashTab:', err);
+      reportErrorToBlackBox({
+        source: 'client',
+        severity: 'error',
+        module: 'ceo-procurement-cash-tab',
+        error: err,
+      });
     } finally {
       setLoading(false);
     }
@@ -638,6 +645,12 @@ export default function CeoProcurementCashTab() {
       if (error) throw error;
       showTempFeedback(`Sublista "${sublistName}" asignada.`);
     } catch (err: any) {
+      reportErrorToBlackBox({
+        source: 'client',
+        severity: 'error',
+        module: 'ceo-procurement-assign-sublist',
+        error: err,
+      });
       alert('Error guardando asignación: ' + (err?.message || err));
     } finally {
       setSavingAssignment(null);
@@ -720,6 +733,12 @@ export default function CeoProcurementCashTab() {
       showTempFeedback(`Caja de ${formatMoney(cleanAmount)} asignada a ${buyer.buyerName} (${selectedDate}, pendiente aceptar turno).`);
       await loadData();
     } catch (err: any) {
+      reportErrorToBlackBox({
+        source: 'client',
+        severity: 'error',
+        module: 'ceo-procurement-assign-cash',
+        error: err,
+      });
       alert('Error asignando efectivo: ' + (err?.message || err));
     } finally {
       setAssigningInlineBuyerId(null);

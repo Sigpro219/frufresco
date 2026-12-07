@@ -571,7 +571,7 @@ export default function TransportControlTower() {
             try {
                 const { data: cProfiles } = await supabase
                     .from('profiles')
-                    .select('id, company_name, contact_name, needs_crates, crate_balance, parent_id, is_corporate_parent');
+                    .select('id, nit, company_name, contact_name, needs_crates, crate_balance, parent_id, is_corporate_parent');
                 if (cProfiles && isMounted.current) {
                     setCrateProfiles(cProfiles);
                 }

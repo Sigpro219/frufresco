@@ -20622,7 +20622,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **Paso 5 (`PASS`):** `/ops/control-caja` cuadró al centavo (`Aceptado − Efectivo = Vueltas`), la última fila fue 100% clickeable sobre `#ops-main-footer`, y el modal `Recibos` mostró `cantidad × precio unitario`, `0` recuadros `"Sin Foto"` y compras a `CRÉDITO` en celeste.
 
 ### Escenario 559: Blindaje RLS Seguro de `providers` (`is_staff`), Caja Negra Forense Supabase (`gembaBlackBox` + `global-error`) & Ajustes Post-Vuelo
-- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO E2E EN SANDBOX (`2026-12-07`)
+- **Estado:** 🟢 IMPLEMENTADO, VERIFICADO E2E & CERTIFICADO (`/GOLDFISH POST-VUELO`)
 - **Contexto:**
   - La auditoría `/goldfish` Pre-Vuelo detectó que `supabase/migrations/20260724_fix_providers_rls_tesorero.sql` incluye `OR auth.uid() IS NOT NULL`, exponiendo `public.providers` a clientes B2B/B2C, y que en Sandbox `xqhjlfhjnnrmwvklppsh` el rol `COMPRADOR` sufre `HTTP 403` al crear/listar proveedores.
   - Compuerta 4 exige **Caja Negra** en producción. Dado que el proyecto opera sobre Supabase/PostgreSQL sin `SENTRY_DSN` externo, se adopta telemetría forense nativa en Supabase (`$0` costo adicional).
@@ -20634,8 +20634,9 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - `reportErrorToBlackBox({ source, severity, module, route, error, userId, userRole, metadata })`: inserción fire-and-forget no bloqueante hacia `system_telemetry_errors` vía `supabase` (con deduplicación corta en memoria para evitar tormentas de errores y fallback a `console.error` estructurado).
      - `src/app/global-error.tsx`: Error Boundary global del App Router que reporta excepciones no capturadas a `reportErrorToBlackBox` y muestra UI limpia de recuperación sin romper hidratación.
      - Instrumentar captura de errores críticos en los flujos de Compras & Caja (`src/app/ops/compras/page.tsx` al fallar creación/registro de compra o proveedor, y `src/components/transport/CeoProcurementCashTab.tsx` al fallar `loadData`/asignación).
-  3. **Ajuste Menor Post-Vuelo (`src/app/admin/transport/page.tsx`):**
+  3. **Ajustes Post-Vuelo (`src/app/admin/transport/page.tsx` + `src/app/ops/compras/page.tsx`):**
      - Incluir `nit` en `.select(...)` de `profiles` en `L574` para que `L1968` (`p.nit || p.id?.slice(0, 8) || 'N/A'`) muestre el NIT real cuando exista.
+     - En `src/app/ops/compras/page.tsx` (`commercial_cost_matrix.upsert`), enviar únicamente columnas reales (`product_id`, `manual_cost`, `is_active`, `updated_at`), eliminando `effective_date` y `notes` que provocaban `HTTP 400` en red antes del fallback.
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1:** Aplicada la migración en Sandbox (`xqhjlfhjnnrmwvklppsh`), `nelsonbautiista01@gmail.com` (`COMPRADOR`) lista y registra compras en `/ops/compras` (Paso 2b) y ejecuta `Devolver / Anular` (Paso 4b) en el Playbook E2E sin `HTTP 403`.
   - **GC-2:** Un usuario con `role: 'b2b_client'` o `'b2c_client'` NO puede leer ni escribir `public.providers` (`is_staff(auth.uid()) === false`).
