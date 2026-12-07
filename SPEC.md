@@ -20872,3 +20872,68 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3 (Continuidad 17:00 COT):** Una compra registrada antes de las 17:00 COT que siga en `pending_pickup` (o dentro de un despacho `assigned`/`accepted`/`delivered_awaiting_reception`) sigue visible tanto en `/ops/recogida` como en `/display/recogida` después de las 17:00 COT.
   - **GC-4 (Retorno Compras sin residuo flotante):** Al rechazar totalmente un ítem en plaza, `procurement_tasks.total_purchased` vuelve exactamente a `0` (`status: 'pending'`) sin residuos `1e-16`.
   - **GC-5 (Compilación y Tests):** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs` y `npx.cmd tsx --test tests/recogida/recogidaRailEngine.test.ts` pasan al 100%.
+
+---
+
+### Escenario 568: Poka-Yoke de Recuperación Autónoma — Botón "Limpiar / Deshacer Columna" (Por Lote OCR o Columna Completa con Doble Comprobación) en Balance Diario (`InventoryDailyBalanceTab.tsx`)
+- **Estado:** `🟢 IMPLEMENTADO & CERTIFICADO (/GOLDFISH POST-VUELO)`
+- **Causa Raíz del Gemba (Incidente `05/12/2026` — `#130 Tomate larga vida 565 kg`, `#3 Albahaca 0,70 kg`, 67 SKUs):**
+  - El `05/12/2026`, la planilla física de Conteo Físico (`CamScanner 5-12-26 14.22`, 10 páginas) se cargó previamente sobre `Col G (COMPRAS / purchase_reception)` antes de cargar la planilla real de Compras (`WhatsApp Scan 2026-12-05 at 12.54.54`). Los 44 SKUs presentes en ambas fueron sobrescritos (`[CONCILIACION_REEMPLAZO_OPS]`), pero **67 SKUs** (`4.560,45 kg`) sin compra ese día quedaron contaminando `Col G` con los saldos exactos de `Col T`.
+  - Sin una herramienta de reversión en UI, la jefatura de inventarios se veía obligada a borrar celda por celda o pedir limpieza manual en BD.
+- **Contrato Técnico (`src/lib/inventory/clearableBalanceColumns.ts`, `src/app/api/inventory/clear-column/route.ts` y `src/components/InventoryDailyBalanceTab.tsx`):**
+  1. **Columnas Habilitadas (Tipo `ClearableBalanceColumn = 'F' | 'G' | 'Q' | 'T'`):**
+     - **Normalización Sandbox unificada:** En las 4 columnas, evaluar `const normalizedRef = ref.replace(/^sandbox_/, '')`.
+     - **Aislamiento estricto Oficial vs. Sandbox:** Un movimiento es Sandbox si `(m.reference_type || '').toLowerCase().startsWith('sandbox_') || (m.notes || '').includes('[SANDBOX]')`. Cuando `isSandbox === true`, solo selecciona movimientos Sandbox; cuando `isSandbox === false` (Oficial), excluye estrictamente movimientos Sandbox.
+     - `F` (**Correcciones**): movimientos del día (`getBogotaDayRangeUtcIso(balanceDate)`) donde `normalizedRef === INVENTORY_MOVEMENT_SUBTYPES.CORRECTION` (`'correction'`), excluyendo `'production_transform'`.
+     - `G` (**Compras**): movimientos del día con `type === 'entry'`, `normalizedRef` en `['purchase_reception', 'purchase', 'entry']` y `status_to` distinto de `'in_process'` y `'rejected'`.
+     - `Q` (**Desperdicio / Mermas**): movimientos del día donde `normalizedRef === INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE` (`'waste_damage'`).
+     - `T` (**Conteo Físico Bodega**): movimientos del día donde `normalizedRef` está en `[INVENTORY_MOVEMENT_SUBTYPES.BLIND_COUNT, 'blind_count']` **O** `(m.notes || '').includes('Cruce a ciegas')` (alineado 1:1 con `dailyRows` línea 1694).
+     - **Prohibición absoluta:** Nunca habilitar en columnas calculadas, inventario inicial (`E`) ni ventas (`H`, `I`, `J`, `M`, `N`).
+  2. **Compuertas de Visibilidad y Permisos (UI Header `<th>` de `F`, `G`, `Q`, `T`):**
+     - Renderizar un botón compacto con icono `Trash2` (`lucide-react`, cero emojis) junto al título de la columna en el encabezado `<thead>` **únicamente cuando**: `sheetMode === 'manual_edit'`, `canEditSheet === true`, `!closingRecord?.is_locked` y `colKey` pertenece a `['F', 'G', 'Q', 'T']`.
+     - El botón debe incluir `draggable={false}`, `onMouseDown={(e) => e.stopPropagation()}` y `onClick={(e) => { e.stopPropagation(); ... }}` para no disparar ordenamiento ni drag-and-drop de columna.
+  3. **Modal de Limpieza / Reversión (`columnClearModal: ClearableBalanceColumn | null`):**
+     - **Agrupación por Lote / Archivo de Origen:** Extrae el nombre base de archivo desde `notes` mediante regex `/\[Archivo:\s*([^\]]+)\]/i`, normalizando el sufijo de página (`/\s*-\s*Pág\s*\d+.*$/i` → `''`), de modo que todas las páginas de `CamScanner 5-12-26 14.22 - Pág 1..10.jpg` se agrupen en un único lote **`CamScanner 5-12-26 14.22`**. Los registros sin `[Archivo: ...]` se agrupan bajo la clave `'__MANUAL__'` (**`Ajustes manuales en sábana`**).
+     - **Opción 1 (Recomendada — Deshacer por Lote/Archivo):** Lista cada lote detectado en la fecha y columna activas con: nombre del lote, conteo exacto de movimientos (`count`), suma de cantidad (`kg` o valor contado vía `parseBlindCountQuantity` para `Col T`), y botón **`Eliminar este lote`** con confirmación explícita en línea (2 pasos dentro del modal, sin `window.confirm` ni `window.alert`).
+     - **Opción 2 (Nuclear — Limpiar Columna Completa con Doble Comprobación):** Muestra el impacto total (`N` registros y suma total) y exige escribir exactamente **`LIMPIAR`** (case-insensitive trimmed === `'LIMPIAR'`) para habilitar el botón rojo **`Limpiar toda la columna`**.
+  4. **Persistencia Determinística Server-Side y Trazabilidad (`POST /api/inventory/clear-column`):**
+     - El cliente envía `{ balanceDate, columnKey, isSandbox, scope: 'batch' | 'all', batchKey?, expectedIds? }` autenticado con `Authorization: Bearer <token>`.
+     - El endpoint valida sesión staff vía `verifyStaffBearer`, verifica permiso de edición (`admin`, `sys_admin`, `inventory_manager`, `inventario`, `yina`, o permisos explícitos) y rechaza con HTTP `409` si el día ya está bloqueado (`is_locked === true`).
+     - Consulta en `inventory_movements` los movimientos del rango `getBogotaDayRangeUtcIso(balanceDate)`, filtra autoritativamente con `matchesClearableBalanceColumn` (+ `batchKey` si `scope === 'batch'`), elimina en bloques de `200` IDs vía `.delete().in('id', chunk)` usando `createAdminClient()`, e inserta trazabilidad en `audit_logs` con el esquema real (`collaborator_id: profile?.collaborator_id || null`, `collaborator_name`, `action: 'INVENTORY_COLUMN_CLEAR'`, `module: 'INVENTORY'`, `details`).
+     - El cliente ejecuta `await loadDailyData(true)` y muestra `notify(...)` con el conteo exacto eliminado.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Caso Real Yina `05/12/2026` — Col G):** Al abrir el modal en `Col G` para `2026-12-05`, aparecen separados el lote `CamScanner 5-12-26 14.22` (`67` registros / `4.560,45 kg`), `WhatsApp Scan 2026-12-05 at 12.54.54` (`121` registros) y `Ajustes manuales en sábana` (`9` registros). Eliminar `CamScanner 5-12-26 14.22` borra exclusivamente esos `67` IDs sin tocar `WhatsApp Scan`, los manuales ni `Col T`.
+  - **GC-2 (Doble Comprobación Columna Completa):** El botón `Limpiar toda la columna` permanece `disabled` hasta que el operador escriba exactamente `LIMPIAR`.
+  - **GC-3 (Compuertas de Seguridad):** El icono `Trash2` no aparece en `Sábana Oficial` (`view`), ni para usuarios sin `canEditSheet`, ni cuando `closingRecord?.is_locked === true`, ni en columnas fuera de `['F', 'G', 'Q', 'T']`.
+  - **GC-4 (Aislamiento Sandbox & Trazabilidad):** Borrar en Sandbox jamás afecta filas Oficiales (y viceversa); cada ejecución queda registrada en `audit_logs` y la compilación pasa `npx.cmd tsc --noEmit` y `npm.cmd run audit:dates` con `0` errores.
+
+---
+
+### Escenario 569: Saneamiento Forense de Recepción (`/ops/recepcion` y `/ops/recepcion/supervisor`) — Cierre de Estrellas Rojas Cartógrafo (`RED-REC-01` a `RED-REC-09`)
+- **Estado:** 🟢 PRE-VUELO CERTIFICADO (`/GOLDFISH R2`) — LISTO PARA IMPLEMENTAR
+- **Contexto del Gemba (Auditorías `/cartografo` `9ca67a58` y `/goldfish` `96897cab`):**
+  - El submódulo de Recepción (`src/app/ops/recepcion/page.tsx`, `src/app/ops/recepcion/supervisor/page.tsx` y `src/components/ops/SupervisorDonationsSubmodule.tsx`) opera en producción pero está huérfano en `SYSTEM_ATLAS.md` y acumula 9 Estrellas Rojas (4 P1 Bloqueantes, 3 P2 Críticas, 2 P3 Higiene), incluyendo desfase de fechas manuales, `sku` en lugar de `#accounting_id`, cierre prematuro de `pickup_dispatches` con `received_partial`, asimetría `parent_id`/UOM al resolver cuarentenas y excedentes vía `handle_inventory_movement`, y omisión de `voided_at`.
+- **Contrato Técnico:**
+  1. **Soberanía Horaria `America/Bogota` (`RED-REC-01` — `src/app/ops/recepcion/page.tsx:169-214`):**
+     - Reemplazar `getUTCDate()`, `getUTCHours()`, `setUTCDate()`, `new Date()` en render y el literal `${sy}-${sm}-${sd}T22:00:00.000Z` por `@/lib/dateUtils` (`getBogotaDateString`, `addBogotaDays`, `parseBogotaDate`, `formatBogotaDate`) para `shiftStartISO` (`17:00:00-05:00`) y `formatDateFriendly`.
+  2. **Prevalencia de `#accounting_id` sobre `SKU` (`RED-REC-02` — `supervisor/page.tsx` y `SupervisorDonationsSubmodule.tsx`):**
+     - Incluir `accounting_id` y `parent_id, weight_kg` en todas las consultas `.select(...)` de `products` dentro de `supervisor/page.tsx` (`purchases` en cuarentena y `weight_discrepancies`) y `SupervisorDonationsSubmodule.tsx` (`accounting_id`); resolver `parent_unit_of_measure` mediante consulta secundaria por `parentIds` en `supervisor/page.tsx` (igual que `recepcion/page.tsx:240-255`). Eliminar lecturas/búsquedas/renders de `product.sku` y mostrar `#${accounting_id}`.
+  3. **Cierre Real de `pickup_dispatches` en Recepción (`RED-REC-03` — `recepcion/page.tsx:384`):**
+     - Excluir `'received_partial'` del criterio de cierre automático (`received_closed` + `received_closed_at`): solo cierra cuando todos los ítems vivos (`status != 'rejected'`, `voided_at IS NULL`) están en estado terminal (`received_ok`, `received_review`, `received_rejected`).
+  4. **Simetría `parent_id` / UOM y Mapa de Movimientos en Excedentes (`RED-REC-04` — `recepcion/page.tsx` y `supervisor/page.tsx`):**
+     - En `supervisor/page.tsx:200-210`, validar `{ error }` y acumular `movementsMap[mv.reference_id]` sumando por `reference_id` (sin sobrescribir cuando un ítem tiene movimiento esperado + excedente `in_process`).
+     - **Regla Anti-Doble-Conversión:** Extraer/reutilizar el helper `toTargetMass` (`computeLineWeightKg` / `normalizeDemandToKg`) en `supervisor/page.tsx`:
+       - En **cuarentenas**: dado que `movementsMap[p.id]` ya está persistido en **UOM/masa padre**, **solo** aplicar `toTargetMass` si la cantidad proviene del fallback en UOM hijo (`picked_up_quantity || quantity`) y no de `movementsMap[p.id]`.
+       - En **`weight_discrepancies`**: `excess_quantity` siempre está en **UOM hijo**, por lo que **siempre** se convierte con `toTargetMass` antes de invocar `supabase.rpc('handle_inventory_movement', ...)` (`src/lib/inventory_rpc.sql:2-50`) sobre `targetProductId = parent_id || product_id`. Verificar `{ error }` en todas las mutaciones de `provider_novelties`, `purchases` y `weight_discrepancies`.
+  5. **Blindaje `voided_at` + Ergonomía sin `alert`/`prompt` + Higiene Lucide (`RED-REC-05`, `RED-REC-07`, `RED-REC-08`, `RED-REC-09`):**
+     - Filtrar `.is('voided_at', null)` en compras asociadas a cuarentenas y seleccionar `voided_at` dentro de `purchase:purchases(..., voided_at)` en `weight_discrepancies` para excluir filas anuladas (`!d.purchase?.voided_at`).
+     - Reemplazar `window.showToast`, `alert()` y `prompt()` en `recepcion/page.tsx` y `SupervisorDonationsSubmodule.tsx` por estado de toast/confirmación inline en UI.
+     - Corregir el botón de cierre vacío del modal Tutor (`recepcion/page.tsx:1817`) con `<X />` y reemplazar los `'✓'` Unicode en `SupervisorDonationsSubmodule.tsx:473,551` por `<Check />` de `lucide-react`.
+  6. **Consagración en `SYSTEM_ATLAS.md` y `OPERATIONAL_TALENT_PLAYBOOK.md` (Ficha `2.5`):**
+     - Documentar Recepción + Supervisor en ambos documentos una vez certificado.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `recepcion/page.tsx` pasa `node scripts/audit-bogota-dates.mjs` con 0 violaciones y no usa `getUTCDate`/`setUTCDate`.
+  - **GC-2:** En `/ops/recepcion/supervisor` y Donaciones, todos los productos muestran su `#accounting_id` real y el buscador filtra por `#accounting_id` sin `sku`.
+  - **GC-3:** Un ítem marcado como `received_partial` NO cierra `pickup_dispatches` a `received_closed`.
+  - **GC-4:** Al aprobar/rechazar un excedente o cuarentena de un producto hijo con `parent_id`, `handle_inventory_movement` impacta al `targetProductId` padre en masa/UOM padre sin dejar saldo colgado en `in_process`.
+  - **GC-5:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` pasan con 0 errores.

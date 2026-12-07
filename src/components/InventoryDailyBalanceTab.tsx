@@ -97,6 +97,12 @@ const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
     return <Package size={size} />;
 };
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
+import {
+    ClearableBalanceColumn,
+    CLEARABLE_COLUMN_META,
+    groupMovementsByClearableBatch,
+    isClearableBalanceColumn,
+} from '@/lib/inventory/clearableBalanceColumns';
 import { isBaseDiscreteInventoryUnit, type DailySalesApiPayload, type SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
 import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
 import { buildOfficialExcelExportData } from '@/lib/inventory/officialExcelExport';
@@ -1064,6 +1070,12 @@ interface CommittedSaleData {
     } | null>(null);
     const [isSavingCell, setIsSavingCell] = useState(false);
     const isNavigatingRef = useRef(false);
+
+    // Modal de Limpieza / Reversión por Lote o Columna Completa (Escenario 568)
+    const [columnClearModal, setColumnClearModal] = useState<ClearableBalanceColumn | null>(null);
+    const [pendingBatchKey, setPendingBatchKey] = useState<string | null>(null);
+    const [clearAllConfirmText, setClearAllConfirmText] = useState<string>('');
+    const [isClearingColumn, setIsClearingColumn] = useState<boolean>(false);
 
     // Estado persistido de Inmovilizar / Movilizar Paneles (Filas y Columnas tipo Excel)
     const [isPanesFrozen, setIsPanesFrozen] = useState<boolean>(true);
@@ -5879,6 +5891,34 @@ interface CommittedSaleData {
                                         >
                                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '3px' }}>
                                                 <GripVertical size={10} color="#64748B" style={{ opacity: 0.6, flexShrink: 0 }} />
+                                                {sheetMode === 'manual_edit' && canEditSheet && !closingRecord?.is_locked && isClearableBalanceColumn(colKey) && (
+                                                    <button
+                                                        type="button"
+                                                        draggable={false}
+                                                        onMouseDown={(e) => e.stopPropagation()}
+                                                        onClick={(e) => {
+                                                            e.stopPropagation();
+                                                            setPendingBatchKey(null);
+                                                            setClearAllConfirmText('');
+                                                            setColumnClearModal(colKey);
+                                                        }}
+                                                        title={`Limpiar o deshacer lotes de ${meta?.shortName || colKey} (${balanceDate})`}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'center',
+                                                            padding: '2px 4px',
+                                                            borderRadius: '4px',
+                                                            border: '1px solid rgba(248, 113, 113, 0.45)',
+                                                            backgroundColor: 'rgba(220, 38, 38, 0.18)',
+                                                            color: '#FCA5A5',
+                                                            cursor: 'pointer',
+                                                            flexShrink: 0,
+                                                        }}
+                                                    >
+                                                        <Trash2 size={10} strokeWidth={2.4} />
+                                                    </button>
+                                                )}
                                                 <span style={{ fontSize: '0.69rem', fontWeight: '800', letterSpacing: '0.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                     {meta?.shortName || meta?.title || colKey}
                                                 </span>
@@ -7684,6 +7724,310 @@ interface CommittedSaleData {
                     </div>
                 </div>
             )}
+
+            {/* MODAL DE LIMPIEZA / REVERSIÓN POR LOTE O COLUMNA COMPLETA (ESCENARIO 568) */}
+            {columnClearModal && (() => {
+                const colMeta = CLEARABLE_COLUMN_META[columnClearModal];
+                const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
+                const startMs = new Date(startUtcIso).getTime();
+                const endMs = new Date(endUtcIso).getTime();
+                const dayMovs = movements.filter((m) => {
+                    const ms = new Date(m.created_at).getTime();
+                    return ms >= startMs && ms <= endMs;
+                });
+                const batches = groupMovementsByClearableBatch(dayMovs, columnClearModal, isSandbox);
+                const totalRecords = batches.reduce((acc, b) => acc + b.count, 0);
+                const totalQty = batches.reduce((acc, b) => acc + b.totalQuantity, 0);
+                const isConfirmAllReady = clearAllConfirmText.trim().toUpperCase() === 'LIMPIAR';
+
+                const executeClear = async (scope: 'batch' | 'all', batchKey?: string) => {
+                    if (isClearingColumn || !canEditSheet || closingRecord?.is_locked) return;
+                    setIsClearingColumn(true);
+                    try {
+                        let { data: sessionData } = await supabase.auth.getSession();
+                        let token = sessionData?.session?.access_token;
+                        if (!token) {
+                            const { data: refreshed } = await supabase.auth.refreshSession();
+                            token = refreshed?.session?.access_token;
+                        }
+                        if (!token) {
+                            throw new Error('Sesión expirada. Recarga la página e intenta de nuevo.');
+                        }
+
+                        const callApi = (bearer: string) =>
+                            fetch('/api/inventory/clear-column', {
+                                method: 'POST',
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    Authorization: `Bearer ${bearer}`,
+                                },
+                                body: JSON.stringify({
+                                    balanceDate,
+                                    columnKey: columnClearModal,
+                                    isSandbox,
+                                    scope,
+                                    batchKey,
+                                }),
+                            });
+
+                        let res = await callApi(token);
+                        if (res.status === 401) {
+                            const { data: refreshed } = await supabase.auth.refreshSession();
+                            const newToken = refreshed?.session?.access_token;
+                            if (newToken) res = await callApi(newToken);
+                        }
+                        const json = await res.json().catch(() => null);
+                        if (!res.ok || !json?.success) {
+                            throw new Error(json?.error || `Error HTTP ${res.status} al limpiar columna.`);
+                        }
+
+                        notify(
+                            `Limpieza completada en ${colMeta.shortLabel} (${balanceDate}): ${json.deletedCount} registro(s) eliminado(s) [${json.batchLabel}].`,
+                            'success'
+                        );
+                        setColumnClearModal(null);
+                        setPendingBatchKey(null);
+                        setClearAllConfirmText('');
+                        await loadDailyData(true);
+                    } catch (err: any) {
+                        console.error('Error limpiando columna:', err);
+                        notify(err?.message || 'Error limpiando columna', 'error');
+                    } finally {
+                        setIsClearingColumn(false);
+                    }
+                };
+
+                return (
+                    <div
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            backgroundColor: 'rgba(15, 23, 42, 0.72)',
+                            backdropFilter: 'blur(4px)',
+                            zIndex: 10020,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '1rem',
+                        }}
+                        onClick={() => {
+                            if (!isClearingColumn) setColumnClearModal(null);
+                        }}
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '14px',
+                                border: '1px solid #E2E8F0',
+                                boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.35)',
+                                width: '100%',
+                                maxWidth: '580px',
+                                maxHeight: '88vh',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                overflow: 'hidden',
+                            }}
+                        >
+                            <div style={{
+                                padding: '0.95rem 1.2rem',
+                                backgroundColor: '#0F172A',
+                                color: '#F8FAFC',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '10px',
+                            }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <Trash2 size={18} color="#FCA5A5" />
+                                    <div>
+                                        <div style={{ fontSize: '0.9rem', fontWeight: 800 }}>
+                                            Limpiar / Deshacer · {colMeta.label}
+                                        </div>
+                                        <div style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
+                                            Fecha: {balanceDate} · Entorno: {isSandbox ? 'Sandbox (Pruebas)' : 'Oficial (Producción)'}
+                                        </div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    disabled={isClearingColumn}
+                                    onClick={() => setColumnClearModal(null)}
+                                    style={{
+                                        background: 'transparent',
+                                        border: 'none',
+                                        color: '#94A3B8',
+                                        cursor: isClearingColumn ? 'not-allowed' : 'pointer',
+                                        padding: '4px',
+                                    }}
+                                >
+                                    <X size={18} />
+                                </button>
+                            </div>
+
+                            <div style={{ padding: '1rem 1.2rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+                                <div style={{ fontSize: '0.76rem', color: '#475569', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '0.6rem 0.8rem' }}>
+                                    {colMeta.description} Total activo hoy: <strong>{totalRecords}</strong> registro(s) · <strong>{formatNumber(totalQty, 2)} kg</strong>.
+                                </div>
+
+                                <div>
+                                    <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#0F172A', marginBottom: '0.45rem', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                                        1. Opción Recomendada · Deshacer por Archivo / Lote
+                                    </div>
+                                    {batches.length === 0 ? (
+                                        <div style={{ fontSize: '0.78rem', color: '#64748B', padding: '0.75rem', border: '1px dashed #CBD5E1', borderRadius: '8px', textAlign: 'center' }}>
+                                            No hay registros en esta columna para {balanceDate}.
+                                        </div>
+                                    ) : (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                                            {batches.map((b) => {
+                                                const isConfirming = pendingBatchKey === b.batchKey;
+                                                return (
+                                                    <div
+                                                        key={b.batchKey}
+                                                        style={{
+                                                            display: 'flex',
+                                                            alignItems: 'center',
+                                                            justifyContent: 'space-between',
+                                                            gap: '8px',
+                                                            padding: '0.55rem 0.75rem',
+                                                            borderRadius: '8px',
+                                                            border: isConfirming ? '1.5px solid #DC2626' : '1px solid #CBD5E1',
+                                                            backgroundColor: isConfirming ? '#FEF2F2' : '#FFFFFF',
+                                                        }}
+                                                    >
+                                                        <div style={{ minWidth: 0, flex: 1 }}>
+                                                            <div style={{ fontSize: '0.8rem', fontWeight: 700, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={b.batchLabel}>
+                                                                {b.batchLabel}
+                                                            </div>
+                                                            <div style={{ fontSize: '0.71rem', color: '#64748B' }}>
+                                                                <strong>{b.count}</strong> registro(s) · <strong>{formatNumber(b.totalQuantity, 2)} kg</strong>
+                                                            </div>
+                                                        </div>
+                                                        {isConfirming ? (
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isClearingColumn}
+                                                                    onClick={() => setPendingBatchKey(null)}
+                                                                    style={{
+                                                                        padding: '0.32rem 0.6rem',
+                                                                        borderRadius: '6px',
+                                                                        border: '1px solid #CBD5E1',
+                                                                        backgroundColor: '#FFFFFF',
+                                                                        color: '#475569',
+                                                                        fontSize: '0.72rem',
+                                                                        fontWeight: 700,
+                                                                        cursor: 'pointer',
+                                                                    }}
+                                                                >
+                                                                    Cancelar
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={isClearingColumn}
+                                                                    onClick={() => executeClear('batch', b.batchKey)}
+                                                                    style={{
+                                                                        padding: '0.32rem 0.7rem',
+                                                                        borderRadius: '6px',
+                                                                        border: 'none',
+                                                                        backgroundColor: '#DC2626',
+                                                                        color: '#FFFFFF',
+                                                                        fontSize: '0.72rem',
+                                                                        fontWeight: 800,
+                                                                        cursor: isClearingColumn ? 'wait' : 'pointer',
+                                                                    }}
+                                                                >
+                                                                    {isClearingColumn ? 'Borrando...' : 'Confirmar borrado'}
+                                                                </button>
+                                                            </div>
+                                                        ) : (
+                                                            <button
+                                                                type="button"
+                                                                disabled={isClearingColumn}
+                                                                onClick={() => setPendingBatchKey(b.batchKey)}
+                                                                style={{
+                                                                    padding: '0.35rem 0.7rem',
+                                                                    borderRadius: '6px',
+                                                                    border: '1px solid #FCA5A5',
+                                                                    backgroundColor: '#FEF2F2',
+                                                                    color: '#B91C1C',
+                                                                    fontSize: '0.72rem',
+                                                                    fontWeight: 700,
+                                                                    cursor: isClearingColumn ? 'not-allowed' : 'pointer',
+                                                                    flexShrink: 0,
+                                                                }}
+                                                            >
+                                                                Eliminar este lote
+                                                            </button>
+                                                        )}
+                                                    </div>
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </div>
+
+                                {totalRecords > 0 && (
+                                    <div style={{
+                                        borderTop: '1px solid #E2E8F0',
+                                        paddingTop: '0.85rem',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '0.5rem',
+                                    }}>
+                                        <div style={{ fontSize: '0.75rem', fontWeight: 800, color: '#991B1B', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                                            2. Limpiar Columna Completa (Doble Comprobación)
+                                        </div>
+                                        <div style={{ fontSize: '0.73rem', color: '#7F1D1D', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '0.55rem 0.75rem' }}>
+                                            Se eliminarán los <strong>{totalRecords}</strong> registros (<strong>{formatNumber(totalQty, 2)} kg</strong>) de <strong>{colMeta.shortLabel}</strong> del <strong>{balanceDate}</strong>. Para habilitar el botón, escribe <strong>LIMPIAR</strong>:
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                                            <input
+                                                type="text"
+                                                value={clearAllConfirmText}
+                                                onChange={(e) => setClearAllConfirmText(e.target.value.toUpperCase())}
+                                                placeholder="Escribe LIMPIAR"
+                                                disabled={isClearingColumn}
+                                                style={{
+                                                    flex: 1,
+                                                    padding: '0.45rem 0.7rem',
+                                                    borderRadius: '8px',
+                                                    border: '1.5px solid #CBD5E1',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: 700,
+                                                    outline: 'none',
+                                                }}
+                                            />
+                                            <button
+                                                type="button"
+                                                disabled={!isConfirmAllReady || isClearingColumn}
+                                                onClick={() => executeClear('all')}
+                                                style={{
+                                                    padding: '0.48rem 0.95rem',
+                                                    borderRadius: '8px',
+                                                    border: 'none',
+                                                    backgroundColor: isConfirmAllReady ? '#DC2626' : '#FCA5A5',
+                                                    color: '#FFFFFF',
+                                                    fontSize: '0.76rem',
+                                                    fontWeight: 800,
+                                                    cursor: isConfirmAllReady && !isClearingColumn ? 'pointer' : 'not-allowed',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '5px',
+                                                }}
+                                            >
+                                                <Trash2 size={13} />
+                                                <span>{isClearingColumn ? 'Limpiando...' : 'Limpiar toda la columna'}</span>
+                                            </button>
+                                        </div>
+                                    </div>
+                                )}
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }
