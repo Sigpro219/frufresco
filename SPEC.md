@@ -20787,7 +20787,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   6. **Cumplimiento 100% `docs/OPS_DESIGN_MANUAL.md`, Día/Noche y Limpieza:**
      - Erradicar todos los hexadecimales quemados (`#fff`, `#ddd`, `#555`, `#131F2E`, `#1C0D0D`, `#1E293B`) usando tokens `--ops-*` de `src/app/ops/layout.tsx` y respetar Semáforo Táctico 3AM (`pending`, `partial`, `done`, `danger`).
      - Soportar modo **Dark-First aislado** (`dark` por defecto para TV 60" en bodega, con preferencia local `picking_dashboard_theme_mode` sin sobrescribir `ops_theme` global de `/ops/*`, más opciones `Noche`, `Día` y `Auto` Bogotá `18:00–06:30`).
-     - Incluir **Timbre de Alertas Andon (Web Audio API)** en `src/lib/ops/pickingBoardAudio.ts` con toggle `Timbre` (`Volume2`/`VolumeX`) en la barra superior: reproduce tonos diferenciados (`truck_ready`, `team_relay`, `quality_rejection`) únicamente ante nuevos eventos post-carga inicial (cooldown `3s`, sin archivos MP3 externos).
+     - Incluir **Timbre de Alertas Andon (Web Audio API)** en `src/lib/ops/pickingBoardAudio.ts` con `soundEnabled = true` por defecto (`localStorage.picking_dashboard_sound_enabled !== '0'`), auto-desbloqueo de `AudioContext` ante el primer `pointerdown`/`keydown` (`passive: true`, removido al quedar `'running'`), indicador sutil con tokens `--ops-pill-partial-*` en el botón `Timbre` mientras esté suspendido, y aborto seguro en `playPickingChime()` si `ctx.state !== 'running'` (evita explosión diferida de osciladores). Cooldown `3s` solo en audio ante nuevos eventos post-carga inicial (`truck_ready`, `team_relay`, `quality_rejection`).
+     - Incluir **Marco Perimetral Andon (`zIndex: 850`, `pointerEvents: 'none'`) + Banner Superior Andon (`zIndex: 860`, `top: '58px'`, `pointerEvents: 'none'`)** sin duplicar `toastMsg`: `quality_rejection` (destello rojo `#EF4444` `8px` vía `box-shadow: inset` animando solo `opacity` por `6s` + marco rojo persistente `4px` en `zIndex: 845` mientras exista `severity === 'red'`), `truck_ready` (verde `#10B981` `8px` `6s`) y `team_relay` (`TEAM_COLOR_PALETTE[color].accent` `8px` `6s` + flecha hacia color titular con guard `Sin Equipo`), usando `var(--ops-hud-bg)`, `var(--ops-text)`, píldora sólida `#FFFFFF` sobre `accent`, iconos `lucide-react` y `clearTimeout` hermético en `andonTimerRef`.
      - Eliminar `src/app/ops/picking/dashboard/components/AirportBoard.tsx` (código muerto), corregir `handleSelectNoneCategories` y reemplazar `window.alert()` por notificación no bloqueante.
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1 (Zero-Chrome TV & Día/Noche):** En `?view=fids` y `?view=kpis`, `OpsLayout` no renderiza `#ops-main-header` ni `#ops-main-footer` ni tickers duplicados; tanto en Modo Noche como en Modo Día todos los textos/porcentajes/celdas mantienen contraste WCAG AA/AAA con tokens `--ops-*`.
@@ -20826,3 +20827,48 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Regla Poka-Yoke:**
   1. Cuando `isOption4Locked` es `true`, el botón debe mostrarse claramente deshabilitado en gris (`#94A3B8`, `opacity: 0.65`, `cursor: 'not-allowed'`, `boxShadow: 'none'`) con etiqueta explícita **`Bloqueado · Usar Opción 3 (Nota Crédito)`**.
   2. Debe envolverse en `<span title={...}>` para que el tooltip nativo funcione sobre botón `disabled` e indique al operador la regla fiscal DIAN/World Office, el número de factura emitido y la acción a seguir (*"Pulsa Cancelar y utiliza Opción 3 (Nota Crédito)"*).
+
+---
+
+### Escenario 566: Erradicación de Vibración/Jitter Visual en Balance Diario de Inventarios (`InventoryDailyBalanceTab.tsx` — Modo Focus + Modo Edición)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL`
+- **Causa Raíz (Punto 7 — Video Gemba `/admin/commercial/inventory`):**
+  1. **Animación infinita `box-shadow` + `backdrop-filter: blur(16px)`:** `.modo-edicion-pulse` (`@keyframes subtlePulseAmber`) en el botón *Modo Edición* y el banner *Sandbox* animaban `box-shadow` (propiedad no-composited) dentro/junto al contenedor `dockRef` con `backdropFilter: 'blur(16px)'` y `transition: 'all 0.2s ease-in-out'`. En Chromium/Windows (especialmente con escala 125%/150%), esto fuerza repintado continuo en el hilo principal y re-redondeo subpíxel en las capas `sticky` adyacentes (`thead`, `tbody`, `tfoot`), generando una oscilación vertical visible de 1–3 px.
+  2. **`ResizeObserver` muerto sobre `dockRef`:** `setDockHeight(dockRef.current.offsetHeight)` actualizaba un estado `dockHeight` jamás leído en el componente, provocando re-renders completos innecesarios de toda la sábana.
+  3. **Callback `ref` inline llamando a `scrollCellIntoVisiblePane` en cada render:** Al re-ejecutarse en cada re-render sin umbral de tolerancia (`> 2px`), forzaba `getBoundingClientRect()` y ajustes subpíxel de `scrollLeft`/`scrollTop` sobre celdas en foco.
+- **Contrato Técnico (`src/components/InventoryDailyBalanceTab.tsx`):**
+  1. Eliminar `@keyframes subtlePulseAmber`, la clase `.modo-edicion-pulse` y `animation: 'subtlePulseAmber ...'` del banner Sandbox; mantener un indicador visual estático nítido (`boxShadow: '0 0 0 2px rgba(217, 119, 6, 0.28), 0 1px 3px rgba(217, 119, 6, 0.35)'` en el botón *Modo Edición* activo).
+  2. Retirar `backdropFilter: 'blur(16px)'`, `WebkitBackdropFilter: 'blur(16px)'` y `transition: 'all 0.2s ease-in-out'` del contenedor de la toolbar (`backgroundColor: '#FFFFFF'`).
+  3. Eliminar el estado muerto `dockHeight`, `dockRef` y su `useEffect` con `ResizeObserver`.
+  4. Almacenar el nodo activo de celda en `activeCellElRef` y disparar `scrollCellIntoVisiblePane` (y `focus({ preventScroll: true })` cuando es cursor de lectura) únicamente mediante `useEffect` dependiente de `[editingCell?.rowKey, editingCell?.colKey]`, agregando un umbral muerto de `2px` (`SCROLL_TOLERANCE_PX = 2`) en `scrollCellIntoVisiblePane` para los 4 bordes (`leftBound`, `rightBound`, `topBound`, `bottomBound`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Cero Animación No-Composited / Blur en Toolbar):** `0` ocurrencias de `subtlePulseAmber`, `modo-edicion-pulse` y `backdropFilter: 'blur(16px)'` en `src/components/InventoryDailyBalanceTab.tsx`.
+  - **GC-2 (Cero Observer Muerto):** `0` ocurrencias de `dockHeight` y `ResizeObserver` en `src/components/InventoryDailyBalanceTab.tsx`.
+  - **GC-3 (Scroll de Celda Sin Bucle):** `scrollCellIntoVisiblePane` se invoca exclusivamente desde `useEffect` al cambiar `editingCell?.rowKey` o `editingCell?.colKey`, con tolerancia `> 2px` en X/Y.
+  - **GC-4 (Compilación y Soberanía Horaria):** `npx.cmd tsc --noEmit` y `npm.cmd run audit:dates` pasan con `0` errores.
+
+---
+
+### Escenario 567: Sellado del Puente Bidireccional Compras ↔ Recogidas (Sincronía de Anulaciones con `pickup_dispatches`, Continuidad en Corte 17:00 COT y Redondeo en Retorno)
+- **Estado:** 🟡 BORRADOR EN REVISIÓN (`/GOLDFISH PRE-VUELO`)
+- **Contexto del Gemba (Auditoría Agnóstica `6da09ef4`):**
+  1. Si el comprador anula (`Devolver / Anular` en `/ops/compras`) una compra que ya tenía `pickup_dispatch_id`, `handleCancelPurchase` marca `voided_at` / `rejected` pero **no** actualiza `pickup_dispatches` (`item_count`, `total_estimated_kg`), y si se anulan todos los ítems de un grupo, el operador en `/ops/recogida` queda atrapado en un modal bloqueante con **0 ítems** y el despacho atascado.
+  2. Compras permite registrar pedidos anticipados para `Mañana` antes de las `17:00` COT, pero `recogida/page.tsx` y `/api/ops/recogida/display` filtran `created_at >= shiftStartISO` (`17:00` Bogotá), haciendo desaparecer compras `pending_pickup` y despachos vivos al cruzar las 17:00 COT.
+  3. `reopenTaskAndLogNovelty` (`recogida/page.tsx:609`) no redondea la resta flotante ni normaliza mayúsculas/espacios al comparar `purchase_unit` vs `task.unit`.
+- **Contrato Técnico:**
+  1. **Sincronía Atómica de Anulación en Compras (`src/app/ops/compras/page.tsx` — `handleCancelPurchase`):**
+     - Si la compra anulada tiene `pickup_dispatch_id != null`, consultar los ítems hermanos activos (`pickup_dispatch_id = id`, `voided_at IS NULL`, `status != 'rejected'`).
+     - Si quedan `0` ítems activos en el despacho: cerrar automáticamente `pickup_dispatches` (`status = 'cancelled'`, `delivered_at = COALESCE(delivered_at, nowIso)`, `received_closed_at = nowIso`, `notes = 'closed_by: purchase_voided_all'`).
+     - Si quedan `>= 1` ítems activos: recalcular y actualizar `item_count` y `total_estimated_kg` (vía `estimatePurchaseWeightKg`) en `pickup_dispatches` para que la Tablet, Supervisor y Operador reflejen el paquete real.
+  2. **Continuidad Operativa en el Corte de las 17:00 COT (`src/app/ops/recogida/page.tsx` y `src/app/api/ops/recogida/display/route.ts`):**
+     - En ambas consultas de `purchases`: traer todos los registros no anulados (`voided_at IS NULL`) que cumplan `created_at >= shiftStartISO` **O** `status = 'pending_pickup'` (usando `.or(\`created_at.gte.\${shiftStartISO},status.eq.pending_pickup\`)`), de modo que ninguna compra pendiente comprada antes de las 17:00 desaparezca al cambiar de turno.
+     - En ambas consultas de `pickup_dispatches`: traer despachos con `assigned_at >= shiftStartISO` **O** en estado activo (`assigned`, `accepted`, `delivered_awaiting_reception`), manteniendo el filtro de turno únicamente para los cerrados (`received_closed`, `cancelled`).
+     - En `recogida/page.tsx` (modal `pendingMyDispatch`): si por concurrencia `pendingMyDispatchItems.length === 0`, no bloquear al operador con un modal vacío (permitir cerrar/refrescar o auto-ignorar despachos sin ítems vivos).
+  3. **Precisión en Puente de Retorno (`src/app/ops/recogida/page.tsx` — `reopenTaskAndLogNovelty`):**
+     - Normalizar comparación de unidades (`(purchase.purchase_unit || '').trim().toLowerCase() !== (task.unit || '').trim().toLowerCase()`) y redondear `newPurchased = Math.max(0, Number(((task.total_purchased || 0) - deductInTaskUnit).toFixed(2)))`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Anulación de 1 ítem de 3 en despacho):** `pickup_dispatches` actualiza `item_count = 2` y `total_estimated_kg` real sin romper el modal del operador ni el cierre posterior en Recepción.
+  - **GC-2 (Anulación total de ítems en despacho):** `pickup_dispatches` pasa automáticamente a `status = 'cancelled'` con `received_closed_at = nowIso` y el operador en `/ops/recogida` no queda atrapado en modal vacío.
+  - **GC-3 (Continuidad 17:00 COT):** Una compra registrada antes de las 17:00 COT que siga en `pending_pickup` (o dentro de un despacho `assigned`/`accepted`/`delivered_awaiting_reception`) sigue visible tanto en `/ops/recogida` como en `/display/recogida` después de las 17:00 COT.
+  - **GC-4 (Retorno Compras sin residuo flotante):** Al rechazar totalmente un ítem en plaza, `procurement_tasks.total_purchased` vuelve exactamente a `0` (`status: 'pending'`) sin residuos `1e-16`.
+  - **GC-5 (Compilación y Tests):** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs` y `npx.cmd tsx --test tests/recogida/recogidaRailEngine.test.ts` pasan al 100%.

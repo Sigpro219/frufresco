@@ -4,7 +4,9 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
     Activity,
+    AlertTriangle,
     ArrowLeft,
+    ArrowRight,
     CheckCircle2,
     Eye,
     EyeOff,
@@ -13,18 +15,32 @@ import {
     Moon,
     Palette,
     Sun,
+    Truck,
     Tv,
+    Users,
+    Volume2,
+    VolumeX,
 } from 'lucide-react';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { getOpsThemeVars } from '@/app/ops/layout';
 import { usePickingBoardData } from '@/hooks/usePickingBoardData';
-import { isBogotaNightShift, PickingCellTeamConfig, TeamColorKey } from '@/lib/ops/pickingBoardEngine';
+import { getPickingAudioState, playPickingChime, unlockPickingAudio } from '@/lib/ops/pickingBoardAudio';
+import { isBogotaNightShift, PickingCellTeamConfig, TEAM_COLOR_PALETTE, TeamColorKey } from '@/lib/ops/pickingBoardEngine';
 import { BogotaClock } from './components/BogotaClock';
 import { PickingFidsView } from './components/PickingFidsView';
 import { PickingKpisView } from './components/PickingKpisView';
 import { TeamConfigModal } from './components/TeamConfigModal';
 
 type ThemePreference = 'auto' | 'dark' | 'light';
+
+type AndonAlertState = {
+    id: number;
+    kind: 'quality_rejection' | 'truck_ready' | 'team_relay';
+    accent: string;
+    badge: string;
+    title: string;
+    subtitle?: string;
+};
 
 function PickingDashboardInner() {
     const router = useRouter();
@@ -51,7 +67,18 @@ function PickingDashboardInner() {
     const [showTeamModal, setShowTeamModal] = useState(false);
     const [themeMode, setThemeMode] = useState<ThemePreference>('dark');
     const [isBoardDark, setIsBoardDark] = useState(true);
+    const [soundEnabled, setSoundEnabled] = useState(true);
+    const [audioUnlocked, setAudioUnlocked] = useState(false);
+    const [andonAlert, setAndonAlert] = useState<AndonAlertState | null>(null);
     const [toastMsg, setToastMsg] = useState<string | null>(null);
+
+    const initializedAudioRef = useRef(false);
+    const prevCompletedTrucksRef = useRef<Set<string>>(new Set());
+    const prevRelayKeysRef = useRef<Set<string>>(new Set());
+    const prevRedQualityKeysRef = useRef<Set<string>>(new Set());
+    const lastChimeMsRef = useRef<number>(0);
+    const andonTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     // Filtro de células con flag explícito para "Ninguna" (resuelve bug anterior)
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
@@ -83,9 +110,49 @@ function PickingDashboardInner() {
             if (savedTheme === 'auto' || savedTheme === 'dark' || savedTheme === 'light') {
                 setThemeMode(savedTheme);
             }
+            const savedSound = localStorage.getItem('picking_dashboard_sound_enabled');
+            if (savedSound === '0') {
+                setSoundEnabled(false);
+            }
         } catch {
             // ignore
         }
+    }, []);
+
+    // Auto-desbloqueo transparente de AudioContext al primer gesto humano
+    useEffect(() => {
+        if (!soundEnabled) {
+            setAudioUnlocked(false);
+            return;
+        }
+        if (getPickingAudioState() === 'running') {
+            setAudioUnlocked(true);
+            return;
+        }
+        let cancelled = false;
+        const handleGesture = async () => {
+            const ok = await unlockPickingAudio();
+            if (!cancelled && ok) {
+                setAudioUnlocked(true);
+                window.removeEventListener('pointerdown', handleGesture);
+                window.removeEventListener('keydown', handleGesture);
+            }
+        };
+        window.addEventListener('pointerdown', handleGesture, { passive: true });
+        window.addEventListener('keydown', handleGesture, { passive: true });
+        return () => {
+            cancelled = true;
+            window.removeEventListener('pointerdown', handleGesture);
+            window.removeEventListener('keydown', handleGesture);
+        };
+    }, [soundEnabled]);
+
+    // Limpieza hermética de timers Andon y Toast al desmontar
+    useEffect(() => {
+        return () => {
+            if (andonTimerRef.current) clearTimeout(andonTimerRef.current);
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
     }, []);
 
     // Tema aislado del tablero TV (Dark-First, sin alterar ops_theme global)
@@ -109,11 +176,113 @@ function PickingDashboardInner() {
     }, []);
 
     const showToast = (msg: string) => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setToastMsg(msg);
-        setTimeout(() => {
-            setToastMsg((curr) => (curr === msg ? null : curr));
+        toastTimerRef.current = setTimeout(() => {
+            setToastMsg(null);
+            toastTimerRef.current = null;
         }, 4000);
     };
+
+    const triggerAndonAlert = (next: Omit<AndonAlertState, 'id'>) => {
+        if (andonTimerRef.current) clearTimeout(andonTimerRef.current);
+        setAndonAlert({ id: Date.now(), ...next });
+        andonTimerRef.current = setTimeout(() => {
+            setAndonAlert(null);
+            andonTimerRef.current = null;
+        }, 6000);
+    };
+
+    const toggleSound = async () => {
+        const next = !soundEnabled;
+        setSoundEnabled(next);
+        try {
+            localStorage.setItem('picking_dashboard_sound_enabled', next ? '1' : '0');
+        } catch {
+            // ignore
+        }
+        if (next) {
+            const ok = await unlockPickingAudio();
+            setAudioUnlocked(ok);
+            if (ok) playPickingChime('test_chime');
+            showToast(ok ? 'Timbre de alertas activado.' : 'Timbre activado (toca la pantalla para habilitar audio).');
+        } else {
+            showToast('Timbre silenciado.');
+        }
+    };
+
+    // Detector de nuevos eventos críticos para timbre y Marco Perimetral Andon (sin disparar en carga inicial)
+    useEffect(() => {
+        if (loading) return;
+
+        const currTrucks = new Set(snapshot.trucks.filter((t) => t.isComplete).map((t) => t.truckKey));
+        const currRelays = new Set(snapshot.relayRecommendations.map((r) => `${r.freeTeamColor}->${r.targetCell}`));
+        const currRedQuality = new Set(
+            snapshot.qualityAlerts
+                .filter((q) => q.severity === 'red')
+                .map((q) => `${q.productId}:${q.orderId}`)
+        );
+
+        if (!initializedAudioRef.current) {
+            initializedAudioRef.current = true;
+            prevCompletedTrucksRef.current = currTrucks;
+            prevRelayKeysRef.current = currRelays;
+            prevRedQualityKeysRef.current = currRedQuality;
+            return;
+        }
+
+        const newDoneTruck = snapshot.trucks.find((t) => t.isComplete && !prevCompletedTrucksRef.current.has(t.truckKey));
+        const newRelay = snapshot.relayRecommendations.find(
+            (r) => !prevRelayKeysRef.current.has(`${r.freeTeamColor}->${r.targetCell}`)
+        );
+        const newRedQuality = snapshot.qualityAlerts.find(
+            (q) => q.severity === 'red' && !prevRedQualityKeysRef.current.has(`${q.productId}:${q.orderId}`)
+        );
+
+        prevCompletedTrucksRef.current = currTrucks;
+        prevRelayKeysRef.current = currRelays;
+        prevRedQualityKeysRef.current = currRedQuality;
+
+        const now = Date.now();
+        const canRing = soundEnabled && now - lastChimeMsRef.current > 3000;
+
+        if (newRedQuality) {
+            if (canRing && playPickingChime('quality_rejection')) {
+                lastChimeMsRef.current = now;
+            }
+            triggerAndonAlert({
+                kind: 'quality_rejection',
+                accent: '#EF4444',
+                badge: 'ALERTA CALIDAD',
+                title: newRedQuality.productName,
+                subtitle: `Puesto ${newRedQuality.spaceLabel} · ${newRedQuality.clientName}`,
+            });
+        } else if (newDoneTruck) {
+            if (canRing && playPickingChime('truck_ready')) {
+                lastChimeMsRef.current = now;
+            }
+            triggerAndonAlert({
+                kind: 'truck_ready',
+                accent: '#10B981',
+                badge: 'CAMIÓN 100%',
+                title: `${newDoneTruck.truckKey.toUpperCase()} LISTO PARA CARGUE`,
+                subtitle: `${newDoneTruck.totalClients} puestos completados`,
+            });
+        } else if (newRelay) {
+            if (canRing && playPickingChime('team_relay')) {
+                lastChimeMsRef.current = now;
+            }
+            const freePal = TEAM_COLOR_PALETTE[newRelay.freeTeamColor];
+            const targetPal = newRelay.targetTeamColor ? TEAM_COLOR_PALETTE[newRelay.targetTeamColor] : null;
+            triggerAndonAlert({
+                kind: 'team_relay',
+                accent: freePal.accent,
+                badge: 'RELEVO DE EQUIPO',
+                title: `${newRelay.freeTeamLabel.toUpperCase()} 100%`,
+                subtitle: `APOYAR A ${targetPal ? targetPal.label.toUpperCase() : 'SIN EQUIPO'} · ${newRelay.targetCell.replace('ALISTAMIENTO ', '')} (${newRelay.targetCellPercent}%)`,
+            });
+        }
+    }, [loading, snapshot.trucks, snapshot.relayRecommendations, snapshot.qualityAlerts, soundEnabled]);
 
     const cycleTheme = () => {
         const next: ThemePreference = themeMode === 'auto' ? 'dark' : themeMode === 'dark' ? 'light' : 'auto';
@@ -198,6 +367,11 @@ function PickingDashboardInner() {
             </div>
         );
     }
+
+    const hasPersistentRedQuality = useMemo(
+        () => snapshot.qualityAlerts.some((q) => q.severity === 'red'),
+        [snapshot.qualityAlerts]
+    );
 
     const { globalStats } = snapshot;
 
@@ -556,6 +730,48 @@ function PickingDashboardInner() {
                         </button>
                     )}
 
+                    {/* BOTÓN TIMBRE DE ALERTAS (VISIBLE EN KIOSK) */}
+                    <button
+                        onClick={toggleSound}
+                        title={
+                            !soundEnabled
+                                ? 'Activar timbre de alertas Andon'
+                                : audioUnlocked
+                                  ? 'Silenciar timbre de alertas'
+                                  : 'Toca aquí para habilitar audio del navegador'
+                        }
+                        style={{
+                            padding: '5px 9px',
+                            borderRadius: '8px',
+                            border: `1px solid ${
+                                !soundEnabled
+                                    ? 'var(--ops-border)'
+                                    : audioUnlocked
+                                      ? 'var(--ops-primary)'
+                                      : 'var(--ops-card-partial-accent)'
+                            }`,
+                            backgroundColor: !soundEnabled
+                                ? 'var(--ops-chip-bg)'
+                                : audioUnlocked
+                                  ? 'var(--ops-pill-done-bg)'
+                                  : 'var(--ops-pill-partial-bg)',
+                            color: !soundEnabled
+                                ? 'var(--ops-text-secondary)'
+                                : audioUnlocked
+                                  ? 'var(--ops-pill-done-text)'
+                                  : 'var(--ops-pill-partial-text)',
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                        }}
+                    >
+                        {soundEnabled ? <Volume2 size={13} /> : <VolumeX size={13} />}
+                        {soundEnabled && !audioUnlocked ? 'Timbre · Tocar' : 'Timbre'}
+                    </button>
+
                     {/* TOGGLE TEMA AUTO / NOCHE / DÍA */}
                     <button
                         onClick={cycleTheme}
@@ -605,6 +821,107 @@ function PickingDashboardInner() {
                     onSelectCellInfo={showToast}
                     onResetCategories={handleSelectAllCategories}
                 />
+            )}
+
+            {/* CAPAS ANDON NO BLOQUEANTES (GPU-ONLY OPACITY, Z-INDEX 845 / 850 / 860) */}
+            {hasPersistentRedQuality && (
+                <div
+                    aria-hidden="true"
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        pointerEvents: 'none',
+                        zIndex: 845,
+                        boxShadow: 'inset 0 0 0 4px #EF4444',
+                    }}
+                />
+            )}
+
+            {andonAlert && (
+                <>
+                    <div
+                        key={`frame-${andonAlert.id}`}
+                        aria-hidden="true"
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            pointerEvents: 'none',
+                            zIndex: 850,
+                            boxShadow: `inset 0 0 0 8px ${andonAlert.accent}, inset 0 0 28px ${andonAlert.accent}44`,
+                            animation: 'andonPulseOpacity 1s ease-in-out infinite',
+                        }}
+                    />
+                    <div
+                        key={`banner-${andonAlert.id}`}
+                        style={{
+                            position: 'fixed',
+                            top: '58px',
+                            left: '50%',
+                            transform: 'translateX(-50%)',
+                            pointerEvents: 'none',
+                            zIndex: 860,
+                            backgroundColor: 'var(--ops-hud-bg)',
+                            border: `2px solid ${andonAlert.accent}`,
+                            color: 'var(--ops-text)',
+                            borderRadius: '12px',
+                            padding: '10px 18px',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '12px',
+                            boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
+                            maxWidth: '90vw',
+                        }}
+                    >
+                        <span
+                            style={{
+                                padding: '4px 10px',
+                                borderRadius: '8px',
+                                backgroundColor: andonAlert.accent,
+                                color: '#FFFFFF',
+                                fontSize: '0.8rem',
+                                fontWeight: 900,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexShrink: 0,
+                            }}
+                        >
+                            {andonAlert.kind === 'quality_rejection' ? (
+                                <AlertTriangle size={15} />
+                            ) : andonAlert.kind === 'truck_ready' ? (
+                                <Truck size={15} />
+                            ) : (
+                                <Users size={15} />
+                            )}
+                            {andonAlert.badge}
+                        </span>
+                        <span style={{ fontSize: '1.05rem', fontWeight: 900, whiteSpace: 'nowrap' }}>
+                            {andonAlert.title}
+                        </span>
+                        {andonAlert.subtitle && (
+                            <span
+                                style={{
+                                    fontSize: '0.95rem',
+                                    fontWeight: 800,
+                                    color: 'var(--ops-text-secondary)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    whiteSpace: 'nowrap',
+                                }}
+                            >
+                                <ArrowRight size={14} style={{ color: andonAlert.accent }} />
+                                {andonAlert.subtitle}
+                            </span>
+                        )}
+                    </div>
+                    <style>{`
+                        @keyframes andonPulseOpacity {
+                            0%, 100% { opacity: 1; }
+                            50% { opacity: 0.35; }
+                        }
+                    `}</style>
+                </>
             )}
 
             {/* TOAST NO BLOQUEANTE (CERO window.alert) */}
