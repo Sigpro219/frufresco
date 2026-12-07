@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { isSandboxMode } from '@/lib/sandboxGuard';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
-import { formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
+import { addBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import {
@@ -937,7 +937,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                             pinnedKg += Number(ord.total_weight_kg) || 0;
                             pinnedCrates += computeOrderCrates(ord, avgKgCrate);
                         });
-                        const remKg = Math.round((Number(v.capacity_kg) - pinnedKg) * 100) / 100;
+                        const remKg = Math.floor(Number(v.capacity_kg) - pinnedKg);
                         const hasCrateLimit = Number(v.max_crates_capacity) > 0;
                         const remCrates = hasCrateLimit
                             ? Math.max(0, Number(v.max_crates_capacity) - pinnedCrates)
@@ -2205,6 +2205,55 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                     </tr>
                                 );
                             })}
+                            {orders.length === 0 && (
+                                <tr>
+                                    <td colSpan={6} style={{ padding: '1.35rem 1rem', textAlign: 'center', backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0' }}>
+                                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.55rem' }}>
+                                            <span style={{ fontSize: '0.8rem', fontWeight: 800, color: '#334155' }}>
+                                                {loading
+                                                    ? 'Cargando pedidos para programar...'
+                                                    : `No hay pedidos para programar el ${showAllDates ? 'tablero actual' : formatBogotaDate(selectedDeliveryDate)}.`}
+                                            </span>
+                                            {!loading && !showAllDates && (
+                                                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setSelectedDeliveryDate(addBogotaDays(getBogotaDateString(), 1))}
+                                                        style={{
+                                                            padding: '0.35rem 0.75rem',
+                                                            borderRadius: '8px',
+                                                            border: '1px solid #10B981',
+                                                            backgroundColor: '#ECFDF5',
+                                                            color: '#065F46',
+                                                            fontSize: '0.72rem',
+                                                            fontWeight: 800,
+                                                            cursor: 'pointer',
+                                                        }}
+                                                    >
+                                                        Ir a Mañana ({formatBogotaDate(addBogotaDays(getBogotaDateString(), 1))})
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setShowAllDates(true)}
+                                                        style={{
+                                                            padding: '0.35rem 0.75rem',
+                                                            borderRadius: '8px',
+                                                            border: '1px solid #CBD5E1',
+                                                            backgroundColor: '#FFFFFF',
+                                                            color: '#334155',
+                                                            fontSize: '0.72rem',
+                                                            fontWeight: 800,
+                                                            cursor: 'pointer',
+                                                        }}
+                                                    >
+                                                        Ver Todos los pedidos
+                                                    </button>
+                                                </div>
+                                            )}
+                                        </div>
+                                    </td>
+                                </tr>
+                            )}
                         </tbody>
                     </table>
                 </div>

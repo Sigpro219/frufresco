@@ -731,9 +731,10 @@ export async function POST(request: Request) {
                     const effectiveBreakMins = shiftDurationMins < 240 ? 0 : driver_break_mins;
                     const breakRule = getVehicleBreakRule(gcpDate, fleet_start, effectiveBreakMins, b2b_default_window_end);
 
-                    const resolvedMaxCrates = Number(v.max_crates_capacity) > 0 ? Number(v.max_crates_capacity) : 483;
+                    const resolvedMaxWeight = Math.max(1, Math.floor(Number(v.capacity_kg) || 0));
+                    const resolvedMaxCrates = Number(v.max_crates_capacity) > 0 ? Math.floor(Number(v.max_crates_capacity)) : 483;
                     const limits: Record<string, { maxLoad?: string; softMaxLoad?: string; costPerUnitAboveSoftMax?: number }> = {
-                        "weight": { "maxLoad": String(v.capacity_kg) },
+                        "weight": { "maxLoad": String(resolvedMaxWeight) },
                         "crates": { "maxLoad": String(resolvedMaxCrates) }
                     };
                     if (hasRefrigeratedFleet) {
