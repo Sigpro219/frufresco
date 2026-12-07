@@ -61,7 +61,14 @@ export async function POST(request: Request) {
             }, { status: 400, headers: { 'x-request-id': requestId } });
         }
 
-        const { orders, vehicles, parameters, priorityOrderIds = [] } = parsed.data;
+        const { orders, vehicles: rawVehicles, parameters, priorityOrderIds = [] } = parsed.data;
+        const vehicles = rawVehicles.filter((v: any) => Number(v?.capacity_kg) > 0);
+        if (vehicles.length === 0) {
+            return NextResponse.json({
+                error: 'Ningún vehículo cuenta con capacidad disponible para optimizar.',
+                requestId
+            }, { status: 400, headers: { 'x-request-id': requestId } });
+        }
 
         const supabase = createClient(supabaseUrl, supabaseServiceKey);
 
@@ -445,10 +452,10 @@ export async function POST(request: Request) {
 
         // Fase 2: Consolidación Same-Site Co-Routing con FFD, intersección horaria estricta y límites de cadena de frío
         const maxFleetWeight = vehicles.reduce((m: number, v: any) => Math.max(m, Number(v.capacity_kg) || 0), 0) || 1500;
-        const maxFleetCrates = vehicles.reduce((m: number, v: any) => Math.max(m, Number(v.max_crates_capacity) || 483), 0) || 483;
+        const maxFleetCrates = vehicles.reduce((m: number, v: any) => Math.max(m, Number(v.max_crates_capacity) > 0 ? Number(v.max_crates_capacity) : 483), 0) || 483;
         const refrigVehicles = vehicles.filter((v: any) => v.is_refrigerated === true || v.refrigerated === true);
         const maxRefrigWeight = refrigVehicles.reduce((m: number, v: any) => Math.max(m, Number(v.capacity_kg) || 0), 0);
-        const maxRefrigCrates = refrigVehicles.reduce((m: number, v: any) => Math.max(m, Number(v.max_crates_capacity) || 483), 0);
+        const maxRefrigCrates = refrigVehicles.reduce((m: number, v: any) => Math.max(m, Number(v.max_crates_capacity) > 0 ? Number(v.max_crates_capacity) : 483), 0);
 
         interface ConsolidatedCluster {
             clusterId: string;
@@ -724,12 +731,13 @@ export async function POST(request: Request) {
                     const effectiveBreakMins = shiftDurationMins < 240 ? 0 : driver_break_mins;
                     const breakRule = getVehicleBreakRule(gcpDate, fleet_start, effectiveBreakMins, b2b_default_window_end);
 
+                    const resolvedMaxCrates = Number(v.max_crates_capacity) > 0 ? Number(v.max_crates_capacity) : 483;
                     const limits: Record<string, { maxLoad?: string; softMaxLoad?: string; costPerUnitAboveSoftMax?: number }> = {
                         "weight": { "maxLoad": String(v.capacity_kg) },
-                        "crates": { "maxLoad": String(v.max_crates_capacity || 483) }
+                        "crates": { "maxLoad": String(resolvedMaxCrates) }
                     };
                     if (hasRefrigeratedFleet) {
-                        limits["refrigerated"] = { "maxLoad": v.is_refrigerated ? String(v.max_crates_capacity || 483) : "0" };
+                        limits["refrigerated"] = { "maxLoad": v.is_refrigerated ? String(resolvedMaxCrates) : "0" };
                     }
                     if (hasPriorityOrders) {
                         const prioritySoftCost = ownVehicleFixedCost > 0

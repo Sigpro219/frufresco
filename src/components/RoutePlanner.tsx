@@ -12,6 +12,11 @@ import {
     resolveOrderDisplayWindow,
     buildGoogleMapsDirectionChunks
 } from '@/lib/transport/gpsHygiene';
+import {
+    evaluateDropFit,
+    findOptimalInsertionIndex,
+    computeOrderCrates
+} from '@/lib/transport/routeGuardrails';
 import { normalizeFleetOwnership, isThirdPartyVehicle } from '@/lib/transport/fleetOwnership';
 import {
     SUPPORT_VEHICLE_CATALOG,
@@ -62,8 +67,10 @@ import {
     Route,
     ExternalLink,
     Info,
-    RotateCcw
+    RotateCcw,
+    HelpCircle
 } from 'lucide-react';
+import RoutePlannerGuideModal from '@/components/transport/RoutePlannerGuideModal';
 
 interface Order {
     id: string;
@@ -111,7 +118,7 @@ interface Vehicle {
     support_tier_label?: string;
 }
 
-export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean }) {
+export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: { readOnly?: boolean; refreshTrigger?: number }) {
     const [orders, setOrders] = useState<Order[]>([]);
     const [priorityOrderIds, setPriorityOrderIds] = useState<string[]>([]);
 
@@ -356,7 +363,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         isMounted.current = true;
         fetchInitialData();
         return () => { isMounted.current = false; };
-    }, [selectedDeliveryDate, showAllDates]);
+    }, [selectedDeliveryDate, showAllDates, refreshTrigger]);
 
     const fetchInitialData = async () => {
         const mySeq = ++fetchSeqRef.current;
@@ -740,6 +747,11 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
     const [theoreticalMetrics, setTheoreticalMetrics] = useState<{distance_km: number, travel_min?: number, duration_min: number} | null>(null);
     const [dragOverVehicleId, setDragOverVehicleId] = useState<string | null>(null);
     const [dragOverSidebar, setDragOverSidebar] = useState<boolean>(false);
+    const [draggingOrderId, setDraggingOrderId] = useState<string | null>(null);
+    const [dirtyVehicleIds, setDirtyVehicleIds] = useState<Set<string>>(() => new Set());
+    const [guardrailBanner, setGuardrailBanner] = useState<string | null>(null);
+    const [showGuideModal, setShowGuideModal] = useState(false);
+    const ordersById = useMemo(() => new Map(orders.map((o) => [String(o.id), o])), [orders]);
 
     // Guardar automáticamente el borrador (Sandbox: app_settings debounced + localStorage por fecha; Prod: localStorage legado)
     useEffect(() => {
@@ -855,34 +867,106 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         }
     }, [assignments, virtualSupportVehicles, isOptimized, optimizationSource, stopEtas, routeStartTimes, theoreticalMetrics, routeMetrics, stopLegMetrics, trafficMode, routePolylines, aiReportText, loading, selectedDeliveryDate, showAllDates, readOnly]);
 
-    const handleAutoOptimize = async (overrideVehicles?: Vehicle[]) => {
+    const handleAutoOptimize = async (options?: {
+        overrideVehicles?: Vehicle[];
+        overrideOrders?: Order[];
+        mergeVehicleIds?: string[];
+    }) => {
         if (readOnly) return;
+        const overrideVehicles = options?.overrideVehicles;
+        const overrideOrders = options?.overrideOrders;
+        const mergeVehicleIds = options?.mergeVehicleIds;
+        const isMergeSingleMode = Array.isArray(mergeVehicleIds) && mergeVehicleIds.length > 0;
+
         try {
             setOptimizing(true);
             setOptimizationError(null);
             setOptimizerErrorBanner(null);
+            setGuardrailBanner(null);
             setExcludedNoGpsIds([]);
             setSkippedWarnings([]);
-            let fleetToOptimize: Vehicle[];
+
+            let baseFleet: Vehicle[];
             if (Array.isArray(overrideVehicles)) {
-                fleetToOptimize = overrideVehicles;
+                baseFleet = overrideVehicles;
             } else {
                 const manualSupport = virtualSupportVehicles.filter(
                     v => !String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX)
                 );
                 if (manualSupport.length === 0) {
                     const elasticPool = buildElasticSupportPool(vehicles.map(v => String(v.id)));
-                    fleetToOptimize = [...vehicles, ...elasticPool];
+                    baseFleet = [...vehicles, ...elasticPool];
                 } else {
-                    fleetToOptimize = [...vehicles, ...manualSupport];
+                    baseFleet = [...vehicles, ...manualSupport];
                 }
             }
-            
+
+            const avgKgCrate = parseFloat(params.avg_kg_per_crate) || 12.5;
+            const pinnedAssignments: Record<string, string[]> = {};
+            const pinnedOrderIds = new Set<string>();
+
+            if (!isMergeSingleMode) {
+                Object.entries(assignments).forEach(([vid, oids]) => {
+                    if (Array.isArray(oids) && oids.length > 0) {
+                        pinnedAssignments[vid] = [...oids];
+                        oids.forEach((oid) => pinnedOrderIds.add(String(oid)));
+                    }
+                });
+            }
+
+            const ordersToOptimize = Array.isArray(overrideOrders)
+                ? overrideOrders
+                : orders.filter((o) => !pinnedOrderIds.has(String(o.id)));
+
+            if (!isMergeSingleMode && ordersToOptimize.length === 0) {
+                setGuardrailBanner('Todos los pedidos ya tienen camión asignado manualmente.');
+                return;
+            }
+
+            const fleetToOptimize = isMergeSingleMode
+                ? baseFleet
+                : baseFleet
+                    .map((v) => {
+                        const pinnedIds = pinnedAssignments[v.id] || [];
+                        if (pinnedIds.length === 0) return v;
+                        let pinnedKg = 0;
+                        let pinnedCrates = 0;
+                        pinnedIds.forEach((oid) => {
+                            const ord = ordersById.get(String(oid));
+                            if (!ord) return;
+                            pinnedKg += Number(ord.total_weight_kg) || 0;
+                            pinnedCrates += computeOrderCrates(ord, avgKgCrate);
+                        });
+                        const remKg = Math.round((Number(v.capacity_kg) - pinnedKg) * 100) / 100;
+                        const hasCrateLimit = Number(v.max_crates_capacity) > 0;
+                        const remCrates = hasCrateLimit
+                            ? Math.max(0, Number(v.max_crates_capacity) - pinnedCrates)
+                            : 0;
+                        return {
+                            ...v,
+                            capacity_kg: remKg,
+                            max_crates_capacity: hasCrateLimit ? remCrates : v.max_crates_capacity,
+                        };
+                    })
+                    .filter((v) => {
+                        if (Number(v.capacity_kg) <= 0) return false;
+                        const origV = baseFleet.find((bv) => bv.id === v.id);
+                        if (origV && Number(origV.max_crates_capacity) > 0 && Number(v.max_crates_capacity) <= 0) {
+                            return false;
+                        }
+                        return true;
+                    });
+
+            if (fleetToOptimize.length === 0) {
+                setOptimizerErrorBanner('Los camiones actuales no tienen cupo libre para los pedidos restantes. Usa + Flota Apoyo o limpia las rutas.');
+                return;
+            }
+
             const response = await fetch('/api/transport/optimize', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    orders,
+                    orders: ordersToOptimize,
                     vehicles: fleetToOptimize,
                     parameters: params,
                     priorityOrderIds
@@ -899,25 +983,84 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             }
 
             const result = await response.json();
-            
+
             if (result.routes) {
-                const usedVirtualVehicles = fleetToOptimize.filter(
-                    (v): v is VirtualSupportVehicle =>
-                        Boolean((v as VirtualSupportVehicle).is_virtual_support) &&
-                        Array.isArray(result.routes[v.id]) &&
-                        result.routes[v.id].length > 0
-                );
-                setVirtualSupportVehicles(usedVirtualVehicles);
-                setAssignments(result.routes);
-                setOptimizationSource('google');
-                setIsOptimized(true);
-                setRouteStartTimes(result.route_start_times || {});
-                setStopEtas(result.stop_etas || {});
-                setTheoreticalMetrics(result.theoretical_metrics || null);
-                setRoutePolylines(result.route_polylines || {});
-                setRouteMetrics(result.route_metrics || {});
-                setStopLegMetrics(result.stop_leg_metrics || {});
-                setTrafficMode(result.traffic_mode || null);
+                if (isMergeSingleMode && mergeVehicleIds) {
+                    const mergeSet = new Set(mergeVehicleIds);
+                    setAssignments((prev) => {
+                        const next = { ...prev };
+                        mergeVehicleIds.forEach((vid) => {
+                            if (Array.isArray(result.routes[vid])) {
+                                next[vid] = result.routes[vid];
+                            }
+                        });
+                        return next;
+                    });
+                    setRouteStartTimes((prev) => ({ ...prev, ...(result.route_start_times || {}) }));
+                    setStopEtas((prev) => {
+                        const next = { ...prev };
+                        mergeVehicleIds.forEach((vid) => {
+                            (assignments[vid] || []).forEach((oid) => { delete next[oid]; });
+                        });
+                        return { ...next, ...(result.stop_etas || {}) };
+                    });
+                    setRoutePolylines((prev) => ({ ...prev, ...(result.route_polylines || {}) }));
+                    setRouteMetrics((prev) => ({ ...prev, ...(result.route_metrics || {}) }));
+                    setStopLegMetrics((prev) => ({ ...prev, ...(result.stop_leg_metrics || {}) }));
+                    setDirtyVehicleIds((prev) => {
+                        const next = new Set(prev);
+                        mergeSet.forEach((vid) => next.delete(vid));
+                        return next;
+                    });
+                    setOptimizationSource('google');
+                    setIsOptimized(true);
+                } else {
+                    const mergedRoutes: Record<string, string[]> = {};
+                    const allVids = new Set([
+                        ...Object.keys(pinnedAssignments),
+                        ...Object.keys(result.routes || {}),
+                    ]);
+                    allVids.forEach((vid) => {
+                        const googleStops: string[] = Array.isArray(result.routes[vid]) ? [...result.routes[vid]] : [];
+                        const pinnedStops: string[] = pinnedAssignments[vid] || [];
+                        const combined = [...googleStops];
+                        pinnedStops.forEach((oid) => {
+                            if (combined.includes(oid)) return;
+                            const ord = ordersById.get(String(oid));
+                            if (!ord) {
+                                combined.push(oid);
+                                return;
+                            }
+                            const insertIdx = findOptimalInsertionIndex({
+                                order: ord,
+                                currentVehicleOrderIds: combined,
+                                ordersById,
+                            });
+                            combined.splice(insertIdx, 0, oid);
+                        });
+                        if (combined.length > 0 || vid in (result.routes || {})) {
+                            mergedRoutes[vid] = combined;
+                        }
+                    });
+
+                    const usedVirtualVehicles = baseFleet.filter(
+                        (v): v is VirtualSupportVehicle =>
+                            Boolean((v as VirtualSupportVehicle).is_virtual_support) &&
+                            ((Array.isArray(mergedRoutes[v.id]) && mergedRoutes[v.id].length > 0))
+                    );
+                    setVirtualSupportVehicles(usedVirtualVehicles);
+                    setAssignments(mergedRoutes);
+                    setDirtyVehicleIds(new Set());
+                    setOptimizationSource('google');
+                    setIsOptimized(true);
+                    setRouteStartTimes(result.route_start_times || {});
+                    setStopEtas(result.stop_etas || {});
+                    setTheoreticalMetrics(result.theoretical_metrics || null);
+                    setRoutePolylines(result.route_polylines || {});
+                    setRouteMetrics(result.route_metrics || {});
+                    setStopLegMetrics(result.stop_leg_metrics || {});
+                    setTrafficMode(result.traffic_mode || null);
+                }
             }
             setExcludedNoGpsIds(Array.isArray(result.excluded_no_gps_order_ids) ? result.excluded_no_gps_order_ids.map(String) : []);
             const nextSkipped = Array.isArray(result.skipped_orders) ? result.skipped_orders : [];
@@ -1123,16 +1266,61 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         'b2c_default_window_end'
     ]);
 
-    const clearGoogleRouteTelemetry = () => {
-        setIsOptimized(false);
-        setOptimizationSource(null);
-        setTheoreticalMetrics(null);
+    const clearGoogleRouteTelemetry = (targetVehicleId?: string) => {
+        if (!targetVehicleId) {
+            setIsOptimized(false);
+            setOptimizationSource(null);
+            setTheoreticalMetrics(null);
+            setRouteStartTimes({});
+            setStopEtas({});
+            setRoutePolylines({});
+            setRouteMetrics({});
+            setStopLegMetrics({});
+            setTrafficMode(null);
+            return;
+        }
+        const affectedOrderIds = new Set(assignments[targetVehicleId] || []);
+        setRouteStartTimes((prev) => {
+            const next = { ...prev };
+            delete next[targetVehicleId];
+            return next;
+        });
+        setRoutePolylines((prev) => {
+            const next = { ...prev };
+            delete next[targetVehicleId];
+            return next;
+        });
+        setRouteMetrics((prev) => {
+            const next = { ...prev };
+            delete next[targetVehicleId];
+            return next;
+        });
+        setStopEtas((prev) => {
+            const next = { ...prev };
+            affectedOrderIds.forEach((oid) => { delete next[oid]; });
+            return next;
+        });
+        setStopLegMetrics((prev) => {
+            const next = { ...prev };
+            affectedOrderIds.forEach((oid) => { delete next[oid]; });
+            return next;
+        });
+    };
+
+    const clearAllRoutesCleanly = async () => {
+        await clearDraftForScope(activeDraftScope);
+        setAssignments({});
+        setVirtualSupportVehicles([]);
+        setSupportMix(createInitialSupportMix());
+        setAiReportText('');
+        setDirtyVehicleIds(new Set());
+        setPriorityOrderIds([]);
+        clearGoogleRouteTelemetry();
         setRouteStartTimes({});
-        setStopEtas({});
-        setRoutePolylines({});
-        setRouteMetrics({});
-        setStopLegMetrics({});
-        setTrafficMode(null);
+        setExcludedNoGpsIds([]);
+        setSkippedWarnings([]);
+        setOptimizerErrorBanner(null);
+        setGuardrailBanner(null);
     };
 
     const updateParameter = async (id: string, value: any) => {
@@ -1167,19 +1355,66 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
         await supabase.from('logistic_parameters').upsert({ id, value: String(value) });
     };
 
+    const assignOrderWithGuardrail = (orderId: string, targetVehicleId: string) => {
+        if (readOnly) return;
+        const order = ordersById.get(String(orderId));
+        const targetVehicle = effectiveVehicles.find((v) => v.id === targetVehicleId);
+        if (!order || !targetVehicle) return;
+
+        const sourceVid = Object.keys(assignments).find((vid) => (assignments[vid] || []).includes(orderId));
+        const avgKgCrate = parseFloat(params.avg_kg_per_crate) || 12.5;
+        const fit = evaluateDropFit({
+            order,
+            vehicle: targetVehicle,
+            currentVehicleOrderIds: assignments[targetVehicleId] || [],
+            ordersById,
+            avgKgPerCrate: avgKgCrate,
+        });
+
+        if (fit.fit === 'blocked') {
+            setGuardrailBanner(`Bloqueado en ${targetVehicle.plate}: ${fit.reason}. Usa otro camión o + Flota Apoyo.`);
+            return;
+        }
+
+        setGuardrailBanner(fit.fit === 'warn' ? `${targetVehicle.plate}: ${fit.reason}.` : null);
+
+        setAssignments((prev) => {
+            const cleaned: Record<string, string[]> = { ...prev };
+            Object.keys(cleaned).forEach((vid) => {
+                cleaned[vid] = (cleaned[vid] || []).filter((id) => id !== orderId);
+            });
+            const targetList = [...(cleaned[targetVehicleId] || [])];
+            const insertIdx = findOptimalInsertionIndex({
+                order,
+                currentVehicleOrderIds: targetList,
+                ordersById,
+            });
+            targetList.splice(insertIdx, 0, orderId);
+            cleaned[targetVehicleId] = targetList;
+            return cleaned;
+        });
+
+        setDirtyVehicleIds((prev) => {
+            const next = new Set(prev);
+            next.add(targetVehicleId);
+            if (sourceVid && sourceVid !== targetVehicleId) next.add(sourceVid);
+            return next;
+        });
+        clearGoogleRouteTelemetry(targetVehicleId);
+        if (sourceVid && sourceVid !== targetVehicleId) {
+            clearGoogleRouteTelemetry(sourceVid);
+        }
+    };
+
     const toggleAssignment = (orderId: string, vehicleId: string) => {
         if (readOnly) return;
-        clearGoogleRouteTelemetry();
         const currentOrders = assignments[vehicleId] || [];
         if (currentOrders.includes(orderId)) {
             setAssignments({ ...assignments, [vehicleId]: currentOrders.filter(id => id !== orderId) });
+            setDirtyVehicleIds((prev) => new Set(prev).add(vehicleId));
+            clearGoogleRouteTelemetry(vehicleId);
         } else {
-            const cleaned = { ...assignments };
-            Object.keys(cleaned).forEach(vid => {
-                cleaned[vid] = cleaned[vid].filter(id => id !== orderId);
-            });
-            cleaned[vehicleId] = [...(cleaned[vehicleId] || []), orderId];
-            setAssignments(cleaned);
+            assignOrderWithGuardrail(orderId, vehicleId);
         }
     };
 
@@ -1189,6 +1424,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
             e.preventDefault();
             return;
         }
+        setDraggingOrderId(orderId);
         e.dataTransfer.setData('text/plain', orderId);
         if (sourceVehicleId) {
             e.dataTransfer.setData('sourceVehicleId', sourceVehicleId);
@@ -1201,37 +1437,21 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
 
     const handleDropOnVehicle = (e: React.DragEvent, targetVehicleId: string, targetIndex?: number) => {
         e.preventDefault();
+        setDraggingOrderId(null);
         if (readOnly) return;
         if (targetIndex !== undefined && routeViewMode === 'lifo') return;
         const orderId = e.dataTransfer.getData('text/plain') || e.dataTransfer.getData('orderId');
         if (!orderId) return;
-
-        setAssignments(prev => {
-            const cleaned = { ...prev };
-            
-            // Remove the order from whichever vehicle it was previously assigned to
-            Object.keys(cleaned).forEach(vid => {
-                cleaned[vid] = (cleaned[vid] || []).filter(id => id !== orderId);
-            });
-
-            // Insert the order into the target vehicle's list at the target index (or append to end)
-            const targetList = [...(cleaned[targetVehicleId] || [])];
-            if (targetIndex !== undefined) {
-                targetList.splice(targetIndex, 0, orderId);
-            } else {
-                targetList.push(orderId);
-            }
-            cleaned[targetVehicleId] = targetList;
-            return cleaned;
-        });
-        clearGoogleRouteTelemetry();
+        assignOrderWithGuardrail(orderId, targetVehicleId);
     };
 
     const handleSidebarDrop = (e: React.DragEvent) => {
         e.preventDefault();
+        setDraggingOrderId(null);
         if (readOnly) return;
         const orderId = e.dataTransfer.getData('text/plain') || e.dataTransfer.getData('orderId');
         if (orderId) {
+            const sourceVid = Object.keys(assignments).find((vid) => (assignments[vid] || []).includes(orderId));
             setAssignments(prev => {
                 const cleaned = { ...prev };
                 Object.keys(cleaned).forEach(vid => {
@@ -1239,7 +1459,10 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 });
                 return cleaned;
             });
-            clearGoogleRouteTelemetry();
+            if (sourceVid) {
+                setDirtyVehicleIds((prev) => new Set(prev).add(sourceVid));
+                clearGoogleRouteTelemetry(sourceVid);
+            }
         }
     };
 
@@ -1584,6 +1807,30 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                         )}
                     </div>
 
+                    <button
+                        type="button"
+                        onClick={() => setShowGuideModal(true)}
+                        title="Ver guía completa del flujo y variables de configuración"
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '5px 9px',
+                            borderRadius: '8px',
+                            border: '1px solid #93C5FD',
+                            backgroundColor: '#EFF6FF',
+                            color: '#1E3A5F',
+                            fontSize: '0.70rem',
+                            fontWeight: '800',
+                            cursor: 'pointer',
+                            whiteSpace: 'nowrap',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <HelpCircle size={13} />
+                        <span>Cómo funciona</span>
+                    </button>
+
                     {/* Píldoras de filtro */}
                     <div style={{ display: 'flex', gap: '4px', flexShrink: 0 }}>
                         {(() => {
@@ -1770,11 +2017,9 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                     return (
                                     <tr 
                                         key={order.id} 
-                                        draggable={!readOnly}
-                                        onDragStart={(e) => handleDragStart(e, order.id)}
                                         style={{ 
                                             backgroundColor: rowBg,
-                                            cursor: readOnly ? 'default' : 'grab'
+                                            cursor: 'default'
                                         }}
                                         onMouseEnter={(e) => e.currentTarget.style.backgroundColor = rowHoverBg}
                                         onMouseLeave={(e) => e.currentTarget.style.backgroundColor = rowBg}
@@ -1934,9 +2179,26 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                     }}
                                                 >
                                                     <option value="">Sin asignar</option>
-                                                    {effectiveVehicles.map(v => (
-                                                        <option key={v.id} value={v.id}>{v.plate}</option>
-                                                    ))}
+                                                    {effectiveVehicles.map(v => {
+                                                        const isCurrent = assignedVehicleId === v.id;
+                                                        const usedKg = getVehicleLoad(v.id);
+                                                        const usedCrates = getVehicleCrates(v.id);
+                                                        const remKg = Math.max(0, Math.round(Number(v.capacity_kg || 0) - usedKg));
+                                                        const hasCrateLimit = Number(v.max_crates_capacity) > 0;
+                                                        const remCrates = hasCrateLimit ? Math.max(0, Number(v.max_crates_capacity) - usedCrates) : Infinity;
+                                                        const fitsOrder = isCurrent || (
+                                                            (Number(v.capacity_kg || 0) <= 0 || Number(order.total_weight_kg || 0) <= remKg) &&
+                                                            (!hasCrateLimit || orderCrates <= remCrates)
+                                                        );
+                                                        const label = fitsOrder
+                                                            ? `${v.plate} (${formatNumber(remKg, 0)} kg libres)`
+                                                            : `${v.plate} (Sin cupo)`;
+                                                        return (
+                                                            <option key={v.id} value={v.id}>
+                                                                {label}
+                                                            </option>
+                                                        );
+                                                    })}
                                                 </select>
                                             </td>
                                         )}
@@ -2097,89 +2359,77 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                         >
                             <Route size={13} color="#2563EB" /> Mapa Espagueti
                         </button>
-                        {(() => {
-                            const totalAssigned = Object.values(assignments).reduce((s, l) => s + l.length, 0);
-                            if (optimizationSource === 'google') {
-                                const displayMin = theoreticalMetrics
-                                    ? Math.round(theoreticalMetrics.travel_min ?? theoreticalMetrics.duration_min ?? 0)
-                                    : 0;
-                                return (
-                                    <span style={{
-                                        padding: '0.32rem 0.65rem',
-                                        borderRadius: '8px',
-                                        fontSize: '0.68rem',
-                                        fontWeight: '800',
-                                        backgroundColor: '#ECFDF5',
-                                        color: '#065F46',
-                                        border: '1px solid #A7F3D0',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                    }}>
-                                        <Navigation size={11} />
-                                        Google Tráfico Real
-                                        {theoreticalMetrics ? ` · ${formatNumber(theoreticalMetrics.distance_km, 1)} km · ${displayMin} min` : ''}
-                                        {trafficMode === 'weekday_projected' && (
-                                            <span style={{ fontSize: '0.60rem', fontWeight: '700', color: '#B45309', marginLeft: '2px' }}>
-                                                (Proyectado mismo día)
-                                            </span>
-                                        )}
+                        {optimizationSource === 'google' && (
+                            <span style={{
+                                padding: '0.32rem 0.65rem',
+                                borderRadius: '8px',
+                                fontSize: '0.68rem',
+                                fontWeight: '800',
+                                backgroundColor: '#ECFDF5',
+                                color: '#065F46',
+                                border: '1px solid #A7F3D0',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                            }}>
+                                <Navigation size={11} />
+                                Google Tráfico Real
+                                {theoreticalMetrics ? ` · ${formatNumber(theoreticalMetrics.distance_km, 1)} km · ${Math.round(theoreticalMetrics.travel_min ?? theoreticalMetrics.duration_min ?? 0)} min` : ''}
+                                {trafficMode === 'weekday_projected' && (
+                                    <span style={{ fontSize: '0.60rem', fontWeight: '700', color: '#B45309', marginLeft: '2px' }}>
+                                        (Proyectado mismo día)
                                     </span>
-                                );
-                            }
-                            if (!isOptimized && totalAssigned > 0) {
-                                return (
-                                    <span style={{
-                                        padding: '0.32rem 0.65rem',
+                                )}
+                            </span>
+                        )}
+                        {Object.keys(assignments).some(k => assignments[k].length > 0) && (() => {
+                            const unassignedCount = orders.filter(
+                                (o) => !Object.values(assignments).some((ids) => Array.isArray(ids) && ids.includes(o.id))
+                            ).length;
+                            const hasOverloadedVehicle = effectiveVehicles.some(
+                                (v) =>
+                                    (assignments[v.id]?.length || 0) > 0 &&
+                                    (getVehicleLoad(v.id) > v.capacity_kg ||
+                                        (v.max_crates_capacity > 0 && getVehicleCrates(v.id) > v.max_crates_capacity))
+                            );
+                            const canConfirmRoutes = orders.length > 0 && unassignedCount === 0 && !hasOverloadedVehicle;
+                            return (
+                                <button
+                                    onClick={() => setShowPreConfirm(true)}
+                                    disabled={loading || !canConfirmRoutes}
+                                    title={
+                                        unassignedCount > 0
+                                            ? `Faltan ${unassignedCount} pedidos por asignar`
+                                            : hasOverloadedVehicle
+                                                ? 'Hay un camión sobrecargado'
+                                                : 'Confirmar rutas completas'
+                                    }
+                                    style={{
+                                        padding: '0.4rem 1.0rem',
                                         borderRadius: '8px',
-                                        fontSize: '0.68rem',
+                                        backgroundColor: canConfirmRoutes ? '#0D7A57' : '#CBD5E1',
+                                        color: canConfirmRoutes ? 'white' : '#475569',
+                                        border: 'none',
                                         fontWeight: '800',
-                                        backgroundColor: '#F1F5F9',
-                                        color: '#334155',
-                                        border: '1px solid #CBD5E1',
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '4px'
-                                    }}>
-                                        <Sliders size={11} /> Ajustado manualmente
+                                        cursor: loading || !canConfirmRoutes ? 'not-allowed' : 'pointer',
+                                        fontSize: '0.74rem',
+                                        transition: 'all 0.15s ease'
+                                    }}
+                                >
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <Check size={12} strokeWidth={2} />
+                                        {unassignedCount > 0
+                                            ? `Faltan ${unassignedCount} pedidos`
+                                            : hasOverloadedVehicle
+                                                ? 'Camión sobrecargado'
+                                                : 'Confirmar'}
                                     </span>
-                                );
-                            }
-                            return null;
+                                </button>
+                            );
                         })()}
                         {Object.keys(assignments).some(k => assignments[k].length > 0) && (
-                            <button 
-                                onClick={() => setShowPreConfirm(true)}
-                                disabled={loading}
-                                style={{ 
-                                    padding: '0.4rem 1.0rem', 
-                                    borderRadius: '8px', 
-                                    backgroundColor: '#0D7A57', 
-                                    color: 'white', 
-                                    border: 'none', 
-                                    fontWeight: '800', 
-                                    cursor: 'pointer',
-                                    fontSize: '0.74rem',
-                                    transition: 'all 0.15s ease'
-                                }}
-                            >
-                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}><Check size={12} strokeWidth={2} /> Confirmar</span>
-                            </button>
-                        )}
-                        {Object.keys(assignments).some(k => assignments[k].length > 0) && (
                             <button
-                                onClick={async () => {
-                                    if (confirm('¿Seguro que quieres limpiar todas las asignaciones? Los pedidos volverán al tablero sin asignar.')) {
-                                        await clearDraftForScope(activeDraftScope);
-                                        setAssignments({});
-                                        setPriorityOrderIds([]);
-                                        clearGoogleRouteTelemetry();
-                                        setRouteStartTimes({});
-                                        setExcludedNoGpsIds([]);
-                                        setSkippedWarnings([]);
-                                        setOptimizerErrorBanner(null);
-                                    }
-                                }}
+                                onClick={clearAllRoutesCleanly}
                                 style={{ 
                                     padding: '0.4rem 1rem', 
                                     borderRadius: '8px', 
@@ -2204,6 +2454,22 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                         </div>
                     )}
                 </div>
+
+                {/* Banner Guardrail (solo cuando hay bloqueo o aviso explícito) */}
+                {guardrailBanner && (
+                    <div style={{
+                        marginTop: '0.35rem',
+                        backgroundColor: guardrailBanner.startsWith('Bloqueado') ? '#FEF2F2' : '#FFFBEB',
+                        border: `1px solid ${guardrailBanner.startsWith('Bloqueado') ? '#FCA5A5' : '#FCD34D'}`,
+                        borderRadius: '10px',
+                        padding: '0.55rem 0.85rem',
+                        color: guardrailBanner.startsWith('Bloqueado') ? '#991B1B' : '#92400E',
+                        fontSize: '0.75rem',
+                        fontWeight: 700,
+                    }}>
+                        {guardrailBanner}
+                    </div>
+                )}
 
                 {/* Banner persistente Zero-Mock ante error del optimizador */}
                 {(optimizerErrorBanner || optimizationError || confirmationError) && (
@@ -3167,6 +3433,17 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                     const isCrateOverloaded = vehicle.max_crates_capacity > 0 && cratesNeeded > vehicle.max_crates_capacity;
                                     const isOverloaded = isKgOverloaded || isCrateOverloaded;
                                     const isDragOver = dragOverVehicleId === vehicle.id;
+                                    const dragOrder = draggingOrderId ? ordersById.get(String(draggingOrderId)) : undefined;
+                                    const dragFit = dragOrder
+                                        ? evaluateDropFit({
+                                            order: dragOrder,
+                                            vehicle,
+                                            currentVehicleOrderIds: assignedOrders,
+                                            ordersById,
+                                            avgKgPerCrate: parseFloat(params.avg_kg_per_crate) || 12.5,
+                                        })
+                                        : null;
+                                    const isDirtyVehicle = dirtyVehicleIds.has(vehicle.id);
 
                                     const displayOrders = routeViewMode === 'lifo' ? [...assignedOrders].reverse() : assignedOrders;
 
@@ -3182,9 +3459,15 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                             style={{ 
                                                 backgroundColor: '#FFFFFF', 
                                                 borderRadius: '16px', 
-                                                border: isDragOver
-                                                    ? '2px dashed #0D7A57'
-                                                    : (isOverloaded ? '2px solid #EF4444' : '1px solid #E2E8F0'), 
+                                                border: dragFit
+                                                    ? dragFit.fit === 'blocked'
+                                                        ? '2px solid #EF4444'
+                                                        : dragFit.fit === 'warn'
+                                                            ? '2px dashed #F59E0B'
+                                                            : '2px dashed #10B981'
+                                                    : isDragOver
+                                                        ? '2px dashed #0D7A57'
+                                                        : (isOverloaded ? '2px solid #EF4444' : '1px solid #E2E8F0'), 
                                                 padding: '0.9rem',
                                                 boxShadow: isDragOver 
                                                     ? '0 10px 15px -3px rgba(13,122,87,0.12)' 
@@ -3207,6 +3490,47 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                                 <span style={{ fontSize: '0.62rem', fontWeight: '800', color: '#B45309', backgroundColor: '#FEF3C7', border: '1px solid #F59E0B', padding: '1px 6px', borderRadius: '9999px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                                                     <Star size={10} fill="#F59E0B" stroke="#B45309" strokeWidth={2} /> {priorityInTruck}
                                                                 </span>
+                                                            )}
+                                                            {dragFit && (
+                                                                <span style={{
+                                                                    fontSize: '0.62rem',
+                                                                    fontWeight: '800',
+                                                                    padding: '1px 6px',
+                                                                    borderRadius: '9999px',
+                                                                    backgroundColor: dragFit.fit === 'blocked' ? '#FEE2E2' : dragFit.fit === 'warn' ? '#FEF3C7' : '#D1FAE5',
+                                                                    color: dragFit.fit === 'blocked' ? '#991B1B' : dragFit.fit === 'warn' ? '#92400E' : '#065F46',
+                                                                }}>
+                                                                    {dragFit.fit === 'blocked' ? `Sin cupo: ${dragFit.reason}` : dragFit.fit === 'warn' ? `Desvío +${dragFit.detourKm} km` : 'Encaja en ruta'}
+                                                                </span>
+                                                            )}
+                                                            {!readOnly && isDirtyVehicle && assignedOrders.length >= 2 && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={optimizing}
+                                                                    onClick={() => {
+                                                                        const truckOrders = assignedOrders
+                                                                            .map((oid) => ordersById.get(String(oid)))
+                                                                            .filter((o): o is Order => Boolean(o));
+                                                                        if (truckOrders.length < 2) return;
+                                                                        void handleAutoOptimize({
+                                                                            overrideVehicles: [vehicle],
+                                                                            overrideOrders: truckOrders,
+                                                                            mergeVehicleIds: [vehicle.id],
+                                                                        });
+                                                                    }}
+                                                                    style={{
+                                                                        fontSize: '0.62rem',
+                                                                        fontWeight: '800',
+                                                                        color: '#1E3A5F',
+                                                                        backgroundColor: '#EFF6FF',
+                                                                        border: '1px solid #93C5FD',
+                                                                        padding: '2px 7px',
+                                                                        borderRadius: '9999px',
+                                                                        cursor: optimizing ? 'not-allowed' : 'pointer',
+                                                                    }}
+                                                                >
+                                                                    Re-optimizar camión
+                                                                </button>
                                                             )}
                                                         </div>
                                                         <div style={{ fontSize: '0.72rem', color: vehicle.driver_name !== 'Sin Asignar' ? '#475569' : '#94A3B8', fontWeight: '700', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={vehicle.driver_name}>
@@ -3350,15 +3674,16 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
                                                 {assignedOrders.length === 0 ? (
                                                     <div style={{ 
-                                                        padding: '1.25rem', 
-                                                        border: '2px dashed #E2E8F0', 
-                                                        borderRadius: '12px', 
+                                                        padding: '0.65rem 0.75rem', 
+                                                        border: '1px dashed #CBD5E1', 
+                                                        borderRadius: '10px', 
                                                         textAlign: 'center', 
-                                                        color: '#94A3B8', 
-                                                        fontSize: '0.75rem',
+                                                        color: '#64748B', 
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 600,
                                                         backgroundColor: '#F8FAFC'
                                                     }}>
-                                                        Arrastra pedidos aquí...
+                                                        Sin paradas asignadas (asigna arriba o arrastra de otro camión)
                                                     </div>
                                                 ) : (
                                                     displayOrders.map((oid, visualIdx) => {
@@ -3377,6 +3702,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                                 key={oid} 
                                                                 draggable={!readOnly && routeViewMode === 'delivery'}
                                                                 onDragStart={(e) => handleDragStart(e, oid, vehicle.id, realStopIndex)}
+                                                                onDragEnd={() => setDraggingOrderId(null)}
                                                                 onDragOver={handleDragOver}
                                                                 onDrop={(e) => {
                                                                     e.stopPropagation();
@@ -3846,7 +4172,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                                                 const nextVirtual = [...virtualSupportVehicles, ...added];
                                                                 setVirtualSupportVehicles(nextVirtual);
                                                                 setShowAiModal(false);
-                                                                await handleAutoOptimize([...vehicles, ...nextVirtual]);
+                                                                await handleAutoOptimize({ overrideVehicles: [...vehicles, ...nextVirtual] });
                                                             }}
                                                             style={{
                                                                 padding: '0.5rem 0.95rem',
@@ -4040,7 +4366,7 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                                             const nextVirtual = [...virtualSupportVehicles, ...added];
                                             setVirtualSupportVehicles(nextVirtual);
                                             setShowSupportFleetModal(false);
-                                            await handleAutoOptimize([...vehicles, ...nextVirtual]);
+                                            await handleAutoOptimize({ overrideVehicles: [...vehicles, ...nextVirtual] });
                                         }}
                                         style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: 'none', backgroundColor: mixSummary.totalVehicles === 0 ? '#CBD5E1' : '#0D7A57', color: '#FFFFFF', fontSize: '0.78rem', fontWeight: '800', cursor: (optimizing || mixSummary.totalVehicles === 0) ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                                     >
@@ -4528,6 +4854,11 @@ export default function RoutePlanner({ readOnly = false }: { readOnly?: boolean 
                 trafficMode={spaghettiOverride ? spaghettiOverride.trafficMode : trafficMode}
                 initialVehicleId={spaghettiVehicleId}
                 isSealedView={spaghettiOverride ? spaghettiOverride.isSealedView : false}
+            />
+            <RoutePlannerGuideModal
+                isOpen={showGuideModal}
+                onClose={() => setShowGuideModal(false)}
+                currentParams={params}
             />
             </div>
             <style>{`

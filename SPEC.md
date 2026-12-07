@@ -20394,3 +20394,54 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1 (Pre-cálculo):** Si el coordinador asigna manualmente 2 pedidos a 2 camiones (ej. Piscilago en `NHP287` y otro en `PMW071`) y luego pulsa `Auto-Asignar`, Google optimiza solo los pedidos restantes respetando el cupo ya consumido (sin disparar `0 || 483`) y fusiona todo en orden lógico.
   - **GC-2 (Post-cálculo Antierrores):** Al arrastrar o cambiar en `<select>` un pedido hacia un camión con ruta `A → B → C → D → E`, se inserta automáticamente en su posición óptima, bloquea si `fit === 'blocked'`, y no borra la telemetría de los otros camiones.
   - **GC-3 (Re-optimizar 1 camión + Invitación a Limpiar):** Al pulsar *"Re-optimizar camión"* sobre un vehículo en `dirtyVehicleIds`, Google recalcula solo ese camión sin alterar los demás; y si el operador pulsa *"Limpiar rutas y volver a intentar"*, reinicia el tablero limpiamente.
+
+---
+
+### Escenario 550: Modal Guía Interactivo de Planeación (`RoutePlannerGuideModal`), Unificación UX de Asignación (`<select>` con Cupo Libre) y Limpieza Completa de Flota Virtual
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba:**
+  - Un coordinador nuevo que entra por primera vez a `Transporte → Planeación` necesita entender de un vistazo el flujo completo (desde la validación de GPS y fijación manual hasta `Auto-Asignar`, `Cargue LIFO` y las 15 variables de Configuración `⚙`). Además, en piso es mucho más ágil asignar pedidos desde el `<select>` de la tabla (viendo el cupo libre del camión) y reservar el Drag & Drop únicamente para mover paradas entre camiones ya asignados, limpiando también la flota virtual `APOYO-*` al reiniciar.
+- **Contrato Técnico:**
+  1. **Componente `src/components/transport/RoutePlannerGuideModal.tsx` (`'use client';` en línea 1):**
+     - Props: `{ isOpen: boolean; onClose: () => void; currentParams?: Record<string, unknown> }`.
+     - Iconografía exclusiva `lucide-react` (cero emojis unicode).
+     - Contenido estructurado en 4 secciones claras:
+       1. **Pipeline Visual E2E (5 pasos):** `1. Fecha, GPS y ★ Prioritarios` → `2. Fijar manuales (descuento de cupo pre-cálculo)` → `3. Auto-Asignar (Google VRPTW + Flota Apoyo)` → `4. Guardrails (Semáforo, Orden protegido, Re-optimizar camión, Limpiar)` → `5. Confirmar & Cargue LIFO (Entrega 1→N vs Cargue N→1)`.
+       2. **Semáforo y Reglas Antierrores:** Explicación de borde/badge **Verde** (*Encaja en ruta*), **Ámbar** (*Desvío +km*), **Rojo** (*Sin cupo — bloqueado*), diferencia entre **`Orden protegido`** y **`Secuencia manual: ON`**, y cuándo usar **`Re-optimizar camión`** o **`Limpiar rutas y volver a intentar`**.
+       3. **Diccionario de Botones de la Barra:** `+ Flota Apoyo`, `Auto-Asignar`, `Mapa Espagueti`, `Orden protegido`, `Limpiar`, `Confirmar`.
+       4. **Guía de Variables del Botón Configuración (`⚙`):** Explicación operativa de las 15 variables reales en `RoutePlanner.tsx`: `base_setup_time`, `time_per_10_crates_unload`, `time_per_10_crates_delivery`, `fleet_start_time`, `fleet_end_time`, `b2b_default_window_start`, `b2b_default_window_end`, `b2c_default_window_start`, `b2c_default_window_end`, `optimization_strategy`, `driver_break_mins`, `avg_kg_per_crate`, `warehouse_base_load_time`, `warehouse_time_per_10_crates_load` y `space_capacity` (mostrando el valor actual en vivo desde `currentParams`).
+  2. **Botón `Cómo funciona` + Unificación UX en `src/components/RoutePlanner.tsx`:**
+     - Importar `HelpCircle` de `lucide-react`, agregar estado `const [showGuideModal, setShowGuideModal] = useState(false);`, ubicar botón **`Cómo funciona`** inmediatamente después del buscador `tableSearch` (`L1809`) y antes de las píldoras `Todos (...)` (`L1812`), y renderizar `<RoutePlannerGuideModal isOpen={showGuideModal} onClose={() => setShowGuideModal(false)} currentParams={params} />`.
+     - **Camino único de asignación desde la tabla superior (`PEDIDOS PICKING`):**
+       - Se deshabilita `draggable` en las filas `<tr>` de la tabla superior (`L1997`, evitando arrastres incómodos con scroll).
+       - Cada `<option>` del `<select>` de `CAMIÓN` muestra el cupo libre del vehículo calculado con `getVehicleLoad(v.id)` y `getVehicleCrates(v.id)`: ej. `${v.plate} (${formatNumber(remKg, 0)} kg libres)` o `${v.plate} (Sin cupo)` si no cabe ese pedido.
+     - **Drag & Drop solo entre tarjetas de camiones (`FLOTA Y RUTAS`):**
+       - Se mantiene `draggable` y `onDrop` entre tarjetas de camiones para balancear paradas ya asignadas.
+       - La zona vacía de camión sin paradas se compacta a una línea discreta `"Sin paradas asignadas"` (reduciendo padding/altura vertical).
+  3. **Limpieza Completa de Flota Virtual en `clearAllRoutesCleanly` (`src/components/RoutePlanner.tsx`):**
+     - Agregar `setVirtualSupportVehicles([])`, `setSupportMix(createInitialSupportMix())` y `setAiReportText('')` dentro de `clearAllRoutesCleanly` para evitar que queden tarjetas `APOYO-*` fantasma tras limpiar rutas.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al pulsar `Cómo funciona` junto al buscador en `Planeación`, se abre `RoutePlannerGuideModal` mostrando el pipeline de 5 pasos, el semáforo, los botones y las 15 variables de Configuración con sus valores actuales.
+  - **GC-2:** En la tabla superior, el `<select>` de `CAMIÓN` muestra los kg libres de cada vehículo y las filas no inician drag desde la tabla; entre tarjetas de camiones sí se pueden mover paradas por drag & drop.
+  - **GC-3:** Al pulsar `Limpiar` o `Limpiar rutas y volver a intentar`, desaparecen también los vehículos virtuales `APOYO-*` creados previamente.
+
+---
+
+### Escenario 551: Poda SpaceX en Barra `FLOTA Y RUTAS` + Candado Poka-Yoke en `Confirmar`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO (`/GOLDFISH PRE-VUELO` + `TSC` + LIVE SMOKE TEST)
+- **Contexto del Gemba:**
+  - Bajo el principio SpaceX (*"The best part is NO part"*), la barra de `FLOTA Y RUTAS` tenía ruido visual (`Ajustado manualmente`), botones duplicados (`Limpiar` + `Limpiar rutas y volver a intentar`), un toggle riesgoso (`Orden protegido`) y el botón `Confirmar` habilitado en verde aunque quedaran pedidos sin asignar.
+- **Contrato Técnico (`src/components/RoutePlanner.tsx` + `src/components/transport/RoutePlannerGuideModal.tsx`):**
+  1. **Poda SpaceX en Barra `FLOTA Y RUTAS` (`RoutePlanner.tsx`):**
+     - **Eliminar píldora pasiva `Ajustado manualmente`** (`L2399-2416`): se mantiene únicamente la telemetría útil `Google Tráfico Real` cuando `optimizationSource === 'google'`.
+     - **Eliminar botón `Orden protegido` / `Secuencia manual` (`L2438-2454`):** el orden protegido (`findOptimalInsertionIndex` + bloqueo intra-camión `allowManualReorder = false`) queda siempre activo como invariante, eliminando el riesgo de que el humano lo apague por error. (Se conserva `allowManualReorder` eliminado o fijo en `false`, y se actualiza el texto de `RoutePlannerGuideModal.tsx` para reflejar la barra limpia sin `Orden protegido` ni doble botón de limpieza).
+     - **Eliminar duplicidad de `Limpiar`:** se mantiene un único botón **`Limpiar`** en la barra (`L2455-2485`, llamando `clearAllRoutesCleanly`), y el banner `guardrailBanner` (`L2488-2525`) solo se muestra cuando existe un mensaje explícito de bloqueo/aviso (`guardrailBanner !== null`), sin botón duplicado de *"Limpiar rutas y volver a intentar"* ni aviso por `dirtyVehicleIds.size > 0`.
+  2. **Candado Poka-Yoke en `Confirmar` (`RoutePlanner.tsx:2419-2437`):**
+     - Calcula `unassignedCount = orders.filter(o => !Object.values(assignments).some(ids => Array.isArray(ids) && ids.includes(o.id))).length` y `hasOverloadedVehicle = effectiveVehicles.some(v => (assignments[v.id]?.length || 0) > 0 && (getVehicleLoad(v.id) > v.capacity_kg || (v.max_crates_capacity > 0 && getVehicleCrates(v.id) > v.max_crates_capacity)))`.
+     - `canConfirmRoutes = orders.length > 0 && unassignedCount === 0 && !hasOverloadedVehicle`.
+     - Cuando `Object.keys(assignments).some(k => assignments[k].length > 0)`:
+       - Si `!canConfirmRoutes`: el botón **`Confirmar`** queda `disabled={true}`, en estilo neutro bloqueado (`#CBD5E1` / `#475569`), mostrando **`Faltan ${unassignedCount} pedidos`** (si `unassignedCount > 0`) o **`Camión sobrecargado`** (si `hasOverloadedVehicle`).
+       - Si `canConfirmRoutes`: el botón **`Confirmar`** se habilita en verde (`#0D7A57`) y abre `setShowPreConfirm(true)`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Poda SpaceX):** La barra `FLOTA Y RUTAS` solo muestra `[⚙] [+ Flota Apoyo] [Auto-Asignar] [Mapa Espagueti] [Limpiar] [Confirmar/Faltan N]` (más telemetría `Google Tráfico Real` cuando aplique), sin `Ajustado manualmente`, sin `Orden protegido` y sin botón `Limpiar` duplicado.
+  - **GC-2 (Candado Poka-Yoke `Confirmar`):** Con `3` de `58` pedidos asignados (`55` sin asignar), el botón muestra `Faltan 55 pedidos` deshabilitado; al completar `58/58` sin sobrecupo, se habilita `Confirmar` en verde.

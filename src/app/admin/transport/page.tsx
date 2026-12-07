@@ -387,6 +387,7 @@ export default function TransportControlTower() {
         }
     };
     const [loading, setLoading] = useState(true);
+    const [plannerRefreshTick, setPlannerRefreshTick] = useState(0);
     const isMounted = useRef(true);
     const hasInitialLoaded = useRef(false);
 
@@ -883,7 +884,10 @@ export default function TransportControlTower() {
                         )}
 
                         <button 
-                            onClick={() => fetchTransportData()}
+                            onClick={() => {
+                                fetchTransportData();
+                                setPlannerRefreshTick((t) => t + 1);
+                            }}
                             disabled={loading}
                             title="Actualizar datos"
                             style={{ 
@@ -1818,7 +1822,7 @@ export default function TransportControlTower() {
                             </div>
                         </div>
                     ) : activeTab === 'planner' ? (
-                        <RoutePlanner readOnly={!canEdit} />
+                        <RoutePlanner readOnly={!canEdit} refreshTrigger={plannerRefreshTick} />
                     ) : activeTab === 'staging' ? (
                         <StagingSpacesManagement readOnly={!canEdit} />
                     ) : activeTab === 'fleet' ? (
