@@ -1433,40 +1433,58 @@ export default function FinancialAdjustmentModal({
                         Cancelar
                     </button>
 
-                    <button
-                        type="button"
-                        onClick={handleSubmit}
-                        disabled={isSubmitting || calculatedCreditAmount <= 0 || (!isCredit && isOrderInvoicedLocked)}
-                        style={{
-                            padding: '10px 22px',
-                            borderRadius: '10px',
-                            border: 'none',
-                            backgroundColor: isCredit ? '#7C3AED' : '#D97706',
-                            color: '#FFFFFF',
-                            fontWeight: '900',
-                            fontSize: '0.82rem',
-                            cursor: isSubmitting || calculatedCreditAmount <= 0 ? 'not-allowed' : 'pointer',
-                            opacity: isSubmitting || calculatedCreditAmount <= 0 ? 0.6 : 1,
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            boxShadow: `0 3px 10px ${isCredit ? 'rgba(124, 58, 237, 0.3)' : 'rgba(217, 119, 6, 0.3)'}`
-                        }}
-                    >
-                        {isSubmitting ? (
-                            <>
-                                <Loader2 size={16} className="animate-spin" /> Procesando...
-                            </>
-                        ) : isCredit ? (
-                            <>
-                                <Receipt size={16} /> Emitir y Aprobar Nota Crédito ({formatMoney(calculatedCreditAmount)})
-                            </>
-                        ) : (
-                            <>
-                                <Scale size={16} /> Aplicar Ajuste a Factura (Nuevo Total: {formatMoney(resultingOrderTotal)})
-                            </>
-                        )}
-                    </button>
+                    {(() => {
+                        const isOption4Locked = !isCredit && isOrderInvoicedLocked;
+                        const isSubmitDisabled = isSubmitting || calculatedCreditAmount <= 0 || isOption4Locked;
+                        const lockTooltip = isOption4Locked
+                            ? `Bloqueado por regla contable DIAN/World Office: este pedido ya tiene factura emitida (${referenceInvoiceNumber || 'FAC-IMP'}). Pulsa Cancelar y utiliza Opción 3 (Nota Crédito).`
+                            : calculatedCreditAmount <= 0
+                            ? 'Ingresa al menos una cantidad afectada mayor a 0 para aplicar el ajuste.'
+                            : '';
+
+                        return (
+                            <span title={lockTooltip} style={{ display: 'inline-flex', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer' }}>
+                                <button
+                                    type="button"
+                                    onClick={handleSubmit}
+                                    disabled={isSubmitDisabled}
+                                    style={{
+                                        padding: '10px 22px',
+                                        borderRadius: '10px',
+                                        border: 'none',
+                                        backgroundColor: isSubmitDisabled ? '#94A3B8' : (isCredit ? '#7C3AED' : '#D97706'),
+                                        color: '#FFFFFF',
+                                        fontWeight: '900',
+                                        fontSize: '0.82rem',
+                                        cursor: isSubmitDisabled ? 'not-allowed' : 'pointer',
+                                        opacity: isSubmitDisabled ? 0.65 : 1,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '8px',
+                                        boxShadow: isSubmitDisabled ? 'none' : `0 3px 10px ${isCredit ? 'rgba(124, 58, 237, 0.3)' : 'rgba(217, 119, 6, 0.3)'}`
+                                    }}
+                                >
+                                    {isSubmitting ? (
+                                        <>
+                                            <Loader2 size={16} className="animate-spin" /> Procesando...
+                                        </>
+                                    ) : isOption4Locked ? (
+                                        <>
+                                            <AlertTriangle size={16} /> Bloqueado · Usar Opción 3 (Nota Crédito)
+                                        </>
+                                    ) : isCredit ? (
+                                        <>
+                                            <Receipt size={16} /> Emitir y Aprobar Nota Crédito ({formatMoney(calculatedCreditAmount)})
+                                        </>
+                                    ) : (
+                                        <>
+                                            <Scale size={16} /> Aplicar Ajuste a Factura (Nuevo Total: {formatMoney(resultingOrderTotal)})
+                                        </>
+                                    )}
+                                </button>
+                            </span>
+                        );
+                    })()}
                 </div>
             </div>
         </div>

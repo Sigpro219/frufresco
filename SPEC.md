@@ -20817,3 +20817,12 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1 (Aldimark / Puerto Peñalisa / MilSen en Corte #78):** Ninguna sucursal de `SERVICIOS ALIMENTICIOS ALDIMARK SAS`, `CORPORACION CLUB PUERTO PENALISA` o `MILSEN SAS` resuelve el nombre de la casa matriz en `resolveWorldOfficeBranch`; todas emiten su sucursal exacta (`ALDIMARK-DORIA`, `CLUB PUERTO PEÑALISA-SEDE`, `YANUBA PLANTA`, etc.).
   - **GC-2 (Cero Fallback a Matriz):** Si una sucursal B2B carece de `billing_razon_social` y `world_office_branch` y su `razon_social` coincide con el padre, `resolveWorldOfficeBranch` retorna `''` y `downloadWorldOfficeExcel` no sustituye `Encab: Sucursal` con `item.razonSocial`.
   - **GC-3 (Compilación):** `npx.cmd tsc --noEmit` pasa con `exit 0`.
+
+---
+
+### Escenario 565: Poka-Yoke Visual y Tooltip Explicativo en Opción 4 Bloqueada por Factura Emitida (`FinancialAdjustmentModal.tsx`)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (tsc 0 errores)`
+- **Causa Raíz (PQR `#6eac23a1` / Pedido `#2877` `FV-70626`):** En [`src/components/FinancialAdjustmentModal.tsx:1436-1488`](file:///c:/Projects/frufresco/src/components/FinancialAdjustmentModal.tsx#L1436-L1488), cuando `!isCredit && isOrderInvoicedLocked` (pedido ya facturado o exportado a World Office en corte), el botón tenía `disabled={true}` pero conservaba color naranja vivo, cursor `pointer` y texto activo *"Aplicar Ajuste a Factura"*, haciendo creer al operador que la pantalla estaba congelada.
+- **Regla Poka-Yoke:**
+  1. Cuando `isOption4Locked` es `true`, el botón debe mostrarse claramente deshabilitado en gris (`#94A3B8`, `opacity: 0.65`, `cursor: 'not-allowed'`, `boxShadow: 'none'`) con etiqueta explícita **`Bloqueado · Usar Opción 3 (Nota Crédito)`**.
+  2. Debe envolverse en `<span title={...}>` para que el tooltip nativo funcione sobre botón `disabled` e indique al operador la regla fiscal DIAN/World Office, el número de factura emitido y la acción a seguir (*"Pulsa Cancelar y utiliza Opción 3 (Nota Crédito)"*).
