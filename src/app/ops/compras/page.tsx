@@ -4,7 +4,7 @@ import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useAuth } from "../../../lib/authContext";
-import { isAbortError, diagnoseStorageError } from "@/lib/errorUtils";
+import { isAbortError } from "@/lib/errorUtils";
 import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
@@ -25,9 +25,9 @@ import {
   computeBuyerRouteRanks,
   sortBuyerGroups,
   type BuyerRouteHistoryRow,
-  type BuyerGroupSortMode
+  type BuyerGroupSortMode,
+  type BuyerSortMode,
 } from '@/lib/procurement/buyerRouteLearning';
-import { type BuyerSortMode } from '@/components/ops/BuyerCashBar';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
@@ -47,21 +47,16 @@ import {
   type SublistAssignmentMap,
 } from '@/lib/procurement/doubleEntryCashEngine';
 import { 
-  Calendar, 
   BookOpen, 
   List, 
   RefreshCw, 
   Search, 
-  Camera, 
   AlertCircle, 
   AlertTriangle, 
   Info, 
-  CheckCircle,
   ShoppingCart,
   User,
   Clock,
-  HelpCircle,
-  Pencil,
   Coins,
   Sparkles,
   Flag,
@@ -70,12 +65,9 @@ import {
   Check,
   CheckCircle2,
   Truck,
-  Image as ImageIcon,
   Ban,
   CreditCard,
   Banknote,
-  Rocket,
-  LayoutGrid,
   ArrowUp,
   ArrowUpDown,
   MapPin,
@@ -192,8 +184,6 @@ export default function ProcurementPage() {
   );
   const [providers, setProviders] = useState<any[]>([]);
   const [filterCategory, setFilterCategory] = useState<string>("");
-  const [coverageFilter, setCoverageFilter] = useState<"to_buy" | "covered" | "all">("to_buy");
-  const [showFilterGrid, setShowFilterGrid] = useState(false);
   const [conversions, setConversions] = useState<any[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
   const [availableDates, setAvailableDates] = useState<string[]>([]);
@@ -275,9 +265,6 @@ export default function ProcurementPage() {
   const [availableBodegas, setAvailableBodegas] = useState<string[]>([]);
   const [availablePuestos, setAvailablePuestos] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
-  const [voucherFile, setVoucherFile] = useState<File | null>(null);
-  const [voucherPreview, setVoucherPreview] = useState<string | null>(null);
-  const [uploadingImage, setUploadingImage] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'credit'>('cash');
   const [vendorSignatureData, setVendorSignatureData] = useState<string | null>(null);
   const [sublistAssignments, setSublistAssignments] = useState<SublistAssignmentMap>({});
@@ -1225,8 +1212,6 @@ export default function ProcurementPage() {
     setIsSubstituting(false);
     setSearchSub("");
     setSubResults([]);
-    setVoucherFile(null);
-    setVoucherPreview(null);
     setIsQuickProvider(false);
     setNewProviderName("");
     setNewProviderLoc("");
@@ -1241,47 +1226,6 @@ export default function ProcurementPage() {
     setVendorSignatureData(null);
     setFormError(null);
     setPurchaseSuccess(false);
-  };
-
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      const file = e.target.files[0];
-      setVoucherFile(file);
-      setVoucherPreview(URL.createObjectURL(file));
-    }
-  };
-
-  const uploadVoucher = async () => {
-    if (!voucherFile) return null;
-    setUploadingImage(true);
-    try {
-      const fileExt = voucherFile.name.split(".").pop();
-      const fileName = `${Date.now()}_${Math.random().toString(36).substr(2, 9)}.${fileExt}`;
-      const filePath = `${fileName}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from("vouchers")
-        .upload(filePath, voucherFile, {
-          contentType: voucherFile.type || "image/jpeg"
-        });
-
-      if (uploadError) {
-        diagnoseStorageError(uploadError, 'vouchers');
-        throw uploadError;
-      }
-
-      const {
-        data: { publicUrl },
-      } = supabase.storage.from("vouchers").getPublicUrl(filePath);
-
-      return publicUrl;
-    } catch (err: any) {
-      diagnoseStorageError(err, "vouchers");
-      showToast("Error subiendo la foto del vale: " + (err.message || err), "error");
-      return null;
-    } finally {
-      setUploadingImage(false);
-    }
   };
 
   const confirmSubstitution = async (newProduct: any) => {
@@ -1710,7 +1654,6 @@ export default function ProcurementPage() {
 
   const todayBogota = getBogotaDateString();
   const tomorrowBogota = addBogotaDays(todayBogota, 1);
-  const futureReadOnlyDates = availableDates.filter((d) => d > tomorrowBogota);
   const isFutureReadOnlyDate = Boolean(selectedDate && selectedDate > tomorrowBogota);
 
   const handleSelectOperationalDate = (nextDate: string) => {
@@ -1928,7 +1871,7 @@ export default function ProcurementPage() {
 
       if (typeof navigator !== "undefined") navigator.vibrate?.(40);
       const nextBalance = receivedCash - (spentCash + (paymentMethod === 'cash' ? cost : 0));
-      (window as any).showToast?.(
+      showToast(
         `Compra registrada. Saldo en mano: ${formatMoney(nextBalance)}`,
         "success"
       );
@@ -1941,7 +1884,7 @@ export default function ProcurementPage() {
       setTimeout(() => {
         resetForm();
         setSelectedTask(null);
-      }, 1800);
+      }, 600);
     } catch (e: any) {
       showToast("Error: " + (e?.message || e), "error");
     } finally {
@@ -2153,16 +2096,7 @@ export default function ProcurementPage() {
     [sortedGroups]
   );
 
-  const coveredGroups = useMemo(
-    () => sortedGroups.filter((g) => g.isCoveredByStock),
-    [sortedGroups]
-  );
-
-  const displayedGroups = useMemo(() => {
-    if (coverageFilter === "to_buy") return activeToBuyGroups;
-    if (coverageFilter === "covered") return coveredGroups;
-    return sortedGroups;
-  }, [coverageFilter, activeToBuyGroups, coveredGroups, sortedGroups]);
+  const displayedGroups = activeToBuyGroups;
 
   // Cálculos de Gamificación y Dashboard (exclusivamente sobre grupos Por Comprar)
   const completedTasks = activeToBuyGroups.filter((g) => g.status === "completed").length;
@@ -2229,28 +2163,13 @@ export default function ProcurementPage() {
 }, [currentProgress, tasks.length]);
 
   return (
-    <div style={{ padding: "1rem", paddingBottom: "5rem" }}>
+    <div style={{ padding: "1rem", paddingBottom: "5rem", overflowX: "clip" }}>
       {/* Ocultar Barra de Scroll (Estilo App Nativa) y Estilos de Impresión */}
       <style
         dangerouslySetInnerHTML={{
           __html: `
                 ::-webkit-scrollbar { width: 0 !important; display: none; }
                 html, body { -ms-overflow-style: none; scrollbar-width: none; }
-
-                @media (max-width: 480px) {
-                    .header-title-container {
-                        font-size: 1.15rem !important;
-                        gap: 0.35rem !important;
-                    }
-                    .header-date-badge {
-                        font-size: 0.68rem !important;
-                        padding: 2px 6px !important;
-                    }
-                    .header-tutor-btn {
-                        font-size: 0.68rem !important;
-                        padding: 0.4rem 0.6rem !important;
-                    }
-                }
 
                 /* Ocultar flechas de input number */
                 input[type=number]::-webkit-inner-spin-button, 
@@ -2520,9 +2439,37 @@ export default function ProcurementPage() {
             />
             {!loading && tasks.length > 0 && (
               <div className="ops-compras-sticky-subbar">
-                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-text-secondary, #CBD5E1)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                  Foco: <strong style={{ color: 'var(--ops-text, #F9FAFB)' }}>{activeScopeLabel}</strong>
-                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                  <button
+                    type="button"
+                    onClick={() => handleSelectOperationalDate(selectedDate === tomorrowBogota ? todayBogota : tomorrowBogota)}
+                    title="Tocar para cambiar entre Hoy y Mañana"
+                    style={{
+                      minHeight: '30px',
+                      padding: '0 8px',
+                      borderRadius: '7px',
+                      border: selectedDate === tomorrowBogota
+                        ? '1px solid var(--ops-card-partial-accent, #F59E0B)'
+                        : '1px solid var(--ops-primary, #10B981)',
+                      backgroundColor: selectedDate === tomorrowBogota
+                        ? 'var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.16))'
+                        : 'rgba(16, 185, 129, 0.16)',
+                      color: selectedDate === tomorrowBogota
+                        ? 'var(--ops-pill-partial-text, #FDE68A)'
+                        : 'var(--ops-text-stock, #34D399)',
+                      fontSize: '0.72rem',
+                      fontWeight: 900,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {selectedDate === todayBogota ? 'Hoy' : selectedDate === tomorrowBogota ? 'Mañana' : selectedDate}
+                  </button>
+                  <span style={{ fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-text-secondary, #CBD5E1)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    Foco: <strong style={{ color: 'var(--ops-text, #F9FAFB)' }}>{activeScopeLabel}</strong>
+                  </span>
+                </div>
                 <button
                   type="button"
                   onClick={() => setSortMode(nextSortMode[sortMode])}
@@ -2984,6 +2931,53 @@ export default function ProcurementPage() {
                 </div>
               );
             })()}
+
+            {activeToBuyGroups.length > 0 && completedTasks === activeToBuyGroups.length && activeCashBudgetObj && (
+              <div
+                className="no-print"
+                style={{
+                  marginBottom: "0.75rem",
+                  padding: "0.85rem 1rem",
+                  borderRadius: "12px",
+                  backgroundColor: "rgba(16, 185, 129, 0.14)",
+                  border: "1.5px solid var(--ops-primary, #10B981)",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  flexWrap: "wrap",
+                  gap: "0.65rem",
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: "0.86rem", fontWeight: 900, color: "var(--ops-text-stock, #34D399)", display: "flex", alignItems: "center", gap: "6px" }}>
+                    <CheckCircle2 size={16} /> Cierre de Turno 100%
+                  </div>
+                  <div style={{ fontSize: "0.76rem", color: "var(--ops-text-secondary, #CBD5E1)", fontVariantNumeric: "tabular-nums" }}>
+                    Base: <strong>{formatMoney(receivedCash)}</strong> · Gastado: <strong>{formatMoney(spentCash)}</strong> · A devolver: <strong style={{ color: "var(--ops-text-stock, #34D399)" }}>{formatMoney(Math.max(0, receivedCash - spentCash))}</strong>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDeclaredReturnStr(String(Math.max(0, receivedCash - spentCash)));
+                    setShowCloseCashModal(true);
+                  }}
+                  style={{
+                    minHeight: "44px",
+                    padding: "0.5rem 1rem",
+                    borderRadius: "10px",
+                    border: "none",
+                    backgroundColor: "#10B981",
+                    color: "#031810",
+                    fontSize: "0.84rem",
+                    fontWeight: 900,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cerrar mi Caja
+                </button>
+              </div>
+            )}
 
       {loading ? (
         <div style={{ textAlign: "center", padding: "4rem 2rem", animation: "pulse 2s infinite" }}>
@@ -5465,7 +5459,7 @@ export default function ProcurementPage() {
         </div>
       )}
 
-      {/* Quick Purchase Modal (reemplaza window.prompt) */}
+      {/* Modal de Cierre de Caja del Comprador (Partida Doble) */}
       {showCloseCashModal && activeCashBudgetObj && (
         <div
           style={{
@@ -5504,8 +5498,8 @@ export default function ProcurementPage() {
                   Efectivo físico a devolver hoy (COP)
                 </label>
                 <input
-                  type="number"
-                  min={0}
+                  type="text"
+                  inputMode="decimal"
                   value={declaredReturnStr}
                   onChange={(e) => setDeclaredReturnStr(e.target.value)}
                   style={{
@@ -5548,8 +5542,8 @@ export default function ProcurementPage() {
                   borderRadius: "8px",
                   border: "none",
                   backgroundColor: "#10B981",
-                  color: "#FFFFFF",
-                  fontWeight: 800,
+                  color: "#031810",
+                  fontWeight: 900,
                   cursor: cashActionLoading ? "not-allowed" : "pointer",
                 }}
               >
@@ -5711,6 +5705,8 @@ export default function ProcurementPage() {
         isOpen={showTodayPurchasesSheet}
         cashBalance={receivedCash - spentCash}
         creditTotal={creditTotal}
+        receivedCash={receivedCash}
+        spentCash={spentCash}
         purchases={buyerDayPurchases
           .filter((p: any) => p.status !== 'rejected')
           .map(mapPurchaseToCancellable)}

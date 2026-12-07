@@ -29,6 +29,9 @@ interface BuyerVoucher {
   id: string;
   product_name: string;
   provider_name: string;
+  quantity: number;
+  unit_price: number;
+  unit: string;
   total_cost: number;
   voucher_image_url?: string;
   payment_method: string;
@@ -140,9 +143,9 @@ export default function OpsControlCajaPage() {
       // 2. Compras vivas asociadas a las tareas de selectedDate o a sus cash_budgets
       let purchases: any[] = [];
       const purchaseSelect = `
-        id, task_id, product_id, provider_id, quantity, unit_price, total_cost,
+        id, task_id, product_id, provider_id, quantity, unit_price, purchase_unit, total_cost,
         voucher_image_url, payment_method, budget_id, created_at, notes, status,
-        products(name),
+        products(name, unit_of_measure),
         providers(name)
       `;
 
@@ -302,6 +305,9 @@ export default function OpsControlCajaPage() {
           id: p.id,
           product_name: p.products?.name || 'Producto Agrícola',
           provider_name: p.providers?.name || 'Proveedor de Plaza',
+          quantity: Number(p.quantity) || 0,
+          unit_price: Number(p.unit_price) || 0,
+          unit: p.purchase_unit || p.products?.unit_of_measure || 'Kg',
           total_cost: Number(p.total_cost) || 0,
           voucher_image_url: p.voucher_image_url,
           payment_method: p.payment_method || 'cash',
@@ -1197,12 +1203,26 @@ export default function OpsControlCajaPage() {
                       <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>
                         Proveedor: {v.provider_name}
                       </div>
-                      <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#EF4444', marginTop: '2px' }}>
-                        {formatMoney(v.total_cost)}
+                      <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap', marginTop: '3px' }}>
+                        <span
+                          style={{
+                            fontSize: '0.88rem',
+                            fontWeight: 900,
+                            color: v.payment_method === 'credit' ? '#0EA5E9' : '#EF4444',
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {formatMoney(v.total_cost)}
+                        </span>
+                        {v.quantity > 0 && v.unit_price > 0 && (
+                          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--ops-text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                            ({v.quantity} {v.unit} × {formatMoney(v.unit_price)}/{v.unit})
+                          </span>
+                        )}
                       </div>
                     </div>
 
-                    {v.voucher_image_url ? (
+                    {v.voucher_image_url && (
                       <div
                         onClick={() => setZoomedImage(v.voucher_image_url || null)}
                         style={{
@@ -1236,25 +1256,6 @@ export default function OpsControlCajaPage() {
                           <Eye size={16} color="#FFFFFF" />
                         </div>
                       </div>
-                    ) : (
-                      <div
-                        style={{
-                          width: '60px',
-                          height: '60px',
-                          borderRadius: '10px',
-                          backgroundColor: 'var(--ops-surface)',
-                          border: '1px solid var(--ops-border)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          color: 'var(--ops-text-muted)',
-                          fontSize: '0.65rem',
-                          textAlign: 'center',
-                          padding: '4px',
-                        }}
-                      >
-                        Sin Foto
-                      </div>
                     )}
                   </div>
                 ))
@@ -1266,16 +1267,28 @@ export default function OpsControlCajaPage() {
                 padding: '0.9rem 1.25rem',
                 borderTop: '1px solid var(--ops-border)',
                 display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
+                flexDirection: 'column',
+                gap: '0.3rem',
               }}
             >
-              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
-                Vueltas calculadas:
-              </span>
-              <span style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)' }}>
-                {formatMoney(activeReceiptsBuyer.assignedAmount - activeReceiptsBuyer.cashPurchasesTotal)}
-              </span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.76rem', color: 'var(--ops-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                <span>
+                  Aceptado: <strong style={{ color: 'var(--ops-text)' }}>{formatMoney(activeReceiptsBuyer.assignedAmount)}</strong> · Efectivo: <strong style={{ color: '#EF4444' }}>{formatMoney(activeReceiptsBuyer.cashPurchasesTotal)}</strong>
+                </span>
+                {activeReceiptsBuyer.creditPurchasesTotal > 0 && (
+                  <span>
+                    Crédito CxP: <strong style={{ color: '#0EA5E9' }}>{formatMoney(activeReceiptsBuyer.creditPurchasesTotal)}</strong>
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
+                  Vueltas calculadas:
+                </span>
+                <span style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                  {formatMoney(activeReceiptsBuyer.assignedAmount - activeReceiptsBuyer.cashPurchasesTotal)}
+                </span>
+              </div>
             </div>
           </div>
         </div>

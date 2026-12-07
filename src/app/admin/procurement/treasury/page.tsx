@@ -4,7 +4,6 @@ import { useState, useEffect, useMemo } from 'react';
 import { getBogotaDateString, getBogotaDayRangeUtcIso, addBogotaDays } from '@/lib/dateUtils';
 import { 
     Wallet, 
-    Plus, 
     ArrowUpRight, 
     ArrowDownLeft, 
     Search, 
@@ -25,7 +24,6 @@ import {
     ShieldAlert,
     ShieldCheck,
     FileText,
-    ExternalLink,
     Truck,
     Info,
     Check,
@@ -39,20 +37,8 @@ import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { cleanHumanResolutionNotes, parseRcaFromRecord } from '@/lib/rcaTaxonomy';
 import {
     CashBudgetStatus,
-    SublistAssignmentMap,
     isActiveCashBudgetStatus,
-    parseAppSettingJson,
 } from '@/lib/procurement/doubleEntryCashEngine';
-
-interface BuyerOption {
-    id: string;
-    contact_name: string | null;
-    company_name: string | null;
-    email: string | null;
-    role: string | null;
-    isProfile?: boolean;
-    sublists?: string[];
-}
 
 interface BudgetRecord {
     id: string;
@@ -125,8 +111,6 @@ export default function TreasuryPage() {
     // Budgets State
     const [budgets, setBudgets] = useState<BudgetRecord[]>([]);
     const [loading, setLoading] = useState(true);
-    const [submitting, setSubmitting] = useState(false);
-    const [showModal, setShowModal] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [budgetDatePreset, setBudgetDatePreset] = useState<'all' | 'today' | '7d' | '30d' | 'custom'>('all');
     const [budgetDateFrom, setBudgetDateFrom] = useState('');
@@ -146,18 +130,6 @@ export default function TreasuryPage() {
     const [settlingClaim, setSettlingClaim] = useState(false);
     const [settlementSuccessMsg, setSettlementSuccessMsg] = useState<string | null>(null);
 
-    // Form State for Budgets
-    const [buyers, setBuyers] = useState<BuyerOption[]>([]);
-    const [selectedBuyerId, setSelectedBuyerId] = useState('');
-    const [buyerSearchQuery, setBuyerSearchQuery] = useState('');
-    const [showBuyerDropdown, setShowBuyerDropdown] = useState(false);
-    const [buyerActiveIdx, setBuyerActiveIdx] = useState(-1);
-    const [budgetAmount, setBudgetAmount] = useState('');
-    const [budgetDate, setBudgetDate] = useState(getBogotaDateString());
-    const [budgetNotes, setBudgetNotes] = useState('');
-    const [budgetStatus, setBudgetStatus] = useState<CashBudgetStatus>('pending_acceptance');
-    const [modalError, setModalError] = useState<string | null>(null);
-
     useEffect(() => {
         setMounted(true);
         fetchData();
@@ -168,98 +140,15 @@ export default function TreasuryPage() {
             setLoading(true);
             const { startUtcIso: todayIso } = getBogotaDayRangeUtcIso(getBogotaDateString());
 
-            // 1. Fetch budgets, sublist assignments from Transporte & staff (only buyers designated by Camilo)
-            const [bRes, settingsRes, profBuyersRes, collabBuyersRes] = await Promise.all([
-                supabase
-                    .from('cash_budgets')
-                    .select('*')
-                    .order('target_date', { ascending: false })
-                    .order('created_at', { ascending: false }),
-                supabase
-                    .from('app_settings')
-                    .select('value')
-                    .eq('key', 'procurement_sublist_assignments')
-                    .maybeSingle(),
-                supabase
-                    .from('profiles')
-                    .select('id, contact_name, company_name, email, role')
-                    .not('role', 'in', '("b2b_client","b2c_client","client","customer")'),
-                supabase
-                    .from('collaborators')
-                    .select('id, contact_name, role, is_active')
-                    .eq('is_active', true)
-            ]);
+            // 1. Fetch budgets (Solo lectura en Tesorería; carga diaria vive en Transporte -> Compras & Caja)
+            const bRes = await supabase
+                .from('cash_budgets')
+                .select('*')
+                .order('target_date', { ascending: false })
+                .order('created_at', { ascending: false });
 
             if (bRes.error) throw bRes.error;
             setBudgets(bRes.data || []);
-
-            const normStaff = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-            const assignmentMap = parseAppSettingJson<SublistAssignmentMap>(settingsRes.data?.value, {});
-
-            const profStaff: BuyerOption[] = (profBuyersRes.data || [])
-                .filter((p: any) => !['b2b_client', 'b2c_client', 'client', 'customer'].includes((p.role || '').toLowerCase()))
-                .map((p: any) => ({ ...p, isProfile: true }));
-            const existingNames = new Set(
-                profStaff.map((p) => normStaff(p.contact_name || p.company_name || p.email || ''))
-            );
-            const collabStaff: BuyerOption[] = (collabBuyersRes.data || [])
-                .filter((c: any) => {
-                    const nm = normStaff(c.contact_name || '');
-                    return nm && !existingNames.has(nm);
-                })
-                .map((c: any) => ({
-                    id: c.id,
-                    contact_name: c.contact_name,
-                    company_name: null,
-                    email: null,
-                    role: c.role || 'Colaborador',
-                    isProfile: false,
-                }));
-            const allStaff = [...profStaff, ...collabStaff];
-
-            // Agrupar exclusivamente los funcionarios designados como compradores en Transporte -> Compras & Caja
-            const designatedMap = new Map<string, BuyerOption>();
-            Object.entries(assignmentMap).forEach(([sublistName, entry]) => {
-                if (!entry) return;
-                const eId = entry.buyer_id || null;
-                const eName = (entry.buyer_name || '').trim();
-                if (!eId && (!eName || eName === 'Sin asignar')) return;
-
-                const matchedStaff = allStaff.find(
-                    (s) =>
-                        (eId && s.id === eId) ||
-                        (eName && normStaff(s.contact_name || s.company_name || s.email || '') === normStaff(eName))
-                );
-                const key = matchedStaff ? matchedStaff.id : (eId || `name:${normStaff(eName)}`);
-                if (!designatedMap.has(key)) {
-                    designatedMap.set(
-                        key,
-                        matchedStaff
-                            ? { ...matchedStaff, sublists: [sublistName] }
-                            : {
-                                id: key,
-                                contact_name: eName || 'Comprador',
-                                company_name: null,
-                                email: null,
-                                role: 'Comprador',
-                                isProfile: Boolean(eId),
-                                sublists: [sublistName],
-                            }
-                    );
-                } else {
-                    const existing = designatedMap.get(key)!;
-                    existing.sublists = [...(existing.sublists || []), sublistName];
-                }
-            });
-
-            setBuyers(
-                Array.from(designatedMap.values()).sort((a, b) =>
-                    (a.contact_name || a.company_name || a.email || '').localeCompare(
-                        b.contact_name || b.company_name || b.email || '',
-                        'es'
-                    )
-                )
-            );
 
             // 2. Fetch today's executed purchases & expenses to calculate real execution
             const [purchasesRes, expensesRes] = await Promise.all([
@@ -564,137 +453,6 @@ export default function TreasuryPage() {
         }
     };
 
-    const handleCreateBudget = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setModalError(null);
-        if (!selectedBuyerId) {
-            setModalError('Selecciona un comprador habilitado desde Transporte → Compras & Caja.');
-            return;
-        }
-        const amountNum = parseFloat(budgetAmount);
-        if (isNaN(amountNum) || amountNum <= 0) {
-            setModalError('Por favor ingrese un monto válido mayor a 0');
-            return;
-        }
-
-        try {
-            setSubmitting(true);
-            const buyerObj = buyers.find((b) => b.id === selectedBuyerId);
-            if (!buyerObj) {
-                setModalError('El comprador seleccionado no está habilitado en Transporte → Compras & Caja.');
-                return;
-            }
-            const buyerDisplayName = (buyerObj.contact_name || buyerObj.company_name || buyerObj.email || 'Comprador').trim();
-
-            const buyerProfileId = buyerObj.isProfile !== false ? selectedBuyerId : null;
-            if (!buyerProfileId) {
-                setModalError('Este comprador aún no tiene cuenta activa en onFRU (profiles) para aceptar efectivo en Partida Doble.');
-                return;
-            }
-
-            let rolloverInAmount = 0;
-            let rolloverStreakDays = 0;
-
-            if (buyerProfileId) {
-                const lastVerified = budgets.find(
-                    (b) => b.buyer_id === buyerProfileId && b.status === 'closed_verified'
-                );
-                const alreadyLoadedRolloverToday = budgets.some(
-                    (b) =>
-                        b.buyer_id === buyerProfileId &&
-                        b.target_date === budgetDate &&
-                        (Number(b.rollover_in_amount) || 0) > 0
-                );
-                if (
-                    lastVerified &&
-                    (Number(lastVerified.declared_rollover_amount) || 0) > 0 &&
-                    !alreadyLoadedRolloverToday
-                ) {
-                    rolloverInAmount = Number(lastVerified.declared_rollover_amount) || 0;
-                    rolloverStreakDays = (Number(lastVerified.rollover_streak_days) || 0) + 1;
-                }
-            }
-
-            const notesPayload = selectedBuyerId && buyerDisplayName
-                ? JSON.stringify({
-                    buyer_id: buyerProfileId,
-                    collaborator_id: buyerObj?.isProfile === false ? selectedBuyerId : undefined,
-                    buyer_name: buyerDisplayName,
-                    text: budgetNotes.trim() || null,
-                })
-                : (budgetNotes.trim() ? budgetNotes.trim() : null);
-
-            const insertPayload: Record<string, unknown> = {
-                amount: amountNum,
-                target_date: budgetDate,
-                status: selectedBuyerId ? 'pending_acceptance' : budgetStatus,
-                notes: notesPayload,
-                ...(selectedBuyerId
-                    ? {
-                        buyer_id: buyerProfileId,
-                        buyer_name: buyerDisplayName,
-                        rollover_in_amount: rolloverInAmount,
-                        rollover_streak_days: rolloverStreakDays,
-                    }
-                    : {}),
-            };
-
-            const { error } = await supabase
-                .from('cash_budgets')
-                .insert([insertPayload]);
-
-            if (error) throw error;
-
-            setBudgetAmount('');
-            setBudgetNotes('');
-            setSelectedBuyerId('');
-            setShowModal(false);
-            await fetchData();
-        } catch (err: any) {
-            setModalError(err.message || 'Error al crear el presupuesto');
-        } finally {
-            setSubmitting(false);
-        }
-    };
-
-    const handleCloseBudget = async (id: string) => {
-        if (!confirm('¿Desea cerrar formalmente este presupuesto diario?')) return;
-        try {
-            const { error } = await supabase.from('cash_budgets').update({ status: 'closed' }).eq('id', id);
-            if (error) throw error;
-            await fetchData();
-        } catch (err: any) {
-            alert('Error al cerrar presupuesto: ' + err.message);
-        }
-    };
-
-    const handleVerifyCloseBudget = async (b: BudgetRecord) => {
-        const ret = Number(b.declared_return_amount) || 0;
-        const roll = Number(b.declared_rollover_amount) || 0;
-        if (
-            !confirm(
-                `¿Confirmar recepción física del billete y sellar cierre?\n\nComprador: ${b.buyer_name || 'Comprador'}\nDevolución física declarada: ${formatMoney(ret)}\nArrastre para mañana: ${formatMoney(roll)}`
-            )
-        ) {
-            return;
-        }
-        try {
-            const { data: authData } = await supabase.auth.getUser();
-            const { error } = await supabase
-                .from('cash_budgets')
-                .update({
-                    status: 'closed_verified',
-                    closed_verified_at: new Date().toISOString(),
-                    closed_verified_by: authData?.user?.id || null,
-                })
-                .eq('id', b.id);
-            if (error) throw error;
-            await fetchData();
-        } catch (err: any) {
-            alert('Error al verificar cierre: ' + (err?.message || err));
-        }
-    };
-
     if (!mounted) return null;
 
     // Real dynamic calculations
@@ -749,10 +507,6 @@ export default function TreasuryPage() {
             helper: `${countPendingClaims} casos QC pendientes de cruce`
         }
     ];
-
-    const actionRequiredBudgets = budgets.filter(
-        (b) => b.status === 'pending_close' || b.status === 'disputed'
-    );
 
     return (
         <main style={{ minHeight: '100vh', backgroundColor: THEME.colors.background, fontFamily: THEME.typography?.fontFamilyMain || 'var(--font-outfit), sans-serif' }}>
@@ -934,7 +688,7 @@ export default function TreasuryPage() {
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
                                     <div>
                                         <h2 style={{ fontSize: '1.08rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>Historial de Presupuestos de Plaza (Partida Doble)</h2>
-                                        <p style={{ fontSize: '0.75rem', color: THEME.colors.textSecondary, margin: '2px 0 0 0' }}>Bolsas de efectivo asignadas por comprador con trazabilidad de arrastre y cierre físico.</p>
+                                        <p style={{ fontSize: '0.75rem', color: THEME.colors.textSecondary, margin: '2px 0 0 0' }}>Bolsas de efectivo asignadas por comprador con operación cero-arrastre y cierre físico diario.</p>
                                     </div>
                                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', padding: '0.35rem 0.75rem', borderRadius: '99px', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', fontSize: '0.76rem', fontWeight: '800', color: '#065F46', fontVariantNumeric: 'tabular-nums' }}>
                                         <span>{filteredBudgets.length} bolsas</span>
@@ -1048,7 +802,6 @@ export default function TreasuryPage() {
                                                     {b.buyer_name && (
                                                         <div style={{ fontSize: '0.72rem', color: THEME.colors.primary, fontWeight: '700', marginTop: '2px' }}>
                                                             {b.buyer_name}
-                                                            {(Number(b.rollover_in_amount) || 0) > 0 && ` · Arrastre: ${formatMoney(Number(b.rollover_in_amount))}`}
                                                         </div>
                                                     )}
                                                 </td>
@@ -1083,7 +836,7 @@ export default function TreasuryPage() {
                                                     {b.dispute_note
                                                         ? `Disputa: ${b.dispute_note}`
                                                         : b.status === 'pending_close'
-                                                            ? `Devuelve: ${formatMoney(Number(b.declared_return_amount) || 0)} · Arrastre: ${formatMoney(Number(b.declared_rollover_amount) || 0)}`
+                                                            ? `Devuelve: ${formatMoney(Number(b.declared_return_amount) || 0)}`
                                                             : (extractBudgetHumanNote(b.notes) || <span style={{ color: '#CBD5E1' }}>Sin notas</span>)}
                                                 </td>
                                                 <td style={{ padding: '1rem 1.5rem', textAlign: 'right', fontSize: '0.95rem', fontWeight: '800', color: THEME.colors.textMain, fontVariantNumeric: 'tabular-nums' }}>
@@ -1563,380 +1316,6 @@ export default function TreasuryPage() {
                                     <span>Confirmar y Asentar Cruce</span>
                                 </button>
                             </div>
-
-                        </div>
-                    </div>
-                )}
-
-                {/* MODAL: ASIGNAR PRESUPUESTO (PARTIDA DOBLE - SOLO COMPRADORES DE TRANSPORTE) */}
-                {showModal && (
-                    <div
-                        style={{
-                            position: 'fixed',
-                            inset: 0,
-                            backgroundColor: 'rgba(15, 23, 42, 0.58)',
-                            backdropFilter: 'blur(3px)',
-                            zIndex: 1000,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            padding: '1rem',
-                        }}
-                        onClick={() => setShowModal(false)}
-                    >
-                        <div
-                            style={{
-                                backgroundColor: THEME.colors.surface,
-                                width: '100%',
-                                maxWidth: '580px',
-                                borderRadius: '16px',
-                                boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.35)',
-                                border: `1px solid ${THEME.colors.border}`,
-                                overflow: 'visible',
-                            }}
-                            onClick={(e) => e.stopPropagation()}
-                        >
-                            {/* Modal Header */}
-                            <div
-                                style={{
-                                    padding: '1.1rem 1.5rem',
-                                    borderBottom: `1px solid ${THEME.colors.border}`,
-                                    backgroundColor: '#F8FAFC',
-                                    borderTopLeftRadius: '16px',
-                                    borderTopRightRadius: '16px',
-                                    display: 'flex',
-                                    justifyContent: 'space-between',
-                                    alignItems: 'center',
-                                }}
-                            >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                                    <div
-                                        style={{
-                                            width: '36px',
-                                            height: '36px',
-                                            borderRadius: '10px',
-                                            backgroundColor: '#ECFDF5',
-                                            border: '1px solid #A7F3D0',
-                                            display: 'flex',
-                                            alignItems: 'center',
-                                            justifyContent: 'center',
-                                        }}
-                                    >
-                                        <Wallet size={18} style={{ color: THEME.colors.primary }} />
-                                    </div>
-                                    <div>
-                                        <h3 style={{ fontSize: '1.05rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0 }}>
-                                            Asignar Efectivo a Comprador
-                                        </h3>
-                                        <div style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary }}>
-                                            Partida doble · Solo compradores designados en Transporte
-                                        </div>
-                                    </div>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowModal(false)}
-                                    style={{ background: 'none', border: 'none', color: THEME.colors.textSecondary, cursor: 'pointer', padding: '0.25rem' }}
-                                >
-                                    <X size={18} />
-                                </button>
-                            </div>
-
-                            <form onSubmit={handleCreateBudget} style={{ padding: '1.35rem 1.5rem' }}>
-                                {modalError && (
-                                    <div style={{ padding: '0.75rem 1rem', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', borderRadius: THEME.radius.sm, color: '#DC2626', fontSize: '0.82rem', marginBottom: '1rem', fontWeight: '600' }}>
-                                        {modalError}
-                                    </div>
-                                )}
-
-                                {buyers.length === 0 ? (
-                                    <div
-                                        style={{
-                                            padding: '1rem',
-                                            borderRadius: '10px',
-                                            backgroundColor: '#FFFBEB',
-                                            border: '1px solid #FDE68A',
-                                            color: '#92400E',
-                                            fontSize: '0.82rem',
-                                            marginBottom: '1.25rem',
-                                        }}
-                                    >
-                                        <div style={{ fontWeight: '800', marginBottom: '4px' }}>
-                                            No hay compradores asignados todavía
-                                        </div>
-                                        <div style={{ marginBottom: '0.65rem' }}>
-                                            Primero designa quién compra cada lista en <strong>Transporte → Compras & Caja</strong> para habilitar entregas de efectivo.
-                                        </div>
-                                        <Link
-                                            href="/admin/transport?tab=procurement_cash"
-                                            style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '5px',
-                                                padding: '0.45rem 0.85rem',
-                                                borderRadius: '8px',
-                                                backgroundColor: THEME.colors.primary,
-                                                color: 'white',
-                                                fontWeight: '700',
-                                                fontSize: '0.78rem',
-                                                textDecoration: 'none',
-                                            }}
-                                        >
-                                            <ExternalLink size={13} /> Ir a Transporte → Compras & Caja
-                                        </Link>
-                                    </div>
-                                ) : (
-                                    <div style={{ marginBottom: '1.15rem', position: 'relative' }}>
-                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                            Comprador Habilitado *
-                                        </label>
-                                        {(() => {
-                                            const selectedBuyerObj = buyers.find((b) => b.id === selectedBuyerId) || null;
-                                            const selectedLabel = selectedBuyerObj
-                                                ? `${(selectedBuyerObj.contact_name || selectedBuyerObj.company_name || selectedBuyerObj.email || 'Comprador').trim()} (${selectedBuyerObj.role || 'Comprador'})`
-                                                : '';
-                                            const norm = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
-                                            const filteredBuyers = buyers.filter((b) => {
-                                                const q = norm(buyerSearchQuery);
-                                                if (!q) return true;
-                                                const hay = norm(`${b.contact_name || ''} ${b.company_name || ''} ${b.email || ''} ${b.role || ''} ${(b.sublists || []).join(' ')}`);
-                                                return hay.includes(q);
-                                            });
-                                            return (
-                                                <div style={{ position: 'relative' }}>
-                                                    <Search size={15} style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary, pointerEvents: 'none' }} />
-                                                    <input
-                                                        type="text"
-                                                        value={showBuyerDropdown ? buyerSearchQuery : selectedLabel}
-                                                        placeholder="Buscar comprador o sublista..."
-                                                        onFocus={() => {
-                                                            setBuyerSearchQuery('');
-                                                            setShowBuyerDropdown(true);
-                                                            setBuyerActiveIdx(0);
-                                                        }}
-                                                        onBlur={() => setTimeout(() => {
-                                                            setShowBuyerDropdown(false);
-                                                            setBuyerActiveIdx(-1);
-                                                        }, 180)}
-                                                        onChange={(e) => {
-                                                            setBuyerSearchQuery(e.target.value);
-                                                            setShowBuyerDropdown(true);
-                                                            setBuyerActiveIdx(0);
-                                                        }}
-                                                        onKeyDown={(e) => {
-                                                            if (!showBuyerDropdown) {
-                                                                if (e.key === 'ArrowDown') {
-                                                                    setShowBuyerDropdown(true);
-                                                                    setBuyerActiveIdx(0);
-                                                                }
-                                                                return;
-                                                            }
-                                                            if (filteredBuyers.length === 0) return;
-                                                            if (e.key === 'ArrowDown') {
-                                                                e.preventDefault();
-                                                                setBuyerActiveIdx((prev) => (prev + 1) % filteredBuyers.length);
-                                                            } else if (e.key === 'ArrowUp') {
-                                                                e.preventDefault();
-                                                                setBuyerActiveIdx((prev) => (prev - 1 + filteredBuyers.length) % filteredBuyers.length);
-                                                            } else if (e.key === 'Enter' && buyerActiveIdx >= 0 && filteredBuyers[buyerActiveIdx]) {
-                                                                e.preventDefault();
-                                                                setSelectedBuyerId(filteredBuyers[buyerActiveIdx].id);
-                                                                setBuyerSearchQuery('');
-                                                                setBudgetStatus('pending_acceptance');
-                                                                setShowBuyerDropdown(false);
-                                                            } else if (e.key === 'Escape') {
-                                                                setShowBuyerDropdown(false);
-                                                            }
-                                                        }}
-                                                        style={{
-                                                            width: '100%',
-                                                            padding: '0.72rem 2.2rem 0.72rem 2.3rem',
-                                                            borderRadius: '10px',
-                                                            border: `1.5px solid ${showBuyerDropdown ? THEME.colors.primary : THEME.colors.border}`,
-                                                            backgroundColor: 'white',
-                                                            fontSize: '0.88rem',
-                                                            color: THEME.colors.textMain,
-                                                            outline: 'none',
-                                                            fontWeight: '600',
-                                                        }}
-                                                    />
-                                                    {selectedBuyerId && (
-                                                        <button
-                                                            type="button"
-                                                            onMouseDown={(e) => {
-                                                                e.preventDefault();
-                                                                setSelectedBuyerId('');
-                                                                setBuyerSearchQuery('');
-                                                                setShowBuyerDropdown(false);
-                                                            }}
-                                                            style={{ position: 'absolute', right: '0.65rem', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: THEME.colors.textSecondary }}
-                                                            title="Limpiar comprador"
-                                                        >
-                                                            <X size={15} />
-                                                        </button>
-                                                    )}
-                                                    {showBuyerDropdown && (
-                                                        <div style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, backgroundColor: 'white', border: `1px solid ${THEME.colors.border}`, borderRadius: '10px', boxShadow: '0 12px 28px rgba(15, 23, 42, 0.16)', zIndex: 60, maxHeight: '230px', overflowY: 'auto' }}>
-                                                            {filteredBuyers.length === 0 ? (
-                                                                <div style={{ padding: '0.75rem 0.9rem', fontSize: '0.8rem', color: THEME.colors.textSecondary }}>
-                                                                    Ningún comprador habilitado coincide con "{buyerSearchQuery}".
-                                                                </div>
-                                                            ) : (
-                                                                filteredBuyers.map((b, idx) => (
-                                                                    <div
-                                                                        key={b.id}
-                                                                        onMouseDown={(e) => {
-                                                                            e.preventDefault();
-                                                                            setSelectedBuyerId(b.id);
-                                                                            setBuyerSearchQuery('');
-                                                                            setBudgetStatus('pending_acceptance');
-                                                                            setShowBuyerDropdown(false);
-                                                                        }}
-                                                                        style={{
-                                                                            padding: '0.65rem 0.9rem',
-                                                                            fontSize: '0.84rem',
-                                                                            cursor: 'pointer',
-                                                                            backgroundColor: b.id === selectedBuyerId ? '#ECFDF5' : buyerActiveIdx === idx ? '#F8FAFC' : 'white',
-                                                                            fontWeight: b.id === selectedBuyerId ? '800' : '600',
-                                                                            color: THEME.colors.textMain,
-                                                                            borderBottom: '1px solid #F1F5F9',
-                                                                        }}
-                                                                    >
-                                                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                                                                            <span>{(b.contact_name || b.company_name || b.email || 'Comprador').trim()}</span>
-                                                                            {b.isProfile === false && (
-                                                                                <span style={{ fontSize: '0.66rem', fontWeight: '700', padding: '1px 6px', borderRadius: '99px', backgroundColor: '#FEF3C7', color: '#92400E' }}>
-                                                                                    Sin cuenta onFRU
-                                                                                </span>
-                                                                            )}
-                                                                        </div>
-                                                                        {b.sublists && b.sublists.length > 0 && (
-                                                                            <div style={{ fontSize: '0.7rem', color: '#047857', fontWeight: '700', marginTop: '2px' }}>
-                                                                                Listas: {b.sublists.join(' · ')}
-                                                                            </div>
-                                                                        )}
-                                                                    </div>
-                                                                ))
-                                                            )}
-                                                        </div>
-                                                    )}
-                                                </div>
-                                            );
-                                        })()}
-                                    </div>
-                                )}
-
-                                {(() => {
-                                    const selectedBuyerObj = buyers.find((b) => b.id === selectedBuyerId);
-                                    if (!selectedBuyerObj) return null;
-                                    const buyerProfileId = selectedBuyerObj.isProfile !== false ? selectedBuyerId : null;
-                                    const lastVerified = buyerProfileId
-                                        ? budgets.find((b) => b.buyer_id === buyerProfileId && b.status === 'closed_verified')
-                                        : null;
-                                    const alreadyLoadedToday = buyerProfileId
-                                        ? budgets.some((b) => b.buyer_id === buyerProfileId && b.target_date === budgetDate && (Number(b.rollover_in_amount) || 0) > 0)
-                                        : false;
-                                    const previewRollover =
-                                        lastVerified && (Number(lastVerified.declared_rollover_amount) || 0) > 0 && !alreadyLoadedToday
-                                            ? Number(lastVerified.declared_rollover_amount) || 0
-                                            : 0;
-                                    const previewDelivered = parseFloat(budgetAmount) || 0;
-                                    return (
-                                        <div
-                                            style={{
-                                                marginBottom: '1.1rem',
-                                                padding: '0.75rem 0.95rem',
-                                                borderRadius: '10px',
-                                                backgroundColor: '#F0FDF4',
-                                                border: '1px solid #BBF7D0',
-                                                display: 'flex',
-                                                justifyContent: 'space-between',
-                                                alignItems: 'center',
-                                                flexWrap: 'wrap',
-                                                gap: '0.5rem',
-                                                fontSize: '0.78rem',
-                                                color: '#065F46',
-                                            }}
-                                        >
-                                            <div>
-                                                Arrastre previo: <strong>{formatMoney(previewRollover)}</strong> + Entrega hoy: <strong>{formatMoney(previewDelivered)}</strong>
-                                            </div>
-                                            <div style={{ fontWeight: '900', fontSize: '0.86rem', fontVariantNumeric: 'tabular-nums' }}>
-                                                Saldo inicial: {formatMoney(previewRollover + previewDelivered)}
-                                            </div>
-                                        </div>
-                                    );
-                                })()}
-
-                                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.9rem', marginBottom: '1.1rem' }}>
-                                    <div>
-                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                            Monto a Entregar (COP) *
-                                        </label>
-                                        <div style={{ position: 'relative' }}>
-                                            <span style={{ position: 'absolute', left: '0.9rem', top: '50%', transform: 'translateY(-50%)', fontWeight: '700', color: THEME.colors.textSecondary }}>$</span>
-                                            <input
-                                                type="number"
-                                                step="1000"
-                                                required
-                                                placeholder="Ej: 5000000"
-                                                value={budgetAmount}
-                                                onChange={(e) => setBudgetAmount(e.target.value)}
-                                                style={{ width: '100%', padding: '0.7rem 0.9rem 0.7rem 2rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.98rem', fontWeight: '800', color: THEME.colors.textMain, outline: 'none', fontVariantNumeric: 'tabular-nums' }}
-                                            />
-                                        </div>
-                                    </div>
-
-                                    <div>
-                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                            Fecha Operativa *
-                                        </label>
-                                        <input
-                                            type="date"
-                                            required
-                                            value={budgetDate}
-                                            onChange={(e) => setBudgetDate(e.target.value)}
-                                            style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.88rem', fontWeight: '700', color: THEME.colors.textMain, outline: 'none' }}
-                                        />
-                                    </div>
-                                </div>
-
-                                <div style={{ marginBottom: '1.25rem' }}>
-                                    <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: THEME.colors.textMain, marginBottom: '0.4rem' }}>
-                                        Observaciones de Asignación
-                                    </label>
-                                    <textarea
-                                        rows={2}
-                                        placeholder="Ej: Entrega en efectivo madrugada Corabastos"
-                                        value={budgetNotes}
-                                        onChange={(e) => setBudgetNotes(e.target.value)}
-                                        style={{ width: '100%', padding: '0.7rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background, fontSize: '0.85rem', color: THEME.colors.textMain, outline: 'none', resize: 'none' }}
-                                    />
-                                </div>
-
-                                <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'space-between', alignItems: 'center', paddingTop: '0.85rem', borderTop: `1px solid ${THEME.colors.border}` }}>
-                                    <span style={{ fontSize: '0.72rem', color: THEME.colors.textSecondary, fontWeight: '600' }}>
-                                        Se crea en estado: <strong>Por Aceptar (Partida Doble)</strong>
-                                    </span>
-                                    <div style={{ display: 'flex', gap: '0.65rem' }}>
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowModal(false)}
-                                            style={{ padding: '0.65rem 1.15rem', borderRadius: '10px', backgroundColor: 'transparent', color: THEME.colors.textSecondary, border: `1px solid ${THEME.colors.border}`, fontWeight: '700', cursor: 'pointer', fontSize: '0.85rem' }}
-                                        >
-                                            Cancelar
-                                        </button>
-                                        <button
-                                            type="submit"
-                                            disabled={submitting || buyers.length === 0}
-                                            style={{ padding: '0.65rem 1.35rem', borderRadius: '10px', backgroundColor: THEME.colors.primary, color: 'white', border: 'none', fontWeight: '800', cursor: submitting || buyers.length === 0 ? 'not-allowed' : 'pointer', opacity: buyers.length === 0 ? 0.5 : 1, fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}
-                                        >
-                                            {submitting ? <Loader2 size={16} className="animate-spin" /> : <Plus size={16} />}
-                                            Entregar Efectivo
-                                        </button>
-                                    </div>
-                                </div>
-                            </form>
 
                         </div>
                     </div>

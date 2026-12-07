@@ -1026,16 +1026,17 @@ export default function CeoProcurementCashTab() {
                   </label>
                   <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: '0.5rem', alignItems: 'center' }}>
                     <input
-                      type="number"
-                      min={1}
-                      max={100}
+                      type="text"
+                      inputMode="decimal"
                       value={policy.price_alert_threshold_pct}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                        const parsed = Number(cleaned);
                         setPolicy((prev) => ({
                           ...prev,
-                          price_alert_threshold_pct: Number(e.target.value) || 15,
-                        }))
-                      }
+                          price_alert_threshold_pct: Number.isFinite(parsed) && parsed > 0 ? Math.min(100, parsed) : 15,
+                        }));
+                      }}
                       style={{
                         width: '100%',
                         padding: '0.5rem 0.7rem',

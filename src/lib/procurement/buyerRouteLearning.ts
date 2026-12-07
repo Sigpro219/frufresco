@@ -7,6 +7,7 @@ export interface BuyerRouteHistoryRow {
 }
 
 export type BuyerGroupSortMode = 'route' | 'alerts' | 'alpha';
+export type BuyerSortMode = BuyerGroupSortMode;
 
 export interface BuyerSortableGroup {
     product_id: string;

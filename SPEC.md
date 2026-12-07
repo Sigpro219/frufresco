@@ -20538,3 +20538,52 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Con `$3.200.000` en `pending_acceptance` y `$0` aceptados, el HUD de `/ops/compras` muestra **`SALDO $0`** (o negativo si ya gastó en efectivo) y **`Por aceptar: $3.200.000`**, nunca `$3.200.000` como saldo disponible.
   - **GC-2:** Si un comprador ya aceptó `$3.000.000` y recibe `$200.000` adicionales en `pending_acceptance`, el HUD muestra `SALDO $3.000.000` + `Por aceptar: $200.000` y el banner ámbar le permite aceptar los `$200.000`.
   - **GC-3:** Al abrir `/ops/control-caja` después de las 20:00 COT, carga `2026-12-07` por defecto, cruza las compras hechas en la noche para mañana con las cajas de `2026-12-07`, consolida a Nelson (`$3M + $1M` → 1 fila) y Cristian (`$3M + $200k` → 1 fila), cambia correctamente entre **Día y Noche**, y no tiene botones de asignar efectivo.
+
+### Escenario 556: Poda `/spacex` Integral & Ergonomía Móvil en `/ops/compras` (HUD sin Recorte, Fecha Operativa, `Base/Gastado` y Cierre 100%)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba:**
+  - La auditoría `/spacex` sobre `/ops/compras` detectó `612` líneas de componentes muertos (`BuyerCashBar.tsx` y `OpsStickyProgressBar.tsx`), código zombi de subida de fotos de vales y estados muertos en `src/app/ops/compras/page.tsx`, además de 4 brechas críticas en celular (`< 768px`): (1) recorte visual en el borde izquierdo del HUD (`SALDO`, `Avance`), (2) ausencia de indicador `Hoy`/`Mañana` sin abrir `☰`, (3) ausencia de `Base / Gastado` al tocar `SALDO` en `TodayPurchasesSheet`, y (4) ausencia de CTA directo de **"Cerrar mi Caja"** cuando el comprador alcanza el 100% de avance, más el bug no-op `(window as any).showToast?.(...)`.
+- **Contrato Técnico:**
+  1. **Poda `/spacex` de Archivos Muertos (`-612` líneas):**
+     - Exportar `export type BuyerSortMode = 'route' | 'alerts' | 'alpha'` desde `src/lib/procurement/buyerRouteLearning.ts` (y re-exportar o actualizar el import en `src/app/ops/compras/page.tsx`).
+     - Eliminar `src/components/ops/BuyerCashBar.tsx` (`524` L) y `src/components/ops/OpsStickyProgressBar.tsx` (`88` L), verificando previamente 0 referencias restantes en `src/`.
+  2. **Limpieza Quirúrgica en `src/app/ops/compras/page.tsx`:**
+     - Eliminar imports no utilizados (`Calendar`, `Camera`, `CheckCircle`, `HelpCircle`, `Pencil`, `ImageIcon`, `Rocket`, `LayoutGrid`, `diagnoseStorageError`).
+     - Eliminar el código zombi de subida de foto de vale (`voucherFile`, `voucherPreview`, `uploadingImage`, `handleFileChange`, `uploadVoucher`).
+     - Eliminar estados/memos/CSS muertos (`showFilterGrid`, `coverageFilter`/`coveredGroups`, `futureReadOnlyDates`, `.header-title-container`, `.header-date-badge`, `.header-tutor-btn`).
+     - Corregir `(window as any).showToast?.(...)` tras guardar compra para invocar directamente `showToast(...)` con el nuevo saldo en mano.
+  3. **Ergonomía Móvil del HUD (`src/components/ops/OpsMobileHudBar.tsx` + `src/app/ops/compras/page.tsx`):**
+     - En `OpsMobileHudBar.tsx`: usar `padding: 0.45rem max(0.85rem, env(safe-area-inset-right)) 0.55rem max(1rem, env(safe-area-inset-left))` en `.ops-hud-sticky-bar`, aplicar `overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%'` en `secondaryTelemetry` para evitar empuje/recorte en `360px–390px`.
+     - En `src/app/ops/compras/page.tsx`: aplicar `overflowX: 'clip'` en el contenedor principal de `/ops/compras` para evitar que el margen negativo `-1rem` de `.ops-compras-sticky-shell` cause desplazamiento/recorte horizontal.
+     - En `.ops-compras-sticky-subbar` (visible en móvil y desktop): añadir un pill táctil compacto de **Fecha Operativa** (`Hoy` / `Mañana` / fecha) junto a `Foco`, con un toque para alternar entre `todayBogota` y `tomorrowBogota`.
+  4. **Desglose `Base / Gastado` en `TodayPurchasesSheet.tsx` & Cierre de Turno 100%:**
+     - En `src/components/ops/TodayPurchasesSheet.tsx`: agregar props opcionales `receivedCash?: number` y `spentCash?: number` y renderizar en la cabecera la línea `Base: $X · Gastado: $Y · Saldo: $Z · Créd: $W` (pasadas desde `compras/page.tsx` respetando el alcance `hudReceived` / `hudSpent` cuando aplique).
+     - En `src/app/ops/compras/page.tsx`: cuando `activeToBuyGroups.length > 0 && completedTasks === activeToBuyGroups.length` y exista `activeCashBudgetObj`, mostrar un banner compacto al tope de la lista con el resumen (`Base · Gastado · A devolver`) y el botón directo **`Cerrar mi Caja`** (`onClick={() => setShowCloseCashModal(true)}`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `npx.cmd tsc --noEmit` pasa con `0` errores tras eliminar `BuyerCashBar.tsx` y `OpsStickyProgressBar.tsx` y limpiar el código zombi de `compras/page.tsx`.
+  - **GC-2:** En viewport móvil (`375px`), el HUD muestra `SALDO` y `Avance` completos sin recorte izquierdo, la sub-barra muestra el pill `Hoy`/`Mañana` tocable para cambiar de día, y tocar `SALDO` abre `TodayPurchasesSheet` con `Base · Gastado · Saldo · Créd`.
+  - **GC-3:** Al guardar compra, `showToast(...)` muestra el saldo actualizado; al completar el 100% de tareas con caja activa, aparece el banner con el botón **`Cerrar mi Caja`**.
+
+### Escenario 557: Saneamiento Integral del Ecosistema Compras & Caja (`/spacex` Poda `treasury`, Estándar `5B`/WCAG AAA, Cierre `<= 800ms` y Auditoría `control-caja`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (`tsc` 0 errores + `audit-bogota-dates` 0 violaciones)
+- **Contexto del Gemba:**
+  - La auditoría transversal contra `SPEC.md` (Escenarios 499, 529, 536) sobre todo el ecosistema de Compras & Caja detectó ~515 líneas muertas y copy de arrastre en `treasury/page.tsx`, retención de `1800ms` (vs `<= 800ms`) y `<input type="number">` / contraste `#FFFFFF` en `compras/page.tsx`, `<input type="number">` en `CeoProcurementCashTab.tsx`, recuadros `"Sin Foto"` sin `quantity × unit_price` ni diferenciación visual de `CRÉDITO` en `control-caja/page.tsx`, y fuga `.is('voided_at', null)` + exposición de `sku` en `cash/page.tsx`.
+- **Contrato Técnico:**
+  1. **Poda `/spacex` en `src/app/admin/procurement/treasury/page.tsx`:**
+     - Eliminar el estado muerto `showModal`, el modal `MODAL: ASIGNAR PRESUPUESTO` (`~375` líneas) y las funciones sin uso `handleCreateBudget`, `handleCloseBudget` y `handleVerifyCloseBudget`.
+     - Actualizar los textos residuales de *"trazabilidad de arrastre"* y bloques de `Arrastre` a la operación cero-arrastre del Escenario 536.
+  2. **Modal de Recibos en `src/app/ops/control-caja/page.tsx`:**
+     - Extender `BuyerVoucher` con `quantity?: number`, `unit_price?: number`, `unit?: string` (desde `products(name, unit_of_measure)` o `quantity`/`unit_price` ya consultados) y renderizar la sublínea **`{quantity} × {formatMoney(unit_price)}`** en cada recibo.
+     - Eliminar el recuadro vacío **`Sin Foto`** cuando `!v.voucher_image_url` (renderizar miniatura únicamente si existe `v.voucher_image_url`).
+     - Pintar el monto `v.total_cost` en **`#0EA5E9`** (celeste) cuando `v.payment_method === 'credit'` y `#EF4444` cuando es `'cash'`.
+     - En el pie del modal de recibos, mostrar el desglose **`Aceptado − Efectivo = Vueltas`** y, si `creditPurchasesTotal > 0`, mostrar **`Crédito CxP`** aparte.
+  3. **Cumplimiento `Escenario 499` & `529` en `src/app/ops/compras/page.tsx` y `src/components/transport/CeoProcurementCashTab.tsx`:**
+     - En `compras/page.tsx`: reducir el cierre tras guardar compra de `1800ms` a cierre rápido `<= 600ms` (o inmediato con `showToast` ya corregido), cambiar `<input type="number">` en `Cerrar mi Caja` a `type="text" inputMode="decimal"` (Estándar `5B`), corregir `Confirmar Cierre` de `color: "#FFFFFF"` a `color: "#031810"` sobre `#10B981` (WCAG AAA), y limpiar comentario obsoleto sobre `showCloseCashModal`.
+     - En `CeoProcurementCashTab.tsx`: cambiar `<input type="number">` del umbral `%` a `type="text" inputMode="decimal"`.
+  4. **Blindaje `Regla #4` + `voided_at` en `src/app/admin/procurement/cash/page.tsx`:**
+     - Agregar `.is('voided_at', null)` en la consulta de `purchases` para no sumar compras anuladas del "Caso Pimentón".
+     - Reemplazar toda exposición visual/etiqueta de `SKU` por `accounting_id` (`#ID`) conforme a la Regla #4 y cambiar los `<input type="number">` a `type="text" inputMode="decimal"`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `treasury/page.tsx` compila sin `showModal` ni handlers de asignación/cierre heredados (`-500` líneas aprox.) y sin referencias a arrastre.
+  - **GC-2:** En `/ops/control-caja`, el modal de recibos de Cristian no muestra cajas `"Sin Foto"`, muestra `cantidad × precio unitario`, pinta `$72.000` (Crédito) en celeste y desglosa `Aceptado − Efectivo = Vueltas` (+ `Crédito CxP`).
+  - **GC-3:** `compras/page.tsx`, `CeoProcurementCashTab.tsx` y `cash/page.tsx` cumplen Estándar `5B` (cero `<input type="number">`), cero `SKU` en UI, `.is('voided_at', null)` en `cash/page.tsx` y `tsc --noEmit` = `0` errores.

@@ -27,7 +27,7 @@ import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 interface ProductOption {
     id: string;
     name: string;
-    sku: string;
+    accounting_id?: number | string | null;
 }
 
 interface ProviderOption {
@@ -78,7 +78,7 @@ export default function CashOperationsPage() {
 
             // 1. Fetch products & providers for select dropdowns
             const [prodsRes, provsRes, budgetRes] = await Promise.all([
-                supabase.from('products').select('id, name, sku').eq('is_active', true).order('name', { ascending: true }),
+                supabase.from('products').select('id, name, accounting_id').eq('is_active', true).order('name', { ascending: true }),
                 supabase.from('providers').select('id, name').order('name', { ascending: true }),
                 supabase.from('cash_budgets').select('amount, rollover_in_amount').eq('target_date', todayDateStr).in('status', ['authorized', 'accepted'])
             ]);
@@ -115,8 +115,9 @@ export default function CashOperationsPage() {
             const [purchasesRes, expensesRes] = await Promise.all([
                 supabase
                     .from('purchases')
-                    .select('*, product:products(name, sku), provider:providers(name)')
+                    .select('*, product:products(name, accounting_id), provider:providers(name)')
                     .eq('payment_method', 'cash')
+                    .is('voided_at', null)
                     .gte('created_at', todayIso)
                     .order('created_at', { ascending: false }),
                 supabase
@@ -152,9 +153,9 @@ export default function CashOperationsPage() {
 
             if (op.op_type === 'product') {
                 const pName = (op.product?.name || '').toLowerCase();
-                const pSku = (op.product?.sku || '').toLowerCase();
+                const pAcctId = String(op.product?.accounting_id ?? '').toLowerCase();
                 const provName = (op.provider?.name || '').toLowerCase();
-                return pName.includes(query) || pSku.includes(query) || provName.includes(query);
+                return pName.includes(query) || pAcctId.includes(query) || provName.includes(query);
             } else {
                 const desc = (op.description || '').toLowerCase();
                 const cat = (op.category || '').toLowerCase();
@@ -172,7 +173,7 @@ export default function CashOperationsPage() {
         try {
             if (entryType === 'product') {
                 if (!selectedProductId) {
-                    throw new Error('Debe seleccionar un producto SKU.');
+                    throw new Error('Debe seleccionar un producto.');
                 }
                 const qtyNum = parseFloat(productQty);
                 if (isNaN(qtyNum) || qtyNum <= 0) {
@@ -361,7 +362,7 @@ export default function CashOperationsPage() {
                     <div style={{ flex: 1, minWidth: '260px', position: 'relative' }}>
                         <Search size={16} strokeWidth={1.5} style={{ position: 'absolute', left: '1rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary }} />
                         <input 
-                            placeholder="Buscar por producto, SKU, proveedor o concepto..." 
+                            placeholder="Buscar por producto, #ID, proveedor o concepto..." 
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             style={{ 
@@ -441,7 +442,7 @@ export default function CashOperationsPage() {
                                             <div style={{ fontSize: '0.75rem', color: THEME.colors.textSecondary, marginTop: '0.2rem', display: 'flex', alignItems: 'center', gap: '8px' }}>
                                                 {op.op_type === 'product' ? (
                                                     <>
-                                                        <span>SKU: {op.product?.sku || 'N/A'}</span>
+                                                        <span>#{op.product?.accounting_id || 'S/N'}</span>
                                                         <span>•</span>
                                                         <span>Prov: {op.provider?.name || 'Plaza Corabastos'}</span>
                                                     </>
@@ -457,7 +458,7 @@ export default function CashOperationsPage() {
                                                 color: op.op_type === 'product' ? '#047857' : '#92400E',
                                                 border: `1px solid ${op.op_type === 'product' ? '#A7F3D0' : '#FDE68A'}`
                                             }}>
-                                                {op.op_type === 'product' ? 'PRODUCTO SKU' : (op.category || 'GASTO').toUpperCase()}
+                                                {op.op_type === 'product' ? 'MATERIA PRIMA' : (op.category || 'GASTO').toUpperCase()}
                                             </span>
                                         </td>
                                         <td style={{ padding: '1rem 1.5rem', textAlign: 'right' }}>
@@ -553,7 +554,7 @@ export default function CashOperationsPage() {
                                     <>
                                         <div>
                                             <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, marginBottom: '0.4rem', textTransform: 'uppercase' }}>
-                                                Producto SKU *
+                                                Producto (#ID) *
                                             </label>
                                             <select 
                                                 value={selectedProductId}
@@ -562,7 +563,9 @@ export default function CashOperationsPage() {
                                             >
                                                 <option value="">-- Seleccionar Producto --</option>
                                                 {products.map(p => (
-                                                    <option key={p.id} value={p.id}>{p.name} ({p.sku})</option>
+                                                    <option key={p.id} value={p.id}>
+                                                        {p.accounting_id ? `#${p.accounting_id} · ` : ''}{p.name}
+                                                    </option>
                                                 ))}
                                             </select>
                                         </div>
@@ -587,8 +590,8 @@ export default function CashOperationsPage() {
                                             <div>
                                                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, marginBottom: '0.4rem', textTransform: 'uppercase' }}>Cantidad / Peso *</label>
                                                 <input 
-                                                    type="number" 
-                                                    step="0.01"
+                                                    type="text"
+                                                    inputMode="decimal"
                                                     placeholder="0.00" 
                                                     value={productQty}
                                                     onChange={(e) => setProductQty(e.target.value)}
@@ -612,7 +615,8 @@ export default function CashOperationsPage() {
                                             <div>
                                                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, marginBottom: '0.4rem', textTransform: 'uppercase' }}>Precio Unit ($) *</label>
                                                 <input 
-                                                    type="number" 
+                                                    type="text"
+                                                    inputMode="decimal"
                                                     placeholder="$0" 
                                                     value={productPrice}
                                                     onChange={(e) => setProductPrice(e.target.value)}
@@ -661,7 +665,8 @@ export default function CashOperationsPage() {
                                             <div>
                                                 <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, marginBottom: '0.4rem', textTransform: 'uppercase' }}>Monto Pagado ($) *</label>
                                                 <input 
-                                                    type="number" 
+                                                    type="text"
+                                                    inputMode="decimal"
                                                     placeholder="$0" 
                                                     value={expenseAmount}
                                                     onChange={(e) => setExpenseAmount(e.target.value)}

@@ -72,7 +72,7 @@ export default function OpsMobileHudBar({
           display: flex;
           flex-direction: column;
           gap: 6px;
-          padding: 0.45rem 0.65rem 0.55rem 0.85rem;
+          padding: 0.45rem max(0.85rem, env(safe-area-inset-right)) 0.55rem max(1rem, env(safe-area-inset-left));
         }
         .ops-hud-desktop-only {
           display: none;
@@ -132,6 +132,9 @@ export default function OpsMobileHudBar({
                   color: 'var(--ops-text-secondary, #CBD5E1)',
                   fontVariantNumeric: 'tabular-nums',
                   whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  maxWidth: '100%',
                 }}
               >
                 · {secondaryTelemetry}

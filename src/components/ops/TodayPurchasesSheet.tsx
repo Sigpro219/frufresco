@@ -9,6 +9,8 @@ interface TodayPurchasesSheetProps {
   purchases: CancellablePurchase[];
   cashBalance: number;
   creditTotal: number;
+  receivedCash?: number;
+  spentCash?: number;
   onClose: () => void;
   onSelectCancel: (purchase: CancellablePurchase) => void;
 }
@@ -25,6 +27,8 @@ export default function TodayPurchasesSheet({
   purchases,
   cashBalance,
   creditTotal,
+  receivedCash,
+  spentCash,
   onClose,
   onSelectCancel,
 }: TodayPurchasesSheetProps) {
@@ -66,8 +70,15 @@ export default function TodayPurchasesSheet({
             <div style={{ fontSize: '1.05rem', fontWeight: 900, color: '#FFFFFF' }}>
               Mis Compras de Hoy ({purchases.length})
             </div>
-            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#CBD5E1', fontVariantNumeric: 'tabular-nums' }}>
-              Saldo en mano: <strong style={{ color: cashBalance < 0 ? '#FCA5A5' : '#34D399' }}>{formatCOP(cashBalance)}</strong> · Crédito CxP: {formatCOP(creditTotal)}
+            <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#CBD5E1', fontVariantNumeric: 'tabular-nums', lineHeight: 1.4 }}>
+              {(receivedCash !== undefined || spentCash !== undefined) && (
+                <div>
+                  Base: <strong style={{ color: '#F9FAFB' }}>{formatCOP(receivedCash || 0)}</strong> · Gastado: <strong style={{ color: '#FCA5A5' }}>{formatCOP(spentCash || 0)}</strong>
+                </div>
+              )}
+              <div>
+                Saldo en mano: <strong style={{ color: cashBalance < 0 ? '#FCA5A5' : '#34D399' }}>{formatCOP(cashBalance)}</strong> · Crédito CxP: {formatCOP(creditTotal)}
+              </div>
             </div>
           </div>
 
