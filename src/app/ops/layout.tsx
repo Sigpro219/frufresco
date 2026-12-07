@@ -21,7 +21,7 @@ import {
   RotateCcw
 } from 'lucide-react';
 
-const getOpsThemeVars = (dark: boolean): Record<string, string> => (
+export const getOpsThemeVars = (dark: boolean): Record<string, string> => (
     dark
         ? {
             '--ops-bg': '#0a111c',
@@ -237,11 +237,17 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         Boolean(pathname?.startsWith('/ops/recogida')) ||
         Boolean(pathname?.startsWith('/ops/recepcion'));
 
+    const isPickingDashboardRoute = Boolean(pathname?.startsWith('/ops/picking/dashboard'));
+
     return (
         <div 
             className={`ops-theme-wrapper ${isDarkMode ? 'dark' : 'light'}`} 
             style={{
                 minHeight: '100vh',
+                height: isPickingDashboardRoute ? '100vh' : undefined,
+                display: isPickingDashboardRoute ? 'flex' : undefined,
+                flexDirection: isPickingDashboardRoute ? 'column' : undefined,
+                overflow: isPickingDashboardRoute ? 'hidden' : undefined,
                 fontFamily: 'system-ui, -apple-system, sans-serif',
                 transition: 'background-color 0.3s, color 0.3s',
                 backgroundColor: 'var(--ops-bg)',
@@ -257,7 +263,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 }
             `}</style>
             {/* Simple Top Bar */}
-            <header
+            {!isPickingDashboardRoute && <header
                 id="ops-main-header"
                 className={isFieldExecutionRoute ? 'ops-field-hide-mobile-header' : undefined}
                 style={{
@@ -373,9 +379,9 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                         V1.0
                     </div>
                 </div>
-            </header>
+            </header>}
 
-            <main style={{ paddingBottom: '90px' }}>
+            <main style={{ paddingBottom: isPickingDashboardRoute ? '0px' : '90px', flex: isPickingDashboardRoute ? 1 : undefined, display: isPickingDashboardRoute ? 'flex' : undefined, flexDirection: isPickingDashboardRoute ? 'column' : undefined, overflow: isPickingDashboardRoute ? 'hidden' : undefined }}>
                 {canAccessOpsRoute ? children : (
                     <div style={{ maxWidth: '480px', margin: '4rem auto', padding: '2rem', borderRadius: '20px', backgroundColor: 'var(--ops-surface)', border: '1px solid var(--ops-border)', textAlign: 'center' }}>
                         <h2 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', fontWeight: 800, color: '#EF4444' }}>Acceso Restringido (RBAC)</h2>
@@ -390,7 +396,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
             </main>
 
             {/* Bottom Navigation for Mobile Speed */}
-            <nav id="ops-main-footer" style={{
+            {!isPickingDashboardRoute && <nav id="ops-main-footer" style={{
                 position: 'fixed',
                 bottom: 0,
                 left: 0,
@@ -419,7 +425,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 {(hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('ops.picking.terminal') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) && <NavItem href="/ops/rectificacion" icon={ClipboardCheck} label="RECTIFICAR" />}
                 {hasPermission('ops.driver') && <NavItem href="/ops/driver" icon={Truck} label="TRANSPORTE" />}
                 <NavItem href="/ops" icon={Home} label="INICIO" />
-            </nav>
+            </nav>}
             <style jsx global>{`
                 :root {
                     ${Object.entries(getOpsThemeVars(isDarkMode)).map(([k, v]) => `${k}: ${v};`).join('\n                    ')}
