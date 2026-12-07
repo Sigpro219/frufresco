@@ -20477,3 +20477,20 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1:** Al fijar Piscilago en `WFH273` (`1 parada`, `2300 kg`) y pulsar `Auto-Asignar`, `WFH273` conserva Piscilago (sin fusionarse con otros pedidos si exceden `2300 kg`), Google optimiza los demás pedidos respetando su cupo, y `Mapa Espagueti` muestra la **polilínea real, km y ETA** de `WFH273`.
   - **GC-2:** Si un pedido fijado manualmente careciera de GPS o fuese omitido por Google, no se pierde de `assignments`; y si un camión queda con `>= 1` parada tras ajuste manual, `Re-optimizar camión` funciona desde 1 parada.
+
+### Escenario 553: Poda `/spacex` en `Compras & Caja` (`CeoProcurementCashTab.tsx`), Formato COP en Vivo y Botón `Guardar Umbral` Desacoplado
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (`localhost:3015`)
+- **Contexto del Gemba:**
+  - En `Transporte → Compras & Caja`, la existencia simultánea del botón `+ Asignar Efectivo` (con modal) y los campos inline en `Asignar Efectivo Diario` generaba fricción y confusión sobre si una segunda recarga de efectivo a mitad de jornada sobrescribía o sumaba al saldo del comprador. Adicionalmente, el botón inferior `Guardar Política` aparentaba guardar también los montos digitados en las filas de compradores cuando en realidad solo persistía el umbral porcentual de sobreprecio en `app_settings`.
+- **Contrato Técnico (`src/components/transport/CeoProcurementCashTab.tsx`):**
+  1. **Poda `/spacex` del Flujo Redundante (`-286` / `+54` líneas):**
+     - Eliminado el botón `+ Asignar Efectivo` del header, sus estados de modal (`showAssignCashModal`, `assignBuyerId`, `assignAmountStr`, `assignDate`, `assignNotes`, `isAssigningCash`), `handleAssignCash` y el modal `Asignar Efectivo Diario a Comprador`.
+     - La asignación inicial y las **inyecciones incrementales de efectivo a mitad de operación** se realizan únicamente desde `Asignar Efectivo Diario` mediante `handleInlineAssignCash`, que inserta un nuevo registro `pending_acceptance` en `cash_budgets` para `(buyer_id, target_date)` sin sobrescribir entregas previas (sumadas en `/ops/compras`).
+  2. **Formato Moneda COP en Vivo (`formatCopInput`):**
+     - Agregado formateador `formatCopInput(rawDigits)` (`$ 3.000.000` en formato `es-CO`) sobre los inputs inline de `Asignar Efectivo Diario` (ancho `145px`, capturando solo dígitos en estado `inlineCashInputs`).
+  3. **Desacoplamiento Explícito de `Guardar Umbral`:**
+     - Eliminado el botón inferior `Guardar Política` de la tarjeta `Alertas de Sobreprecio & Caja Diaria`.
+     - Movido `handleSavePolicy` a un botón compacto en línea **`Guardar Umbral`** junto al input `Umbral alerta sobreprecio vs mediana 7d (%)`, dejando claro que únicamente persiste el parámetro de sobreprecio en `app_settings.procurement_cash_rollover_policy`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al digitar `3000000` en `Asignar Efectivo Diario`, el input muestra `$ 3.000.000` y al pulsar `Asignar` inserta una nueva fila en `cash_budgets` para la fecha seleccionada; si posteriormente se asigna `$ 1.000.000` adicional al mismo comprador, el saldo se suma incrementalmente en `/ops/compras` tras su aceptación.
+  - **GC-2:** `Guardar Umbral` aparece alineado junto al campo de `%` y persiste únicamente el umbral en `app_settings` sin interferir ni confundirse con la asignación diaria de caja.

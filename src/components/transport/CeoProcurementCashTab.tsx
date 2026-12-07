@@ -16,7 +16,6 @@ import {
   Loader2,
   Search,
   X,
-  Plus,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME, formatMoney } from '@/lib/adminTheme';
@@ -36,6 +35,12 @@ import {
   parseAppSettingJson,
   PurchaseAnomaly,
 } from '@/lib/procurement/doubleEntryCashEngine';
+
+const formatCopInput = (rawDigits: string): string => {
+  const digits = String(rawDigits || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  return `$ ${Number(digits).toLocaleString('es-CO')}`;
+};
 
 interface BuyerProfile {
   id: string;
@@ -399,13 +404,6 @@ export default function CeoProcurementCashTab() {
   const [refPriceByProduct, setRefPriceByProduct] = useState<Record<string, number>>({});
   const [weeklyMedianByKey, setWeeklyMedianByKey] = useState<Record<string, number>>({});
 
-  // Modal Asignar Efectivo a Comprador (solo quienes tienen >= 1 sublista asignada)
-  const [showAssignCashModal, setShowAssignCashModal] = useState(false);
-  const [assignBuyerId, setAssignBuyerId] = useState<string>('');
-  const [assignAmountStr, setAssignAmountStr] = useState<string>('');
-  const [assignDate, setAssignDate] = useState<string>(() => getOperationalTargetDate(ADMIN_EDIT_CUTOFF_HOUR));
-  const [assignNotes, setAssignNotes] = useState<string>('');
-  const [isAssigningCash, setIsAssigningCash] = useState(false);
   const [verifyingBudgetId, setVerifyingBudgetId] = useState<string | null>(null);
   const [inlineAmounts, setInlineAmounts] = useState<Record<string, string>>({});
   const [assigningInlineBuyerId, setAssigningInlineBuyerId] = useState<string | null>(null);
@@ -671,50 +669,6 @@ export default function CeoProcurementCashTab() {
     return Array.from(byBuyer.values()).sort((a, b) => a.buyerName.localeCompare(b.buyerName, 'es'));
   }, [assignments, buyers]);
 
-  const handleAssignCash = async () => {
-    const selectedBuyer = eligibleBuyersForCash.find((b) => b.buyerId === assignBuyerId);
-    if (!selectedBuyer) {
-      alert('Selecciona un comprador con al menos una sublista asignada.');
-      return;
-    }
-    if (!selectedBuyer.isProfile) {
-      alert(`${selectedBuyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
-      return;
-    }
-    const cleanAmount = Number(String(assignAmountStr).replace(/[^\d]/g, ''));
-    if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
-      alert('Ingresa un monto en COP mayor a $0.');
-      return;
-    }
-    setIsAssigningCash(true);
-    try {
-      const { error } = await supabase.from('cash_budgets').insert({
-        buyer_id: selectedBuyer.buyerId,
-        buyer_name: selectedBuyer.buyerName,
-        target_date: assignDate || selectedDate,
-        amount: cleanAmount,
-        rollover_in_amount: 0,
-        rollover_streak_days: 0,
-        status: 'pending_acceptance',
-        notes: assignNotes.trim() || null,
-      });
-      if (error) throw error;
-      setShowAssignCashModal(false);
-      setAssignAmountStr('');
-      setAssignNotes('');
-      showTempFeedback(`Caja de ${formatMoney(cleanAmount)} asignada a ${selectedBuyer.buyerName} (pendiente aceptar turno).`);
-      if ((assignDate || selectedDate) === selectedDate) {
-        await loadData();
-      } else {
-        setSelectedDate(assignDate);
-      }
-    } catch (err: any) {
-      alert('Error asignando efectivo: ' + (err?.message || err));
-    } finally {
-      setIsAssigningCash(false);
-    }
-  };
-
   const handleInlineAssignCash = async (buyer: { buyerId: string; buyerName: string; isProfile: boolean }) => {
     if (!buyer.isProfile) {
       alert(`${buyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
@@ -920,32 +874,6 @@ export default function CeoProcurementCashTab() {
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-          <button
-            type="button"
-            onClick={() => {
-              setAssignDate(selectedDate);
-              if (!assignBuyerId && eligibleBuyersForCash.length > 0) {
-                const firstValid = eligibleBuyersForCash.find((b) => b.isProfile);
-                if (firstValid) setAssignBuyerId(firstValid.buyerId);
-              }
-              setShowAssignCashModal(true);
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '0.45rem 0.85rem',
-              borderRadius: '8px',
-              border: 'none',
-              backgroundColor: THEME.colors.primary,
-              color: 'white',
-              fontSize: '0.8rem',
-              fontWeight: 800,
-              cursor: 'pointer',
-            }}
-          >
-            <Plus size={14} /> Asignar Efectivo
-          </button>
           <input
             type="date"
             value={selectedDate}
@@ -1096,26 +1024,51 @@ export default function CeoProcurementCashTab() {
                   <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: THEME.colors.textMain, marginBottom: '4px' }}>
                     Umbral alerta sobreprecio vs mediana 7d (%)
                   </label>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={policy.price_alert_threshold_pct}
-                    onChange={(e) =>
-                      setPolicy((prev) => ({
-                        ...prev,
-                        price_alert_threshold_pct: Number(e.target.value) || 15,
-                      }))
-                    }
-                    style={{
-                      width: '100%',
-                      padding: '0.5rem 0.7rem',
-                      borderRadius: '8px',
-                      border: `1px solid ${THEME.colors.border}`,
-                      fontSize: '0.85rem',
-                      fontWeight: 700,
-                    }}
-                  />
+                  <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: '0.5rem', alignItems: 'center' }}>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={policy.price_alert_threshold_pct}
+                      onChange={(e) =>
+                        setPolicy((prev) => ({
+                          ...prev,
+                          price_alert_threshold_pct: Number(e.target.value) || 15,
+                        }))
+                      }
+                      style={{
+                        width: '100%',
+                        padding: '0.5rem 0.7rem',
+                        borderRadius: '8px',
+                        border: `1px solid ${THEME.colors.border}`,
+                        fontSize: '0.85rem',
+                        fontWeight: 700,
+                      }}
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPolicy}
+                      onClick={handleSavePolicy}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        padding: '0.52rem 0.9rem',
+                        borderRadius: '8px',
+                        border: 'none',
+                        backgroundColor: THEME.colors.primary,
+                        color: 'white',
+                        fontSize: '0.78rem',
+                        fontWeight: 800,
+                        cursor: savingPolicy ? 'not-allowed' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {savingPolicy ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                      Guardar Umbral
+                    </button>
+                  </div>
                 </div>
 
                 <div style={{ padding: '0.75rem 0.85rem', borderRadius: '8px', backgroundColor: THEME.colors.background, border: `1px solid ${THEME.colors.border}` }}>
@@ -1136,7 +1089,7 @@ export default function CeoProcurementCashTab() {
                             key={eb.buyerId}
                             style={{
                               display: 'grid',
-                              gridTemplateColumns: 'minmax(0, 1fr) 130px auto',
+                              gridTemplateColumns: 'minmax(0, 1fr) 145px auto',
                               alignItems: 'center',
                               gap: '0.5rem',
                               padding: '0.45rem 0.55rem',
@@ -1157,8 +1110,8 @@ export default function CeoProcurementCashTab() {
                               type="text"
                               inputMode="numeric"
                               disabled={!eb.isProfile || isBusy}
-                              placeholder="Monto COP"
-                              value={rawVal}
+                              placeholder="$ 0"
+                              value={formatCopInput(rawVal)}
                               onChange={(e) => {
                                 const digits = e.target.value.replace(/[^\d]/g, '');
                                 setInlineAmounts((prev) => ({ ...prev, [eb.buyerId]: digits }));
@@ -1199,30 +1152,6 @@ export default function CeoProcurementCashTab() {
                 </div>
               </div>
             </div>
-
-            <button
-              type="button"
-              disabled={savingPolicy}
-              onClick={handleSavePolicy}
-              style={{
-                marginTop: '1.1rem',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                padding: '0.6rem 1rem',
-                borderRadius: '8px',
-                border: 'none',
-                backgroundColor: THEME.colors.primary,
-                color: 'white',
-                fontSize: '0.82rem',
-                fontWeight: 800,
-                cursor: savingPolicy ? 'not-allowed' : 'pointer',
-              }}
-            >
-              {savingPolicy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-              Guardar Política
-            </button>
           </div>
         </div>
       )}
@@ -1416,167 +1345,6 @@ export default function CeoProcurementCashTab() {
         </div>
       )}
 
-      {showAssignCashModal && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            backgroundColor: 'rgba(15, 23, 42, 0.55)',
-            zIndex: 1200,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: '1rem',
-          }}
-        >
-          <div
-            style={{
-              backgroundColor: 'white',
-              borderRadius: '14px',
-              padding: '1.35rem',
-              width: '100%',
-              maxWidth: '440px',
-              boxShadow: '0 20px 35px rgba(0,0,0,0.2)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '0.9rem',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 800, color: THEME.colors.textMain }}>
-                Asignar Efectivo Diario a Comprador
-              </h3>
-              <button
-                type="button"
-                onClick={() => setShowAssignCashModal(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', color: THEME.colors.textSecondary }}
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
-                Comprador habilitado (con sublista asignada)
-              </label>
-              <select
-                value={assignBuyerId}
-                onChange={(e) => setAssignBuyerId(e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '0.55rem 0.7rem',
-                  borderRadius: '8px',
-                  border: `1px solid ${THEME.colors.border}`,
-                  fontSize: '0.84rem',
-                  fontWeight: 700,
-                }}
-              >
-                <option value="">Selecciona un comprador...</option>
-                {eligibleBuyersForCash.map((eb) => (
-                  <option key={eb.buyerId} value={eb.buyerId} disabled={!eb.isProfile}>
-                    {eb.buyerName} ({eb.sublists.length} listas){!eb.isProfile ? ' - Sin perfil' : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
-                  Monto a entregar (COP)
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  placeholder="Ej: 5000000"
-                  value={assignAmountStr}
-                  onChange={(e) => setAssignAmountStr(e.target.value.replace(/[^\d]/g, ''))}
-                  style={{
-                    width: '100%',
-                    padding: '0.55rem 0.7rem',
-                    borderRadius: '8px',
-                    border: `1px solid ${THEME.colors.border}`,
-                    fontSize: '0.85rem',
-                    fontWeight: 800,
-                  }}
-                />
-              </div>
-              <div>
-                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
-                  Fecha operativa
-                </label>
-                <input
-                  type="date"
-                  value={assignDate}
-                  onChange={(e) => setAssignDate(e.target.value)}
-                  style={{
-                    width: '100%',
-                    padding: '0.55rem 0.7rem',
-                    borderRadius: '8px',
-                    border: `1px solid ${THEME.colors.border}`,
-                    fontSize: '0.84rem',
-                    fontWeight: 700,
-                  }}
-                />
-              </div>
-            </div>
-
-            <div>
-              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '4px', color: THEME.colors.textMain }}>
-                Nota (opcional, ej. Caja menor Camilo)
-              </label>
-              <input
-                type="text"
-                value={assignNotes}
-                onChange={(e) => setAssignNotes(e.target.value)}
-                placeholder="Ej: Base plaza / Caja menor"
-                style={{
-                  width: '100%',
-                  padding: '0.55rem 0.7rem',
-                  borderRadius: '8px',
-                  border: `1px solid ${THEME.colors.border}`,
-                  fontSize: '0.82rem',
-                }}
-              />
-            </div>
-
-            <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', marginTop: '0.25rem' }}>
-              <button
-                type="button"
-                onClick={() => setShowAssignCashModal(false)}
-                style={{
-                  padding: '0.5rem 0.9rem',
-                  borderRadius: '8px',
-                  border: `1px solid ${THEME.colors.border}`,
-                  backgroundColor: 'white',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={isAssigningCash}
-                onClick={handleAssignCash}
-                style={{
-                  padding: '0.5rem 1rem',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: THEME.colors.primary,
-                  color: 'white',
-                  fontSize: '0.8rem',
-                  fontWeight: 800,
-                  cursor: isAssigningCash ? 'not-allowed' : 'pointer',
-                }}
-              >
-                {isAssigningCash ? 'Asignando...' : 'Entregar Caja (Pendiente Aceptar)'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

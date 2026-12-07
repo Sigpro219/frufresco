@@ -383,3 +383,14 @@ flowchart TD
   - **Guardia Pura:** [`src/lib/inventory/physicalSheetCloneGuard.ts`](file:///c:/Projects/frufresco/src/lib/inventory/physicalSheetCloneGuard.ts) (`extractOppositeColumnQuantities`, `detectCrossColumnClone` leyendo `Col T` con `parseBlindCountQuantity`, `getSheetCommitButtonLabel`).
   - **Modal Blindado:** [`src/components/PhysicalSheetIngestModal.tsx`](file:///c:/Projects/frufresco/src/components/PhysicalSheetIngestModal.tsx) (`sheetType = null` obligatorio al abrir/cerrar, botón con destino explícito y alerta inline `pendingCloneAlert` `Col G ↔ Col T`).
   - **Pruebas Unitarias:** [`tests/inventory/physicalSheetCloneGuard.test.ts`](file:///c:/Projects/frufresco/tests/inventory/physicalSheetCloneGuard.test.ts) (`4/4` PASS).
+
+---
+
+## Anexo Cartográfico — Escenarios 550–553 (Planeación Nativa VRPTW & Poda `/spacex` en `Compras & Caja`)
+
+- **Escenario 550–552 (Guía Interactiva de Planeación, Poda `FLOTA Y RUTAS` & Fijación Nativa Google `optimizeTours`):**
+  - **Motor & Endpoint:** [`src/app/api/transport/optimize/route.ts`](file:///c:/Projects/frufresco/src/app/api/transport/optimize/route.ts) (`pinnedAssignments`, `pinnedVehicleId` en `RoutingUnit` y `ConsolidatedCluster`, `allowedVehicleIndices` nativo con `penaltyCost: 10000000`).
+  - **Planeador & Modal Guía:** [`src/components/RoutePlanner.tsx`](file:///c:/Projects/frufresco/src/components/RoutePlanner.tsx) (`handleAutoOptimize` global con flota íntegra + re-inyección de huérfanos en `orphanedDirty`, `Re-optimizar camión` desde `>= 1` parada, preservación de estrellas VIP en `Limpiar`) y [`RoutePlannerGuideModal`](file:///c:/Projects/frufresco/src/components/RoutePlanner.tsx).
+  - **Persistencia de Pines Manuales:** [`src/components/ClientsModule.tsx`](file:///c:/Projects/frufresco/src/components/ClientsModule.tsx) (protección `geocoding_status !== 'manual'` en `onBlur` de dirección principal).
+- **Escenario 553 (Poda `/spacex`, Formato COP & `Guardar Umbral` en `Compras & Caja`):**
+  - **Componente Único:** [`src/components/transport/CeoProcurementCashTab.tsx`](file:///c:/Projects/frufresco/src/components/transport/CeoProcurementCashTab.tsx) (eliminación del botón/modal redundante `+ Asignar Efectivo`, `formatCopInput` en vivo sobre `Asignar Efectivo Diario` para entregas iniciales o recargas incrementales en `cash_budgets`, y botón inline `Guardar Umbral` desacoplado de caja).
