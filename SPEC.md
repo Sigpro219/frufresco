@@ -20850,7 +20850,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 567: Sellado del Puente Bidireccional Compras ↔ Recogidas (Sincronía de Anulaciones con `pickup_dispatches`, Continuidad en Corte 17:00 COT y Redondeo en Retorno)
-- **Estado:** 🟡 BORRADOR EN REVISIÓN (`/GOLDFISH PRE-VUELO`)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO R2`)
 - **Contexto del Gemba (Auditoría Agnóstica `6da09ef4`):**
   1. Si el comprador anula (`Devolver / Anular` en `/ops/compras`) una compra que ya tenía `pickup_dispatch_id`, `handleCancelPurchase` marca `voided_at` / `rejected` pero **no** actualiza `pickup_dispatches` (`item_count`, `total_estimated_kg`), y si se anulan todos los ítems de un grupo, el operador en `/ops/recogida` queda atrapado en un modal bloqueante con **0 ítems** y el despacho atascado.
   2. Compras permite registrar pedidos anticipados para `Mañana` antes de las `17:00` COT, pero `recogida/page.tsx` y `/api/ops/recogida/display` filtran `created_at >= shiftStartISO` (`17:00` Bogotá), haciendo desaparecer compras `pending_pickup` y despachos vivos al cruzar las 17:00 COT.

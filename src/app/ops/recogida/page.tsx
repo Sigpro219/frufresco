@@ -16,6 +16,7 @@ import RecogidaDispatchPanel, {
   OnlineOperatorPresence,
 } from '@/components/ops/RecogidaDispatchPanel';
 import {
+  buildPickupContinuityOrFilter,
   buildRejectedAllDispatchClose,
   hasUnresolvedTripItems,
   isWarehouseCollaboratorRole,
@@ -175,35 +176,48 @@ export default function RecogidaPage() {
       const shiftDateStr = hourBogota < 17 ? addBogotaDays(todayBogota, -1) : todayBogota;
       const shiftStartISO = new Date(`${shiftDateStr}T17:00:00-05:00`).toISOString();
 
-      const [{ data: cfgRow }, { data, error }] = await Promise.all([
+      const [{ data: cfgRow }, { data: dispatchRows, error: dispErr }] = await Promise.all([
         supabase.from('app_settings').select('value').eq('key', 'recogida_config').maybeSingle(),
         supabase
-          .from('purchases')
-          .select(`
-            *,
-            product:products (
-              name,
-              accounting_id,
-              unit_of_measure,
-              category,
-              image_url
-            ),
-            provider:providers (
-              name,
-              warehouse_location,
-              puesto,
-              contact_phone
-            )
-          `)
-          .is('voided_at', null)
-          .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
-          .gte('created_at', shiftStartISO)
-          .order('created_at', { ascending: true }),
+          .from('pickup_dispatches')
+          .select('*')
+          .neq('status', 'cancelled')
+          .or(`assigned_at.gte.${shiftStartISO},status.in.(assigned,accepted,delivered_awaiting_reception)`)
+          .order('assigned_at', { ascending: false }),
       ]);
 
       if (cfgRow?.value) {
         setConfig(parseRecogidaConfig(cfgRow.value));
       }
+
+      const activeDispatchIds = !dispErr && dispatchRows
+        ? dispatchRows
+            .filter((d) => ['assigned', 'accepted', 'delivered_awaiting_reception'].includes(d.status))
+            .map((d) => d.id)
+        : [];
+
+      const { data, error } = await supabase
+        .from('purchases')
+        .select(`
+          *,
+          product:products (
+            name,
+            accounting_id,
+            unit_of_measure,
+            category,
+            image_url
+          ),
+          provider:providers (
+            name,
+            warehouse_location,
+            puesto,
+            contact_phone
+          )
+        `)
+        .is('voided_at', null)
+        .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
+        .or(buildPickupContinuityOrFilter(shiftStartISO, activeDispatchIds))
+        .order('created_at', { ascending: true });
 
       if (error) {
         if ((error as { code?: string })?.code === '42703') {
@@ -213,14 +227,6 @@ export default function RecogidaPage() {
       }
 
       setPurchases((data || []) as RecogidaPurchase[]);
-
-      // Cargar despachos vivos (best-effort por si falta migración 540 en algún entorno)
-      const { data: dispatchRows, error: dispErr } = await supabase
-        .from('pickup_dispatches')
-        .select('*')
-        .neq('status', 'cancelled')
-        .gte('assigned_at', shiftStartISO)
-        .order('assigned_at', { ascending: false });
 
       if (!dispErr && dispatchRows) {
         setDispatches(dispatchRows as PickupDispatchRecord[]);
@@ -362,7 +368,7 @@ export default function RecogidaPage() {
   }, [dispatches, myUserId]);
 
   useEffect(() => {
-    if (pendingMyDispatch) {
+    if (pendingMyDispatch && pendingMyDispatchItems.length > 0) {
       startPickupAlarmLoop();
       if (typeof navigator !== 'undefined') {
         navigator.vibrate?.([300, 150, 300]);
@@ -373,7 +379,7 @@ export default function RecogidaPage() {
     return () => {
       stopPickupAlarmLoop();
     };
-  }, [pendingMyDispatch]);
+  }, [pendingMyDispatch, pendingMyDispatchItems.length]);
 
   const myTripPurchases = useMemo(() => {
     if (!myUserId) return [];
@@ -593,7 +599,11 @@ export default function RecogidaPage() {
 
       if (!taskFetchErr && task) {
         let convertedDeduct = deductQty;
-        if (purchase.purchase_unit && task.unit && purchase.purchase_unit !== task.unit) {
+        if (
+          purchase.purchase_unit &&
+          task.unit &&
+          purchase.purchase_unit.trim().toLowerCase() !== task.unit.trim().toLowerCase()
+        ) {
           const { data: convData } = await supabase
             .from('product_conversions')
             .select('conversion_factor')
@@ -606,7 +616,10 @@ export default function RecogidaPage() {
           }
         }
 
-        const newPurchased = Math.max(0, (task.total_purchased || 0) - convertedDeduct);
+        const newPurchased = Math.max(
+          0,
+          Number(((task.total_purchased || 0) - convertedDeduct).toFixed(2))
+        );
         const newTaskStatus =
           newPurchased <= 0 ? 'pending' : newPurchased >= task.total_requested ? 'completed' : 'partial';
 
@@ -1552,7 +1565,7 @@ export default function RecogidaPage() {
       </div>
 
       {/* Modal Fullscreen Bloqueante de Aceptación Obligatoria (Escenario 540) */}
-      {pendingMyDispatch && (
+      {pendingMyDispatch && pendingMyDispatchItems.length > 0 && (
         <div
           style={{
             position: 'fixed',

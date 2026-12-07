@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildDispatchUpdateOnPurchaseVoid,
+  buildPickupContinuityOrFilter,
   buildRejectedAllDispatchClose,
   canReassignDispatchStatus,
   formatSlaDuration,
@@ -89,5 +91,51 @@ describe('Recogidas Rail Engine & RBAC Helpers (Escenario 562)', () => {
       false
     );
     assert.equal(kgFromLb, 5);
+  });
+
+  it('construye filtro de continuidad 17:00 COT incluyendo pending_pickup y despachos activos', () => {
+    const shiftIso = '2026-12-07T22:00:00.000Z';
+    assert.equal(
+      buildPickupContinuityOrFilter(shiftIso, []),
+      `created_at.gte.${shiftIso},status.eq.pending_pickup`
+    );
+    assert.equal(
+      buildPickupContinuityOrFilter(shiftIso, ['d1', 'd2', 'd1']),
+      `created_at.gte.${shiftIso},status.eq.pending_pickup,pickup_dispatch_id.in.(d1,d2)`
+    );
+  });
+
+  it('sincroniza pickup_dispatches al anular compras parciales o totales desde Compras', () => {
+    const nowIso = '2026-12-07T21:00:00.000Z';
+    const partialPatch = buildDispatchUpdateOnPurchaseVoid(
+      { status: 'accepted', delivered_at: null },
+      [{ quantity: 10, purchase_unit: 'Lb' }, { quantity: 8, purchase_unit: 'Kg' }],
+      nowIso,
+      (item) => estimatePurchaseWeightKg(item, false)
+    );
+    assert.deepEqual(partialPatch, { item_count: 2, total_estimated_kg: 13 });
+
+    const totalPatch = buildDispatchUpdateOnPurchaseVoid(
+      { status: 'assigned', delivered_at: null },
+      [],
+      nowIso,
+      (item) => estimatePurchaseWeightKg(item, false)
+    );
+    assert.deepEqual(totalPatch, {
+      status: 'cancelled',
+      delivered_at: nowIso,
+      received_closed_at: nowIso,
+      notes: 'closed_by: purchase_voided_all',
+    });
+
+    assert.equal(
+      buildDispatchUpdateOnPurchaseVoid(
+        { status: 'received_closed', delivered_at: nowIso },
+        [],
+        nowIso,
+        (item) => estimatePurchaseWeightKg(item, false)
+      ),
+      null
+    );
   });
 });

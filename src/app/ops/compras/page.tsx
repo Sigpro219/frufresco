@@ -31,6 +31,8 @@ import {
 } from '@/lib/procurement/buyerRouteLearning';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import { estimatePurchaseWeightKg } from '@/lib/ops/recogidaWaveEngine';
+import { buildDispatchUpdateOnPurchaseVoid } from '@/lib/ops/recogidaHelpers';
 import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
 import TodayPurchasesSheet from '@/components/ops/TodayPurchasesSheet';
 import CancelPurchaseSheet, { type CancellablePurchase, type CancelPurchaseResolution } from '@/components/ops/CancelPurchaseSheet';
@@ -1525,30 +1527,37 @@ export default function ProcurementPage() {
     setCancellingPurchase(true);
     try {
       const nowIso = new Date().toISOString();
+      let voidedDispatchId: string | null = null;
       if (resolution === 'credit_voided' || resolution === 'cash_returned') {
         const voidReason =
           resolution === 'credit_voided'
             ? 'Cancelado por vendedor · Crédito anulado'
             : 'Cancelado por vendedor · Efectivo devuelto';
-        const { error: uErr } = await supabase
+        const { data: updRow, error: uErr } = await supabase
           .from('purchases')
           .update({
             status: 'rejected',
             voided_at: nowIso,
             void_reason: voidReason,
           })
-          .eq('id', purchase.id);
+          .eq('id', purchase.id)
+          .select('pickup_dispatch_id')
+          .maybeSingle();
         if (uErr) throw uErr;
+        voidedDispatchId = updRow?.pickup_dispatch_id || null;
       } else {
         const reasonTxt = `[COQ_ESCALADO] Cancelado por vendedor · Saldo pendiente proveedor (${purchase.providerName})`;
-        const { error: uErr } = await supabase
+        const { data: updRow, error: uErr } = await supabase
           .from('purchases')
           .update({
             status: 'rejected',
             rejection_reason: reasonTxt,
           })
-          .eq('id', purchase.id);
+          .eq('id', purchase.id)
+          .select('pickup_dispatch_id')
+          .maybeSingle();
         if (uErr) throw uErr;
+        voidedDispatchId = updRow?.pickup_dispatch_id || null;
 
         await supabase.from('provider_novelties').insert({
           purchase_id: purchase.id,
@@ -1564,6 +1573,50 @@ export default function ProcurementPage() {
         });
       }
 
+      // Sincronizar despacho padre en Recogidas (si la compra ya estaba agrupada/asignada)
+      if (voidedDispatchId) {
+        try {
+          const [{ data: dispatchRow }, { data: activeSiblings }] = await Promise.all([
+            supabase
+              .from('pickup_dispatches')
+              .select('id, status, delivered_at')
+              .eq('id', voidedDispatchId)
+              .maybeSingle(),
+            supabase
+              .from('purchases')
+              .select('id, quantity, picked_up_quantity, purchase_unit')
+              .eq('pickup_dispatch_id', voidedDispatchId)
+              .is('voided_at', null)
+              .neq('status', 'rejected'),
+          ]);
+
+          if (dispatchRow) {
+            const dispatchPatch = buildDispatchUpdateOnPurchaseVoid(
+              dispatchRow,
+              activeSiblings || [],
+              nowIso,
+              (item) =>
+                estimatePurchaseWeightKg(
+                  {
+                    quantity: Number(item.quantity || 0),
+                    picked_up_quantity: item.picked_up_quantity ?? null,
+                    purchase_unit: item.purchase_unit ?? null,
+                  },
+                  false
+                )
+            );
+            if (dispatchPatch) {
+              await supabase
+                .from('pickup_dispatches')
+                .update(dispatchPatch)
+                .eq('id', voidedDispatchId);
+            }
+          }
+        } catch (dispSyncErr) {
+          console.warn('No se pudo sincronizar pickup_dispatch tras anulación:', dispSyncErr);
+        }
+      }
+
       if (purchase.task_id) {
         const { data: taskRow } = await supabase
           .from('procurement_tasks')
@@ -1573,7 +1626,11 @@ export default function ProcurementPage() {
 
         if (taskRow) {
           let deductQty = purchase.quantity;
-          if (purchase.unit && taskRow.unit && purchase.unit !== taskRow.unit) {
+          if (
+            purchase.unit &&
+            taskRow.unit &&
+            purchase.unit.trim().toLowerCase() !== taskRow.unit.trim().toLowerCase()
+          ) {
             const conv = conversions.find(
               (c) =>
                 c.product_id === purchase.product_id &&

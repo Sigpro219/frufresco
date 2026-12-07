@@ -58,3 +58,48 @@ export function formatSlaDuration(startIso: string, endMs: number): string {
   const ss = String(secs).padStart(2, '0');
   return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
 }
+
+/**
+ * Filtro OR compartido para continuidad operativa en el corte 17:00 COT:
+ * mantiene visibles compras pending_pickup previas a las 17:00 e ítems de despachos aún vivos.
+ */
+export function buildPickupContinuityOrFilter(
+  shiftStartISO: string,
+  activeDispatchIds: string[] = []
+): string {
+  const parts = [`created_at.gte.${shiftStartISO}`, 'status.eq.pending_pickup'];
+  const cleanIds = Array.from(new Set(activeDispatchIds.map((id) => id.trim()).filter(Boolean)));
+  if (cleanIds.length > 0) {
+    parts.push(`pickup_dispatch_id.in.(${cleanIds.join(',')})`);
+  }
+  return parts.join(',');
+}
+
+/**
+ * Calcula la actualización del despacho padre cuando Compras anula/rechaza un ítem.
+ * Si el despacho ya está cerrado o cancelado retorna null.
+ */
+export function buildDispatchUpdateOnPurchaseVoid<T extends { quantity?: number | null; picked_up_quantity?: number | null; purchase_unit?: string | null }>(
+  dispatchRow: { status?: string | null; delivered_at?: string | null },
+  activeSiblings: T[],
+  nowIso: string,
+  estimateWeightKg: (item: T) => number
+): Record<string, unknown> | null {
+  if (dispatchRow.status === 'received_closed' || dispatchRow.status === 'cancelled') {
+    return null;
+  }
+  if (activeSiblings.length === 0) {
+    return {
+      status: 'cancelled',
+      delivered_at: dispatchRow.delivered_at || nowIso,
+      received_closed_at: nowIso,
+      notes: 'closed_by: purchase_voided_all',
+    };
+  }
+  const totalKg =
+    Math.round(activeSiblings.reduce((acc, item) => acc + estimateWeightKg(item), 0) * 10) / 10;
+  return {
+    item_count: activeSiblings.length,
+    total_estimated_kg: totalKg,
+  };
+}

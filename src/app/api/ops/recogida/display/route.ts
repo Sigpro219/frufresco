@@ -10,6 +10,7 @@ import {
   estimatePurchaseWeightKg,
   resolveBodegaAndPuesto,
 } from '@/lib/ops/recogidaWaveEngine';
+import { buildPickupContinuityOrFilter } from '@/lib/ops/recogidaHelpers';
 
 export const dynamic = 'force-dynamic';
 
@@ -83,51 +84,54 @@ export async function GET(request: Request) {
     const shiftDateStr = hourBogota < 17 ? addBogotaDays(todayBogota, -1) : todayBogota;
     const shiftStartISO = new Date(`${shiftDateStr}T17:00:00-05:00`).toISOString();
 
-    const [{ data: purchaseRows, error: pErr }, { data: dispatchRows, error: dErr }] = await Promise.all([
-      admin
-        .from('purchases')
-        .select(`
-          id,
-          status,
-          quantity,
-          picked_up_quantity,
-          purchase_unit,
-          pickup_location,
-          estimated_pickup_time,
-          pickup_dispatch_id,
-          pickup_loaded_at,
-          created_at,
-          product:products (
-            name,
-            accounting_id,
-            unit_of_measure,
-            category
-          ),
-          provider:providers (
-            name,
-            warehouse_location,
-            puesto
-          )
-        `)
-        .is('voided_at', null)
-        .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
-        .gte('created_at', shiftStartISO)
-        .order('created_at', { ascending: true }),
-      admin
-        .from('pickup_dispatches')
-        .select('id, dispatch_code, status, assigned_to, total_estimated_kg, item_count, notes, assigned_at, accepted_at, delivered_at, received_closed_at')
-        .gte('assigned_at', shiftStartISO)
-        .order('assigned_at', { ascending: false }),
-    ]);
+    const { data: dispatchRows, error: dErr } = await admin
+      .from('pickup_dispatches')
+      .select('id, dispatch_code, status, assigned_to, total_estimated_kg, item_count, notes, assigned_at, accepted_at, delivered_at, received_closed_at')
+      .or(`assigned_at.gte.${shiftStartISO},status.in.(assigned,accepted,delivered_awaiting_reception)`)
+      .order('assigned_at', { ascending: false });
 
-    if (pErr) {
-      return NextResponse.json({ error: pErr.message }, { status: 500 });
-    }
     if (dErr) {
       return NextResponse.json({ error: dErr.message }, { status: 500 });
     }
 
     const dispatches = dispatchRows || [];
+    const activeContinuityIds = dispatches
+      .filter((d) => ['assigned', 'accepted', 'delivered_awaiting_reception'].includes(d.status))
+      .map((d) => d.id);
+
+    const { data: purchaseRows, error: pErr } = await admin
+      .from('purchases')
+      .select(`
+        id,
+        status,
+        quantity,
+        picked_up_quantity,
+        purchase_unit,
+        pickup_location,
+        estimated_pickup_time,
+        pickup_dispatch_id,
+        pickup_loaded_at,
+        created_at,
+        product:products (
+          name,
+          accounting_id,
+          unit_of_measure,
+          category
+        ),
+        provider:providers (
+          name,
+          warehouse_location,
+          puesto
+        )
+      `)
+      .is('voided_at', null)
+      .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
+      .or(buildPickupContinuityOrFilter(shiftStartISO, activeContinuityIds))
+      .order('created_at', { ascending: true });
+
+    if (pErr) {
+      return NextResponse.json({ error: pErr.message }, { status: 500 });
+    }
     const operatorIds = Array.from(new Set(dispatches.map((d) => d.assigned_to).filter(Boolean)));
     const operatorNameMap = new Map<string, string>();
     if (operatorIds.length > 0) {
