@@ -8999,7 +8999,11 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                                         onChange={(e) => setFormData({...formData, address: e.target.value})}
                                                         onBlur={(e) => {
                                                             const val = e.target.value.trim();
-                                                            if (val.length >= 6 && (!formData.latitude || formData.geocoding_status !== 'verified')) {
+                                                            if (
+                                                                val.length >= 6 &&
+                                                                formData.geocoding_status !== 'manual' &&
+                                                                (!formData.latitude || formData.geocoding_status !== 'verified')
+                                                            ) {
                                                                 handleGeocode(val);
                                                             }
                                                         }}

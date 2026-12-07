@@ -20445,3 +20445,35 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1 (Poda SpaceX):** La barra `FLOTA Y RUTAS` solo muestra `[⚙] [+ Flota Apoyo] [Auto-Asignar] [Mapa Espagueti] [Limpiar] [Confirmar/Faltan N]` (más telemetría `Google Tráfico Real` cuando aplique), sin `Ajustado manualmente`, sin `Orden protegido` y sin botón `Limpiar` duplicado.
   - **GC-2 (Candado Poka-Yoke `Confirmar`):** Con `3` de `58` pedidos asignados (`55` sin asignar), el botón muestra `Faltan 55 pedidos` deshabilitado; al completar `58/58` sin sobrecupo, se habilita `Confirmar` en verde.
+
+---
+
+### Escenario 552: Fijación Nativa en Google `optimizeTours` (`allowedVehicleIndices` para `pinnedAssignments`) + `Re-optimizar camión` desde 1 parada
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba:**
+  - Al excluir los pedidos fijados manualmente antes de llamar a Google (Escenario 549), camiones con solo pedidos fijados (ej. `WFH273` con 1 parada en Piscilago) o camiones híbridos quedaban sin polilínea real, sin km y sin ETAs en `Mapa Espagueti`. Al usar `allowedVehicleIndices` nativo de Google `optimizeTours`, Google respeta el camión elegido por el humano, mantiene juntos `Same-Site` y `10A+10B`, y devuelve polilínea + ETAs + métricas reales para **todos** los camiones en una sola llamada.
+- **Contrato Técnico:**
+  1. **Backend (`src/app/api/transport/optimize/route.ts`):**
+     - `OptimizeRequestSchema` (`L26-31`): agregar campo opcional `pinnedAssignments: z.record(z.string(), z.array(z.string())).optional()`.
+     - Construir `pinnedVehicleIdByOrderId: Map<string, string>` (mapeando cada `orderId` fijado al `vehicleId`), `vehicleIndexById: Map<string, number>` y `vehicleById: Map<string, any>` sobre `vehicles` (después del filtro `capacity_kg > 0`).
+     - En **Fase 1 (`RoutingUnit`, `L328-451`)**: agregar `pinnedVehicleId: string | null`, resuelto por precedencia determinista (`pinnedVehicleIdByOrderId.get(u.leaderId) ?? memberOrderIds.map(id => pinnedVehicleIdByOrderId.get(id)).find(Boolean) ?? null`).
+     - En **Fase 2 (`ConsolidatedCluster`, `L460-570`)**:
+       - Agregar `pinnedVehicleId?: string | null` al clúster.
+       - Al evaluar la fusión de `u` en `batch` (`L498-541`): si `batchPin && uPin && batchPin !== uPin`, **no** fusionar (`continue`). Cuando exista `targetPin = batchPin || uPin`:
+         - Obtener `pinnedVehicle = vehicleById.get(targetPin)`.
+         - Si `pinnedVehicle` existe, acotar `capWeight = Number(pinnedVehicle.capacity_kg) || maxFleetWeight`, `capCrates = Number(pinnedVehicle.max_crates_capacity) > 0 ? Number(pinnedVehicle.max_crates_capacity) : 483`, y si `hasRefrigeratedFleet && combinedRefrig && !pinnedVehicle.is_refrigerated`, bloquear la fusión (`continue`).
+         - Propagar `batch.pinnedVehicleId = targetPin`.
+     - En la construcción de `shipments` (`L712-727`):
+       - Si `cluster.pinnedVehicleId` existe y `vehicleIndexById.has(cluster.pinnedVehicleId)`:
+         - Agregar `allowedVehicleIndices: [vehicleIndexById.get(cluster.pinnedVehicleId)!]` al `Shipment` y elevar `penaltyCost` a `10000000`.
+       - Si `cluster.pinnedVehicleId` no existe en `vehicleIndexById`, no aplica `allowedVehicleIndices` (el frontend re-inyecta si queda huérfano).
+  2. **Frontend (`src/components/RoutePlanner.tsx`):**
+     - En `handleAutoOptimize` (Modo Global, `!isMergeSingleMode`):
+       - Asegurar que `baseFleet` incluya cualquier vehículo de `virtualSupportVehicles` (incluso `ELASTIC_SUPPORT_ID_PREFIX`) que tenga pedidos en `pinnedAssignments`.
+       - Enviar **todos los `orders`** y **`baseFleet` con su capacidad íntegra** (sin restar cupo ni excluir vehículos con pedidos fijados), adjuntando `pinnedAssignments` en el `POST /api/transport/optimize`.
+       - Al recibir `result.routes`: construir `mergedRoutes` partiendo de `result.routes`, y para cada `vid` en `pinnedAssignments`, re-inyectar cualquier `oid` fijado que no aparezca en ningún camión de `mergedRoutes` (por ejemplo si cayó en `excluded_no_gps_order_ids` o `skipped_orders`), marcando `dirtyVehicleIds` para ese `vid` y mostrando aviso en `guardrailBanner`. Si todos los fijados sí quedaron en `result.routes`, limpiar `dirtyVehicleIds`.
+       - Preservar en `virtualSupportVehicles` cualquier vehículo virtual que tenga rutas en `mergedRoutes`, y aplicar `route_start_times`, `stop_etas`, `theoretical_metrics`, `route_polylines`, `route_metrics`, `stop_leg_metrics` y `traffic_mode`.
+     - En el botón **`Re-optimizar camión`** (`L3559` y `L3567` en tarjeta de vehículo): cambiar `assignedOrders.length >= 2` a `assignedOrders.length >= 1` (`L3559`) **y** cambiar `if (truckOrders.length < 2) return;` a `if (truckOrders.length < 1) return;` (`L3567`) para habilitar el recálculo en Google desde 1 sola parada.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al fijar Piscilago en `WFH273` (`1 parada`, `2300 kg`) y pulsar `Auto-Asignar`, `WFH273` conserva Piscilago (sin fusionarse con otros pedidos si exceden `2300 kg`), Google optimiza los demás pedidos respetando su cupo, y `Mapa Espagueti` muestra la **polilínea real, km y ETA** de `WFH273`.
+  - **GC-2:** Si un pedido fijado manualmente careciera de GPS o fuese omitido por Google, no se pierde de `assignments`; y si un camión queda con `>= 1` parada tras ajuste manual, `Re-optimizar camión` funciona desde 1 parada.

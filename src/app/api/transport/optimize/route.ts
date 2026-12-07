@@ -27,7 +27,8 @@ const OptimizeRequestSchema = z.object({
     orders: z.array(z.any()).min(1, 'Se requiere al menos un pedido para optimizar rutas'),
     vehicles: z.array(z.any()).min(1, 'Se requiere al menos un vehículo en la flota'),
     parameters: z.record(z.string(), z.any()).optional(),
-    priorityOrderIds: z.array(z.string()).optional().default([])
+    priorityOrderIds: z.array(z.string()).optional().default([]),
+    pinnedAssignments: z.record(z.string(), z.array(z.string())).optional().default({})
 });
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
@@ -61,13 +62,30 @@ export async function POST(request: Request) {
             }, { status: 400, headers: { 'x-request-id': requestId } });
         }
 
-        const { orders, vehicles: rawVehicles, parameters, priorityOrderIds = [] } = parsed.data;
+        const { orders, vehicles: rawVehicles, parameters, priorityOrderIds = [], pinnedAssignments = {} } = parsed.data;
         const vehicles = rawVehicles.filter((v: any) => Number(v?.capacity_kg) > 0);
         if (vehicles.length === 0) {
             return NextResponse.json({
                 error: 'Ningún vehículo cuenta con capacidad disponible para optimizar.',
                 requestId
             }, { status: 400, headers: { 'x-request-id': requestId } });
+        }
+
+        const vehicleIndexById = new Map<string, number>();
+        const vehicleById = new Map<string, any>();
+        vehicles.forEach((v: any, idx: number) => {
+            const vid = String(v.id);
+            vehicleIndexById.set(vid, idx);
+            vehicleById.set(vid, v);
+        });
+
+        const pinnedVehicleIdByOrderId = new Map<string, string>();
+        for (const [vid, oids] of Object.entries(pinnedAssignments || {})) {
+            const normalizedVid = String(vid);
+            if (!vehicleIndexById.has(normalizedVid) || !Array.isArray(oids)) continue;
+            for (const oid of oids) {
+                pinnedVehicleIdByOrderId.set(String(oid), normalizedVid);
+            }
         }
 
         const supabase = createClient(supabaseUrl, supabaseServiceKey);
@@ -343,6 +361,7 @@ export async function POST(request: Request) {
             lat: number;
             lng: number;
             siteKey: string;
+            pinnedVehicleId: string | null;
         }
 
         const routingUnits: RoutingUnit[] = orders
@@ -429,6 +448,11 @@ export async function POST(request: Request) {
                 const clientPart = parent.profile_id ? String(parent.profile_id) : (normName ? `name:${normName}` : `order:${parent.id}`);
                 const siteKey = `${dateKey}|${clientPart}|${validLat.toFixed(4)},${validLng.toFixed(4)}|${normAddr}`;
 
+                const pinnedVehicleId =
+                    pinnedVehicleIdByOrderId.get(String(parent.id)) ??
+                    memberOrderIds.map((id) => pinnedVehicleIdByOrderId.get(id)).find(Boolean) ??
+                    null;
+
                 return [{
                     leaderId: String(parent.id),
                     memberOrders,
@@ -446,7 +470,8 @@ export async function POST(request: Request) {
                     timeWindow: unitWindow,
                     lat: validLat,
                     lng: validLng,
-                    siteKey
+                    siteKey,
+                    pinnedVehicleId
                 }];
             });
 
@@ -473,6 +498,7 @@ export async function POST(request: Request) {
             timeWindow: { startTime: string; endTime: string };
             lat: number;
             lng: number;
+            pinnedVehicleId?: string | null;
         }
 
         const unitsBySite = new Map<string, RoutingUnit[]>();
@@ -496,13 +522,24 @@ export async function POST(request: Request) {
             for (const u of sortedUnits) {
                 let placed = false;
                 for (const batch of siteBatches) {
+                    if (batch.pinnedVehicleId && u.pinnedVehicleId && batch.pinnedVehicleId !== u.pinnedVehicleId) continue;
+                    const targetPin = batch.pinnedVehicleId || u.pinnedVehicleId || null;
+                    const pinnedVehicle = targetPin ? vehicleById.get(targetPin) : null;
+                    if (targetPin && !pinnedVehicle) continue;
+
                     const interStart = Math.max(batch.startMs, u.startMs);
                     const interEnd = Math.min(batch.endMs, u.endMs);
                     if (!(interStart < interEnd)) continue;
 
                     const combinedRefrig = batch.isRefrigerated || u.isRefrigerated;
-                    const capWeight = (hasRefrigeratedFleet && combinedRefrig) ? maxRefrigWeight : maxFleetWeight;
-                    const capCrates = (hasRefrigeratedFleet && combinedRefrig) ? maxRefrigCrates : maxFleetCrates;
+                    if (pinnedVehicle && hasRefrigeratedFleet && combinedRefrig && !(pinnedVehicle.is_refrigerated === true || pinnedVehicle.refrigerated === true)) continue;
+
+                    const capWeight = pinnedVehicle
+                        ? (Number(pinnedVehicle.capacity_kg) || maxFleetWeight)
+                        : ((hasRefrigeratedFleet && combinedRefrig) ? maxRefrigWeight : maxFleetWeight);
+                    const capCrates = pinnedVehicle
+                        ? (Number(pinnedVehicle.max_crates_capacity) > 0 ? Number(pinnedVehicle.max_crates_capacity) : 483)
+                        : ((hasRefrigeratedFleet && combinedRefrig) ? maxRefrigCrates : maxFleetCrates);
 
                     if (batch.weightKg + u.weightKg <= capWeight && batch.crates + u.crates <= capCrates) {
                         batch.memberOrderIds.push(...u.memberOrderIds);
@@ -535,6 +572,7 @@ export async function POST(request: Request) {
                             startTime: new Date(interStart).toISOString(),
                             endTime: new Date(interEnd).toISOString()
                         };
+                        batch.pinnedVehicleId = targetPin;
                         placed = true;
                         break;
                     }
@@ -559,7 +597,8 @@ export async function POST(request: Request) {
                         endMs: u.endMs,
                         timeWindow: { ...u.timeWindow },
                         lat: u.lat,
-                        lng: u.lng
+                        lng: u.lng,
+                        pinnedVehicleId: u.pinnedVehicleId
                     });
                 }
             }
@@ -709,6 +748,7 @@ export async function POST(request: Request) {
                         demands["priority_slots"] = { "amount": "1" };
                     }
 
+                    const pinnedIdx = cluster.pinnedVehicleId ? vehicleIndexById.get(cluster.pinnedVehicleId) : undefined;
                     return {
                         deliveries: [
                             { 
@@ -721,7 +761,10 @@ export async function POST(request: Request) {
                             }
                         ],
                         loadDemands: demands,
-                        penaltyCost: cluster.isPriority ? 2000000 : (cluster.isB2B ? 500000 : 250000),
+                        ...(pinnedIdx !== undefined ? { allowedVehicleIndices: [pinnedIdx] } : {}),
+                        penaltyCost: pinnedIdx !== undefined
+                            ? 10000000
+                            : (cluster.isPriority ? 2000000 : (cluster.isB2B ? 500000 : 250000)),
                         label: cluster.clusterId
                     };
                 }),

@@ -886,6 +886,15 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
             setExcludedNoGpsIds([]);
             setSkippedWarnings([]);
 
+            const pinnedAssignments: Record<string, string[]> = {};
+            if (!isMergeSingleMode) {
+                Object.entries(assignments).forEach(([vid, oids]) => {
+                    if (Array.isArray(oids) && oids.length > 0) {
+                        pinnedAssignments[vid] = [...oids];
+                    }
+                });
+            }
+
             let baseFleet: Vehicle[];
             if (Array.isArray(overrideVehicles)) {
                 baseFleet = overrideVehicles;
@@ -893,72 +902,35 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                 const manualSupport = virtualSupportVehicles.filter(
                     v => !String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX)
                 );
+                const pinnedElasticSupport = virtualSupportVehicles.filter(
+                    v => String(v.id).startsWith(ELASTIC_SUPPORT_ID_PREFIX) && Array.isArray(pinnedAssignments[v.id]) && pinnedAssignments[v.id].length > 0
+                );
                 if (manualSupport.length === 0) {
                     const elasticPool = buildElasticSupportPool(vehicles.map(v => String(v.id)));
-                    baseFleet = [...vehicles, ...elasticPool];
+                    const elasticById = new Map<string, Vehicle>();
+                    pinnedElasticSupport.forEach((v) => elasticById.set(v.id, v));
+                    elasticPool.forEach((v) => {
+                        if (!elasticById.has(v.id)) elasticById.set(v.id, v);
+                    });
+                    baseFleet = [...vehicles, ...Array.from(elasticById.values())];
                 } else {
-                    baseFleet = [...vehicles, ...manualSupport];
+                    const supportById = new Map<string, Vehicle>();
+                    manualSupport.forEach((v) => supportById.set(v.id, v));
+                    pinnedElasticSupport.forEach((v) => {
+                        if (!supportById.has(v.id)) supportById.set(v.id, v);
+                    });
+                    baseFleet = [...vehicles, ...Array.from(supportById.values())];
                 }
             }
 
-            const avgKgCrate = parseFloat(params.avg_kg_per_crate) || 12.5;
-            const pinnedAssignments: Record<string, string[]> = {};
-            const pinnedOrderIds = new Set<string>();
-
-            if (!isMergeSingleMode) {
-                Object.entries(assignments).forEach(([vid, oids]) => {
-                    if (Array.isArray(oids) && oids.length > 0) {
-                        pinnedAssignments[vid] = [...oids];
-                        oids.forEach((oid) => pinnedOrderIds.add(String(oid)));
-                    }
-                });
-            }
-
-            const ordersToOptimize = Array.isArray(overrideOrders)
-                ? overrideOrders
-                : orders.filter((o) => !pinnedOrderIds.has(String(o.id)));
-
-            if (!isMergeSingleMode && ordersToOptimize.length === 0) {
-                setGuardrailBanner('Todos los pedidos ya tienen camión asignado manualmente.');
+            const ordersToOptimize = Array.isArray(overrideOrders) ? overrideOrders : orders;
+            if (ordersToOptimize.length === 0) {
                 return;
             }
 
-            const fleetToOptimize = isMergeSingleMode
-                ? baseFleet
-                : baseFleet
-                    .map((v) => {
-                        const pinnedIds = pinnedAssignments[v.id] || [];
-                        if (pinnedIds.length === 0) return v;
-                        let pinnedKg = 0;
-                        let pinnedCrates = 0;
-                        pinnedIds.forEach((oid) => {
-                            const ord = ordersById.get(String(oid));
-                            if (!ord) return;
-                            pinnedKg += Number(ord.total_weight_kg) || 0;
-                            pinnedCrates += computeOrderCrates(ord, avgKgCrate);
-                        });
-                        const remKg = Math.floor(Number(v.capacity_kg) - pinnedKg);
-                        const hasCrateLimit = Number(v.max_crates_capacity) > 0;
-                        const remCrates = hasCrateLimit
-                            ? Math.max(0, Number(v.max_crates_capacity) - pinnedCrates)
-                            : 0;
-                        return {
-                            ...v,
-                            capacity_kg: remKg,
-                            max_crates_capacity: hasCrateLimit ? remCrates : v.max_crates_capacity,
-                        };
-                    })
-                    .filter((v) => {
-                        if (Number(v.capacity_kg) <= 0) return false;
-                        const origV = baseFleet.find((bv) => bv.id === v.id);
-                        if (origV && Number(origV.max_crates_capacity) > 0 && Number(v.max_crates_capacity) <= 0) {
-                            return false;
-                        }
-                        return true;
-                    });
-
+            const fleetToOptimize = baseFleet;
             if (fleetToOptimize.length === 0) {
-                setOptimizerErrorBanner('Los camiones actuales no tienen cupo libre para los pedidos restantes. Usa + Flota Apoyo o limpia las rutas.');
+                setOptimizerErrorBanner('No hay vehículos disponibles con capacidad para optimizar.');
                 return;
             }
 
@@ -969,7 +941,8 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                     orders: ordersToOptimize,
                     vehicles: fleetToOptimize,
                     parameters: params,
-                    priorityOrderIds
+                    priorityOrderIds,
+                    pinnedAssignments: isMergeSingleMode ? {} : pinnedAssignments
                 })
             });
 
@@ -1016,30 +989,22 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                     setIsOptimized(true);
                 } else {
                     const mergedRoutes: Record<string, string[]> = {};
-                    const allVids = new Set([
-                        ...Object.keys(pinnedAssignments),
-                        ...Object.keys(result.routes || {}),
-                    ]);
-                    allVids.forEach((vid) => {
-                        const googleStops: string[] = Array.isArray(result.routes[vid]) ? [...result.routes[vid]] : [];
-                        const pinnedStops: string[] = pinnedAssignments[vid] || [];
-                        const combined = [...googleStops];
-                        pinnedStops.forEach((oid) => {
-                            if (combined.includes(oid)) return;
-                            const ord = ordersById.get(String(oid));
-                            if (!ord) {
-                                combined.push(oid);
-                                return;
-                            }
-                            const insertIdx = findOptimalInsertionIndex({
-                                order: ord,
-                                currentVehicleOrderIds: combined,
-                                ordersById,
-                            });
-                            combined.splice(insertIdx, 0, oid);
-                        });
-                        if (combined.length > 0 || vid in (result.routes || {})) {
-                            mergedRoutes[vid] = combined;
+                    Object.entries(result.routes || {}).forEach(([vid, oids]) => {
+                        mergedRoutes[vid] = Array.isArray(oids) ? [...oids] : [];
+                    });
+
+                    const assignedInGoogle = new Set<string>();
+                    Object.values(mergedRoutes).forEach((oids) => {
+                        oids.forEach((oid) => assignedInGoogle.add(String(oid)));
+                    });
+
+                    const orphanedDirty = new Set<string>();
+                    Object.entries(pinnedAssignments).forEach(([vid, oids]) => {
+                        const missing = oids.filter((oid) => !assignedInGoogle.has(String(oid)));
+                        if (missing.length > 0) {
+                            mergedRoutes[vid] = [...(mergedRoutes[vid] || []), ...missing];
+                            missing.forEach((oid) => assignedInGoogle.add(String(oid)));
+                            orphanedDirty.add(vid);
                         }
                     });
 
@@ -1050,7 +1015,10 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                     );
                     setVirtualSupportVehicles(usedVirtualVehicles);
                     setAssignments(mergedRoutes);
-                    setDirtyVehicleIds(new Set());
+                    setDirtyVehicleIds(orphanedDirty);
+                    if (orphanedDirty.size > 0) {
+                        setGuardrailBanner('Algunos pedidos fijados no pudieron ser ruteados por Google (sin GPS o sin ventana/capacidad) y se conservaron en su camión sin métrica de tráfico.');
+                    }
                     setOptimizationSource('google');
                     setIsOptimized(true);
                     setRouteStartTimes(result.route_start_times || {});
@@ -1314,7 +1282,11 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
         setSupportMix(createInitialSupportMix());
         setAiReportText('');
         setDirtyVehicleIds(new Set());
-        setPriorityOrderIds([]);
+        setPriorityOrderIds(
+            orders
+                .filter((o) => o.profile_id && defaultPriorityProfileSet.has(String(o.profile_id)))
+                .map((o) => String(o.id))
+        );
         clearGoogleRouteTelemetry();
         setRouteStartTimes({});
         setExcludedNoGpsIds([]);
@@ -3552,7 +3524,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                                     {dragFit.fit === 'blocked' ? `Sin cupo: ${dragFit.reason}` : dragFit.fit === 'warn' ? `Desvío +${dragFit.detourKm} km` : 'Encaja en ruta'}
                                                                 </span>
                                                             )}
-                                                            {!readOnly && isDirtyVehicle && assignedOrders.length >= 2 && (
+                                                            {!readOnly && isDirtyVehicle && assignedOrders.length >= 1 && (
                                                                 <button
                                                                     type="button"
                                                                     disabled={optimizing}
@@ -3560,7 +3532,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                                         const truckOrders = assignedOrders
                                                                             .map((oid) => ordersById.get(String(oid)))
                                                                             .filter((o): o is Order => Boolean(o));
-                                                                        if (truckOrders.length < 2) return;
+                                                                        if (truckOrders.length < 1) return;
                                                                         void handleAutoOptimize({
                                                                             overrideVehicles: [vehicle],
                                                                             overrideOrders: truckOrders,
