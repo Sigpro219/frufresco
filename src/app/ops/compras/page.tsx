@@ -82,7 +82,8 @@ import {
   Printer,
   Home,
   Receipt,
-  Calculator
+  Calculator,
+  RotateCcw
 } from 'lucide-react';
 
 interface ProcurementTask {
@@ -1482,7 +1483,11 @@ export default function ProcurementPage() {
   const activeCashBudgetObj: any = authorizedBudgets[0] || null;
   const budgetStatus: string | null =
     pendingAcceptanceBudgets[0]?.status || authorizedBudgets[0]?.status || matchingBudgets[0]?.status || null;
-  const receivedCash = (authorizedBudgets.length > 0 ? authorizedBudgets : matchingBudgets).reduce(
+  const receivedCash = authorizedBudgets.reduce(
+    (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
+    0
+  );
+  const myPendingAcceptanceAmount = pendingAcceptanceBudgets.reduce(
     (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
     0
   );
@@ -1547,6 +1552,25 @@ export default function ProcurementPage() {
     } finally {
       setCashActionLoading(false);
     }
+  };
+
+  const mapPurchaseToCancellable = (p: any): CancellablePurchase => {
+    const catProd = catalogById[p.product_id];
+    const taskMatch = tasks.find((t) => t.id === p.task_id || t.product_id === p.product_id);
+    return {
+      id: p.id,
+      task_id: p.task_id ?? null,
+      product_id: p.product_id,
+      provider_id: p.provider_id ?? null,
+      productName: catProd?.name || taskMatch?.product_name || 'Producto',
+      accountingId: catProd?.accounting_id ?? taskMatch?.accounting_id ?? null,
+      providerName: p.provider?.name || 'Proveedor',
+      quantity: Number(p.quantity) || 0,
+      unit: p.purchase_unit || taskMatch?.unit || 'Kg',
+      totalCost: Number(p.total_cost) || 0,
+      paymentMethod: p.payment_method === 'credit' ? 'credit' : 'cash',
+      variantLabel: p.variant_label ?? null,
+    };
   };
 
   const handleCancelPurchase = async (
@@ -1629,6 +1653,7 @@ export default function ProcurementPage() {
       if (typeof navigator !== 'undefined') navigator.vibrate?.(40);
       setCancelTargetPurchase(null);
       setShowTodayPurchasesSheet(false);
+      setSelectedTask(null);
       await Promise.all([
         fetchTasks(undefined, filterCategory, selectedDate),
         selectedDate ? fetchCashBudgets(selectedDate) : Promise.resolve(),
@@ -2317,7 +2342,8 @@ export default function ProcurementPage() {
         let hudReceived = receivedCash;
         let hudSpent = spentCash;
         let hudCredit = creditTotal;
-        let hudHasPendingAcceptance = pendingAcceptanceBudgets.length > 0;
+        let hudPendingAcceptanceAmount = myPendingAcceptanceAmount;
+        let hudHasPendingAcceptance = myPendingAcceptanceAmount > 0;
 
         if (isSupervisorOrAdmin) {
           const liveDayPurchases = filterLivePurchases(taskPurchases);
@@ -2351,8 +2377,13 @@ export default function ProcurementPage() {
           }
 
           const scopedAuthorized = scopedBudgets.filter((b: any) => isActiveCashBudgetStatus(b.status));
-          hudHasPendingAcceptance = scopedAuthorized.length === 0 && scopedBudgets.some((b: any) => b.status === 'pending_acceptance');
-          hudReceived = (scopedAuthorized.length > 0 ? scopedAuthorized : scopedBudgets).reduce(
+          const scopedPending = scopedBudgets.filter((b: any) => b.status === 'pending_acceptance');
+          hudPendingAcceptanceAmount = scopedPending.reduce(
+            (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
+            0
+          );
+          hudHasPendingAcceptance = hudPendingAcceptanceAmount > 0;
+          hudReceived = scopedAuthorized.reduce(
             (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
             0
           );
@@ -2420,11 +2451,13 @@ export default function ProcurementPage() {
               primaryValue={formatMoney(expectedHandCash)}
               primaryAccent={expectedHandCash < 0 ? 'red' : 'green'}
               secondaryTelemetry={
-                hudCredit > 0
-                  ? `Créd: ${formatMoney(hudCredit)}`
-                  : hudReceived > 0
-                    ? `${hudHasPendingAcceptance ? 'Por aceptar: ' : 'Base: '}${formatMoney(hudReceived)}`
-                    : 'Sin caja hoy'
+                hudHasPendingAcceptance
+                  ? `Por aceptar: ${formatMoney(hudPendingAcceptanceAmount)}${hudCredit > 0 ? ` · Créd: ${formatMoney(hudCredit)}` : ''}`
+                  : hudCredit > 0
+                    ? `Créd: ${formatMoney(hudCredit)}`
+                    : hudReceived > 0
+                      ? `Base: ${formatMoney(hudReceived)}`
+                      : 'Sin caja hoy'
               }
               onPrimaryClick={() => setShowTodayPurchasesSheet(true)}
               completed={completedTasks}
@@ -2827,69 +2860,130 @@ export default function ProcurementPage() {
                   backgroundColor: "rgba(245, 158, 11, 0.14)",
                   border: "2px solid #F59E0B",
                   display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: "0.75rem",
+                  flexDirection: "column",
+                  gap: "0.65rem",
                 }}
               >
                 <div>
                   <div style={{ fontSize: "0.86rem", fontWeight: 900, color: "#FBBF24", display: "flex", alignItems: "center", gap: "6px" }}>
-                    <AlertTriangle size={16} /> Efectivo pendiente de aceptación (Partida Doble)
+                    <AlertTriangle size={16} /> Efectivo pendiente de aceptación ({formatMoney(myPendingAcceptanceAmount)})
                   </div>
                   <div style={{ fontSize: "0.78rem", color: "var(--ops-text)", marginTop: "2px" }}>
-                    Tesorería asignó{" "}
-                    <strong>{formatMoney(Number(pendingAcceptanceBudgets[0].amount) || 0)}</strong>
-                    {(Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0) > 0 && (
-                      <> + arrastre <strong>{formatMoney(Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0)}</strong></>
-                    )}
-                    . Confirma que recibiste el dinero físico para habilitar compras en efectivo.
+                    Confirma cada entrega física recibida para sumarla a tu Saldo en Mano y habilitar compras en efectivo.
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
-                  <button
-                    type="button"
-                    disabled={cashActionLoading}
-                    onClick={() => handleAcceptCashBudget(pendingAcceptanceBudgets[0].id)}
-                    style={{
-                      minHeight: "48px",
-                      padding: "0.55rem 0.95rem",
-                      borderRadius: "10px",
-                      border: "none",
-                      backgroundColor: "#10B981",
-                      color: "#031810",
-                      fontSize: "0.85rem",
-                      fontWeight: 900,
-                      cursor: cashActionLoading ? "not-allowed" : "pointer",
-                      display: "inline-flex",
-                      alignItems: "center",
-                      gap: "5px",
-                    }}
-                  >
-                    <CheckCircle2 size={15} />
-                    Acepto haber recibido {formatMoney((Number(pendingAcceptanceBudgets[0].amount) || 0) + (Number(pendingAcceptanceBudgets[0].rollover_in_amount) || 0))}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={cashActionLoading}
-                    onClick={() => handleDisputeCashBudget(pendingAcceptanceBudgets[0].id)}
-                    style={{
-                      minHeight: "48px",
-                      padding: "0.55rem 0.85rem",
-                      borderRadius: "10px",
-                      border: "1px solid #EF4444",
-                      backgroundColor: "rgba(239, 68, 68, 0.15)",
-                      color: "#FCA5A5",
-                      fontSize: "0.8rem",
-                      fontWeight: 800,
-                      cursor: cashActionLoading ? "not-allowed" : "pointer",
-                    }}
-                  >
-                    Reportar Diferencia
-                  </button>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                  {pendingAcceptanceBudgets.map((pb: any) => {
+                    const pbAmount = (Number(pb.amount) || 0) + (Number(pb.rollover_in_amount) || 0);
+                    return (
+                      <div
+                        key={pb.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          flexWrap: "wrap",
+                          gap: "0.5rem",
+                          padding: "0.5rem 0.65rem",
+                          borderRadius: "10px",
+                          backgroundColor: "rgba(15, 23, 42, 0.35)",
+                          border: "1px solid rgba(245, 158, 11, 0.35)",
+                        }}
+                      >
+                        <div style={{ fontSize: "0.78rem", color: "var(--ops-text)" }}>
+                          Entrega asignada: <strong>{formatMoney(Number(pb.amount) || 0)}</strong>
+                          {(Number(pb.rollover_in_amount) || 0) > 0 && (
+                            <> + arrastre <strong>{formatMoney(Number(pb.rollover_in_amount) || 0)}</strong></>
+                          )}
+                        </div>
+                        <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            disabled={cashActionLoading}
+                            onClick={() => handleAcceptCashBudget(pb.id)}
+                            style={{
+                              minHeight: "44px",
+                              padding: "0.45rem 0.85rem",
+                              borderRadius: "10px",
+                              border: "none",
+                              backgroundColor: "#10B981",
+                              color: "#031810",
+                              fontSize: "0.82rem",
+                              fontWeight: 900,
+                              cursor: cashActionLoading ? "not-allowed" : "pointer",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              gap: "5px",
+                            }}
+                          >
+                            <CheckCircle2 size={15} />
+                            Acepto haber recibido {formatMoney(pbAmount)}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={cashActionLoading}
+                            onClick={() => handleDisputeCashBudget(pb.id)}
+                            style={{
+                              minHeight: "44px",
+                              padding: "0.45rem 0.8rem",
+                              borderRadius: "10px",
+                              border: "1px solid #EF4444",
+                              backgroundColor: "rgba(239, 68, 68, 0.15)",
+                              color: "#FCA5A5",
+                              fontSize: "0.78rem",
+                              fontWeight: 800,
+                              cursor: cashActionLoading ? "not-allowed" : "pointer",
+                            }}
+                          >
+                            Reportar Diferencia
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
+            {pendingAcceptanceBudgets.length === 0 && isSupervisorOrAdmin && selectedBuyerFilter !== 'ALL' && selectedBuyerFilter !== 'UNASSIGNED' && selectedBuyerFilter !== buyerId && (() => {
+              const activeBg = buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter);
+              const targetNameNorm = activeBg ? normBuyerStr(activeBg.label) : '';
+              const isNameKey = selectedBuyerFilter.startsWith('name:');
+              const nameKeyToken = isNameKey ? selectedBuyerFilter.slice(5) : targetNameNorm;
+              const focusPending = cashBudgets
+                .filter((b: any) => {
+                  if (b.status !== 'pending_acceptance') return false;
+                  const parsed = parseBuyerNotes(b.notes);
+                  if (!isNameKey && b.buyer_id && String(b.buyer_id) === selectedBuyerFilter) return true;
+                  if (!isNameKey && parsed.buyer_id && String(parsed.buyer_id) === selectedBuyerFilter) return true;
+                  const bName = normBuyerStr(b.buyer_name || parsed.buyer_name || '');
+                  return Boolean(bName && nameKeyToken && bName === nameKeyToken);
+                })
+                .reduce((sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0), 0);
+              if (focusPending <= 0) return null;
+              return (
+                <div
+                  className="no-print"
+                  style={{
+                    marginBottom: "0.65rem",
+                    padding: "0.65rem 0.9rem",
+                    borderRadius: "10px",
+                    backgroundColor: "var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.14))",
+                    border: "1px solid var(--ops-card-partial-border, rgba(245, 158, 11, 0.55))",
+                    fontSize: "0.78rem",
+                    fontWeight: 700,
+                    color: "var(--ops-pill-partial-text, #FDE68A)",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "0.5rem",
+                  }}
+                >
+                  <AlertTriangle size={15} />
+                  <span>
+                    <strong>{activeBg?.label || 'Comprador'}</strong> tiene <strong>{formatMoney(focusPending)}</strong> pendiente de aceptar en su sesión de Comprador.
+                  </span>
+                </div>
+              );
+            })()}
 
       {loading ? (
         <div style={{ textAlign: "center", padding: "4rem 2rem", animation: "pulse 2s infinite" }}>
@@ -3524,13 +3618,37 @@ export default function ProcurementPage() {
                                 }
                               })()}
                             </span>
-                            {purchase.voucher_image_url && (
-                              <a href={purchase.voucher_image_url} target="_blank" rel="noreferrer" style={{
-                                fontSize: "0.7rem", color: "var(--ops-primary)", fontWeight: "bold", textDecoration: "underline"
-                              }}>
-                                Ver Vale
-                              </a>
-                            )}
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                              {purchase.voucher_image_url && (
+                                <a href={purchase.voucher_image_url} target="_blank" rel="noreferrer" style={{
+                                  fontSize: "0.7rem", color: "var(--ops-primary)", fontWeight: "bold", textDecoration: "underline"
+                                }}>
+                                  Ver Vale
+                                </a>
+                              )}
+                              {!purchase.voided_at && !['rejected', 'received_ok', 'received_partial', 'received_rejected'].includes(purchase.status || '') && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCancelTargetPurchase(mapPurchaseToCancellable(purchase))}
+                                  style={{
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    gap: "0.3rem",
+                                    padding: "0.35rem 0.65rem",
+                                    borderRadius: "8px",
+                                    border: "1px solid rgba(239, 68, 68, 0.45)",
+                                    backgroundColor: "rgba(239, 68, 68, 0.14)",
+                                    color: "#FCA5A5",
+                                    fontSize: "0.72rem",
+                                    fontWeight: 800,
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  <RotateCcw size={12} />
+                                  Devolver / Anular
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </div>
                       ))}
@@ -5595,24 +5713,7 @@ export default function ProcurementPage() {
         creditTotal={creditTotal}
         purchases={buyerDayPurchases
           .filter((p: any) => p.status !== 'rejected')
-          .map((p: any): CancellablePurchase => {
-            const catProd = catalogById[p.product_id];
-            const taskMatch = tasks.find((t) => t.id === p.task_id || t.product_id === p.product_id);
-            return {
-              id: p.id,
-              task_id: p.task_id ?? null,
-              product_id: p.product_id,
-              provider_id: p.provider_id ?? null,
-              productName: catProd?.name || taskMatch?.product_name || 'Producto',
-              accountingId: catProd?.accounting_id ?? taskMatch?.accounting_id ?? null,
-              providerName: p.provider?.name || 'Proveedor',
-              quantity: Number(p.quantity) || 0,
-              unit: p.purchase_unit || taskMatch?.unit || 'Kg',
-              totalCost: Number(p.total_cost) || 0,
-              paymentMethod: p.payment_method === 'credit' ? 'credit' : 'cash',
-              variantLabel: p.variant_label ?? null,
-            };
-          })}
+          .map(mapPurchaseToCancellable)}
         onClose={() => setShowTodayPurchasesSheet(false)}
         onSelectCancel={(p) => {
           setShowTodayPurchasesSheet(false);

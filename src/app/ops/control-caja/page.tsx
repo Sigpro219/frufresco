@@ -3,994 +3,1355 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
-import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
+import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { isActiveCashBudgetStatus } from '@/lib/procurement/doubleEntryCashEngine';
 import Link from 'next/link';
-import { 
-    Coins, 
-    ArrowLeft, 
-    Plus, 
-    CheckCircle2, 
-    Clock, 
-    FileText, 
-    Search, 
-    X, 
-    ExternalLink, 
-    Calendar, 
-    TrendingDown, 
-    DollarSign, 
-    User, 
-    Check, 
-    RefreshCw, 
-    AlertCircle,
-    Eye,
-    ShieldCheck,
-    Store
+import {
+  Coins,
+  ArrowLeft,
+  FileText,
+  Search,
+  X,
+  Calendar,
+  TrendingDown,
+  DollarSign,
+  Check,
+  RefreshCw,
+  AlertCircle,
+  Eye,
+  ExternalLink,
+  CheckCircle2,
 } from 'lucide-react';
-import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
+import { formatMoney } from '@/lib/adminTheme';
 
-interface BuyerSummary {
-    budgetId: string;
-    buyerId: string;
-    buyerName: string;
-    zone: string;
-    assignedAmount: number;
-    cashPurchasesTotal: number;
-    creditPurchasesTotal: number;
-    cashPurchasesCount: number;
-    vouchers: Array<{
-        id: string;
-        product_name: string;
-        provider_name: string;
-        total_cost: number;
-        voucher_image_url?: string;
-        payment_method: string;
-        created_at: string;
-    }>;
-    status: 'authorized' | 'closed' | 'pending';
-    closedAt?: string;
+interface BuyerVoucher {
+  id: string;
+  product_name: string;
+  provider_name: string;
+  total_cost: number;
+  voucher_image_url?: string;
+  payment_method: string;
+  created_at: string;
 }
 
+interface BuyerSummary {
+  key: string;
+  budgetIds: string[];
+  activeBudgetIds: string[];
+  buyerId: string;
+  buyerName: string;
+  zone: string;
+  assignedAmount: number;
+  pendingAcceptanceAmount: number;
+  cashPurchasesTotal: number;
+  creditPurchasesTotal: number;
+  cashPurchasesCount: number;
+  vouchers: BuyerVoucher[];
+  status: 'active' | 'pending_acceptance' | 'closed' | 'closed_verified' | 'disputed' | 'orphan';
+}
+
+const parseBuyerIdentity = (notesVal: any, directBuyerId?: string | null, directBuyerName?: string | null) => {
+  let buyerId = directBuyerId ? String(directBuyerId) : '';
+  let buyerName = directBuyerName ? String(directBuyerName) : '';
+  let zone = 'Corabastos';
+
+  try {
+    if (notesVal && typeof notesVal === 'object') {
+      buyerId = buyerId || String(notesVal.buyer_id || '');
+      buyerName = buyerName || String(notesVal.buyer_name || '');
+      zone = notesVal.zone || zone;
+    } else if (typeof notesVal === 'string' && (notesVal.startsWith('{') || notesVal.startsWith('['))) {
+      const parsed = JSON.parse(notesVal);
+      buyerId = buyerId || String(parsed.buyer_id || '');
+      buyerName = buyerName || String(parsed.buyer_name || '');
+      zone = parsed.zone || zone;
+    } else if (typeof notesVal === 'string' && notesVal.trim()) {
+      buyerName = buyerName || notesVal.replace('Comprador:', '').trim();
+    }
+  } catch {
+    if (!buyerName && typeof notesVal === 'string') {
+      buyerName = notesVal.replace('Comprador:', '').trim();
+    }
+  }
+
+  return {
+    buyerId: buyerId.trim(),
+    buyerName: (buyerName || 'Comprador').trim(),
+    zone,
+  };
+};
+
+const normName = (v: string) =>
+  v
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+
 export default function OpsControlCajaPage() {
-    const { profile, user } = useAuth();
-    const [selectedDate, setSelectedDate] = useState<string>(() => getBogotaDateString());
-    const [loading, setLoading] = useState(true);
-    const [searchTerm, setSearchTerm] = useState('');
-    const [buyersData, setBuyersData] = useState<BuyerSummary[]>([]);
-    const [collaborators, setCollaborators] = useState<any[]>([]);
-    
-    // Modal states
-    const [showAssignModal, setShowAssignModal] = useState(false);
-    const [selectedCollaboratorId, setSelectedCollaboratorId] = useState('');
-    const [assignAmount, setAssignAmount] = useState('');
-    const [assignZone, setAssignZone] = useState('Corabastos General');
-    const [assigning, setAssigning] = useState(false);
-    const [assignError, setAssignError] = useState<string | null>(null);
+  const { profile, user } = useAuth();
+  const todayBogota = useMemo(() => getBogotaDateString(), []);
+  const tomorrowBogota = useMemo(() => addBogotaDays(todayBogota, 1), [todayBogota]);
 
-    // Vouchers modal
-    const [activeReceiptsBuyer, setActiveReceiptsBuyer] = useState<BuyerSummary | null>(null);
-    const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+  const [selectedDate, setSelectedDate] = useState<string>(() => getOperationalTargetDate());
+  const [loading, setLoading] = useState(true);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [buyersData, setBuyersData] = useState<BuyerSummary[]>([]);
 
-    // Reconcile action
-    const [reconcilingId, setReconcilingId] = useState<string | null>(null);
+  // Vouchers modal & image zoom
+  const [activeReceiptsBuyer, setActiveReceiptsBuyer] = useState<BuyerSummary | null>(null);
+  const [zoomedImage, setZoomedImage] = useState<string | null>(null);
 
-    const loadData = async () => {
-        try {
-            setLoading(true);
-            const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(selectedDate);
+  // Reconcile inline confirmation & toast (zero window.confirm / alert)
+  const [confirmReconcileBuyer, setConfirmReconcileBuyer] = useState<BuyerSummary | null>(null);
+  const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
-            // 1. Cargar presupuestos asignados del día
-            const { data: budgets, error: bErr } = await supabase
-                .from('cash_budgets')
-                .select('*')
-                .eq('target_date', selectedDate)
-                .order('created_at', { ascending: false });
+  const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  };
 
-            if (bErr) throw bErr;
+  const loadData = async () => {
+    try {
+      setLoading(true);
 
-            // 2. Cargar compras del día
-            const { data: purchases, error: pErr } = await supabase
-                .from('purchases')
-                .select(`
-                    id, product_id, provider_id, quantity, unit_price, total_cost,
-                    voucher_image_url, payment_method, budget_id, created_at, notes,
-                    products(name),
-                    providers(name)
-                `)
-                .is('voided_at', null)
-                .gte('created_at', startIso)
-                .lte('created_at', endIso)
-                .order('created_at', { ascending: false });
+      // 1. Presupuestos de la fecha operativa + Tareas de la misma fecha operativa
+      const [budgetsRes, tasksRes] = await Promise.all([
+        supabase
+          .from('cash_budgets')
+          .select('*')
+          .eq('target_date', selectedDate)
+          .order('created_at', { ascending: false }),
+        supabase
+          .from('procurement_tasks')
+          .select('id')
+          .eq('delivery_date', selectedDate),
+      ]);
 
-            if (pErr) throw pErr;
+      if (budgetsRes.error) throw budgetsRes.error;
+      if (tasksRes.error) throw tasksRes.error;
 
-            // 3. Cargar colaboradores internos
-            const { data: profs } = await supabase
-                .from('profiles')
-                .select('id, contact_name, company_name, email, role');
-            
-            const internalProfs = (profs || []).filter(p => p.role !== 'b2b_client' && p.role !== 'b2c_client');
-            setCollaborators(internalProfs);
+      const budgets = budgetsRes.data || [];
+      const budgetIds = budgets.map((b: any) => b.id).filter(Boolean);
+      const taskIds = (tasksRes.data || []).map((t: any) => t.id).filter(Boolean);
 
-            // Mapear presupuestos y cruzar con compras
-            const parsedBuyers: BuyerSummary[] = (budgets || []).map((b: any) => {
-                let buyerId = '';
-                let buyerName = 'Comprador Asignado';
-                let zone = 'Corabastos';
+      // 2. Compras vivas asociadas a las tareas de selectedDate o a sus cash_budgets
+      let purchases: any[] = [];
+      const purchaseSelect = `
+        id, task_id, product_id, provider_id, quantity, unit_price, total_cost,
+        voucher_image_url, payment_method, budget_id, created_at, notes, status,
+        products(name),
+        providers(name)
+      `;
 
-                try {
-                    if (b.notes && (b.notes.startsWith('{') || b.notes.startsWith('['))) {
-                        const parsed = JSON.parse(b.notes);
-                        buyerId = parsed.buyer_id || '';
-                        buyerName = parsed.buyer_name || buyerName;
-                        zone = parsed.zone || zone;
-                    } else if (b.notes) {
-                        buyerName = b.notes;
-                    }
-                } catch {
-                    buyerName = b.notes || 'Comprador';
-                }
+      if (taskIds.length > 0 && budgetIds.length > 0) {
+        const { data, error } = await supabase
+          .from('purchases')
+          .select(purchaseSelect)
+          .is('voided_at', null)
+          .neq('status', 'rejected')
+          .or(`task_id.in.(${taskIds.join(',')}),budget_id.in.(${budgetIds.join(',')})`)
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        purchases = data || [];
+      } else if (taskIds.length > 0) {
+        const { data, error } = await supabase
+          .from('purchases')
+          .select(purchaseSelect)
+          .is('voided_at', null)
+          .neq('status', 'rejected')
+          .in('task_id', taskIds)
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        purchases = data || [];
+      } else if (budgetIds.length > 0) {
+        const { data, error } = await supabase
+          .from('purchases')
+          .select(purchaseSelect)
+          .is('voided_at', null)
+          .neq('status', 'rejected')
+          .in('budget_id', budgetIds)
+          .order('created_at', { ascending: false });
+        if (error) throw error;
+        purchases = data || [];
+      }
 
-                // Filtrar compras asociadas a este presupuesto o a este comprador
-                const relatedPurchases = (purchases || []).filter((p: any) => {
-                    if (p.budget_id && p.budget_id === b.id) return true;
-                    
-                    // Buscar coincidencia por JSON o texto
-                    let pBuyerId = '';
-                    let pBuyerName = '';
-                    try {
-                        if (p.notes && (p.notes.startsWith('{') || p.notes.startsWith('['))) {
-                            const parsed = JSON.parse(p.notes);
-                            pBuyerId = parsed.buyer_id || '';
-                            pBuyerName = parsed.buyer_name || '';
-                        }
-                    } catch {
-                        // ignore json parse error
-                    }
-
-                    if (buyerId && pBuyerId && buyerId === pBuyerId) return true;
-                    if (buyerId && p.notes && p.notes.includes(buyerId)) return true;
-                    if (buyerName && pBuyerName && buyerName.toLowerCase() === pBuyerName.toLowerCase()) return true;
-                    if (buyerName && p.notes && p.notes.toLowerCase().includes(buyerName.toLowerCase())) return true;
-                    return false;
-                });
-
-                const cashPurchases = relatedPurchases.filter((p: any) => p.payment_method === 'cash' || !p.payment_method);
-                const creditPurchases = relatedPurchases.filter((p: any) => p.payment_method === 'credit');
-
-                const cashTotal = cashPurchases.reduce((acc, it) => acc + (Number(it.total_cost) || 0), 0);
-                const creditTotal = creditPurchases.reduce((acc, it) => acc + (Number(it.total_cost) || 0), 0);
-
-                const formattedVouchers = relatedPurchases.map((p: any) => ({
-                    id: p.id,
-                    product_name: p.products?.name || 'Producto Agrícola',
-                    provider_name: p.providers?.name || 'Proveedor de Plaza',
-                    total_cost: Number(p.total_cost) || 0,
-                    voucher_image_url: p.voucher_image_url,
-                    payment_method: p.payment_method || 'cash',
-                    created_at: p.created_at
-                }));
-
-                return {
-                    budgetId: b.id,
-                    buyerId,
-                    buyerName,
-                    zone,
-                    assignedAmount: Number(b.amount) || 0,
-                    cashPurchasesTotal: cashTotal,
-                    creditPurchasesTotal: creditTotal,
-                    cashPurchasesCount: cashPurchases.length,
-                    vouchers: formattedVouchers,
-                    status: b.status || 'authorized'
-                };
-            });
-
-            // Poka-Yoke: Encontrar compras huérfanas (no asociadas a ningún presupuesto activo del día)
-            const matchedPurchaseIds = new Set<string>();
-            parsedBuyers.forEach(b => {
-                b.vouchers.forEach(v => matchedPurchaseIds.add(v.id));
-            });
-
-            const orphanPurchases = (purchases || []).filter(p => !matchedPurchaseIds.has(p.id));
-            if (orphanPurchases.length > 0) {
-                const orphanMap: Record<string, { buyerId: string; buyerName: string; purchases: any[] }> = {};
-                orphanPurchases.forEach(p => {
-                    let bId = '';
-                    let bName = 'Comprador';
-                    try {
-                        if (p.notes && (p.notes.startsWith('{') || p.notes.startsWith('['))) {
-                            const parsed = JSON.parse(p.notes);
-                            bId = parsed.buyer_id || '';
-                            bName = parsed.buyer_name || bName;
-                        } else if (p.notes && p.notes.includes('Comprador:')) {
-                            bName = p.notes.replace('Comprador:', '').trim();
-                        }
-                    } catch {
-                        bName = p.notes || 'Comprador';
-                    }
-
-                    const key = bId || bName;
-                    if (!orphanMap[key]) {
-                        orphanMap[key] = { buyerId: bId, buyerName: bName, purchases: [] };
-                    }
-                    orphanMap[key].purchases.push(p);
-                });
-
-                Object.values(orphanMap).forEach(orph => {
-                    const cashP = orph.purchases.filter(p => p.payment_method === 'cash' || !p.payment_method);
-                    const creditP = orph.purchases.filter(p => p.payment_method === 'credit');
-                    const cashTotal = cashP.reduce((acc, it) => acc + (Number(it.total_cost) || 0), 0);
-                    const creditTotal = creditP.reduce((acc, it) => acc + (Number(it.total_cost) || 0), 0);
-
-                    parsedBuyers.push({
-                        budgetId: `orphan-${orph.buyerId || orph.buyerName}`,
-                        buyerId: orph.buyerId,
-                        buyerName: orph.buyerName,
-                        zone: 'Sin Fondo Asignado Previo',
-                        assignedAmount: 0,
-                        cashPurchasesTotal: cashTotal,
-                        creditPurchasesTotal: creditTotal,
-                        cashPurchasesCount: cashP.length,
-                        vouchers: orph.purchases.map(p => ({
-                            id: p.id,
-                            product_name: p.products?.name || 'Producto Agrícola',
-                            provider_name: p.providers?.name || 'Proveedor de Plaza',
-                            total_cost: Number(p.total_cost) || 0,
-                            voucher_image_url: p.voucher_image_url,
-                            payment_method: p.payment_method || 'cash',
-                            created_at: p.created_at
-                        })),
-                        status: 'pending'
-                    });
-                });
-            }
-
-            setBuyersData(parsedBuyers);
-        } catch (err: any) {
-            console.error('Error cargando control de caja:', err);
-        } finally {
-            setLoading(false);
+      // 3. Consolidar múltiples entregas por comprador (sin duplicar compras)
+      const groupMap = new Map<
+        string,
+        {
+          key: string;
+          buyerId: string;
+          buyerName: string;
+          zone: string;
+          budgets: any[];
+          purchases: any[];
         }
-    };
+      >();
 
-    useEffect(() => {
-        loadData();
-    }, [selectedDate]);
+      const resolveGroupKey = (buyerId: string, buyerName: string) =>
+        buyerId ? `id:${buyerId}` : `name:${normName(buyerName)}`;
 
-    // Totales de cuadrilla
-    const totals = useMemo(() => {
-        const totalAssigned = buyersData.reduce((acc, b) => acc + b.assignedAmount, 0);
-        const totalCashSpent = buyersData.reduce((acc, b) => acc + b.cashPurchasesTotal, 0);
-        const totalReturns = totalAssigned - totalCashSpent;
-        const totalReceipts = buyersData.reduce((acc, b) => acc + b.cashPurchasesCount, 0);
-        const totalClosed = buyersData.filter(b => b.status === 'closed').length;
-        const orphanCount = buyersData.filter(b => b.assignedAmount === 0 || b.budgetId.startsWith('orphan-')).length;
+      for (const b of budgets) {
+        const idInfo = parseBuyerIdentity(b.notes, b.buyer_id, b.buyer_name);
+        const key = resolveGroupKey(idInfo.buyerId, idInfo.buyerName);
+        const existing = groupMap.get(key);
+        if (existing) {
+          existing.budgets.push(b);
+          if (!existing.buyerId && idInfo.buyerId) existing.buyerId = idInfo.buyerId;
+          if (existing.buyerName === 'Comprador' && idInfo.buyerName !== 'Comprador') {
+            existing.buyerName = idInfo.buyerName;
+          }
+        } else {
+          groupMap.set(key, {
+            key,
+            buyerId: idInfo.buyerId,
+            buyerName: idInfo.buyerName,
+            zone: idInfo.zone,
+            budgets: [b],
+            purchases: [],
+          });
+        }
+      }
+
+      const budgetIdToGroupKey = new Map<string, string>();
+      for (const g of groupMap.values()) {
+        for (const b of g.budgets) {
+          budgetIdToGroupKey.set(String(b.id), g.key);
+        }
+      }
+
+      for (const p of purchases) {
+        let targetKey = p.budget_id ? budgetIdToGroupKey.get(String(p.budget_id)) : undefined;
+        const pInfo = parseBuyerIdentity(p.notes);
+
+        if (!targetKey) {
+          const candidateKey = resolveGroupKey(pInfo.buyerId, pInfo.buyerName);
+          if (groupMap.has(candidateKey)) {
+            targetKey = candidateKey;
+          } else if (pInfo.buyerName) {
+            const byName = Array.from(groupMap.values()).find(
+              (g) => normName(g.buyerName) === normName(pInfo.buyerName)
+            );
+            if (byName) targetKey = byName.key;
+          }
+        }
+
+        if (!targetKey) {
+          targetKey = resolveGroupKey(pInfo.buyerId, pInfo.buyerName);
+          groupMap.set(targetKey, {
+            key: targetKey,
+            buyerId: pInfo.buyerId,
+            buyerName: pInfo.buyerName,
+            zone: 'Sin presupuesto previo',
+            budgets: [],
+            purchases: [],
+          });
+        }
+
+        groupMap.get(targetKey)!.purchases.push(p);
+      }
+
+      const consolidated: BuyerSummary[] = Array.from(groupMap.values()).map((g) => {
+        const activeBudgets = g.budgets.filter((b: any) => isActiveCashBudgetStatus(b.status));
+        const closedBudgets = g.budgets.filter(
+          (b: any) => b.status === 'closed' || b.status === 'closed_verified'
+        );
+        const pendingBudgets = g.budgets.filter((b: any) => b.status === 'pending_acceptance');
+        const disputedBudgets = g.budgets.filter((b: any) => b.status === 'disputed');
+
+        const countableBudgets = [...activeBudgets, ...closedBudgets];
+        const assignedAmount = countableBudgets.reduce(
+          (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
+          0
+        );
+        const pendingAcceptanceAmount = pendingBudgets.reduce(
+          (sum: number, b: any) => sum + (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0),
+          0
+        );
+
+        const cashPurchases = g.purchases.filter((p: any) => !p.payment_method || p.payment_method === 'cash');
+        const creditPurchases = g.purchases.filter((p: any) => p.payment_method === 'credit');
+        const cashPurchasesTotal = cashPurchases.reduce(
+          (sum: number, it: any) => sum + (Number(it.total_cost) || 0),
+          0
+        );
+        const creditPurchasesTotal = creditPurchases.reduce(
+          (sum: number, it: any) => sum + (Number(it.total_cost) || 0),
+          0
+        );
+
+        let status: BuyerSummary['status'] = 'orphan';
+        if (g.budgets.length === 0) {
+          status = 'orphan';
+        } else if (activeBudgets.length > 0) {
+          status = 'active';
+        } else if (pendingBudgets.length > 0) {
+          status = 'pending_acceptance';
+        } else if (disputedBudgets.length > 0) {
+          status = 'disputed';
+        } else if (closedBudgets.every((b: any) => b.status === 'closed_verified')) {
+          status = 'closed_verified';
+        } else if (closedBudgets.length > 0) {
+          status = 'closed';
+        }
+
+        const vouchers: BuyerVoucher[] = g.purchases.map((p: any) => ({
+          id: p.id,
+          product_name: p.products?.name || 'Producto Agrícola',
+          provider_name: p.providers?.name || 'Proveedor de Plaza',
+          total_cost: Number(p.total_cost) || 0,
+          voucher_image_url: p.voucher_image_url,
+          payment_method: p.payment_method || 'cash',
+          created_at: p.created_at,
+        }));
 
         return {
-            totalAssigned,
-            totalCashSpent,
-            totalReturns,
-            totalReceipts,
-            totalClosed,
-            totalBuyers: buyersData.length,
-            orphanCount
+          key: g.key,
+          budgetIds: g.budgets.map((b: any) => String(b.id)),
+          activeBudgetIds: activeBudgets.map((b: any) => String(b.id)),
+          buyerId: g.buyerId,
+          buyerName: g.buyerName,
+          zone: g.zone,
+          assignedAmount,
+          pendingAcceptanceAmount,
+          cashPurchasesTotal,
+          creditPurchasesTotal,
+          cashPurchasesCount: cashPurchases.length,
+          vouchers,
+          status,
         };
-    }, [buyersData]);
+      });
 
-    const handleQuickAssignOrphan = (b: BuyerSummary) => {
-        if (b.buyerId) {
-            setSelectedCollaboratorId(b.buyerId);
-        }
-        setShowAssignModal(true);
-    };
+      setBuyersData(consolidated);
+    } catch (err) {
+      console.error('Error cargando control de caja:', err);
+      showToast('No se pudo cargar el arqueo de caja.', 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
 
-    // Filtrado por buscador
-    const filteredBuyers = useMemo(() => {
-        if (!searchTerm.trim()) return buyersData;
-        const term = searchTerm.toLowerCase();
-        return buyersData.filter(b => 
-            b.buyerName.toLowerCase().includes(term) ||
-            b.zone.toLowerCase().includes(term)
+  useEffect(() => {
+    loadData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDate]);
+
+  const filteredBuyers = useMemo(() => {
+    const q = searchTerm.toLowerCase().trim();
+    const list = !q
+      ? buyersData
+      : buyersData.filter(
+          (b) => b.buyerName.toLowerCase().includes(q) || b.zone.toLowerCase().includes(q)
         );
-    }, [buyersData, searchTerm]);
+    return [...list].sort((a, b) => {
+      if (a.status === 'orphan' && b.status !== 'orphan') return -1;
+      if (b.status === 'orphan' && a.status !== 'orphan') return 1;
+      return a.buyerName.localeCompare(b.buyerName, 'es');
+    });
+  }, [buyersData, searchTerm]);
 
-    // Asignar fondo a comprador
-    const handleAssignFunds = async (e: React.FormEvent) => {
-        e.preventDefault();
-        setAssignError(null);
+  const totals = useMemo(() => {
+    const withBudget = buyersData.filter((b) => b.budgetIds.length > 0);
+    const totalAssigned = buyersData.reduce((acc, b) => acc + b.assignedAmount, 0);
+    const totalPendingAcceptance = buyersData.reduce((acc, b) => acc + b.pendingAcceptanceAmount, 0);
+    const totalCashSpent = buyersData.reduce((acc, b) => acc + b.cashPurchasesTotal, 0);
+    const totalReturns = totalAssigned - totalCashSpent;
+    const totalReceipts = buyersData.reduce((acc, b) => acc + b.cashPurchasesCount, 0);
+    const totalClosed = withBudget.filter(
+      (b) => b.status === 'closed' || b.status === 'closed_verified'
+    ).length;
+    const orphanCount = buyersData.filter((b) => b.status === 'orphan').length;
 
-        const numAmount = parseFloat(assignAmount);
-        if (isNaN(numAmount) || numAmount <= 0) {
-            setAssignError('Ingresa un monto válido en efectivo');
-            return;
-        }
-
-        const collab = collaborators.find(c => c.id === selectedCollaboratorId);
-        const buyerName = collab?.contact_name || collab?.company_name || collab?.email || 'Comprador';
-
-        setAssigning(true);
-        try {
-            const notesPayload = JSON.stringify({
-                buyer_id: selectedCollaboratorId,
-                buyer_name: buyerName,
-                zone: assignZone
-            });
-
-            const { error: insErr } = await supabase
-                .from('cash_budgets')
-                .insert({
-                    amount: numAmount,
-                    target_date: selectedDate,
-                    status: 'authorized',
-                    notes: notesPayload,
-                    authorized_by: profile?.id || user?.id || null
-                });
-
-            if (insErr) throw insErr;
-
-            setShowAssignModal(false);
-            setAssignAmount('');
-            setSelectedCollaboratorId('');
-            loadData();
-        } catch (err: any) {
-            console.error('Error asignando efectivo:', err);
-            setAssignError(err.message || 'Error al guardar asignación');
-        } finally {
-            setAssigning(false);
-        }
+    return {
+      totalAssigned,
+      totalPendingAcceptance,
+      totalCashSpent,
+      totalReturns,
+      totalReceipts,
+      totalClosed,
+      totalBuyers: withBudget.length,
+      orphanCount,
     };
+  }, [buyersData]);
 
-    // Conciliar vueltas de un comprador
-    const handleReconcileBuyer = async (b: BuyerSummary) => {
-        const expectedReturn = b.assignedAmount - b.cashPurchasesTotal;
-        const confirmed = window.confirm(`¿Confirmas la recepción física de $${expectedReturn.toLocaleString('es-CO')} COP en billetes entregados por ${b.buyerName}?`);
-        if (!confirmed) return;
+  const handleConfirmReconcile = async (b: BuyerSummary) => {
+    if (b.activeBudgetIds.length === 0) return;
+    const expectedReturn = b.assignedAmount - b.cashPurchasesTotal;
+    setReconcilingKey(b.key);
+    try {
+      const { error } = await supabase
+        .from('cash_budgets')
+        .update({
+          status: 'closed',
+          declared_return_amount: Math.max(0, expectedReturn),
+          closed_at: new Date().toISOString(),
+          notes: JSON.stringify({
+            buyer_id: b.buyerId,
+            buyer_name: b.buyerName,
+            zone: b.zone,
+            reconciled_at: new Date().toISOString(),
+            reconciled_by: profile?.contact_name || user?.email || 'Jefe de Compras',
+            expected_return: expectedReturn,
+            actual_return: expectedReturn,
+          }),
+        })
+        .in('id', b.activeBudgetIds);
 
-        setReconcilingId(b.budgetId);
-        try {
-            const { error } = await supabase
-                .from('cash_budgets')
-                .update({ 
-                    status: 'closed',
-                    notes: JSON.stringify({
-                        buyer_id: b.buyerId,
-                        buyer_name: b.buyerName,
-                        zone: b.zone,
-                        reconciled_at: new Date().toISOString(),
-                        reconciled_by: profile?.contact_name || user?.email || 'Jefe de Compras',
-                        expected_return: expectedReturn,
-                        actual_return: expectedReturn
-                    })
-                })
-                .eq('id', b.budgetId);
+      if (error) throw error;
+      setConfirmReconcileBuyer(null);
+      showToast(`Caja de ${b.buyerName} conciliada correctamente.`, 'success');
+      await loadData();
+    } catch (err: any) {
+      showToast('Error al conciliar caja: ' + (err?.message || err), 'error');
+    } finally {
+      setReconcilingKey(null);
+    }
+  };
 
-            if (error) throw error;
-            loadData();
-        } catch (err: any) {
-            alert('Error al conciliar caja: ' + err.message);
-        } finally {
-            setReconcilingId(null);
-        }
-    };
+  return (
+    <main
+      style={{
+        minHeight: '100vh',
+        backgroundColor: 'var(--ops-bg)',
+        color: 'var(--ops-text)',
+        fontFamily: 'system-ui, -apple-system, sans-serif',
+        paddingBottom: '5rem',
+      }}
+    >
+      {/* Toast Inline No Bloqueante */}
+      {toast && (
+        <div
+          style={{
+            position: 'fixed',
+            top: '76px',
+            right: '16px',
+            zIndex: 1200,
+            padding: '0.7rem 1rem',
+            borderRadius: '10px',
+            fontSize: '0.82rem',
+            fontWeight: 800,
+            backgroundColor: toast.type === 'error' ? '#EF4444' : '#10B981',
+            color: toast.type === 'error' ? '#FFFFFF' : '#031810',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.25)',
+          }}
+        >
+          {toast.message}
+        </div>
+      )}
 
-    return (
-        <main style={{ minHeight: '100vh', backgroundColor: '#0B132B', color: '#FFFFFF', fontFamily: 'system-ui, -apple-system, sans-serif', paddingBottom: '5rem' }}>
-            {/* Cabecera Superior Operativa */}
-            <div style={{ backgroundColor: '#1C2541', borderBottom: '1px solid rgba(255,255,255,0.08)', padding: '1rem', position: 'sticky', top: 0, zIndex: 30, backdropFilter: 'blur(8px)' }}>
-                <div style={{ maxWidth: '1200px', margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        <Link href="/ops/compras" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.08)', color: '#FFFFFF', textDecoration: 'none' }}>
-                            <ArrowLeft size={18} strokeWidth={2} />
-                        </Link>
-                        <div>
-                            <h1 style={{ margin: 0, fontSize: '1.25rem', fontWeight: '800', letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                Control de Caja <span style={{ color: '#10B981' }}>Gemba</span>
-                            </h1>
-                            <p style={{ margin: 0, fontSize: '0.75rem', color: '#94A3B8' }}>
-                                Cuadre de cuadrilla en muelle • Módulo Jefe de Compras
-                            </p>
-                        </div>
-                    </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', backgroundColor: 'rgba(255,255,255,0.08)', borderRadius: '10px', padding: '4px 8px' }}>
-                            <Calendar size={14} color="#94A3B8" />
-                            <input 
-                                type="date"
-                                value={selectedDate}
-                                onChange={e => setSelectedDate(e.target.value)}
-                                style={{ background: 'transparent', border: 'none', color: '#FFFFFF', fontSize: '0.8rem', fontWeight: '700', outline: 'none', cursor: 'pointer' }}
-                            />
-                        </div>
-                        <button 
-                            onClick={loadData}
-                            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '34px', height: '34px', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.08)', border: 'none', color: '#94A3B8', cursor: 'pointer' }}
-                            title="Recargar"
-                        >
-                            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-                        </button>
-                        <button 
-                            onClick={() => setShowAssignModal(true)}
-                            style={{
-                                display: 'flex', alignItems: 'center', gap: '6px',
-                                padding: '0.5rem 0.9rem', borderRadius: '10px',
-                                backgroundColor: '#10B981', color: '#FFFFFF',
-                                border: 'none', fontWeight: '800', fontSize: '0.85rem',
-                                cursor: 'pointer', boxShadow: '0 2px 8px rgba(16, 185, 129, 0.4)'
-                            }}
-                        >
-                            <Plus size={16} strokeWidth={2.5} /> Asignar Efectivo
-                        </button>
-                    </div>
-                </div>
+      {/* Cabecera Sticky Operativa */}
+      <div
+        style={{
+          backgroundColor: 'var(--ops-surface)',
+          borderBottom: '1px solid var(--ops-border)',
+          padding: '0.85rem 1rem',
+          position: 'sticky',
+          top: 0,
+          zIndex: 30,
+        }}
+      >
+        <div
+          style={{
+            maxWidth: '1600px',
+            margin: '0 auto',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <Link
+              href="/ops/compras"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '36px',
+                height: '36px',
+                borderRadius: '10px',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
+                color: 'var(--ops-text)',
+                textDecoration: 'none',
+              }}
+              title="Volver a Compras"
+            >
+              <ArrowLeft size={18} strokeWidth={2} />
+            </Link>
+            <div>
+              <h1
+                style={{
+                  margin: 0,
+                  fontSize: '1.2rem',
+                  fontWeight: 900,
+                  letterSpacing: '-0.02em',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  color: 'var(--ops-text)',
+                }}
+              >
+                Control de Caja <span style={{ color: 'var(--ops-primary)' }}>Gemba</span>
+              </h1>
+              <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--ops-text-muted)', fontWeight: 600 }}>
+                Arqueo y recibos en muelle • Solo auditoría (cargas en Compras &amp; Caja)
+              </p>
             </div>
+          </div>
 
-            <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '1rem' }}>
-                {/* 3 Tarjetas KPI Principales */}
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '1.25rem' }}>
-                    <div style={{ backgroundColor: '#1C2541', borderRadius: '16px', padding: '1rem', border: '1px solid rgba(255,255,255,0.08)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                            <span style={{ fontSize: '0.7rem', fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' }}>Total Asignado</span>
-                            <Coins size={16} color="#38BDF8" />
-                        </div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '900', color: '#FFFFFF' }}>
-                            {formatMoney(totals.totalAssigned)}
-                        </div>
-                        <span style={{ fontSize: '0.7rem', color: '#94A3B8' }}>{totals.totalBuyers} compradores con fondo</span>
-                    </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => setSelectedDate(todayBogota)}
+              style={{
+                fontSize: '0.75rem',
+                fontWeight: 800,
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border:
+                  selectedDate === todayBogota
+                    ? '1.5px solid var(--ops-primary)'
+                    : '1px solid var(--ops-border)',
+                backgroundColor:
+                  selectedDate === todayBogota ? 'rgba(16, 185, 129, 0.16)' : 'var(--ops-chip-bg)',
+                color:
+                  selectedDate === todayBogota
+                    ? 'var(--ops-text-stock, #10B981)'
+                    : 'var(--ops-text-secondary)',
+                cursor: 'pointer',
+              }}
+            >
+              Hoy
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedDate(tomorrowBogota)}
+              style={{
+                fontSize: '0.75rem',
+                fontWeight: 800,
+                padding: '6px 10px',
+                borderRadius: '8px',
+                border:
+                  selectedDate === tomorrowBogota
+                    ? '1.5px solid var(--ops-card-partial-accent, #F59E0B)'
+                    : '1px solid var(--ops-border)',
+                backgroundColor:
+                  selectedDate === tomorrowBogota
+                    ? 'var(--ops-pill-partial-bg, rgba(245, 158, 11, 0.16))'
+                    : 'var(--ops-chip-bg)',
+                color:
+                  selectedDate === tomorrowBogota
+                    ? 'var(--ops-pill-partial-text, #F59E0B)'
+                    : 'var(--ops-text-secondary)',
+                cursor: 'pointer',
+              }}
+            >
+              Mañana
+            </button>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '4px',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
+                borderRadius: '8px',
+                padding: '5px 8px',
+              }}
+            >
+              <Calendar size={14} color="var(--ops-text-muted)" />
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                style={{
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--ops-text)',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  outline: 'none',
+                  cursor: 'pointer',
+                }}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={loadData}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                width: '34px',
+                height: '34px',
+                borderRadius: '8px',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
+                color: 'var(--ops-text-secondary)',
+                cursor: 'pointer',
+              }}
+              title="Recargar"
+            >
+              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
+            </button>
+            <Link
+              href="/admin/transport?tab=procurement_cash"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '0.45rem 0.85rem',
+                borderRadius: '8px',
+                backgroundColor: 'var(--ops-chip-bg)',
+                border: '1px solid var(--ops-border)',
+                color: 'var(--ops-text)',
+                fontWeight: 800,
+                fontSize: '0.78rem',
+                textDecoration: 'none',
+              }}
+            >
+              Ir a Compras &amp; Caja <ExternalLink size={13} />
+            </Link>
+          </div>
+        </div>
+      </div>
 
-                    <div style={{ backgroundColor: '#1C2541', borderRadius: '16px', padding: '1rem', border: '1px solid rgba(255,255,255,0.08)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                            <span style={{ fontSize: '0.7rem', fontWeight: '700', color: '#94A3B8', textTransform: 'uppercase' }}>Compras Efectivo</span>
-                            <TrendingDown size={16} color="#F87171" />
-                        </div>
-                        <div style={{ fontSize: '1.4rem', fontWeight: '900', color: '#F87171' }}>
-                            {formatMoney(totals.totalCashSpent)}
-                        </div>
-                        <span style={{ fontSize: '0.7rem', color: '#94A3B8' }}>{totals.totalReceipts} recibos a mano</span>
-                    </div>
+      <div style={{ maxWidth: '1600px', margin: '0 auto', padding: '1rem' }}>
+        {/* 3 Tarjetas KPI Principales */}
+        <div
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+            gap: '0.75rem',
+            marginBottom: '1rem',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'var(--ops-surface)',
+              borderRadius: '14px',
+              padding: '1rem',
+              border: '1px solid var(--ops-border)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--ops-text-muted)', textTransform: 'uppercase' }}>
+                Total Aceptado en Mano
+              </span>
+              <Coins size={16} color="#0EA5E9" />
+            </div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 900, color: 'var(--ops-text)', fontVariantNumeric: 'tabular-nums' }}>
+              {formatMoney(totals.totalAssigned)}
+            </div>
+            <span style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)', fontWeight: 600 }}>
+              {totals.totalBuyers} compradores con caja
+              {totals.totalPendingAcceptance > 0
+                ? ` · Por aceptar: ${formatMoney(totals.totalPendingAcceptance)}`
+                : ''}
+            </span>
+          </div>
 
-                    <div style={{ backgroundColor: '#1C2541', borderRadius: '16px', padding: '1rem', border: '1px solid #10B981', boxShadow: '0 0 16px rgba(16, 185, 129, 0.15)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                            <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#10B981', textTransform: 'uppercase' }}>Vueltas por Recibir</span>
-                            <DollarSign size={16} color="#10B981" />
-                        </div>
-                        <div style={{ fontSize: '1.5rem', fontWeight: '900', color: '#10B981' }}>
-                            {formatMoney(totals.totalReturns)}
-                        </div>
-                        <span style={{ fontSize: '0.7rem', color: '#94A3B8' }}>{totals.totalClosed} de {totals.totalBuyers} conciliados</span>
-                    </div>
+          <div
+            style={{
+              backgroundColor: 'var(--ops-surface)',
+              borderRadius: '14px',
+              padding: '1rem',
+              border: '1px solid var(--ops-border)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--ops-text-muted)', textTransform: 'uppercase' }}>
+                Compras Efectivo
+              </span>
+              <TrendingDown size={16} color="#EF4444" />
+            </div>
+            <div style={{ fontSize: '1.4rem', fontWeight: 900, color: '#EF4444', fontVariantNumeric: 'tabular-nums' }}>
+              {formatMoney(totals.totalCashSpent)}
+            </div>
+            <span style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)', fontWeight: 600 }}>
+              {totals.totalReceipts} recibos vivos
+            </span>
+          </div>
+
+          <div
+            style={{
+              backgroundColor: 'var(--ops-surface)',
+              borderRadius: '14px',
+              padding: '1rem',
+              border: '1.5px solid var(--ops-primary)',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+              <span style={{ fontSize: '0.7rem', fontWeight: 800, color: 'var(--ops-primary)', textTransform: 'uppercase' }}>
+                Vueltas por Recibir
+              </span>
+              <DollarSign size={16} color="var(--ops-primary)" />
+            </div>
+            <div
+              style={{
+                fontSize: '1.45rem',
+                fontWeight: 900,
+                color: totals.totalReturns < 0 ? '#EF4444' : 'var(--ops-primary)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {formatMoney(totals.totalReturns)}
+            </div>
+            <span style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)', fontWeight: 600 }}>
+              {totals.totalClosed} de {totals.totalBuyers} conciliados
+            </span>
+          </div>
+        </div>
+
+        {/* Alerta Andon: Compras sin presupuesto previo */}
+        {totals.orphanCount > 0 && (
+          <div
+            style={{
+              backgroundColor: 'var(--ops-card-partial-bg)',
+              border: '1px solid var(--ops-card-partial-border)',
+              borderRadius: '12px',
+              padding: '0.85rem 1rem',
+              marginBottom: '1rem',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+              <AlertCircle size={20} color="var(--ops-card-partial-accent, #F59E0B)" />
+              <div>
+                <div style={{ fontWeight: 800, fontSize: '0.86rem', color: 'var(--ops-text)' }}>
+                  Alerta Andon: {totals.orphanCount}{' '}
+                  {totals.orphanCount === 1
+                    ? 'comprador registró compras sin fondo asignado'
+                    : 'compradores registraron compras sin fondo asignado'}
                 </div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--ops-text-secondary)' }}>
+                  La asignación de efectivo se realiza únicamente desde Compras &amp; Caja (Escenario 536).
+                </div>
+              </div>
+            </div>
+            <Link
+              href="/admin/transport?tab=procurement_cash"
+              style={{
+                padding: '0.45rem 0.85rem',
+                borderRadius: '8px',
+                backgroundColor: '#F59E0B',
+                color: '#031810',
+                fontWeight: 900,
+                fontSize: '0.76rem',
+                textDecoration: 'none',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              Ir a Compras &amp; Caja <ExternalLink size={13} />
+            </Link>
+          </div>
+        )}
 
-                {/* Alerta Andon: Compras Huérfanas / Sin Fondo Asignado */}
-                {totals.orphanCount > 0 && (
-                    <div style={{
-                        backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                        border: '1px solid rgba(245, 158, 11, 0.35)',
-                        borderRadius: '14px',
-                        padding: '0.85rem 1rem',
-                        marginBottom: '1rem',
-                        display: 'flex',
+        {/* Buscador */}
+        <div style={{ marginBottom: '1rem', position: 'relative' }}>
+          <Search
+            size={16}
+            color="var(--ops-text-muted)"
+            style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
+          />
+          <input
+            type="text"
+            placeholder="Buscar comprador o zona..."
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+            style={{
+              width: '100%',
+              padding: '0.65rem 0.75rem 0.65rem 2.4rem',
+              borderRadius: '10px',
+              border: '1px solid var(--ops-border)',
+              backgroundColor: 'var(--ops-surface)',
+              color: 'var(--ops-text)',
+              fontSize: '0.85rem',
+              outline: 'none',
+            }}
+          />
+        </div>
+
+        {/* Tabla Consolidada por Comprador */}
+        <div
+          style={{
+            backgroundColor: 'var(--ops-surface)',
+            borderRadius: '14px',
+            border: '1px solid var(--ops-border)',
+            overflow: 'hidden',
+          }}
+        >
+          {loading ? (
+            <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--ops-text-muted)' }}>
+              <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 0.5rem auto' }} />
+              <p style={{ margin: 0, fontSize: '0.85rem' }}>Cargando arqueo de cuadrilla...</p>
+            </div>
+          ) : filteredBuyers.length === 0 ? (
+            <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--ops-text-muted)' }}>
+              <Coins size={32} style={{ margin: '0 auto 0.75rem auto', opacity: 0.6 }} />
+              <h3 style={{ margin: '0 0 0.4rem 0', color: 'var(--ops-text)', fontSize: '1rem' }}>
+                No hay cajas ni compras registradas para {selectedDate}
+              </h3>
+              <p style={{ margin: 0, fontSize: '0.8rem', maxWidth: '380px', marginInline: 'auto' }}>
+                Asigna efectivo diario desde <strong>Transporte → Compras &amp; Caja</strong>.
+              </p>
+            </div>
+          ) : (
+            <div>
+              <div
+                className="table-header-desktop"
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '2fr 1.1fr 1fr 1.1fr 1fr 1.2fr',
+                  padding: '0.8rem 1rem',
+                  borderBottom: '1px solid var(--ops-border)',
+                  fontSize: '0.7rem',
+                  fontWeight: 800,
+                  color: 'var(--ops-text-muted)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.04em',
+                }}
+              >
+                <span>Comprador / Zona</span>
+                <span style={{ textAlign: 'right' }}>Aceptado</span>
+                <span style={{ textAlign: 'right' }}>Compras Efec.</span>
+                <span style={{ textAlign: 'right' }}>Vueltas a Devolver</span>
+                <span style={{ textAlign: 'center' }}>Soportes</span>
+                <span style={{ textAlign: 'right' }}>Estado / Acción</span>
+              </div>
+
+              {filteredBuyers.map((b) => {
+                const isOrphan = b.status === 'orphan';
+                const isClosed = b.status === 'closed' || b.status === 'closed_verified';
+                const expectedReturn = b.assignedAmount - b.cashPurchasesTotal;
+
+                return (
+                  <div
+                    key={b.key}
+                    style={{
+                      borderBottom: '1px solid var(--ops-border)',
+                      padding: '0.85rem 1rem',
+                      backgroundColor: isOrphan
+                        ? 'var(--ops-card-partial-bg)'
+                        : isClosed
+                          ? 'rgba(16, 185, 129, 0.04)'
+                          : 'transparent',
+                    }}
+                  >
+                    <div
+                      className="row-desktop"
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '2fr 1.1fr 1fr 1.1fr 1fr 1.2fr',
                         alignItems: 'center',
-                        justifyContent: 'space-between',
-                        flexWrap: 'wrap',
-                        gap: '0.75rem'
-                    }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                            <div style={{ width: '36px', height: '36px', borderRadius: '10px', backgroundColor: 'rgba(245, 158, 11, 0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                <AlertCircle size={20} color="#F59E0B" />
-                            </div>
-                            <div>
-                                <div style={{ fontWeight: '800', fontSize: '0.88rem', color: '#FCD34D' }}>
-                                    Alerta Andon: {totals.orphanCount} {totals.orphanCount === 1 ? 'comprador registró compras sin fondo previo' : 'compradores registraron compras sin fondo previo'}
-                                </div>
-                                <div style={{ fontSize: '0.75rem', color: '#94A3B8' }}>
-                                    Hay gastos de contado en plaza antes de la asignación matutina. Asígnales presupuesto para cuadrar caja.
-                                </div>
-                            </div>
+                        gap: '0.5rem',
+                      }}
+                    >
+                      <div>
+                        <div style={{ fontWeight: 800, fontSize: '0.88rem', color: 'var(--ops-text)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                          {b.buyerName}
+                          {isOrphan && (
+                            <span style={{ fontSize: '0.66rem', fontWeight: 800, backgroundColor: 'var(--ops-pill-partial-bg)', color: 'var(--ops-pill-partial-text)', padding: '2px 6px', borderRadius: '4px' }}>
+                              Sin Asignar
+                            </span>
+                          )}
+                          {b.pendingAcceptanceAmount > 0 && (
+                            <span style={{ fontSize: '0.66rem', fontWeight: 800, backgroundColor: 'var(--ops-pill-partial-bg)', color: 'var(--ops-pill-partial-text)', padding: '2px 6px', borderRadius: '4px' }}>
+                              Por aceptar: {formatMoney(b.pendingAcceptanceAmount)}
+                            </span>
+                          )}
                         </div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>
+                          {b.zone}
+                          {b.budgetIds.length > 1 ? ` · ${b.budgetIds.length} entregas` : ''}
+                        </div>
+                      </div>
+
+                      <div style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.85rem', color: 'var(--ops-text)', fontVariantNumeric: 'tabular-nums' }}>
+                        {formatMoney(b.assignedAmount)}
+                      </div>
+
+                      <div style={{ textAlign: 'right', fontWeight: 700, fontSize: '0.85rem', color: '#EF4444', fontVariantNumeric: 'tabular-nums' }}>
+                        - {formatMoney(b.cashPurchasesTotal)}
+                      </div>
+
+                      <div
+                        style={{
+                          textAlign: 'right',
+                          fontWeight: 900,
+                          fontSize: '0.96rem',
+                          color: expectedReturn < 0 ? '#EF4444' : isClosed ? 'var(--ops-text-muted)' : 'var(--ops-primary)',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {formatMoney(expectedReturn)}
+                      </div>
+
+                      <div style={{ textAlign: 'center' }}>
                         <button
-                            onClick={() => setShowAssignModal(true)}
-                            style={{
-                                padding: '0.45rem 0.85rem',
-                                borderRadius: '8px',
-                                backgroundColor: '#F59E0B',
-                                color: '#0B132B',
-                                border: 'none',
-                                fontWeight: '800',
-                                fontSize: '0.75rem',
-                                cursor: 'pointer',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px'
-                            }}
+                          type="button"
+                          onClick={() => setActiveReceiptsBuyer(b)}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '4px 9px',
+                            borderRadius: '8px',
+                            backgroundColor: 'var(--ops-pill-pending-bg, rgba(14, 165, 233, 0.14))',
+                            color: 'var(--ops-pill-pending-text, #0284C7)',
+                            border: '1px solid var(--ops-card-pending-border, rgba(14, 165, 233, 0.35))',
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                          }}
                         >
-                            <Plus size={14} strokeWidth={3} /> Asignar Fondos Faltantes
+                          <FileText size={12} /> {b.cashPurchasesCount}{' '}
+                          {b.cashPurchasesCount === 1 ? 'Recibo' : 'Recibos'}
                         </button>
-                    </div>
-                )}
+                      </div>
 
-                {/* Barra de Filtro */}
-                <div style={{ display: 'flex', gap: '0.5rem', marginBottom: '1rem' }}>
-                    <div style={{ flex: 1, position: 'relative' }}>
-                        <Search size={16} color="#64748B" style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
-                        <input 
-                            type="text"
-                            placeholder="Buscar comprador o zona..."
-                            value={searchTerm}
-                            onChange={e => setSearchTerm(e.target.value)}
+                      <div style={{ textAlign: 'right' }}>
+                        {isOrphan ? (
+                          <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-card-partial-accent, #F59E0B)' }}>
+                            Pendiente caja
+                          </span>
+                        ) : isClosed ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-primary)', padding: '4px 8px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.12)' }}>
+                            <Check size={14} strokeWidth={3} /> Conciliado
+                          </span>
+                        ) : b.activeBudgetIds.length > 0 ? (
+                          <button
+                            type="button"
+                            disabled={reconcilingKey === b.key}
+                            onClick={() => setConfirmReconcileBuyer(b)}
                             style={{
-                                width: '100%', padding: '0.65rem 0.75rem 0.65rem 2.4rem',
-                                borderRadius: '12px', border: '1px solid rgba(255,255,255,0.08)',
-                                backgroundColor: '#1C2541', color: '#FFFFFF', fontSize: '0.85rem',
-                                outline: 'none'
+                              padding: '0.42rem 0.8rem',
+                              borderRadius: '8px',
+                              backgroundColor: '#10B981',
+                              color: '#031810',
+                              border: 'none',
+                              fontWeight: 900,
+                              fontSize: '0.76rem',
+                              cursor: 'pointer',
                             }}
-                        />
+                          >
+                            Recibir {formatMoney(expectedReturn)}
+                          </button>
+                        ) : (
+                          <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-muted)' }}>
+                            Sin aceptar aún
+                          </span>
+                        )}
+                      </div>
                     </div>
-                </div>
 
-                {/* TABLA PRINCIPAL RESPONSIVE (Fila Densa en Móvil + Tabla en Desktop) */}
-                <div style={{ backgroundColor: '#1C2541', borderRadius: '16px', border: '1px solid rgba(255,255,255,0.08)', overflow: 'hidden' }}>
-                    {loading ? (
-                        <div style={{ textAlign: 'center', padding: '3rem', color: '#94A3B8' }}>
-                            <RefreshCw size={24} className="animate-spin" style={{ margin: '0 auto 0.5rem auto' }} />
-                            <p style={{ margin: 0, fontSize: '0.85rem' }}>Cargando arqueo de cuadrilla...</p>
-                        </div>
-                    ) : filteredBuyers.length === 0 ? (
-                        <div style={{ textAlign: 'center', padding: '3rem', color: '#94A3B8' }}>
-                            <Coins size={32} color="#64748B" style={{ margin: '0 auto 0.75rem auto' }} />
-                            <h3 style={{ margin: '0 0 0.4rem 0', color: '#FFFFFF', fontSize: '1rem' }}>No hay fondos asignados para esta fecha</h3>
-                            <p style={{ margin: 0, fontSize: '0.8rem', maxWidth: '320px', marginInline: 'auto' }}>
-                                Toca el botón <strong>&quot;Asignar Efectivo&quot;</strong> para entregar presupuesto a tus compradores en la mañana.
-                            </p>
-                        </div>
-                    ) : (
+                    {/* Móvil */}
+                    <div className="row-mobile">
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
                         <div>
-                            {/* Encabezado visible en Tablet y Desktop */}
-                            <div className="table-header-desktop" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1.2fr 1fr 1.2fr', padding: '0.8rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.08)', fontSize: '0.7rem', fontWeight: '800', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                                <span>Comprador / Zona</span>
-                                <span style={{ textAlign: 'right' }}>Asignado</span>
-                                <span style={{ textAlign: 'right' }}>Compras Efec.</span>
-                                <span style={{ textAlign: 'right' }}>Vueltas a Devolver</span>
-                                <span style={{ textAlign: 'center' }}>Soportes</span>
-                                <span style={{ textAlign: 'right' }}>Acción</span>
-                            </div>
-
-                            {/* Filas */}
-                            {filteredBuyers.map((b) => {
-                                const isOrphan = b.assignedAmount === 0 || b.budgetId.startsWith('orphan-');
-                                const expectedReturn = b.assignedAmount - b.cashPurchasesTotal;
-                                const isClosed = b.status === 'closed';
-
-                                return (
-                                    <div 
-                                        key={b.budgetId}
-                                        style={{ 
-                                            borderBottom: '1px solid rgba(255,255,255,0.05)',
-                                            padding: '0.85rem 1rem',
-                                            backgroundColor: isOrphan ? 'rgba(245, 158, 11, 0.05)' : isClosed ? 'rgba(16, 185, 129, 0.03)' : 'transparent',
-                                            transition: 'background-color 0.2s'
-                                        }}
-                                    >
-                                        {/* Versión Desktop Grid */}
-                                        <div className="row-desktop" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1.2fr 1fr 1.2fr', alignItems: 'center' }}>
-                                            <div>
-                                                <div style={{ fontWeight: '800', fontSize: '0.9rem', color: '#FFFFFF', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    {b.buyerName}
-                                                    {isOrphan && (
-                                                        <span style={{ fontSize: '0.65rem', fontWeight: '800', backgroundColor: 'rgba(245, 158, 11, 0.2)', color: '#FCD34D', padding: '2px 6px', borderRadius: '4px' }}>
-                                                            Sin Asignar
-                                                        </span>
-                                                    )}
-                                                </div>
-                                                <div style={{ fontSize: '0.72rem', color: isOrphan ? '#F59E0B' : '#94A3B8' }}>{b.zone}</div>
-                                            </div>
-
-                                            <div style={{ textAlign: 'right', fontWeight: '700', fontSize: '0.85rem', color: '#E2E8F0' }}>
-                                                {formatMoney(b.assignedAmount)}
-                                            </div>
-
-                                            <div style={{ textAlign: 'right', fontWeight: '700', fontSize: '0.85rem', color: '#F87171' }}>
-                                                - {formatMoney(b.cashPurchasesTotal)}
-                                            </div>
-
-                                            <div style={{ textAlign: 'right', fontWeight: '900', fontSize: '1rem', color: isOrphan ? '#F87171' : isClosed ? '#94A3B8' : '#10B981' }}>
-                                                {isOrphan ? `- ${formatMoney(b.cashPurchasesTotal)}` : formatMoney(expectedReturn)}
-                                            </div>
-
-                                            <div style={{ textAlign: 'center' }}>
-                                                <button 
-                                                    onClick={() => setActiveReceiptsBuyer(b)}
-                                                    style={{
-                                                        display: 'inline-flex', alignItems: 'center', gap: '4px',
-                                                        padding: '3px 8px', borderRadius: '8px',
-                                                        backgroundColor: 'rgba(56, 189, 248, 0.1)', color: '#38BDF8',
-                                                        border: '1px solid rgba(56, 189, 248, 0.2)', fontSize: '0.75rem', fontWeight: '700',
-                                                        cursor: 'pointer'
-                                                    }}
-                                                >
-                                                    <FileText size={12} /> {b.cashPurchasesCount} {b.cashPurchasesCount === 1 ? 'Recibo' : 'Recibos'}
-                                                </button>
-                                            </div>
-
-                                            <div style={{ textAlign: 'right' }}>
-                                                {isOrphan ? (
-                                                    <button 
-                                                        onClick={() => handleQuickAssignOrphan(b)}
-                                                        style={{
-                                                            padding: '0.4rem 0.75rem', borderRadius: '8px',
-                                                            backgroundColor: '#F59E0B', color: '#0B132B',
-                                                            border: 'none', fontWeight: '800', fontSize: '0.75rem',
-                                                            cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px'
-                                                        }}
-                                                    >
-                                                        <AlertCircle size={13} /> Asignar Fondo
-                                                    </button>
-                                                ) : isClosed ? (
-                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', fontWeight: '800', color: '#10B981', padding: '4px 8px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.1)' }}>
-                                                        <Check size={14} strokeWidth={3} /> Conciliado
-                                                    </span>
-                                                ) : (
-                                                    <button 
-                                                        disabled={reconcilingId === b.budgetId}
-                                                        onClick={() => handleReconcileBuyer(b)}
-                                                        style={{
-                                                            padding: '0.4rem 0.75rem', borderRadius: '8px',
-                                                            backgroundColor: '#10B981', color: '#FFFFFF',
-                                                            border: 'none', fontWeight: '800', fontSize: '0.75rem',
-                                                            cursor: 'pointer'
-                                                        }}
-                                                    >
-                                                        Recibir {formatMoney(expectedReturn)}
-                                                    </button>
-                                                )}
-                                            </div>
-                                        </div>
-
-                                        {/* Versión Mobile Fila Densa Multi-Línea (< 768px) */}
-                                        <div className="row-mobile">
-                                            {/* Línea 1: Nombre + Vueltas Grande */}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '6px' }}>
-                                                <div>
-                                                    <span style={{ fontWeight: '800', fontSize: '0.95rem', color: '#FFFFFF' }}>{b.buyerName}</span>
-                                                    <span style={{ display: 'block', fontSize: '0.7rem', color: isOrphan ? '#F59E0B' : '#94A3B8' }}>{b.zone}</span>
-                                                </div>
-                                                <div style={{ textAlign: 'right' }}>
-                                                    <span style={{ fontSize: '0.65rem', fontWeight: '700', color: isOrphan ? '#F87171' : '#94A3B8', textTransform: 'uppercase' }}>
-                                                        {isOrphan ? 'Déficit: ' : 'Vueltas: '}
-                                                    </span>
-                                                    <span style={{ fontSize: '1.1rem', fontWeight: '900', color: isOrphan ? '#F87171' : isClosed ? '#94A3B8' : '#10B981' }}>
-                                                        {isOrphan ? `-${formatMoney(b.cashPurchasesTotal)}` : formatMoney(expectedReturn)}
-                                                    </span>
-                                                </div>
-                                            </div>
-
-                                            {/* Línea 2: Desglose y Acciones */}
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', paddingTop: '4px', borderTop: '1px dashed rgba(255,255,255,0.06)' }}>
-                                                <div style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
-                                                    Asignado: <strong style={{ color: '#FFFFFF' }}>{formatMoney(b.assignedAmount)}</strong> • Gastado: <strong style={{ color: '#F87171' }}>{formatMoney(b.cashPurchasesTotal)}</strong>
-                                                </div>
-
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <button 
-                                                        onClick={() => setActiveReceiptsBuyer(b)}
-                                                        style={{
-                                                            display: 'inline-flex', alignItems: 'center', gap: '3px',
-                                                            padding: '4px 7px', borderRadius: '6px',
-                                                            backgroundColor: 'rgba(56, 189, 248, 0.1)', color: '#38BDF8',
-                                                            border: '1px solid rgba(56, 189, 248, 0.2)', fontSize: '0.7rem', fontWeight: '700'
-                                                        }}
-                                                    >
-                                                        {b.cashPurchasesCount}
-                                                    </button>
-
-                                                    {isOrphan ? (
-                                                        <button 
-                                                            onClick={() => handleQuickAssignOrphan(b)}
-                                                            style={{
-                                                                padding: '4px 8px', borderRadius: '6px',
-                                                                backgroundColor: '#F59E0B', color: '#0B132B',
-                                                                border: 'none', fontWeight: '800', fontSize: '0.72rem',
-                                                                display: 'inline-flex', alignItems: 'center', gap: '3px'
-                                                            }}
-                                                        >
-                                                            Asignar
-                                                        </button>
-                                                    ) : isClosed ? (
-                                                        <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#10B981', padding: '3px 6px', borderRadius: '6px', backgroundColor: 'rgba(16, 185, 129, 0.1)' }}>
-                                                            Recibido
-                                                        </span>
-                                                    ) : (
-                                                        <button 
-                                                            disabled={reconcilingId === b.budgetId}
-                                                            onClick={() => handleReconcileBuyer(b)}
-                                                            style={{
-                                                                padding: '4px 8px', borderRadius: '6px',
-                                                                backgroundColor: '#10B981', color: '#FFFFFF',
-                                                                border: 'none', fontWeight: '800', fontSize: '0.72rem'
-                                                            }}
-                                                        >
-                                                            Recibir
-                                                        </button>
-                                                    )}
-                                                </div>
-                                            </div>
-                                        </div>
-                                    </div>
-                                );
-                            })}
-
-                            {/* Footer de Totales Consolidado */}
-                            <div style={{ backgroundColor: 'rgba(0,0,0,0.3)', padding: '1rem', borderTop: '1px solid rgba(255,255,255,0.1)' }}>
-                                <div className="footer-desktop" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 1fr 1.2fr 1fr 1.2fr', alignItems: 'center', fontSize: '0.85rem' }}>
-                                    <div style={{ fontWeight: '900', color: '#FFFFFF', textTransform: 'uppercase' }}>
-                                        TOTALES CUADRILLA ({totals.totalBuyers})
-                                    </div>
-                                    <div style={{ textAlign: 'right', fontWeight: '900', color: '#FFFFFF' }}>
-                                        {formatMoney(totals.totalAssigned)}
-                                    </div>
-                                    <div style={{ textAlign: 'right', fontWeight: '900', color: '#F87171' }}>
-                                        - {formatMoney(totals.totalCashSpent)}
-                                    </div>
-                                    <div style={{ textAlign: 'right', fontWeight: '900', color: '#10B981', fontSize: '1.1rem' }}>
-                                        {formatMoney(totals.totalReturns)}
-                                    </div>
-                                    <div style={{ textAlign: 'center', fontWeight: '700', color: '#38BDF8' }}>
-                                        {totals.totalReceipts} Recibos
-                                    </div>
-                                    <div style={{ textAlign: 'right', fontWeight: '700', color: '#94A3B8' }}>
-                                        {totals.totalClosed} / {totals.totalBuyers} Cerrados
-                                    </div>
-                                </div>
-
-                                <div className="footer-mobile" style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: '700', color: '#94A3B8' }}>
-                                        <span>Total Asignado: {formatMoney(totals.totalAssigned)}</span>
-                                        <span>Gastado: {formatMoney(totals.totalCashSpent)}</span>
-                                    </div>
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: '6px' }}>
-                                        <span style={{ fontSize: '0.85rem', fontWeight: '900', color: '#FFFFFF' }}>VUELTAS TOTALES:</span>
-                                        <span style={{ fontSize: '1.25rem', fontWeight: '900', color: '#10B981' }}>{formatMoney(totals.totalReturns)}</span>
-                                    </div>
-                                </div>
-                            </div>
+                          <div style={{ fontWeight: 800, fontSize: '0.9rem', color: 'var(--ops-text)' }}>
+                            {b.buyerName}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>{b.zone}</div>
                         </div>
-                    )}
-                </div>
+                        <div style={{ textAlign: 'right' }}>
+                          <div style={{ fontSize: '0.7rem', color: 'var(--ops-text-muted)' }}>Vueltas</div>
+                          <div style={{ fontWeight: 900, fontSize: '0.95rem', color: expectedReturn < 0 ? '#EF4444' : 'var(--ops-primary)' }}>
+                            {formatMoney(expectedReturn)}
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '0.5rem', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: '0.74rem', color: 'var(--ops-text-secondary)' }}>
+                          Aceptado: <strong>{formatMoney(b.assignedAmount)}</strong> · Efec: <strong>{formatMoney(b.cashPurchasesTotal)}</strong>
+                        </span>
+                        <div style={{ display: 'flex', gap: '0.4rem' }}>
+                          <button
+                            type="button"
+                            onClick={() => setActiveReceiptsBuyer(b)}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: '8px',
+                              backgroundColor: 'var(--ops-chip-bg)',
+                              border: '1px solid var(--ops-border)',
+                              color: 'var(--ops-text)',
+                              fontSize: '0.72rem',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {b.cashPurchasesCount} Recibos
+                          </button>
+                          {b.activeBudgetIds.length > 0 && !isClosed && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmReconcileBuyer(b)}
+                              style={{
+                                padding: '4px 10px',
+                                borderRadius: '8px',
+                                backgroundColor: '#10B981',
+                                color: '#031810',
+                                border: 'none',
+                                fontSize: '0.72rem',
+                                fontWeight: 900,
+                                cursor: 'pointer',
+                              }}
+                            >
+                              Recibir
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modal Confirmación Conciliación (reemplaza window.confirm) */}
+      {confirmReconcileBuyer && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(2, 6, 23, 0.78)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100,
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'var(--ops-surface)',
+              border: '1px solid var(--ops-border)',
+              borderRadius: '16px',
+              maxWidth: '420px',
+              width: '100%',
+              padding: '1.25rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.6rem' }}>
+              <CheckCircle2 size={20} color="#10B981" />
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: 'var(--ops-text)' }}>
+                Confirmar Recepción Física
+              </h3>
+            </div>
+            <p style={{ margin: '0 0 1rem 0', fontSize: '0.84rem', color: 'var(--ops-text-secondary)', lineHeight: 1.45 }}>
+              ¿Confirmas haber recibido{' '}
+              <strong style={{ color: 'var(--ops-text)' }}>
+                {formatMoney(confirmReconcileBuyer.assignedAmount - confirmReconcileBuyer.cashPurchasesTotal)}
+              </strong>{' '}
+              en efectivo de <strong>{confirmReconcileBuyer.buyerName}</strong>?
+            </p>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setConfirmReconcileBuyer(null)}
+                style={{
+                  padding: '0.55rem 0.9rem',
+                  borderRadius: '8px',
+                  border: '1px solid var(--ops-border)',
+                  backgroundColor: 'var(--ops-chip-bg)',
+                  color: 'var(--ops-text)',
+                  fontWeight: 700,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={reconcilingKey === confirmReconcileBuyer.key}
+                onClick={() => handleConfirmReconcile(confirmReconcileBuyer)}
+                style={{
+                  padding: '0.55rem 1rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#10B981',
+                  color: '#031810',
+                  fontWeight: 900,
+                  fontSize: '0.8rem',
+                  cursor: 'pointer',
+                }}
+              >
+                {reconcilingKey === confirmReconcileBuyer.key ? 'Conciliando...' : 'Sí, Confirmar Cierre'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Auditoría de Recibos */}
+      {activeReceiptsBuyer && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(2, 6, 23, 0.78)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1100,
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'var(--ops-surface)',
+              borderRadius: '16px',
+              border: '1px solid var(--ops-border)',
+              width: '100%',
+              maxWidth: '640px',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              style={{
+                padding: '1rem 1.25rem',
+                borderBottom: '1px solid var(--ops-border)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900, color: 'var(--ops-text)' }}>
+                  Recibos de {activeReceiptsBuyer.buyerName}
+                </h3>
+                <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--ops-text-muted)' }}>
+                  {activeReceiptsBuyer.vouchers.length} compras • Efectivo:{' '}
+                  {formatMoney(activeReceiptsBuyer.cashPurchasesTotal)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveReceiptsBuyer(null)}
+                style={{ background: 'transparent', border: 'none', color: 'var(--ops-text-muted)', cursor: 'pointer' }}
+              >
+                <X size={20} />
+              </button>
             </div>
 
-            {/* MODAL: ASIGNAR EFECTIVO A COMPRADOR */}
-            {showAssignModal && (
-                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '1rem' }}>
-                    <div style={{ backgroundColor: '#1C2541', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.1)', width: '100%', maxWidth: '440px', padding: '1.5rem', boxShadow: '0 20px 40px rgba(0,0,0,0.5)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <div style={{ width: '36px', height: '36px', borderRadius: '10px', backgroundColor: 'rgba(16, 185, 129, 0.15)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#10B981' }}>
-                                    <Coins size={20} />
-                                </div>
-                                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '800', color: '#FFFFFF' }}>Asignar Efectivo</h3>
-                            </div>
-                            <button onClick={() => setShowAssignModal(false)} style={{ background: 'transparent', border: 'none', color: '#94A3B8', cursor: 'pointer' }}>
-                                <X size={20} />
-                            </button>
-                        </div>
-
-                        {assignError && (
-                            <div style={{ backgroundColor: 'rgba(239, 68, 68, 0.15)', border: '1px solid #EF4444', borderRadius: '10px', padding: '0.6rem 0.8rem', color: '#FCA5A5', fontSize: '0.8rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <AlertCircle size={14} /> {assignError}
-                            </div>
-                        )}
-
-                        <form onSubmit={handleAssignFunds}>
-                            <div style={{ marginBottom: '1rem' }}>
-                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: '#94A3B8', marginBottom: '0.4rem', textTransform: 'uppercase' }}>
-                                    Comprador de Cuadrilla
-                                </label>
-                                <select 
-                                    required
-                                    value={selectedCollaboratorId}
-                                    onChange={e => setSelectedCollaboratorId(e.target.value)}
-                                    style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0B132B', color: '#FFFFFF', fontSize: '0.9rem', outline: 'none' }}
-                                >
-                                    <option value="">Selecciona un colaborador...</option>
-                                    {collaborators.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.contact_name || c.company_name || c.email} ({c.role})
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            <div style={{ marginBottom: '1rem' }}>
-                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: '#94A3B8', marginBottom: '0.4rem', textTransform: 'uppercase' }}>
-                                    Monto en Efectivo a Entregar (COP)
-                                </label>
-                                <div style={{ position: 'relative' }}>
-                                    <span style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', fontWeight: '800', color: '#10B981' }}>$</span>
-                                    <input 
-                                        type="text"
-                                        inputMode="numeric"
-                                        required
-                                        placeholder="Ej: 3000000"
-                                        value={assignAmount}
-                                        onChange={e => setAssignAmount(e.target.value.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, ''))}
-                                        style={{ width: '100%', padding: '0.75rem 0.75rem 0.75rem 2rem', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0B132B', color: '#FFFFFF', fontSize: '1.1rem', fontWeight: '800', outline: 'none' }}
-                                    />
-                                </div>
-                            </div>
-
-                            <div style={{ marginBottom: '1.5rem' }}>
-                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '700', color: '#94A3B8', marginBottom: '0.4rem', textTransform: 'uppercase' }}>
-                                    Sector / Zona de Compra
-                                </label>
-                                <input 
-                                    type="text"
-                                    placeholder="Ej: Corabastos Sector Papa / Hortalizas"
-                                    value={assignZone}
-                                    onChange={e => setAssignZone(e.target.value)}
-                                    style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: '#0B132B', color: '#FFFFFF', fontSize: '0.85rem', outline: 'none' }}
-                                />
-                            </div>
-
-                            <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                <button 
-                                    type="button" 
-                                    onClick={() => setShowAssignModal(false)}
-                                    style={{ flex: 1, padding: '0.75rem', borderRadius: '10px', border: '1px solid rgba(255,255,255,0.1)', backgroundColor: 'transparent', color: '#94A3B8', fontWeight: '700', cursor: 'pointer' }}
-                                >
-                                    Cancelar
-                                </button>
-                                <button 
-                                    type="submit"
-                                    disabled={assigning}
-                                    style={{ flex: 1.5, padding: '0.75rem', borderRadius: '10px', border: 'none', backgroundColor: '#10B981', color: '#FFFFFF', fontWeight: '800', cursor: assigning ? 'not-allowed' : 'pointer' }}
-                                >
-                                    {assigning ? 'Asignando...' : 'Confirmar Entrega'}
-                                </button>
-                            </div>
-                        </form>
+            <div style={{ flex: 1, overflowY: 'auto', padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+              {activeReceiptsBuyer.vouchers.length === 0 ? (
+                <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--ops-text-muted)' }}>
+                  No hay compras registradas aún.
+                </div>
+              ) : (
+                activeReceiptsBuyer.vouchers.map((v, i) => (
+                  <div
+                    key={v.id || i}
+                    style={{
+                      backgroundColor: 'var(--ops-chip-bg)',
+                      borderRadius: '12px',
+                      padding: '0.8rem',
+                      border: '1px solid var(--ops-border)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '1rem',
+                    }}
+                  >
+                    <div style={{ flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
+                        <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--ops-text)' }}>
+                          {v.product_name}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: '0.65rem',
+                            fontWeight: 800,
+                            padding: '1px 6px',
+                            borderRadius: '4px',
+                            backgroundColor:
+                              v.payment_method === 'cash'
+                                ? 'rgba(16,185,129,0.16)'
+                                : 'rgba(14,165,233,0.16)',
+                            color: v.payment_method === 'cash' ? 'var(--ops-primary)' : '#0EA5E9',
+                          }}
+                        >
+                          {v.payment_method === 'cash' ? 'EFECTIVO' : 'CRÉDITO'}
+                        </span>
+                      </div>
+                      <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>
+                        Proveedor: {v.provider_name}
+                      </div>
+                      <div style={{ fontSize: '0.85rem', fontWeight: 800, color: '#EF4444', marginTop: '2px' }}>
+                        {formatMoney(v.total_cost)}
+                      </div>
                     </div>
-                </div>
-            )}
 
-            {/* MODAL: AUDITORÍA DE RECIBOS Y FOTOS DE UN COMPRADOR */}
-            {activeReceiptsBuyer && (
-                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(6px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100, padding: '1rem' }}>
-                    <div style={{ backgroundColor: '#1C2541', borderRadius: '20px', border: '1px solid rgba(255,255,255,0.1)', width: '100%', maxWidth: '640px', maxHeight: '85vh', display: 'flex', flexDirection: 'column', boxShadow: '0 25px 50px rgba(0,0,0,0.6)' }}>
-                        {/* Cabecera Modal */}
-                        <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <div>
-                                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '800', color: '#FFFFFF' }}>
-                                    Recibos de {activeReceiptsBuyer.buyerName}
-                                </h3>
-                                <p style={{ margin: 0, fontSize: '0.75rem', color: '#94A3B8' }}>
-                                    {activeReceiptsBuyer.vouchers.length} compras auditadas • Total: {formatMoney(activeReceiptsBuyer.cashPurchasesTotal)}
-                                </p>
-                            </div>
-                            <button onClick={() => setActiveReceiptsBuyer(null)} style={{ background: 'transparent', border: 'none', color: '#94A3B8', cursor: 'pointer' }}>
-                                <X size={20} />
-                            </button>
+                    {v.voucher_image_url ? (
+                      <div
+                        onClick={() => setZoomedImage(v.voucher_image_url || null)}
+                        style={{
+                          width: '60px',
+                          height: '60px',
+                          borderRadius: '10px',
+                          overflow: 'hidden',
+                          border: '1px solid var(--ops-border)',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                          position: 'relative',
+                        }}
+                        title="Tocar para ampliar"
+                      >
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img
+                          src={v.voucher_image_url}
+                          alt="Recibo"
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                        <div
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            backgroundColor: 'rgba(0,0,0,0.35)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Eye size={16} color="#FFFFFF" />
                         </div>
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          width: '60px',
+                          height: '60px',
+                          borderRadius: '10px',
+                          backgroundColor: 'var(--ops-surface)',
+                          border: '1px solid var(--ops-border)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          color: 'var(--ops-text-muted)',
+                          fontSize: '0.65rem',
+                          textAlign: 'center',
+                          padding: '4px',
+                        }}
+                      >
+                        Sin Foto
+                      </div>
+                    )}
+                  </div>
+                ))
+              )}
+            </div>
 
-                        {/* Lista de Recibos */}
-                        <div style={{ flex: 1, overflowY: 'auto', padding: '1rem 1.5rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-                            {activeReceiptsBuyer.vouchers.length === 0 ? (
-                                <div style={{ textAlign: 'center', padding: '2rem', color: '#94A3B8' }}>
-                                    No hay compras registradas con recibo aún.
-                                </div>
-                            ) : (
-                                activeReceiptsBuyer.vouchers.map((v, i) => (
-                                    <div key={v.id || i} style={{ backgroundColor: '#0B132B', borderRadius: '14px', padding: '0.85rem', border: '1px solid rgba(255,255,255,0.06)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem' }}>
-                                        <div style={{ flex: 1 }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '2px' }}>
-                                                <span style={{ fontSize: '0.85rem', fontWeight: '800', color: '#FFFFFF' }}>{v.product_name}</span>
-                                                <span style={{ fontSize: '0.65rem', fontWeight: '700', padding: '1px 6px', borderRadius: '4px', backgroundColor: v.payment_method === 'cash' ? 'rgba(16,185,129,0.15)' : 'rgba(56,189,248,0.15)', color: v.payment_method === 'cash' ? '#10B981' : '#38BDF8' }}>
-                                                    {v.payment_method === 'cash' ? 'EFECTIVO' : 'CRÉDITO'}
-                                                </span>
-                                            </div>
-                                            <div style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
-                                                Proveedor: {v.provider_name}
-                                            </div>
-                                            <div style={{ fontSize: '0.85rem', fontWeight: '800', color: '#F87171', marginTop: '2px' }}>
-                                                {formatMoney(v.total_cost)}
-                                            </div>
-                                        </div>
+            <div
+              style={{
+                padding: '0.9rem 1.25rem',
+                borderTop: '1px solid var(--ops-border)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+              }}
+            >
+              <span style={{ fontSize: '0.84rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
+                Vueltas calculadas:
+              </span>
+              <span style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)' }}>
+                {formatMoney(activeReceiptsBuyer.assignedAmount - activeReceiptsBuyer.cashPurchasesTotal)}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
-                                        {/* Foto del Vale */}
-                                        {v.voucher_image_url ? (
-                                            <div 
-                                                onClick={() => setZoomedImage(v.voucher_image_url || null)}
-                                                style={{ width: '64px', height: '64px', borderRadius: '10px', overflow: 'hidden', border: '1px solid rgba(255,255,255,0.1)', flexShrink: 0, cursor: 'pointer', position: 'relative' }}
-                                                title="Tocar para ampliar foto"
-                                            >
-                                                {/* eslint-disable-next-line @next/next/no-img-element */}
-                                                <img 
-                                                    src={v.voucher_image_url} 
-                                                    alt="Recibo" 
-                                                    style={{ width: '100%', height: '100%', objectFit: 'cover' }} 
-                                                />
-                                                <div style={{ position: 'absolute', inset: 0, backgroundColor: 'rgba(0,0,0,0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                                    <Eye size={16} color="#FFFFFF" />
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <div style={{ width: '64px', height: '64px', borderRadius: '10px', backgroundColor: 'rgba(255,255,255,0.04)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#64748B', fontSize: '0.65rem', textAlign: 'center', padding: '4px' }}>
-                                                Sin Foto
-                                            </div>
-                                        )}
-                                    </div>
-                                ))
-                            )}
-                        </div>
+      {/* Foto Ampliada */}
+      {zoomedImage && (
+        <div
+          onClick={() => setZoomedImage(null)}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(0,0,0,0.92)',
+            zIndex: 1200,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+            cursor: 'pointer',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setZoomedImage(null)}
+            style={{
+              position: 'absolute',
+              top: '16px',
+              right: '16px',
+              backgroundColor: 'rgba(255,255,255,0.2)',
+              border: 'none',
+              color: '#FFFFFF',
+              borderRadius: '50%',
+              width: '40px',
+              height: '40px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <X size={22} />
+          </button>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img
+            src={zoomedImage}
+            alt="Recibo Ampliado"
+            style={{
+              maxWidth: '95vw',
+              maxHeight: '90vh',
+              objectFit: 'contain',
+              borderRadius: '12px',
+            }}
+          />
+        </div>
+      )}
 
-                        {/* Pie Modal */}
-                        <div style={{ padding: '1rem 1.5rem', borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                            <span style={{ fontSize: '0.85rem', fontWeight: '700', color: '#94A3B8' }}>Vueltas calculadas:</span>
-                            <span style={{ fontSize: '1.2rem', fontWeight: '900', color: '#10B981' }}>
-                                {formatMoney(activeReceiptsBuyer.assignedAmount - activeReceiptsBuyer.cashPurchasesTotal)}
-                            </span>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {/* MODAL: FOTO AMPLIADA EN PANTALLA COMPLETA */}
-            {zoomedImage && (
-                <div 
-                    onClick={() => setZoomedImage(null)}
-                    style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.92)', zIndex: 120, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem', cursor: 'pointer' }}
-                >
-                    <button 
-                        onClick={() => setZoomedImage(null)}
-                        style={{ position: 'absolute', top: '16px', right: '16px', backgroundColor: 'rgba(255,255,255,0.2)', border: 'none', color: '#FFFFFF', borderRadius: '50%', width: '40px', height: '40px', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-                    >
-                        <X size={22} />
-                    </button>
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img 
-                        src={zoomedImage} 
-                        alt="Recibo Ampliado" 
-                        style={{ maxWidth: '95vw', maxHeight: '90vh', objectFit: 'contain', borderRadius: '12px', boxShadow: '0 20px 40px rgba(0,0,0,0.8)' }} 
-                    />
-                </div>
-            )}
-
-            {/* ESTILOS RESPONSIVE PARA EL TOGGLE DE TABLA VS FILA DENSA */}
-            <style jsx>{`
-                @media (max-width: 767px) {
-                    .table-header-desktop {
-                        display: none !important;
-                    }
-                    .row-desktop {
-                        display: none !important;
-                    }
-                    .row-mobile {
-                        display: block !important;
-                    }
-                    .footer-desktop {
-                        display: none !important;
-                    }
-                    .footer-mobile {
-                        display: flex !important;
-                    }
-                }
-                @media (min-width: 768px) {
-                    .table-header-desktop {
-                        display: grid !important;
-                    }
-                    .row-desktop {
-                        display: grid !important;
-                    }
-                    .row-mobile {
-                        display: none !important;
-                    }
-                    .footer-desktop {
-                        display: grid !important;
-                    }
-                    .footer-mobile {
-                        display: none !important;
-                    }
-                }
-            `}</style>
-        </main>
-    );
+      <style jsx>{`
+        @media (max-width: 767px) {
+          .table-header-desktop,
+          .row-desktop {
+            display: none !important;
+          }
+          .row-mobile {
+            display: block !important;
+          }
+        }
+        @media (min-width: 768px) {
+          .table-header-desktop,
+          .row-desktop {
+            display: grid !important;
+          }
+          .row-mobile {
+            display: none !important;
+          }
+        }
+      `}</style>
+    </main>
+  );
 }
