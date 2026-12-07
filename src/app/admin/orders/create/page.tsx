@@ -1591,10 +1591,10 @@ function CreateOrderContent() {
                     const metadataItem = items.find((i: any) => i.isMetadata);
                     if (metadataItem?.deliveryDate) {
                         const rawD = String(metadataItem.deliveryDate).split('T')[0];
-                        const check = isValidDeliveryDate(rawD, allowSundaysDelivery, allowHolidaysDelivery);
+                        const check = isValidDeliveryDate(rawD, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
                         if (rawD < minDeliveryDate || !check.valid) {
                             const target = rawD < minDeliveryDate ? minDeliveryDate : rawD;
-                            const nextV = getNextValidDeliveryDate(target, allowSundaysDelivery, allowHolidaysDelivery);
+                            const nextV = getNextValidDeliveryDate(target, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
                             setDeliveryDate(formatDateToYYYYMMDD(nextV));
                         } else {
                             setDeliveryDate(rawD);
@@ -3611,12 +3611,12 @@ function CreateOrderContent() {
 
                     if (parsedDelivery) {
                         // POKA-YOKE SDD ESCENARIO 219: Prohibir fechas pasadas, domingos o festivos cerrados
-                        const holidayCheck = isValidDeliveryDate(parsedDelivery, allowSundaysDelivery, allowHolidaysDelivery);
+                        const holidayCheck = isValidDeliveryDate(parsedDelivery, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
                         const isPastDate = parsedDelivery < minDeliveryDate;
 
                         if (isPastDate || !holidayCheck.valid) {
                             const targetBase = isPastDate ? minDeliveryDate : parsedDelivery;
-                            const nextValid = getNextValidDeliveryDate(targetBase, allowSundaysDelivery, allowHolidaysDelivery);
+                            const nextValid = getNextValidDeliveryDate(targetBase, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
                             const nextValidStr = formatDateToYYYYMMDD(nextValid);
 
                             setDeliveryDate(nextValidStr);
@@ -5957,7 +5957,7 @@ ${primaryAdminNotes}`.trim();
                 const candD = String(cand.getDate()).padStart(2, '0');
                 const candStr = `${candY}-${candM}-${candD}`;
 
-                const validCheck = isValidDeliveryDate(candStr, allowSundaysDelivery, allowHolidaysDelivery);
+                const validCheck = isValidDeliveryDate(candStr, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
                 if (!validCheck.valid) continue;
 
                 nextAvailableDates.push({

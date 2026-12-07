@@ -157,7 +157,7 @@ export function parseStoreVacationConfig(raw?: string | null): StoreVacationConf
             startDate: '',
             endDate: '',
             reopenTime: '06:00 AM',
-            reasonTitle: 'Receso de Semana Santa',
+            reasonTitle: 'Receso Operativo Programado',
             customMessage: 'Puedes dejar tu pedido confirmado hoy mismo y nuestro sistema lo agendará con Prioridad #1 de Abastecimiento para el primer día hábil de retorno.'
         };
     }
@@ -339,14 +339,15 @@ export function calculateStandardMinDeliveryDate(
     cutoffHour: number = 20,
     allowSundays: boolean = false,
     allowHolidays: boolean = false,
-    vacationConfig?: StoreVacationConfig | null
+    vacationConfig?: StoreVacationConfig | null,
+    allowedDaysOfWeek?: number[] | null
 ): string {
     const bogotaNow = getBogotaNow();
     const currentHour = bogotaNow.getHours();
     const daysToAdd = (cutoffEnabled && currentHour >= cutoffHour) ? 2 : 1;
     const baseTarget = new Date(bogotaNow);
     baseTarget.setDate(bogotaNow.getDate() + daysToAdd);
-    const valid = getNextValidDeliveryDate(baseTarget, allowSundays, allowHolidays, vacationConfig);
+    const valid = getNextValidDeliveryDate(baseTarget, allowSundays, allowHolidays, vacationConfig, allowedDaysOfWeek);
     return formatDateToYYYYMMDD(valid);
 }
 

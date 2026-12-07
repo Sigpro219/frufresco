@@ -37,6 +37,7 @@ import {
     Clock
 } from 'lucide-react';
 import { parseStoreVacationConfig, getHolyWeekRange, StoreVacationConfig } from '@/lib/colombianHolidays';
+import { getBogotaDateString } from '@/lib/dateUtils';
 import { triggerStorefrontSettingsRevalidation } from '@/lib/revalidate';
 
 function ImageUpload({ 
@@ -1064,7 +1065,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'email_notifications_mode' ? (
                                                 <select 
                                                     value={setting.value || 'sandbox'} 
-                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)} 
+                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 
@@ -1107,7 +1108,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'cutoff_hour_admin' || setting.key === 'cutoff_hour_public' ? (
                                                 <select 
                                                     value={setting.value || (setting.key === 'cutoff_hour_admin' ? '20' : '17')} 
-                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)} 
+                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 
@@ -1136,7 +1137,7 @@ export default function AdminSettingsPage() {
                                                 <div>
                                                     <select 
                                                         value={setting.value || 'open'} 
-                                                        onChange={(e) => handleUpdateSetting(setting.key, e.target.value)} 
+                                                        onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
                                                         style={{ 
                                                             width: '100%', 
                                                             padding: '8px 12px', 
@@ -1166,6 +1167,14 @@ export default function AdminSettingsPage() {
                                                 (() => {
                                                     const vacConfig: StoreVacationConfig = parseStoreVacationConfig(setting.value);
                                                     const updateVacField = (patch: Partial<StoreVacationConfig>) => {
+                                                        if (typeof patch.enabled === 'boolean') {
+                                                            const currentStatus = settings.find(s => s.key === 'store_status')?.value || 'open';
+                                                            if (patch.enabled && currentStatus === 'open') {
+                                                                handleUpdateSetting('store_status', 'vacation_preorder');
+                                                            } else if (!patch.enabled && currentStatus === 'vacation_preorder') {
+                                                                handleUpdateSetting('store_status', 'open');
+                                                            }
+                                                        }
                                                         const next = { ...vacConfig, ...patch };
                                                         handleUpdateSetting('store_vacation_config', JSON.stringify(next));
                                                     };
@@ -1187,7 +1196,10 @@ export default function AdminSettingsPage() {
                                                         }
                                                     };
                                                     const applyNewYearPreset = () => {
-                                                        const year = new Date().getFullYear();
+                                                        const year = Number(getBogotaDateString().slice(0, 4));
+                                                        if ((settings.find(s => s.key === 'store_status')?.value) === 'open') {
+                                                            handleUpdateSetting('store_status', 'vacation_preorder');
+                                                        }
                                                         const startDate = `${year}-12-31`;
                                                         const endDate = `${year + 1}-01-02`;
                                                         const next: StoreVacationConfig = {
@@ -1282,6 +1294,7 @@ export default function AdminSettingsPage() {
                                                                     <label style={{ display: 'block', fontSize: '0.7rem', fontWeight: 700, color: '#475569', marginBottom: '4px' }}>Hora de Retorno Operativo</label>
                                                                     <input 
                                                                         type="text" 
+                                                                        key={`reopen-${vacConfig.reopenTime || ''}`}
                                                                         defaultValue={vacConfig.reopenTime || '06:00 AM'} 
                                                                         placeholder="ej: 06:00 AM"
                                                                         onBlur={(e) => updateVacField({ reopenTime: e.target.value })}
@@ -1406,7 +1419,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'enable_b2b_lead_capture' || setting.key === 'allow_sunday_deliveries' || setting.key === 'allow_holiday_deliveries' || setting.key === 'packaging_fee_enabled' ? (
                                                 <select 
                                                     value={setting.value} 
-                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)} 
+                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 

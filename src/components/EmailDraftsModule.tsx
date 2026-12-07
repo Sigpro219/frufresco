@@ -9524,10 +9524,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                           setDeliveryDate(minDeliveryDate);
                           return;
                         }
-                        const check = isValidDeliveryDate(newDate, false, false);
+                        const check = isValidDeliveryDate(newDate, cutoffSettings.allowSundays, cutoffSettings.allowHolidays, cutoffSettings.vacationConfig);
                         if (!check.valid) {
                           showToast(`${check.reason || 'Día no habilitado para entregas.'}`, 'error');
-                          const nextV = getNextValidDeliveryDate(newDate, false, false);
+                          const nextV = getNextValidDeliveryDate(newDate, cutoffSettings.allowSundays, cutoffSettings.allowHolidays, cutoffSettings.vacationConfig);
                           setDeliveryDate(formatDateToYYYYMMDD(nextV));
                           return;
                         }
@@ -13443,10 +13443,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         setDeliveryDate(minDeliveryDate);
                         return;
                       }
-                      const check = isValidDeliveryDate(newDate, false, false);
+                      const check = isValidDeliveryDate(newDate, cutoffSettings.allowSundays, cutoffSettings.allowHolidays, cutoffSettings.vacationConfig);
                       if (!check.valid) {
                         showToast(`${check.reason || 'Día no habilitado para entregas.'}`, 'error');
-                        const nextV = getNextValidDeliveryDate(newDate, false, false);
+                        const nextV = getNextValidDeliveryDate(newDate, cutoffSettings.allowSundays, cutoffSettings.allowHolidays, cutoffSettings.vacationConfig);
                         setDeliveryDate(formatDateToYYYYMMDD(nextV));
                         return;
                       }

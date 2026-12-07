@@ -432,7 +432,8 @@ export default function CheckoutPage() {
             const mm = String(current.getUTCMonth() + 1).padStart(2, '0');
             const dd = String(current.getUTCDate()).padStart(2, '0');
             const str = `${yyyy}-${mm}-${dd}`;
-            if (isValidDeliveryDate(str, allowSundays, allowHolidays, vacationConfig, b2cAllowedDays)) {
+            const allowedDaysForChannel = !isB2B && fulfillmentMode !== 'warehouse_pickup' ? b2cAllowedDays : null;
+            if (isValidDeliveryDate(str, allowSundays, allowHolidays, vacationConfig, allowedDaysForChannel).valid) {
                 const dayName = current.toLocaleDateString(locale === 'es' ? 'es-CO' : 'en-US', { weekday: 'short', timeZone: 'America/Bogota' });
                 const monthDay = current.toLocaleDateString(locale === 'es' ? 'es-CO' : 'en-US', { day: 'numeric', month: 'short', timeZone: 'America/Bogota' });
                 dates.push({
@@ -445,7 +446,7 @@ export default function CheckoutPage() {
             count++;
         }
         return dates;
-    }, [minDeliveryDate, locale, allowSundays, allowHolidays, vacationConfig, b2cAllowedDays]);
+    }, [minDeliveryDate, locale, allowSundays, allowHolidays, vacationConfig, b2cAllowedDays, isB2B, fulfillmentMode]);
 
     // Manejador unificado de resolución satelital Google Places
     const handleCoordinatesResolved = (lat: number, lng: number, formattedAddress: string) => {
@@ -1089,7 +1090,8 @@ export default function CheckoutPage() {
                         'allow_sunday_deliveries',
                         'allow_holiday_deliveries',
                         'store_status',
-                        'store_vacation_config'
+                        'store_vacation_config',
+                        'b2c_delivery_allowed_days'
                     ]);
 
                 const cutoffEnabled = settingsData?.find(s => s.key === 'enable_cutoff_rules')?.value !== 'false';
@@ -1135,7 +1137,7 @@ export default function CheckoutPage() {
                 const validSaved = savedDeliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(savedDeliveryDate) ? savedDeliveryDate : '';
                 setDate(prev => {
                     const candidate = prev || validSaved;
-                    return (!candidate || candidate < dateStr || !isValidDeliveryDate(candidate, sundaysAllowed, holidaysAllowed, parsedVac, activeB2cDays))
+                    return (!candidate || candidate < dateStr || !isValidDeliveryDate(candidate, sundaysAllowed, holidaysAllowed, parsedVac, activeB2cDays).valid)
                         ? dateStr
                         : candidate;
                 });
@@ -1357,8 +1359,9 @@ export default function CheckoutPage() {
             notify(t.outOfZoneMsg, 'error');
             return;
         }
-        if (date < minDeliveryDate || !isValidDeliveryDate(date, allowSundays, allowHolidays, vacationConfig)) {
-            const corrected = formatDateToYYYYMMDD(getNextValidDeliveryDate(date < minDeliveryDate ? minDeliveryDate : date, allowSundays, allowHolidays, vacationConfig));
+        const allowedDaysForChannel = !isB2B && fulfillmentMode !== 'warehouse_pickup' ? b2cAllowedDays : null;
+        if (date < minDeliveryDate || !isValidDeliveryDate(date, allowSundays, allowHolidays, vacationConfig, allowedDaysForChannel).valid) {
+            const corrected = formatDateToYYYYMMDD(getNextValidDeliveryDate(date < minDeliveryDate ? minDeliveryDate : date, allowSundays, allowHolidays, vacationConfig, allowedDaysForChannel));
             setDate(corrected);
             notify(locale === 'es' 
                 ? `La fecha seleccionada cae en un día sin despacho (domingo, festivo o receso operativo). Se ha ajustado automáticamente a nuestra primera ruta disponible: ${corrected}.`
@@ -2705,8 +2708,9 @@ export default function CheckoutPage() {
                                             onChange={(e) => {
                                                 const picked = e.target.value;
                                                 if (!picked) return;
-                                                if (picked < minDeliveryDate || !isValidDeliveryDate(picked, allowSundays, allowHolidays, vacationConfig)) {
-                                                    const nextValid = formatDateToYYYYMMDD(getNextValidDeliveryDate(picked < minDeliveryDate ? minDeliveryDate : picked, allowSundays, allowHolidays, vacationConfig));
+                                                const allowedDaysForChannel = !isB2B && fulfillmentMode !== 'warehouse_pickup' ? b2cAllowedDays : null;
+                                                if (picked < minDeliveryDate || !isValidDeliveryDate(picked, allowSundays, allowHolidays, vacationConfig, allowedDaysForChannel).valid) {
+                                                    const nextValid = formatDateToYYYYMMDD(getNextValidDeliveryDate(picked < minDeliveryDate ? minDeliveryDate : picked, allowSundays, allowHolidays, vacationConfig, allowedDaysForChannel));
                                                     setDate(nextValid);
                                                     notify(
                                                         locale === 'es'

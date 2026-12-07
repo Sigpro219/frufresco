@@ -64,6 +64,8 @@ export interface StorefrontRuntimeConfig {
   deliveryFee: number;
   storeStatus: StoreStatusMode;
   vacationConfigRaw: string | null;
+  nextValidDeliveryDate?: string | null;
+  isVacationRecessActive?: boolean;
   globalBannerEs: string;
   globalBannerEn: string;
   contactPhone: string;

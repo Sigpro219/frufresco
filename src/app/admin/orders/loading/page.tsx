@@ -19,7 +19,7 @@ import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '
 import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { getDocumentBadgeStyle } from '@/components/ClientsModule';
 import { GalleryOmnibox, normalizeSearchText } from '@/components/common/GalleryOmnibox';
-import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, getBogotaNow } from '@/lib/colombianHolidays';
+import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, getBogotaNow, parseStoreVacationConfig, type StoreVacationConfig } from '@/lib/colombianHolidays';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
@@ -632,7 +632,7 @@ function OrderLoadingContent() {
                 const { data } = await supabase
                     .from('app_settings')
                     .select('key, value')
-                    .in('key', ['scarcity_locked_skus', 'enable_cutoff_rules', 'cutoff_hour_admin', 'allow_sunday_deliveries', 'allow_holiday_deliveries']);
+                    .in('key', ['scarcity_locked_skus', 'enable_cutoff_rules', 'cutoff_hour_admin', 'allow_sunday_deliveries', 'allow_holiday_deliveries', 'store_vacation_config']);
 
                 if (data && data.length > 0) {
                     const scarcityItem = data.find(s => s.key === 'scarcity_locked_skus');
@@ -645,9 +645,11 @@ function OrderLoadingContent() {
                     const cutoffHour = cutoffHourAdminSetting ? parseInt(cutoffHourAdminSetting, 10) : 20;
                     const allowSundays = data.find(s => s.key === 'allow_sunday_deliveries')?.value === 'true';
                     const allowHolidays = data.find(s => s.key === 'allow_holiday_deliveries')?.value === 'true';
+                    const parsedVac = parseStoreVacationConfig(data.find(s => s.key === 'store_vacation_config')?.value);
 
                     setAllowSundaysSetting(allowSundays);
                     setAllowHolidaysSetting(allowHolidays);
+                    setStoreVacationConfig(parsedVac);
                     setCutoffRulesActive(cutoffEnabled);
                     setCutoffHourState(cutoffHour);
                     // SDD Escenario 219 & Gemba Ops: En Torre de Control la fecha mínima permitida para despachos y reposiciones es hoy mismo (no retroactiva)
@@ -733,6 +735,7 @@ function OrderLoadingContent() {
     const [editDeliveryDate, setEditDeliveryDate] = useState('');
     const [allowSundaysSetting, setAllowSundaysSetting] = useState(false);
     const [allowHolidaysSetting, setAllowHolidaysSetting] = useState(false);
+    const [storeVacationConfig, setStoreVacationConfig] = useState<StoreVacationConfig | null>(null);
     const [cutoffRulesActive, setCutoffRulesActive] = useState(true);
     const [cutoffHourState, setCutoffHourState] = useState(20);
     const [currentTime, setCurrentTime] = useState(() => getColombiaTime());
@@ -3196,7 +3199,7 @@ useEffect(() => {
                     alert(`Fecha no permitida: La nueva fecha de entrega (${deliveryOnly}) no puede ser anterior a la fecha mínima operativa permitida (${minDeliveryDate}). No se permiten entregas retroactivas.`);
                     return;
                 }
-                const holidayCheck = isValidDeliveryDate(deliveryOnly, allowSundaysSetting, allowHolidaysSetting);
+                const holidayCheck = isValidDeliveryDate(deliveryOnly, allowSundaysSetting, allowHolidaysSetting, storeVacationConfig);
                 if (!holidayCheck.valid) {
                     const isSpecialCase = isSelectedOrderReplacement || selectedOrder?.type?.startsWith('b2b');
                     if (isSpecialCase) {
@@ -7230,7 +7233,7 @@ useEffect(() => {
                                                                 alert(`Fecha no permitida: La fecha de entrega (${val}) no puede ser anterior a hoy (${minDeliveryDate}). No se permiten entregas retroactivas.`);
                                                                 return;
                                                             }
-                                                            const check = isValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting);
+                                                            const check = isValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting, storeVacationConfig);
                                                             if (!check.valid) {
                                                                 const isSpecialCase = isSelectedOrderReplacement || selectedOrder?.type?.startsWith('b2b');
                                                                 if (isSpecialCase) {
@@ -7240,13 +7243,13 @@ useEffect(() => {
                                                                         `¿Desea autorizar esta fecha como excepción operativa de entrega?`
                                                                     );
                                                                     if (!confirmException) {
-                                                                        const nextV = getNextValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting);
+                                                                        const nextV = getNextValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting, storeVacationConfig);
                                                                         setEditDeliveryDate(formatDateToYYYYMMDD(nextV));
                                                                         return;
                                                                     }
                                                                 } else {
                                                                     alert(`${check.reason || 'Día no habilitado para entregas.'}`);
-                                                                    const nextV = getNextValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting);
+                                                                    const nextV = getNextValidDeliveryDate(val, allowSundaysSetting, allowHolidaysSetting, storeVacationConfig);
                                                                     setEditDeliveryDate(formatDateToYYYYMMDD(nextV));
                                                                     return;
                                                                 }

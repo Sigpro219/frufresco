@@ -4,6 +4,8 @@ import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpa
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 import { getCollaboratorMonthlyQuota } from '@/lib/hr/employeeQuota';
+import { parseStoreVacationConfig } from '@/lib/colombianHolidays';
+import { validatePublicOrderDeliveryGate, type PublicOrderStoreStatus } from '@/lib/orders/deliveryDateGate';
 import {
     isFrioganProteinProduct,
     parseFrioganStorefrontMode,
@@ -48,6 +50,81 @@ export async function POST(request: Request) {
 
         if (!supabase) {
             return NextResponse.json({ error: 'Database connection not available' }, { status: 500 });
+        }
+
+        // Blindaje server-side de store_status, receso operativo, corte horario y días permitidos
+        const { data: gateSettings, error: gateError } = await supabase
+            .from('app_settings')
+            .select('key, value')
+            .in('key', [
+                'store_status',
+                'store_vacation_config',
+                'enable_cutoff_rules',
+                'cutoff_hour_public',
+                'allow_sunday_deliveries',
+                'allow_holiday_deliveries',
+                'b2c_delivery_allowed_days',
+            ]);
+
+        if (gateError) {
+            console.error('Delivery gate settings query failed:', gateError.message);
+            return NextResponse.json(
+                {
+                    error: 'No se pudo verificar la disponibilidad operativa de la tienda. Intenta nuevamente.',
+                    code: 'STORE_GATE_UNAVAILABLE',
+                },
+                { status: 503 }
+            );
+        }
+
+        const gateMap = new Map<string, string>();
+        (gateSettings || []).forEach((s: any) => {
+            if (s?.key) gateMap.set(s.key, String(s.value ?? ''));
+        });
+
+        const rawGateStatus = (gateMap.get('store_status') || 'open').trim();
+        const storeStatus: PublicOrderStoreStatus =
+            rawGateStatus === 'closed' || rawGateStatus === 'vacation_preorder' ? rawGateStatus : 'open';
+        const cutoffHourParsed = Number(gateMap.get('cutoff_hour_public'));
+        const cutoffHourPublic = Number.isFinite(cutoffHourParsed) && cutoffHourParsed > 0 ? cutoffHourParsed : 17;
+        let b2cAllowedDays: number[] | null = null;
+        const rawAllowedDays = gateMap.get('b2c_delivery_allowed_days');
+        if (rawAllowedDays) {
+            try {
+                const parsedDays = JSON.parse(rawAllowedDays);
+                if (Array.isArray(parsedDays) && parsedDays.length > 0) {
+                    b2cAllowedDays = parsedDays.map((n) => Number(n));
+                }
+            } catch {}
+        }
+
+        const isOrderB2B = order.type === 'b2b_client';
+        const isOrderWarehousePickup =
+            order.fulfillment_mode === 'warehouse_pickup' ||
+            order.logistics_data?.fulfillment_mode === 'warehouse_pickup';
+
+        const deliveryGate = validatePublicOrderDeliveryGate({
+            storeStatus,
+            vacationConfig: parseStoreVacationConfig(gateMap.get('store_vacation_config')),
+            deliveryDate: order.delivery_date,
+            cutoffEnabled: gateMap.get('enable_cutoff_rules') !== 'false',
+            cutoffHourPublic,
+            allowSundays: gateMap.get('allow_sunday_deliveries') === 'true',
+            allowHolidays: gateMap.get('allow_holiday_deliveries') === 'true',
+            b2cAllowedDays,
+            isB2B: isOrderB2B,
+            isWarehousePickup: isOrderWarehousePickup,
+        });
+
+        if ('code' in deliveryGate) {
+            return NextResponse.json(
+                {
+                    error: deliveryGate.error,
+                    code: deliveryGate.code,
+                    next_valid_date: deliveryGate.nextValidDate || null,
+                },
+                { status: deliveryGate.httpStatus }
+            );
         }
 
         let canonicalItemsToInsert: Array<{

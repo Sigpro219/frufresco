@@ -1,6 +1,7 @@
 import type { Product } from '../supabase';
 import type { CartItem } from '../cartContext';
 import type { Locale } from '../translations';
+import { calculateStandardMinDeliveryDate, parseStoreVacationConfig } from '../colombianHolidays';
 import type {
   CanonicalRecipeId,
   FrioganStorefrontMode,
@@ -371,6 +372,8 @@ export const DEFAULT_STOREFRONT_CONFIG: StorefrontRuntimeConfig = {
   deliveryFee: 5000,
   storeStatus: 'open',
   vacationConfigRaw: null,
+  nextValidDeliveryDate: null,
+  isVacationRecessActive: false,
   globalBannerEs: '',
   globalBannerEn: '',
   contactPhone: '+57 300 123 4567',
@@ -395,6 +398,34 @@ export function buildStorefrontRuntimeConfig(
   const storeStatus: StoreStatusMode =
     rawStatus === 'closed' || rawStatus === 'vacation_preorder' ? rawStatus : 'open';
   const cutoffParsed = Number(map.get('cutoff_hour_public'));
+  const cutoffHourPublic = Number.isFinite(cutoffParsed) && cutoffParsed > 0 ? cutoffParsed : 17;
+  const cutoffEnabled = map.get('enable_cutoff_rules') !== 'false';
+  const allowSundays = map.get('allow_sunday_deliveries') === 'true';
+  const allowHolidays = map.get('allow_holiday_deliveries') === 'true';
+  const vacationConfigRaw = map.get('store_vacation_config') || null;
+  const parsedVac = parseStoreVacationConfig(vacationConfigRaw);
+  const isVacationRecessActive = Boolean(parsedVac.enabled && parsedVac.startDate && parsedVac.endDate);
+
+  let b2cAllowedDays: number[] | null = null;
+  const rawAllowedDays = map.get('b2c_delivery_allowed_days');
+  if (rawAllowedDays) {
+    try {
+      const parsedDays = JSON.parse(rawAllowedDays);
+      if (Array.isArray(parsedDays) && parsedDays.length > 0) {
+        b2cAllowedDays = parsedDays.map((n) => Number(n));
+      }
+    } catch {}
+  }
+
+  const nextValidDeliveryDate = calculateStandardMinDeliveryDate(
+    cutoffEnabled,
+    cutoffHourPublic,
+    allowSundays,
+    allowHolidays,
+    parsedVac,
+    b2cAllowedDays
+  );
+
   const minOrderParsed = Number(map.get('min_order_hogar'));
   const feeParsed = Number(map.get('delivery_fee'));
 
@@ -410,11 +441,13 @@ export function buildStorefrontRuntimeConfig(
 
   return {
     frioganMode,
-    cutoffHourPublic: Number.isFinite(cutoffParsed) && cutoffParsed > 0 ? cutoffParsed : 17,
+    cutoffHourPublic,
     minOrderHogar: Number.isFinite(minOrderParsed) && minOrderParsed > 0 ? minOrderParsed : 150000,
     deliveryFee: Number.isFinite(feeParsed) && feeParsed >= 0 ? feeParsed : 5000,
     storeStatus,
-    vacationConfigRaw: map.get('store_vacation_config') || null,
+    vacationConfigRaw,
+    nextValidDeliveryDate,
+    isVacationRecessActive,
     globalBannerEs: map.get('global_banner') || '',
     globalBannerEn: map.get('global_banner_en') || '',
     contactPhone: map.get('contact_phone') || '+57 300 123 4567',

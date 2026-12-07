@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { formatBogotaDate, parseBogotaDate } from '@/lib/dateUtils';
 import {
   Apple,
   ArrowLeft,
@@ -54,22 +55,45 @@ function CategoryAvatar({ code }: { code: string }) {
   }
 }
 
+function formatNextDeliveryShort(dateStr?: string | null): string {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return '';
+  const parsed = parseBogotaDate(dateStr);
+  return formatBogotaDate(parsed, { weekday: 'short', day: 'numeric', month: 'short' }, dateStr);
+}
+
 function buildTopNotice(config: StorefrontRuntimeConfig, locale: Locale): string {
+  let vac: { reasonTitle?: string; customMessage?: string; reopenTime?: string; enabled?: boolean } | null = null;
+  if (config.vacationConfigRaw) {
+    try {
+      vac = JSON.parse(config.vacationConfigRaw) as { reasonTitle?: string; customMessage?: string; reopenTime?: string; enabled?: boolean };
+    } catch (err) {
+      console.warn('Malformed store_vacation_config JSON in StorefrontHeader:', err);
+    }
+  }
+
+  if (config.storeStatus === 'closed') {
+    const reopen = vac?.reopenTime ? ` (${vac.reopenTime})` : '';
+    return locale === 'en'
+      ? `Store temporarily paused · Save your cart for reopening${reopen}`
+      : `Tienda en pausa temporal · Guarda tu carrito para la reapertura${reopen}`;
+  }
+
+  const nextLabel = formatNextDeliveryShort(config.nextValidDeliveryDate);
+  if (config.storeStatus === 'vacation_preorder' || config.isVacationRecessActive || vac?.enabled) {
+    const title = vac?.reasonTitle ? `${vac.reasonTitle} · ` : '';
+    if (locale === 'en') {
+      return nextLabel
+        ? `Pre-order open · ${title}Order today for next route on ${nextLabel}`
+        : `Pre-order open · ${title}${vac?.customMessage || 'Schedule today for our next delivery day'}`.trim();
+    }
+    return nextLabel
+      ? `Agenda abierta · ${title}Pide hoy y recibe el ${nextLabel}`
+      : `Agenda abierta · ${title}${vac?.customMessage || 'Agenda tu pedido hoy para el próximo día hábil'}`.trim();
+  }
+
   const customBanner = (locale === 'en' ? config.globalBannerEn : config.globalBannerEs)?.trim();
   if (customBanner) return customBanner;
-  if (config.storeStatus === 'closed') {
-    return locale === 'en'
-      ? 'Store temporarily paused · Consultation mode only'
-      : 'Tienda cerrada temporalmente · Solo consultas';
-  }
-  if (config.storeStatus === 'vacation_preorder' && config.vacationConfigRaw) {
-    try {
-      const vac = JSON.parse(config.vacationConfigRaw) as { reasonTitle?: string; customMessage?: string; reopenTime?: string };
-      if (vac?.reasonTitle || vac?.customMessage) {
-        return `${vac.reasonTitle ? `${vac.reasonTitle}: ` : ''}${vac.customMessage || ''}${vac.reopenTime ? ` · Reapertura ${vac.reopenTime}` : ''}`.trim();
-      }
-    } catch (err) { console.warn('Malformed store_vacation_config JSON in StorefrontHeader:', err); }
-  }
+
   const hh = String(config.cutoffHourPublic || 17).padStart(2, '0');
   return locale === 'en'
     ? `Bogota & Sabana · Order before ${hh}:00 for next-morning delivery`
@@ -139,6 +163,7 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
   const visibleCodes = ORDERED_CATEGORY_CODES.filter((code) =>
     code === 'CP' ? config.frioganMode === 'LIVE' : Boolean(CATEGORY_MAP[code])
   );
+  const isRecessBanner = config.storeStatus === 'vacation_preorder' || Boolean(config.isVacationRecessActive);
   const topNotice = buildTopNotice(config, locale);
 
   return (
@@ -147,11 +172,17 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
         {/* Top operational announcement bar */}
         <div
           className={config.storeStatus === 'closed' ? undefined : 'sf-top-bar-open'}
-          style={{ backgroundColor: config.storeStatus === 'closed' ? '#7F1D1D' : '#081C15', color: '#F8FAFC', fontSize: '0.8125rem' }}
+          style={{
+            backgroundColor: config.storeStatus === 'closed' ? '#7F1D1D' : isRecessBanner ? '#92400E' : '#081C15',
+            color: '#F8FAFC',
+            fontSize: '0.8125rem'
+          }}
         >
           <div className="sf-container" style={{ padding: '7px 20px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 500 }}>
-              {config.storeStatus === 'closed' ? <ShieldAlert size={15} aria-hidden="true" /> : <Clock size={15} color="#6EE7B7" aria-hidden="true" />}
+              {config.storeStatus === 'closed'
+                ? <ShieldAlert size={15} aria-hidden="true" />
+                : <Clock size={15} color={isRecessBanner ? '#FDE68A' : '#6EE7B7'} aria-hidden="true" />}
               <span>{topNotice}</span>
               <span className="sf-hide-sm" style={{ color: '#A7F3D0', fontVariantNumeric: 'tabular-nums' }}>
                 · {locale === 'en' ? `Home min. $${config.minOrderHogar.toLocaleString('es-CO')}` : `Mín. Hogar $${config.minOrderHogar.toLocaleString('es-CO')}`}

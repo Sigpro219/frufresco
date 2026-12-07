@@ -20613,10 +20613,67 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Al iniciar sesión como `nelsonbautiista01@gmail.com` (`role: 'COMPRADOR'`, `role_id: null`), `/ops/compras` carga sus tareas sin bloqueo RBAC y le permite aceptar su caja `pending_acceptance`.
   - **GC-2:** En `Transporte → Compras & Caja` (`2026-12-07`), Cristian muestra `Gastado efectivo: -$1.338.360` y `Saldo en mano: $1.861.640`, Nelson muestra `Aceptado: $4.000.000` + `Por aceptar: $1.000.000` aparte, y `0` errores `HTTP 400` en `profiles`.
   - **GC-3:** En `/ops/control-caja`, la última fila es 100% clickeable por encima de `#ops-main-footer` y `formatMoney(-967300)` retorna `"-$967.300"`.
-  - **GC-4:** `tests/procurement/doubleEntryCashEngine.test.ts` pasa al 100% con `node --test` y `tests/e2e/compras_caja_e2e_playbook.md` queda listo para ejecución repetible con `/calidad`.
+  - **GC-4:** `tests/procurement/doubleEntryCashEngine.test.ts` pasa al 100% con `npx.cmd tsx --test` y `tests/e2e/compras_caja_e2e_playbook.md` queda listo para ejecución repetible con `/calidad`.
 - **Resultados de Corrida E2E en Sandbox (`http://localhost:3015`, BD `xqhjlfhjnnrmwvklppsh`, fecha `2026-12-07`):**
   - **Paso 1 (`PASS`):** `nelsonbautiista01@gmail.com` (`COMPRADOR`) accedió a `/ops/compras` sin bloqueo RBAC, vio `SALDO $4.000.000 · Por aceptar: $1.000.000` y al aceptar subió exactamente a `$5.000.000`.
   - **Paso 2 (`2a PASS` / `2b FAIL`):** La guardia de sobregiro ámbar se activó correctamente al superar el saldo (`$7.800.000 > $5.000.000` en `#421 PAPA CAMOTE`). El registro de compra (2b) falló en Sandbox porque `GET providers` retornó `[]` para `COMPRADOR` y `POST providers` retornó `HTTP 403` (`row-level security policy for table "providers"`), evidenciando que la migración `supabase/migrations/20260724_fix_providers_rls_tesorero.sql` no está aplicada en la BD Sandbox.
   - **Paso 3 (`PASS`):** `/admin/transport?tab=procurement_cash` cargó con `0` errores `HTTP 400` en `profiles`, mostró `Gastado efectivo` nocturno (`-$1.338.360` Cristian, `-$967.300` Admin con signo correcto) y asignó `+$1.000.000` a Nelson como `Por aceptar: $1.000.000` separado del `Saldo en mano`.
   - **Paso 4 (`4a PASS` / `4b BLOCKED`):** Nelson aceptó el refuerzo de `$1.000.000` (`SALDO` subió a `$6.000.000`); la devolución (`Devolver / Anular`) quedó bloqueada por dependencia del Paso 2b.
   - **Paso 5 (`PASS`):** `/ops/control-caja` cuadró al centavo (`Aceptado − Efectivo = Vueltas`), la última fila fue 100% clickeable sobre `#ops-main-footer`, y el modal `Recibos` mostró `cantidad × precio unitario`, `0` recuadros `"Sin Foto"` y compras a `CRÉDITO` en celeste.
+
+### Escenario 559: Blindaje RLS Seguro de `providers` (`is_staff`), Caja Negra Forense Supabase (`gembaBlackBox` + `global-error`) & Ajustes Post-Vuelo
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO E2E EN SANDBOX (`2026-12-07`)
+- **Contexto:**
+  - La auditoría `/goldfish` Pre-Vuelo detectó que `supabase/migrations/20260724_fix_providers_rls_tesorero.sql` incluye `OR auth.uid() IS NOT NULL`, exponiendo `public.providers` a clientes B2B/B2C, y que en Sandbox `xqhjlfhjnnrmwvklppsh` el rol `COMPRADOR` sufre `HTTP 403` al crear/listar proveedores.
+  - Compuerta 4 exige **Caja Negra** en producción. Dado que el proyecto opera sobre Supabase/PostgreSQL sin `SENTRY_DSN` externo, se adopta telemetría forense nativa en Supabase (`$0` costo adicional).
+- **Contrato Técnico:**
+  1. **Migración SQL (`supabase/migrations/20261207_harden_providers_rls_and_blackbox.sql`):**
+     - **RLS `public.providers`:** Reemplazar la política `"Allow staff to manage providers"` (`FOR ALL TO authenticated`) usando **exclusivamente** `public.is_staff(auth.uid())` en `USING` y `WITH CHECK` (eliminando `OR auth.uid() IS NOT NULL` para aislar `b2b_client`/`b2c_client` y habilitar a `COMPRADOR`, `TESORERO`, `COORDINADOR DE OPERACIONES`, etc.).
+     - **Tabla `public.system_telemetry_errors`:** Crear tabla (`id UUID PK`, `created_at TIMESTAMPTZ`, `source TEXT`, `severity TEXT`, `module TEXT`, `route TEXT`, `error_message TEXT`, `error_stack TEXT`, `user_id UUID`, `user_role TEXT`, `metadata JSONB`) con RLS habilitado: `INSERT` para `authenticated` cuando `user_id IS NULL OR user_id = auth.uid()`, y `SELECT` exclusivo para `public.is_staff(auth.uid())`.
+  2. **Caja Negra (`src/lib/telemetry/gembaBlackBox.ts` + `src/app/global-error.tsx`):**
+     - `reportErrorToBlackBox({ source, severity, module, route, error, userId, userRole, metadata })`: inserción fire-and-forget no bloqueante hacia `system_telemetry_errors` vía `supabase` (con deduplicación corta en memoria para evitar tormentas de errores y fallback a `console.error` estructurado).
+     - `src/app/global-error.tsx`: Error Boundary global del App Router que reporta excepciones no capturadas a `reportErrorToBlackBox` y muestra UI limpia de recuperación sin romper hidratación.
+     - Instrumentar captura de errores críticos en los flujos de Compras & Caja (`src/app/ops/compras/page.tsx` al fallar creación/registro de compra o proveedor, y `src/components/transport/CeoProcurementCashTab.tsx` al fallar `loadData`/asignación).
+  3. **Ajuste Menor Post-Vuelo (`src/app/admin/transport/page.tsx`):**
+     - Incluir `nit` en `.select(...)` de `profiles` en `L574` para que `L1968` (`p.nit || p.id?.slice(0, 8) || 'N/A'`) muestre el NIT real cuando exista.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Aplicada la migración en Sandbox (`xqhjlfhjnnrmwvklppsh`), `nelsonbautiista01@gmail.com` (`COMPRADOR`) lista y registra compras en `/ops/compras` (Paso 2b) y ejecuta `Devolver / Anular` (Paso 4b) en el Playbook E2E sin `HTTP 403`.
+  - **GC-2:** Un usuario con `role: 'b2b_client'` o `'b2c_client'` NO puede leer ni escribir `public.providers` (`is_staff(auth.uid()) === false`).
+  - **GC-3:** `reportErrorToBlackBox` compila con 0 errores TypeScript, nunca lanza excepción si Supabase falla y `src/app/global-error.tsx` invoca el reporte ante crashes globales.
+  - **GC-4:** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs` y `npx.cmd tsx --test tests/procurement/doubleEntryCashEngine.test.ts` pasan al 100%.
+
+---
+
+### Escenario 560: Blindaje Integral de Estado Operativo (`store_status`), Programador de Receso (`store_vacation_config`), Validación `.valid` de Fechas & Prioridad de Banner Anti-Abandono
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba:**
+  - La auditoría `/goldfish` Pre-Vuelo detectó 4 fallas estructurales en el control de tienda cerrada/receso: (1) `!isValidDeliveryDate(...)` sin `.valid` en Checkout B2C y Portal B2B (evaluación siempre *truthy* que dejaba pasar fechas bloqueadas al editar el calendario), además de omisiones de `vacationConfig`/`cutoffSettings` en `EmailDraftsModule.tsx`, `admin/orders/create/page.tsx` y `admin/orders/loading/page.tsx`; (2) `StorefrontHeader.tsx` dejaba que `global_banner` pisara los avisos de `closed` y `vacation_preorder`; (3) `/api/orders/public` carecía de validación server-side de `store_status` y fecha válida; y (4) `/admin/settings` no sincronizaba `store_status` con `store_vacation_config.enabled` ni usaba `America/Bogota` en `applyNewYearPreset`.
+- **Contrato Técnico:**
+  1. **Motor Puro `src/lib/orders/deliveryDateGate.ts` (`validatePublicOrderDeliveryGate`) + Neutralización de Default (`src/lib/colombianHolidays.ts:160`):**
+     - `parseStoreVacationConfig` retorna `'Receso Operativo Programado'` como título por defecto cuando `raw` viene vacío (nunca `'Receso de Semana Santa'`).
+     - `validatePublicOrderDeliveryGate(params)`:
+       - Si `storeStatus === 'closed'` → `{ ok: false, httpStatus: 403, code: 'STORE_CLOSED', error: ... }`.
+       - `effectiveAllowedDays = (!isB2B && !isWarehousePickup && Array.isArray(b2cAllowedDays) && b2cAllowedDays.length > 0) ? b2cAllowedDays : null`.
+       - Valida formato `YYYY-MM-DD`, `deliveryDate >= minDeliveryDate` (calculado con `calculateStandardMinDeliveryDate`) y `isValidDeliveryDate(...).valid`. Si falla, retorna `{ ok: false, httpStatus: 422, code: 'INVALID_DELIVERY_DATE', error: ..., nextValidDate }`.
+  2. **Corrección Integral de `isValidDeliveryDate` & `b2c_delivery_allowed_days` en Frontend:**
+     - `src/app/checkout/page.tsx`: incluir `'b2c_delivery_allowed_days'` en `.in('key', [...])`, usar `.valid` en todos los checks (`L435`, `L1138`, `L1360`, `L2708`) y aplicar `b2cAllowedDays` solo cuando `!isB2B && fulfillmentMode !== 'warehouse_pickup'`.
+     - `src/app/b2b/dashboard/page.tsx`: usar `.valid` en `L1134` y `L4615`.
+     - `src/components/EmailDraftsModule.tsx`: reemplazar `(newDate, false, false)` por `(newDate, cutoffSettings.allowSundays, cutoffSettings.allowHolidays, cutoffSettings.vacationConfig)` en `L9527, L9530, L13446, L13449`.
+     - `src/app/admin/orders/create/page.tsx`: pasar `storeVacationConfig` donde faltaba en `isValidDeliveryDate` / `getNextValidDeliveryDate`.
+     - `src/app/admin/orders/loading/page.tsx`: cargar `'store_vacation_config'` y pasarlo a `isValidDeliveryDate` / `getNextValidDeliveryDate`.
+  3. **Landing (`/`) — Precálculo Server-Side + Prioridad Anti-Abandono:**
+     - `src/lib/data.ts`: incluir `'enable_cutoff_rules'`, `'allow_sunday_deliveries'`, `'allow_holiday_deliveries'`, `'b2c_delivery_allowed_days'` en `PUBLIC_APP_SETTINGS_KEYS`.
+     - `src/lib/storefront/storefrontContracts.ts` & `src/lib/storefront/storefrontEngine.ts`: agregar `nextValidDeliveryDate?: string | null` y `isVacationRecessActive?: boolean` en `StorefrontRuntimeConfig`, precalculados en servidor dentro de `buildStorefrontRuntimeConfig`.
+     - `src/components/storefront/StorefrontHeader.tsx`: precedencia estricta `closed` > `vacation_preorder || isVacationRecessActive` > `global_banner` > hora de corte. Formateo de `nextValidDeliveryDate` con `parseBogotaDate` + `formatBogotaDate` (cero `new Date()` en render, cero hydration mismatch), invitando a agendar para el próximo día habilitado.
+  4. **Blindaje Backend (`src/app/api/orders/public/route.ts`):**
+     - Consultar `app_settings` relevantes y ejecutar `validatePublicOrderDeliveryGate`. Retornar `403 STORE_CLOSED` o `422 INVALID_DELIVERY_DATE` (con `next_valid_date`) antes de insertar el pedido.
+  5. **Sincronización en `/admin/settings` (`src/app/admin/settings/page.tsx`):**
+     - Sincronía bidireccional `store_status ↔ store_vacation_config.enabled` (`open` ↔ `enabled: false`, `enabled: true` desde `open` → `vacation_preorder`, `enabled: false` desde `vacation_preorder` → `open`).
+     - `applyNewYearPreset` usando `getBogotaDateString()` y `<input>` de `reopenTime` con `key` reactivo.
+  6. **PARKING LOT:** Migrar el `supabase.from('orders').insert(...)` directo de `src/app/b2b/dashboard/page.tsx:1172` a un endpoint server-side B2B.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `validatePublicOrderDeliveryGate` bloquea con `403 STORE_CLOSED` cuando `storeStatus === 'closed'`, bloquea con `422 INVALID_DELIVERY_DATE` fechas en receso/domingo/festivo/pre-corte devolviendo `nextValidDate`, y excluye `b2cAllowedDays` para B2B y `warehouse_pickup`.
+  - **GC-2:** `checkout/page.tsx` y `b2b/dashboard/page.tsx` rechazan fechas bloqueadas aunque se ingresen manualmente en `<input type="date">` (`.valid`).
+  - **GC-3:** `buildStorefrontRuntimeConfig` precalcula `nextValidDeliveryDate` e `isVacationRecessActive`, y `StorefrontHeader` prioriza `closed` y `vacation_preorder` sobre `global_banner`.
+  - **GC-4:** `admin/settings/page.tsx` mantiene sincronizados `store_status` y `store_vacation_config.enabled` sin errores de zona horaria.
+  - **GC-5:** `tests/orders/deliveryDateGate.test.ts`, `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs --test` y `node scripts/audit-bogota-dates.mjs` pasan al 100%.

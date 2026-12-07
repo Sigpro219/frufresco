@@ -1131,7 +1131,7 @@ export default function B2BDashboard() {
             return;
         }
 
-        if (deliveryDate < minDeliveryDate || !isValidDeliveryDate(deliveryDate, allowSundays, allowHolidays, vacationConfig)) {
+        if (deliveryDate < minDeliveryDate || !isValidDeliveryDate(deliveryDate, allowSundays, allowHolidays, vacationConfig).valid) {
             const corrected = formatDateToYYYYMMDD(getNextValidDeliveryDate(deliveryDate < minDeliveryDate ? minDeliveryDate : deliveryDate, allowSundays, allowHolidays, vacationConfig));
             setDeliveryDate(corrected);
             const msg = `La fecha seleccionada cae en un día sin despacho (domingo, festivo o receso operativo). Se ajustó automáticamente al primer día hábil: ${corrected}.`;
@@ -4612,7 +4612,7 @@ export default function B2BDashboard() {
                                     onChange={(e) => {
                                         const picked = e.target.value;
                                         if (!picked) return;
-                                        if (picked < minDeliveryDate || !isValidDeliveryDate(picked, allowSundays, allowHolidays, vacationConfig)) {
+                                        if (picked < minDeliveryDate || !isValidDeliveryDate(picked, allowSundays, allowHolidays, vacationConfig).valid) {
                                             const nextValid = formatDateToYYYYMMDD(getNextValidDeliveryDate(picked < minDeliveryDate ? minDeliveryDate : picked, allowSundays, allowHolidays, vacationConfig));
                                             setDeliveryDate(nextValid);
                                             setSubmitError(`El día seleccionado no cuenta con despacho (domingo, festivo o receso operativo). Se ajustó automáticamente al ${nextValid}.`);
