@@ -1,4 +1,4 @@
-import webpush from 'web-push';
+import * as webpush from 'web-push';
 import { verifySessionAndPermission, verifySessionAndRole } from '@/lib/auth';
 import { createAdminClient } from '@/lib/supabase';
 
