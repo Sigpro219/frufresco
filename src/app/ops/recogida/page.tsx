@@ -16,6 +16,11 @@ import RecogidaDispatchPanel, {
   OnlineOperatorPresence,
 } from '@/components/ops/RecogidaDispatchPanel';
 import {
+  buildRejectedAllDispatchClose,
+  hasUnresolvedTripItems,
+  isWarehouseCollaboratorRole,
+} from '@/lib/ops/recogidaHelpers';
+import {
   unlockAudioContext,
   startPickupAlarmLoop,
   stopPickupAlarmLoop,
@@ -82,7 +87,8 @@ export default function RecogidaPage() {
   const [loading, setLoading] = useState(true);
   const [purchases, setPurchases] = useState<RecogidaPurchase[]>([]);
   const [config, setConfig] = useState<RecogidaConfig>(DEFAULT_RECOGIDA_CONFIG);
-  const [activeTab, setActiveTab] = useState<'queue' | 'my_trip' | 'dispatch'>('queue');
+  const [activeTab, setActiveTab] = useState<'queue' | 'my_trip' | 'dispatch'>('my_trip');
+  const hasAutoInitTabRef = useRef(false);
   const [viewFilter, setViewFilter] = useState<'pending' | 'all'>('pending');
   const [selectedPurchase, setSelectedPurchase] = useState<RecogidaPurchase | null>(null);
   const [processing, setProcessing] = useState(false);
@@ -233,18 +239,21 @@ export default function RecogidaPage() {
     return () => clearInterval(interval);
   }, [fetchRecogidaData]);
 
-  // Cargar lista fallback de staff operativo para selector de despacho
+  // Cargar lista de colaboradores en bodega / recogida para selector de despacho
   useEffect(() => {
     if (!canDispatch) return;
     let cancelled = false;
     supabase
       .from('profiles')
-      .select('id, role, contact_name, company_name, email')
+      .select('id, role, contact_name, company_name, email, custom_permissions')
       .not('role', 'in', '("b2b_client","b2c_client","client")')
-      .limit(80)
+      .limit(120)
       .then(({ data }) => {
         if (cancelled || !data) return;
         const mapped = data
+          .filter((p: { role?: string | null; custom_permissions?: string[] | null }) =>
+            isWarehouseCollaboratorRole(p.role, p.custom_permissions)
+          )
           .map((p: { id: string; role?: string | null; contact_name?: string | null; company_name?: string | null; email?: string | null }) => ({
             id: p.id,
             display_name: p.contact_name || p.company_name || p.email || 'Operador',
@@ -306,10 +315,12 @@ export default function RecogidaPage() {
     };
   }, [profile?.id, profile?.contact_name, profile?.company_name, profile?.email, profile?.role, fetchRecogidaData]);
 
-  // Reloj vivo para SLA (>45s Sin respuesta) en despachos asignados
+  // Reloj vivo para SLA en despachos activos (assigned, accepted, delivered_awaiting_reception)
   useEffect(() => {
-    const hasAssigned = dispatches.some((d) => d.status === 'assigned');
-    if (!hasAssigned) return;
+    const hasActiveDispatch = dispatches.some((d) =>
+      ['assigned', 'accepted', 'delivered_awaiting_reception'].includes(d.status)
+    );
+    if (!hasActiveDispatch) return;
     const timer = setInterval(() => setNowMs(Date.now()), 5000);
     return () => clearInterval(timer);
   }, [dispatches]);
@@ -377,12 +388,24 @@ export default function RecogidaPage() {
 
   const myActiveTripId = myTripPurchases[0]?.pickup_trip_id || null;
 
-  // Auto-switch to My Trip if user already has an active claimed trip on initial load
+  // Auto-switch initial tab once auth/data settle: dispatch for supervisor without active trip, my_trip for operator
   useEffect(() => {
-    if (myTripPurchases.length > 0 && activeTab === 'queue') {
+    if (hasAutoInitTabRef.current) {
+      if (myTripPurchases.length > 0 && activeTab === 'queue') {
+        setActiveTab('my_trip');
+      }
+      return;
+    }
+    if (loading) return;
+    hasAutoInitTabRef.current = true;
+    if (myTripPurchases.length > 0) {
+      setActiveTab('my_trip');
+    } else if (canDispatch) {
+      setActiveTab('dispatch');
+    } else {
       setActiveTab('my_trip');
     }
-  }, [myTripPurchases.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [loading, canDispatch, myTripPurchases.length, activeTab]);
 
   const waves = useMemo(() => {
     return buildPickupWaves(allowedPurchases, config, { nowMs: Date.now() });
@@ -445,6 +468,10 @@ export default function RecogidaPage() {
   );
 
   const handleClaimWave = async (wave: PickupWave) => {
+    if (!canDispatch) {
+      showToast('Solo el supervisor puede asignar viajes.', 'error');
+      return;
+    }
     if (!myUserId) {
       showToast('Inicia sesión para tomar un viaje.', 'error');
       return;
@@ -694,12 +721,13 @@ export default function RecogidaPage() {
             const anyDelivered = siblingItems.some((s) =>
               ['picked_up', 'partial_pickup'].includes(s.status)
             );
+            const nowIso = new Date().toISOString();
             await supabase
               .from('pickup_dispatches')
               .update(
                 anyDelivered
-                  ? { status: 'delivered_awaiting_reception', delivered_at: new Date().toISOString() }
-                  : { status: 'cancelled' }
+                  ? { status: 'delivered_awaiting_reception', delivered_at: nowIso }
+                  : buildRejectedAllDispatchClose(nowIso)
               )
               .eq('id', purchase.pickup_dispatch_id);
           }
@@ -719,6 +747,14 @@ export default function RecogidaPage() {
 
   const handleDeliverTripToWarehouse = async () => {
     if (myTripLoadedItems.length === 0) return;
+    if (hasUnresolvedTripItems(myTripPurchases)) {
+      const unloadedCount = myTripPurchases.filter((p) => !p.pickup_loaded_at).length;
+      showToast(
+        `Aún tienes ${unloadedCount} ítem(s) pendiente(s) en el viaje: cárgalos o repórtalos como rechazados antes de entregar.`,
+        'error'
+      );
+      return;
+    }
     setDeliveringTrip(true);
     try {
       for (const item of myTripLoadedItems) {
@@ -782,7 +818,7 @@ export default function RecogidaPage() {
 
       if (typeof navigator !== 'undefined') navigator.vibrate?.(60);
       showToast(`Viaje entregado en bodega (${myTripLoadedKg} kg · ${myTripLoadedItems.length} ítems).`);
-      setActiveTab('queue');
+      setActiveTab(canDispatch ? 'dispatch' : 'my_trip');
       await fetchRecogidaData(true);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Error entregando viaje en bodega', 'error');
@@ -967,14 +1003,18 @@ export default function RecogidaPage() {
       <div className="ops-recogida-sticky-shell">
         <OpsMobileHudBar
           sticky={false}
-          primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : 'Cola'}
+          primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : canDispatch ? 'Despacho' : 'Mi Viaje'}
           primaryValue={
             myTripPurchases.length > 0
               ? `${myTripLoadedKg}/${config.cart_capacity_kg} kg`
-              : `${waves.length} ${waves.length === 1 ? 'viaje' : 'viajes'}`
+              : canDispatch
+                ? `${availableForDispatch.length} pendientes`
+                : 'En espera'
           }
           primaryAccent={myTripPurchases.length > 0 ? 'green' : waves.some((w) => w.maturity === 'urgent') ? 'amber' : 'neutral'}
-          onPrimaryClick={() => setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : 'queue')}
+          onPrimaryClick={() =>
+            setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : canDispatch ? 'dispatch' : 'my_trip')
+          }
           completed={deliveredCount}
           total={allowedPurchases.length}
           desktopExtra={
@@ -1050,40 +1090,6 @@ export default function RecogidaPage() {
 
         {/* Tab Bar dentro del sticky shell */}
         <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0 0.9rem 0.65rem', display: 'flex', gap: '0.5rem' }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('queue')}
-            style={{
-              flex: 1,
-              minHeight: '46px',
-              borderRadius: '12px',
-              border: `1.5px solid ${activeTab === 'queue' ? '#10B981' : 'var(--ops-border)'}`,
-              backgroundColor: activeTab === 'queue' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
-              color: activeTab === 'queue' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
-              fontWeight: 900,
-              fontSize: '0.86rem',
-              cursor: 'pointer',
-            }}
-          >
-            Cola ({waves.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('my_trip')}
-            style={{
-              flex: 1,
-              minHeight: '46px',
-              borderRadius: '12px',
-              border: `1.5px solid ${activeTab === 'my_trip' ? '#10B981' : 'var(--ops-border)'}`,
-              backgroundColor: activeTab === 'my_trip' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
-              color: activeTab === 'my_trip' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
-              fontWeight: 900,
-              fontSize: '0.86rem',
-              cursor: 'pointer',
-            }}
-          >
-            Mi Viaje ({myTripPurchases.length})
-          </button>
           {canDispatch && (
             <button
               type="button"
@@ -1108,36 +1114,47 @@ export default function RecogidaPage() {
               Despacho ({availableForDispatch.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setActiveTab('my_trip')}
+            style={{
+              flex: 1,
+              minHeight: '46px',
+              borderRadius: '12px',
+              border: `1.5px solid ${activeTab === 'my_trip' ? '#10B981' : 'var(--ops-border)'}`,
+              backgroundColor: activeTab === 'my_trip' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+              color: activeTab === 'my_trip' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+              fontWeight: 900,
+              fontSize: '0.86rem',
+              cursor: 'pointer',
+            }}
+          >
+            Mi Viaje ({myTripPurchases.length})
+          </button>
+          {canDispatch && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('queue')}
+              style={{
+                flex: 1,
+                minHeight: '46px',
+                borderRadius: '12px',
+                border: `1.5px solid ${activeTab === 'queue' ? '#10B981' : 'var(--ops-border)'}`,
+                backgroundColor: activeTab === 'queue' ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
+                color: activeTab === 'queue' ? 'var(--ops-pill-done-text)' : 'var(--ops-text)',
+                fontWeight: 900,
+                fontSize: '0.86rem',
+                cursor: 'pointer',
+              }}
+            >
+              Cola ({waves.length})
+            </button>
+          )}
         </div>
       </div>
 
       {/* Main Content */}
       <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0.85rem 0.9rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-        {!shiftAlertsActive && (
-          <button
-            type="button"
-            onClick={handleActivateShiftAlerts}
-            style={{
-              width: '100%',
-              minHeight: '46px',
-              padding: '0.6rem 0.85rem',
-              borderRadius: '12px',
-              border: '1px solid var(--ops-card-partial-border)',
-              backgroundColor: 'var(--ops-card-partial-bg)',
-              color: 'var(--ops-pill-partial-text)',
-              fontWeight: 800,
-              fontSize: '0.84rem',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
-              cursor: 'pointer',
-            }}
-          >
-            <Bell size={16} />
-            Iniciar Turno / Activar Alertas Sonoras y Push
-          </button>
-        )}
 
         {myAwaitingReceptionDispatches.length > 0 && (
           <div
@@ -1195,7 +1212,7 @@ export default function RecogidaPage() {
             onAssignPackage={handleAssignPackage}
             onReassignDispatch={handleReassignDispatch}
           />
-        ) : activeTab === 'queue' ? (
+        ) : activeTab === 'queue' && canDispatch ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
             {waves.length === 0 ? (
               <div
@@ -1280,22 +1297,28 @@ export default function RecogidaPage() {
                   alignItems: 'center',
                 }}
               >
-                <span style={{ fontWeight: 700 }}>No tienes un viaje activo en tu zorrito.</span>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('queue')}
-                  style={{
-                    padding: '0.65rem 1.1rem',
-                    borderRadius: '10px',
-                    border: 'none',
-                    backgroundColor: 'var(--ops-primary)',
-                    color: '#FFFFFF',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Ir a Cola de Viajes
-                </button>
+                <span style={{ fontWeight: 700 }}>
+                  {canDispatch
+                    ? 'No tienes un viaje activo en tu zorrito.'
+                    : 'Esperando asignación de grupo por el Supervisor de Recogida.'}
+                </span>
+                {canDispatch && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('dispatch')}
+                    style={{
+                      padding: '0.65rem 1.1rem',
+                      borderRadius: '10px',
+                      border: 'none',
+                      backgroundColor: 'var(--ops-primary)',
+                      color: '#FFFFFF',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Ir a Despacho
+                  </button>
+                )}
               </div>
             ) : (
               <>

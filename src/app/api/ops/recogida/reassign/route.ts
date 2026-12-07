@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { sendPickupDispatchPush, verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
+import { canReassignDispatchStatus } from '@/lib/ops/recogidaHelpers';
 
 export async function POST(request: Request) {
   try {
@@ -31,23 +32,30 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Despacho no encontrado.' }, { status: 404 });
     }
 
-    if (current.status !== 'assigned') {
+    if (!canReassignDispatchStatus(current.status)) {
       return NextResponse.json(
-        { error: `Solo se puede reasignar un despacho en estado assigned (actual: ${current.status}).` },
+        { error: `Solo se puede reasignar un despacho en estado assigned o accepted (actual: ${current.status}).` },
         { status: 409 }
       );
     }
 
     const nowIso = new Date().toISOString();
+    const prevNotes = String(current.notes || '').trim();
+    const reassignTag = `Reasignado desde ${current.status} (${current.assigned_to?.slice(0, 8) || 'N/A'}) a ${targetUserId.slice(0, 8)} @ ${nowIso}`;
+    const mergedNotes = prevNotes ? `${prevNotes} | ${reassignTag}` : reassignTag;
+
     const { data: updated, error: updDispatchErr } = await admin
       .from('pickup_dispatches')
       .update({
         assigned_to: targetUserId,
         assigned_by: auth.userId,
-        assigned_at: nowIso,
+        status: 'assigned',
+        accepted_at: null,
+        assigned_at: current.assigned_at || nowIso,
+        notes: mergedNotes,
       })
       .eq('id', dispatchId)
-      .eq('status', 'assigned')
+      .in('status', ['assigned', 'accepted'])
       .select('*')
       .single();
 
@@ -58,6 +66,7 @@ export async function POST(request: Request) {
       );
     }
 
+    // Actualiza pickup_claimed_by en ítems aún pendientes, preservando pickup_loaded_at / picked_up_quantity ya registrados
     const { error: updPurchasesErr } = await admin
       .from('purchases')
       .update({

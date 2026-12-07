@@ -2,8 +2,6 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  CheckSquare,
-  Square,
   Send,
   Users,
   AlertTriangle,
@@ -12,12 +10,25 @@ import {
   MapPin,
   PackageCheck,
   Scale,
+  GripVertical,
+  FolderPlus,
+  Sparkles,
+  X,
+  Tv,
+  Copy,
+  Check,
+  Search,
 } from 'lucide-react';
 import {
   RecogidaPurchase,
   estimatePurchaseWeightKg,
   resolveBodegaAndPuesto,
 } from '@/lib/ops/recogidaWaveEngine';
+import {
+  canReassignDispatchStatus,
+  formatSlaDuration,
+  isWarehouseCollaboratorRole,
+} from '@/lib/ops/recogidaHelpers';
 
 export interface PickupDispatchRecord {
   id: string;
@@ -41,6 +52,12 @@ export interface OnlineOperatorPresence {
   online_at: string;
 }
 
+interface DraftGroup {
+  id: string;
+  name: string;
+  itemIds: string[];
+}
+
 interface RecogidaDispatchPanelProps {
   availablePurchases: RecogidaPurchase[];
   dispatches: PickupDispatchRecord[];
@@ -51,6 +68,22 @@ interface RecogidaDispatchPanelProps {
   reassigningId: string | null;
   onAssignPackage: (purchaseIds: string[], targetUserId: string) => Promise<boolean>;
   onReassignDispatch: (dispatchId: string, targetUserId: string) => Promise<void>;
+}
+
+const BODEGA_PALETTE = [
+  { bg: 'rgba(16, 185, 129, 0.16)', border: '#10B981', text: '#34D399' },
+  { bg: 'rgba(56, 189, 248, 0.16)', border: '#38BDF8', text: '#7DD3FC' },
+  { bg: 'rgba(245, 158, 11, 0.16)', border: '#F59E0B', text: '#FCD34D' },
+  { bg: 'rgba(168, 85, 247, 0.16)', border: '#A855F7', text: '#D8B4FE' },
+  { bg: 'rgba(244, 63, 94, 0.16)', border: '#F43F5E', text: '#FDA4AF' },
+];
+
+function getBodegaBadgeStyle(bodegaKey: string) {
+  let hash = 0;
+  for (let i = 0; i < bodegaKey.length; i++) {
+    hash = (hash * 31 + bodegaKey.charCodeAt(i)) >>> 0;
+  }
+  return BODEGA_PALETTE[hash % BODEGA_PALETTE.length];
 }
 
 export default function RecogidaDispatchPanel({
@@ -64,18 +97,28 @@ export default function RecogidaDispatchPanel({
   onAssignPackage,
   onReassignDispatch,
 }: RecogidaDispatchPanelProps) {
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
-  const [targetUserId, setTargetUserId] = useState<string>('');
+  const [groups, setGroups] = useState<DraftGroup[]>([]);
+  const [groupTargets, setGroupTargets] = useState<Record<string, string>>({});
   const [reassignTargets, setReassignTargets] = useState<Record<string, string>>({});
+  const [dragItemId, setDragItemId] = useState<string | null>(null);
+  const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
+  const [tabletUrl, setTabletUrl] = useState<string | null>(null);
+  const [tabletCopied, setTabletCopied] = useState(false);
+  const [loadingTablet, setLoadingTablet] = useState(false);
+  const [operatorSearch, setOperatorSearch] = useState<Record<string, string>>({});
+  const [purchaseSearch, setPurchaseSearch] = useState<string>('');
 
   const operatorOptions = useMemo(() => {
+    const fallbackIds = new Set(fallbackOperators.map((fb) => fb.id));
     const map = new Map<string, { id: string; label: string; online: boolean }>();
     for (const op of onlineOperators) {
-      map.set(op.user_id, {
-        id: op.user_id,
-        label: `${op.display_name} (En línea)`,
-        online: true,
-      });
+      if (isWarehouseCollaboratorRole(op.role) || fallbackIds.has(op.user_id)) {
+        map.set(op.user_id, {
+          id: op.user_id,
+          label: `${op.display_name} (${op.role || 'Bodega'} · En línea)`,
+          online: true,
+        });
+      }
     }
     for (const fb of fallbackOperators) {
       if (!map.has(fb.id)) {
@@ -98,17 +141,34 @@ export default function RecogidaDispatchPanel({
     return m;
   }, [onlineOperators, fallbackOperators]);
 
-  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const purchaseById = useMemo(() => {
+    const m = new Map<string, RecogidaPurchase>();
+    for (const p of availablePurchases) m.set(p.id, p);
+    return m;
+  }, [availablePurchases]);
 
-  const selectedSummary = useMemo(() => {
-    const items = availablePurchases.filter((p) => selectedSet.has(p.id));
-    const totalKg =
-      Math.round(items.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, false), 0) * 10) / 10;
-    const bodegas = Array.from(
-      new Set(items.map((p) => resolveBodegaAndPuesto(p).bodegaLabel))
-    );
-    return { count: items.length, totalKg, bodegas };
-  }, [availablePurchases, selectedSet]);
+  // Limpiar ítems que ya no están disponibles
+  const validGroups = useMemo(() => {
+    return groups
+      .map((g) => ({
+        ...g,
+        itemIds: g.itemIds.filter((id) => purchaseById.has(id)),
+      }))
+      .filter((g) => g.itemIds.length > 0);
+  }, [groups, purchaseById]);
+
+  const groupedItemIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const g of validGroups) {
+      for (const id of g.itemIds) set.add(id);
+    }
+    return set;
+  }, [validGroups]);
+
+  const ungroupedPurchases = useMemo(
+    () => availablePurchases.filter((p) => !groupedItemIds.has(p.id)),
+    [availablePurchases, groupedItemIds]
+  );
 
   const activeDispatches = useMemo(
     () =>
@@ -118,24 +178,135 @@ export default function RecogidaDispatchPanel({
     [dispatches]
   );
 
-  const toggleItem = (id: string) => {
-    setSelectedIds((prev) =>
-      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+  const nextGroupNumber = useMemo(() => {
+    return validGroups.length + 1;
+  }, [validGroups.length]);
+
+  const addItemToGroup = (itemId: string, groupId: string) => {
+    setGroups((prev) =>
+      prev.map((g) => {
+        const cleaned = g.itemIds.filter((x) => x !== itemId);
+        if (g.id === groupId) {
+          return { ...g, itemIds: [...cleaned, itemId] };
+        }
+        return { ...g, itemIds: cleaned };
+      }).filter((g) => g.itemIds.length > 0)
     );
   };
 
-  const handleAssignClick = async () => {
-    const resolvedTarget = targetUserId || operatorOptions[0]?.id || '';
-    if (selectedIds.length === 0 || !resolvedTarget) return;
-    const ok = await onAssignPackage(selectedIds, resolvedTarget);
+  const mergeItemsIntoNewGroup = (sourceId: string, targetId: string) => {
+    if (sourceId === targetId) return;
+    const newId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setGroups((prev) => {
+      const stripped = prev
+        .map((g) => ({
+          ...g,
+          itemIds: g.itemIds.filter((x) => x !== sourceId && x !== targetId),
+        }))
+        .filter((g) => g.itemIds.length > 0);
+      return [
+        ...stripped,
+        {
+          id: newId,
+          name: `Grupo ${stripped.length + 1}`,
+          itemIds: [targetId, sourceId],
+        },
+      ];
+    });
+  };
+
+  const createSingleOrAppendGroup = (itemId: string) => {
+    if (validGroups.length > 0) {
+      const lastGroup = validGroups[validGroups.length - 1];
+      if (lastGroup.itemIds.length < 3) {
+        addItemToGroup(itemId, lastGroup.id);
+        return;
+      }
+    }
+    const newId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setGroups((prev) => [
+      ...prev.filter((g) => g.itemIds.some((id) => purchaseById.has(id))),
+      {
+        id: newId,
+        name: `Grupo ${nextGroupNumber}`,
+        itemIds: [itemId],
+      },
+    ]);
+  };
+
+  const removeItemFromGroup = (groupId: string, itemId: string) => {
+    setGroups((prev) =>
+      prev
+        .map((g) =>
+          g.id === groupId
+            ? { ...g, itemIds: g.itemIds.filter((x) => x !== itemId) }
+            : g
+        )
+        .filter((g) => g.itemIds.length > 0)
+    );
+  };
+
+  const handleSuggestByBodega = () => {
+    const byBodega = new Map<string, RecogidaPurchase[]>();
+    for (const p of ungroupedPurchases) {
+      const loc = resolveBodegaAndPuesto(p);
+      const list = byBodega.get(loc.bodegaKey) || [];
+      list.push(p);
+      byBodega.set(loc.bodegaKey, list);
+    }
+
+    const suggested: DraftGroup[] = [];
+    let idx = validGroups.length + 1;
+    for (const [, list] of byBodega.entries()) {
+      for (let i = 0; i < list.length; i += 3) {
+        const chunk = list.slice(i, i + 3);
+        suggested.push({
+          id: `grp-${Date.now()}-${idx}`,
+          name: `Grupo ${idx}`,
+          itemIds: chunk.map((c) => c.id),
+        });
+        idx++;
+      }
+    }
+
+    if (suggested.length > 0) {
+      setGroups((prev) => [...prev.filter((g) => g.itemIds.some((id) => purchaseById.has(id))), ...suggested]);
+    }
+  };
+
+  const handleAssignGroup = async (group: DraftGroup, explicitTargetId?: string) => {
+    const targetUserId = explicitTargetId || groupTargets[group.id] || operatorOptions[0]?.id || '';
+    if (group.itemIds.length === 0 || !targetUserId) return;
+    const ok = await onAssignPackage(group.itemIds, targetUserId);
     if (ok) {
-      setSelectedIds([]);
+      setGroups((prev) => prev.filter((g) => g.id !== group.id));
+    }
+  };
+
+  const handleProvisionTabletUrl = async () => {
+    setLoadingTablet(true);
+    try {
+      const res = await fetch('/api/ops/recogida/display', { method: 'POST' });
+      const json = await res.json();
+      if (res.ok && json?.token && typeof window !== 'undefined') {
+        const url = `${window.location.origin}/display/recogida?token=${encodeURIComponent(json.token)}`;
+        setTabletUrl(url);
+        try {
+          await navigator.clipboard?.writeText(url);
+          setTabletCopied(true);
+          setTimeout(() => setTabletCopied(false), 2500);
+        } catch {
+          // ignore clipboard errors
+        }
+      }
+    } finally {
+      setLoadingTablet(false);
     }
   };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
-      {/* Conectados en turno */}
+      {/* Conectados en turno + Enlace Tablet en Planta */}
       <div
         style={{
           padding: '0.75rem 0.85rem',
@@ -144,7 +315,7 @@ export default function RecogidaDispatchPanel({
           backgroundColor: 'var(--ops-surface)',
           display: 'flex',
           flexDirection: 'column',
-          gap: '0.45rem',
+          gap: '0.55rem',
         }}
       >
         <div
@@ -153,6 +324,7 @@ export default function RecogidaDispatchPanel({
             alignItems: 'center',
             justifyContent: 'space-between',
             gap: '0.5rem',
+            flexWrap: 'wrap',
           }}
         >
           <span
@@ -168,7 +340,56 @@ export default function RecogidaDispatchPanel({
             <Users size={15} style={{ color: '#10B981' }} />
             Operadores en turno ({onlineOperators.length} en línea)
           </span>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={handleProvisionTabletUrl}
+              disabled={loadingTablet}
+              style={{
+                minHeight: '34px',
+                padding: '0 0.7rem',
+                borderRadius: '9px',
+                border: '1px solid var(--ops-border)',
+                backgroundColor: 'var(--ops-chip-bg)',
+                color: 'var(--ops-text)',
+                fontSize: '0.74rem',
+                fontWeight: 800,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                cursor: 'pointer',
+              }}
+            >
+              {tabletCopied ? <Check size={13} style={{ color: '#10B981' }} /> : <Tv size={13} style={{ color: '#38BDF8' }} />}
+              {loadingTablet ? 'Generando...' : tabletCopied ? 'Enlace Tablet Copiado' : 'Tablet Planta'}
+            </button>
+            {tabletUrl && (
+              <a
+                href={tabletUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                style={{
+                  minHeight: '34px',
+                  padding: '0 0.65rem',
+                  borderRadius: '9px',
+                  backgroundColor: '#0C4A6E',
+                  color: '#E0F2FE',
+                  fontSize: '0.74rem',
+                  fontWeight: 800,
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                }}
+              >
+                <Copy size={12} />
+                Abrir Tablero
+              </a>
+            )}
+          </div>
         </div>
+
         {onlineOperators.length === 0 ? (
           <span style={{ fontSize: '0.78rem', color: 'var(--ops-text-muted)' }}>
             Ningún operador conectado en /ops/recogida aún (puedes asignar igual desde el selector).
@@ -205,184 +426,384 @@ export default function RecogidaDispatchPanel({
         )}
       </div>
 
-      {/* Barra de armado de paquete */}
-      {selectedSummary.count > 0 && (
-        <div
-          style={{
-            padding: '0.85rem',
-            borderRadius: '14px',
-            border: '1.5px solid #10B981',
-            backgroundColor: 'var(--ops-surface)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '0.65rem',
-          }}
-        >
+      {/* Grupos armados (Carpetas Drag & Drop) */}
+      {validGroups.length > 0 && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
           <div
             style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '0.5rem',
-              flexWrap: 'wrap',
+              fontSize: '0.78rem',
+              fontWeight: 800,
+              color: '#10B981',
+              textTransform: 'uppercase',
             }}
           >
-            <span
-              style={{
-                fontSize: '0.92rem',
-                fontWeight: 900,
-                color: 'var(--ops-text)',
-                fontVariantNumeric: 'tabular-nums',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              <Scale size={16} style={{ color: '#10B981' }} />
-              Paquete: {selectedSummary.count} ítem(s) · {selectedSummary.totalKg} kg
-            </span>
-            <span style={{ fontSize: '0.76rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
-              {selectedSummary.bodegas.join(' · ')}
-            </span>
+            Grupos listos para asignar ({validGroups.length})
           </div>
 
-          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-            <select
-              value={targetUserId || operatorOptions[0]?.id || ''}
-              onChange={(e) => setTargetUserId(e.target.value)}
-              style={{
-                flex: 1,
-                minWidth: '200px',
-                minHeight: '46px',
-                padding: '0.5rem 0.75rem',
-                borderRadius: '10px',
-                border: '1px solid var(--ops-border)',
-                backgroundColor: 'var(--ops-chip-bg)',
-                color: 'var(--ops-text)',
-                fontWeight: 700,
-                fontSize: '0.88rem',
-              }}
-            >
-              {operatorOptions.length === 0 && (
-                <option value="">Sin operadores disponibles</option>
-              )}
-              {operatorOptions.map((op) => (
-                <option key={op.id} value={op.id}>
-                  {op.label}
-                </option>
-              ))}
-            </select>
+          {validGroups.map((group) => {
+            const items = group.itemIds
+              .map((id) => purchaseById.get(id))
+              .filter(Boolean) as RecogidaPurchase[];
+            const totalKg =
+              Math.round(items.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, false), 0) * 10) / 10;
+            const bodegas = Array.from(new Set(items.map((p) => resolveBodegaAndPuesto(p).bodegaLabel)));
+            const resolvedTarget = groupTargets[group.id] || operatorOptions[0]?.id || '';
+            const isOver = dragOverTarget === group.id;
 
-            <button
-              type="button"
-              disabled={assigning || operatorOptions.length === 0}
-              onClick={handleAssignClick}
-              style={{
-                minHeight: '46px',
-                padding: '0 1.15rem',
-                borderRadius: '10px',
-                border: 'none',
-                backgroundColor: '#10B981',
-                color: '#031810',
-                fontWeight: 900,
-                fontSize: '0.9rem',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                cursor: assigning ? 'not-allowed' : 'pointer',
-              }}
-            >
-              <Send size={16} />
-              {assigning ? 'ASIGNANDO...' : 'ASIGNAR PAQUETE'}
-            </button>
-          </div>
+            return (
+              <div
+                key={group.id}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOverTarget(group.id);
+                }}
+                onDragLeave={() => setDragOverTarget(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverTarget(null);
+                  const droppedId = e.dataTransfer.getData('text/plain') || dragItemId;
+                  if (droppedId) {
+                    addItemToGroup(droppedId, group.id);
+                  }
+                  setDragItemId(null);
+                }}
+                style={{
+                  padding: '0.85rem',
+                  borderRadius: '14px',
+                  border: isOver ? '2px dashed #38BDF8' : '1.5px solid #10B981',
+                  backgroundColor: 'var(--ops-surface)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.6rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  <span style={{ fontWeight: 900, fontSize: '0.94rem', color: 'var(--ops-text)', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Scale size={16} style={{ color: '#10B981' }} />
+                    {group.name} · {items.length} pedido(s) · {totalKg} kg
+                  </span>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
+                    {bodegas.join(' · ')}
+                  </span>
+                </div>
+
+                {/* Chips de ítems dentro de la carpeta/grupo */}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+                  {items.map((it) => {
+                    const loc = resolveBodegaAndPuesto(it);
+                    const badge = getBodegaBadgeStyle(loc.bodegaKey);
+                    const acct = it.product?.accounting_id ? `#${it.product.accounting_id} ` : '';
+                    return (
+                      <div
+                        key={it.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          padding: '0.32rem 0.55rem',
+                          borderRadius: '10px',
+                          border: `1px solid ${badge.border}`,
+                          backgroundColor: badge.bg,
+                          color: 'var(--ops-text)',
+                          fontSize: '0.76rem',
+                          fontWeight: 800,
+                        }}
+                      >
+                        <span>
+                          {acct}
+                          {(it.product?.name || 'PRODUCTO').toUpperCase()} ({it.quantity} {it.purchase_unit || 'Kg'})
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Quitar del grupo"
+                          onClick={() => removeItemFromGroup(group.id, it.id)}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            color: 'var(--ops-text-muted)',
+                            cursor: 'pointer',
+                            padding: 0,
+                            display: 'inline-flex',
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {(() => {
+                  const opQuery = (operatorSearch[group.id] || '').trim().toLowerCase();
+                  const filteredOps = opQuery
+                    ? operatorOptions.filter((op) => op.label.toLowerCase().includes(opQuery))
+                    : operatorOptions;
+                  const effectiveTarget =
+                    (filteredOps.some((o) => o.id === resolvedTarget) ? resolvedTarget : filteredOps[0]?.id) || '';
+
+                  return (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                      <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                        <Search
+                          size={15}
+                          style={{
+                            position: 'absolute',
+                            left: '0.7rem',
+                            color: 'var(--ops-text-muted)',
+                            pointerEvents: 'none',
+                          }}
+                        />
+                        <input
+                          type="text"
+                          value={operatorSearch[group.id] || ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setOperatorSearch((prev) => ({ ...prev, [group.id]: val }));
+                            const q = val.trim().toLowerCase();
+                            const firstMatch = q
+                              ? operatorOptions.find((op) => op.label.toLowerCase().includes(q))
+                              : operatorOptions[0];
+                            if (firstMatch) {
+                              setGroupTargets((prev) => ({ ...prev, [group.id]: firstMatch.id }));
+                            }
+                          }}
+                          placeholder="Buscar colaborador en bodega..."
+                          style={{
+                            width: '100%',
+                            minHeight: '40px',
+                            padding: '0.4rem 0.7rem 0.4rem 2.1rem',
+                            borderRadius: '10px',
+                            border: '1px solid var(--ops-border)',
+                            backgroundColor: 'var(--ops-chip-bg)',
+                            color: 'var(--ops-text)',
+                            fontSize: '0.84rem',
+                            fontWeight: 700,
+                          }}
+                        />
+                      </div>
+
+                      <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                        <select
+                          value={effectiveTarget}
+                          onChange={(e) =>
+                            setGroupTargets((prev) => ({ ...prev, [group.id]: e.target.value }))
+                          }
+                          style={{
+                            flex: 1,
+                            minWidth: '190px',
+                            minHeight: '44px',
+                            padding: '0.45rem 0.7rem',
+                            borderRadius: '10px',
+                            border: '1px solid var(--ops-border)',
+                            backgroundColor: 'var(--ops-chip-bg)',
+                            color: 'var(--ops-text)',
+                            fontWeight: 700,
+                            fontSize: '0.86rem',
+                          }}
+                        >
+                          {filteredOps.length === 0 && (
+                            <option value="">Sin colaboradores de bodega coincidente</option>
+                          )}
+                          {filteredOps.map((op) => (
+                            <option key={op.id} value={op.id}>
+                              {op.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          disabled={assigning || !effectiveTarget}
+                          onClick={() => handleAssignGroup(group, effectiveTarget)}
+                          style={{
+                            minHeight: '44px',
+                            padding: '0 1.05rem',
+                            borderRadius: '10px',
+                            border: 'none',
+                            backgroundColor: '#10B981',
+                            color: '#031810',
+                            fontWeight: 900,
+                            fontSize: '0.88rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            cursor: assigning || !effectiveTarget ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <Send size={15} />
+                          {assigning ? 'ASIGNANDO...' : 'ASIGNAR GRUPO'}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Listado de compras disponibles para agrupar */}
+      {/* Listado de compras pendientes (Arrastra una sobre otra para crear grupo) */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
         <div
           style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            fontSize: '0.78rem',
-            fontWeight: 800,
-            color: 'var(--ops-text-muted)',
-            textTransform: 'uppercase',
+            gap: '0.5rem',
+            flexWrap: 'wrap',
           }}
         >
-          <span>Compras listas para agrupar ({availablePurchases.length})</span>
-          {selectedIds.length > 0 && (
+          <span
+            style={{
+              fontSize: '0.78rem',
+              fontWeight: 800,
+              color: 'var(--ops-text-muted)',
+              textTransform: 'uppercase',
+            }}
+          >
+            Compras pendientes ({ungroupedPurchases.length}) · Arrastra una sobre otra para agrupar
+          </span>
+
+          {ungroupedPurchases.length >= 1 && (
             <button
               type="button"
-              onClick={() => setSelectedIds([])}
+              onClick={handleSuggestByBodega}
               style={{
-                background: 'transparent',
-                border: 'none',
-                color: 'var(--ops-primary)',
+                minHeight: '32px',
+                padding: '0 0.7rem',
+                borderRadius: '8px',
+                border: '1px solid #10B981',
+                backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                color: '#34D399',
                 fontWeight: 800,
-                fontSize: '0.76rem',
+                fontSize: '0.75rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
                 cursor: 'pointer',
               }}
             >
-              Limpiar selección
+              <Sparkles size={13} />
+              Sugerir Grupos por Bodega
             </button>
           )}
         </div>
 
-        {availablePurchases.length === 0 ? (
+        {ungroupedPurchases.length > 0 && (
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+            <Search
+              size={15}
+              style={{
+                position: 'absolute',
+                left: '0.7rem',
+                color: 'var(--ops-text-muted)',
+                pointerEvents: 'none',
+              }}
+            />
+            <input
+              type="text"
+              value={purchaseSearch}
+              onChange={(e) => setPurchaseSearch(e.target.value)}
+              placeholder="Buscar compra pendiente por #ID, producto, bodega o proveedor..."
+              style={{
+                width: '100%',
+                minHeight: '40px',
+                padding: '0.4rem 0.7rem 0.4rem 2.1rem',
+                borderRadius: '10px',
+                border: '1px solid var(--ops-border)',
+                backgroundColor: 'var(--ops-chip-bg)',
+                color: 'var(--ops-text)',
+                fontSize: '0.84rem',
+                fontWeight: 600,
+              }}
+            />
+          </div>
+        )}
+
+        {ungroupedPurchases.length === 0 ? (
           <div
             style={{
-              padding: '1.5rem 1rem',
+              padding: '1.35rem 1rem',
               textAlign: 'center',
               borderRadius: '12px',
               border: '1px dashed var(--ops-border)',
               backgroundColor: 'var(--ops-surface)',
               color: 'var(--ops-text-muted)',
               fontWeight: 700,
-              fontSize: '0.86rem',
+              fontSize: '0.85rem',
             }}
           >
-            No hay compras sueltas pendientes de asignar.
+            {availablePurchases.length === 0
+              ? 'No hay compras sueltas pendientes de asignar.'
+              : 'Todas las compras pendientes ya están agrupadas arriba listas para asignar.'}
           </div>
         ) : (
-          availablePurchases.map((item) => {
-            const checked = selectedSet.has(item.id);
+          ungroupedPurchases
+            .filter((item) => {
+              const q = purchaseSearch.trim().toLowerCase();
+              if (!q) return true;
+              const loc = resolveBodegaAndPuesto(item);
+              const hay = `${item.product?.accounting_id || ''} ${item.product?.name || ''} ${loc.bodegaLabel} ${loc.puestoLabel} ${item.provider?.name || ''}`.toLowerCase();
+              return hay.includes(q);
+            })
+            .map((item) => {
             const loc = resolveBodegaAndPuesto(item);
+            const badge = getBodegaBadgeStyle(loc.bodegaKey);
             const estKg = estimatePurchaseWeightKg(item, false);
             const acct = item.product?.accounting_id ? `#${item.product.accounting_id}` : '';
+            const isDropTarget = dragOverTarget === item.id;
+
             return (
-              <button
+              <div
                 key={item.id}
-                type="button"
-                onClick={() => toggleItem(item.id)}
+                draggable
+                onDragStart={(e) => {
+                  setDragItemId(item.id);
+                  e.dataTransfer.setData('text/plain', item.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                }}
+                onDragEnd={() => {
+                  setDragItemId(null);
+                  setDragOverTarget(null);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragItemId !== item.id) setDragOverTarget(item.id);
+                }}
+                onDragLeave={() => setDragOverTarget(null)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOverTarget(null);
+                  const sourceId = e.dataTransfer.getData('text/plain') || dragItemId;
+                  if (sourceId && sourceId !== item.id) {
+                    mergeItemsIntoNewGroup(sourceId, item.id);
+                  }
+                  setDragItemId(null);
+                }}
                 style={{
                   width: '100%',
-                  minHeight: '56px',
-                  textAlign: 'left',
-                  padding: '0.7rem 0.85rem',
+                  minHeight: '58px',
+                  padding: '0.7rem 0.8rem',
                   borderRadius: '12px',
-                  border: checked ? '1.5px solid #10B981' : '1px solid var(--ops-border)',
-                  backgroundColor: checked ? 'var(--ops-card-done-bg)' : 'var(--ops-surface)',
+                  border: isDropTarget
+                    ? '2px dashed #38BDF8'
+                    : `1px solid ${badge.border}`,
+                  backgroundColor: isDropTarget ? 'rgba(56, 189, 248, 0.14)' : 'var(--ops-surface)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
-                  gap: '0.75rem',
-                  cursor: 'pointer',
+                  gap: '0.65rem',
+                  cursor: 'grab',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', minWidth: 0 }}>
-                  {checked ? (
-                    <CheckSquare size={20} style={{ color: '#10B981', flexShrink: 0 }} />
-                  ) : (
-                    <Square size={20} style={{ color: 'var(--ops-text-muted)', flexShrink: 0 }} />
-                  )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem', minWidth: 0 }}>
+                  <GripVertical size={18} style={{ color: 'var(--ops-text-muted)', flexShrink: 0 }} />
                   <div style={{ minWidth: 0 }}>
                     <div
                       style={{
                         fontWeight: 800,
-                        fontSize: '0.94rem',
+                        fontSize: '0.92rem',
                         color: 'var(--ops-text)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -402,29 +823,65 @@ export default function RecogidaDispatchPanel({
                         flexWrap: 'wrap',
                       }}
                     >
-                      <span style={{ color: '#10B981', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                        <MapPin size={12} /> {loc.bodegaLabel} · {loc.puestoLabel}
+                      <span
+                        style={{
+                          padding: '0.1rem 0.45rem',
+                          borderRadius: '999px',
+                          backgroundColor: badge.bg,
+                          color: badge.text,
+                          fontWeight: 800,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '3px',
+                        }}
+                      >
+                        <MapPin size={11} /> {loc.bodegaLabel} · {loc.puestoLabel}
                       </span>
                       <span>· {item.provider?.name || 'Proveedor'}</span>
                     </div>
                   </div>
                 </div>
 
-                <div style={{ textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
-                  <div style={{ fontWeight: 900, fontSize: '0.95rem', color: 'var(--ops-primary)' }}>
-                    {item.quantity} {item.purchase_unit || 'Kg'}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexShrink: 0 }}>
+                  <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                    <div style={{ fontWeight: 900, fontSize: '0.92rem', color: 'var(--ops-primary)' }}>
+                      {item.quantity} {item.purchase_unit || 'Kg'}
+                    </div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>
+                      ~{estKg} kg
+                    </div>
                   </div>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--ops-text-muted)' }}>
-                    ~{estKg} kg
-                  </div>
+
+                  <button
+                    type="button"
+                    title="Agregar a grupo (toque rápido)"
+                    onClick={() => createSingleOrAppendGroup(item.id)}
+                    style={{
+                      minHeight: '36px',
+                      padding: '0 0.55rem',
+                      borderRadius: '8px',
+                      border: '1px solid var(--ops-border)',
+                      backgroundColor: 'var(--ops-chip-bg)',
+                      color: 'var(--ops-text)',
+                      fontWeight: 800,
+                      fontSize: '0.74rem',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <FolderPlus size={13} />
+                    Grupo
+                  </button>
                 </div>
-              </button>
+              </div>
             );
           })
         )}
       </div>
 
-      {/* Monitor de despachos vivos hasta cierre en Recepción */}
+      {/* Monitor de despachos vivos hasta cierre en Recepción (SLA en vivo + reasignación en assigned/accepted) */}
       {activeDispatches.length > 0 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.4rem' }}>
           <div
@@ -442,6 +899,7 @@ export default function RecogidaDispatchPanel({
               0,
               Math.floor((nowMs - new Date(d.assigned_at).getTime()) / 1000)
             );
+            const slaTimer = formatSlaDuration(d.assigned_at, nowMs);
             const isNoResponse = d.status === 'assigned' && elapsedSec >= 45;
             const opName = operatorNameById.get(d.assigned_to) || 'Operador';
             const selectedReassign =
@@ -449,6 +907,7 @@ export default function RecogidaDispatchPanel({
               operatorOptions.find((o) => o.id !== d.assigned_to)?.id ||
               operatorOptions[0]?.id ||
               '';
+            const canReassign = canReassignDispatchStatus(d.status);
 
             return (
               <div
@@ -478,8 +937,9 @@ export default function RecogidaDispatchPanel({
                       gap: '4px',
                       padding: '0.2rem 0.55rem',
                       borderRadius: '999px',
-                      fontSize: '0.72rem',
-                      fontWeight: 800,
+                      fontSize: '0.74rem',
+                      fontWeight: 900,
+                      fontVariantNumeric: 'tabular-nums',
                       backgroundColor: isNoResponse
                         ? '#EF4444'
                         : d.status === 'delivered_awaiting_reception'
@@ -494,23 +954,25 @@ export default function RecogidaDispatchPanel({
                   >
                     {isNoResponse ? (
                       <>
-                        <AlertTriangle size={12} /> Sin respuesta ({elapsedSec}s)
+                        <AlertTriangle size={12} /> Sin respuesta · SLA {slaTimer}
                       </>
                     ) : d.status === 'assigned' ? (
                       <>
-                        <Clock size={12} /> Esperando aceptación ({elapsedSec}s)
+                        <Clock size={12} /> Esperando aceptación · SLA {slaTimer}
                       </>
                     ) : d.status === 'accepted' ? (
-                      'En recogida'
+                      <>
+                        <Clock size={12} /> En recogida · SLA {slaTimer}
+                      </>
                     ) : (
                       <>
-                        <PackageCheck size={12} /> En espera de Recepción
+                        <PackageCheck size={12} /> En espera de Recepción · SLA {slaTimer}
                       </>
                     )}
                   </span>
                 </div>
 
-                {d.status === 'assigned' && operatorOptions.length > 0 && (
+                {canReassign && operatorOptions.length > 0 && (
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                     <select
                       value={selectedReassign}

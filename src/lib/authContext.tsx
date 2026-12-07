@@ -455,11 +455,17 @@ export function checkUserPermission(
         }
     }
 
-    // 4. Default operational access for active buyer roles into /ops/compras (respects explicit '-' deny above)
-    const normBuyerRole = String(profile.role || '').trim().toUpperCase();
+    // 4. Default operational access for active buyer & pickup operator roles (respects explicit '-' deny above)
+    const normOperationalRole = String(profile.role || '').trim().toUpperCase();
     if (
         requiredPerm === 'ops.compras' &&
-        ['COMPRADOR', 'COORDINADOR DE OPERACIONES', 'COMPRADOR ESPECIALISTA', 'LIDER DE LISTA'].includes(normBuyerRole)
+        ['COMPRADOR', 'COORDINADOR DE OPERACIONES', 'COMPRADOR ESPECIALISTA', 'LIDER DE LISTA'].includes(normOperationalRole)
+    ) {
+        return true;
+    }
+    if (
+        requiredPerm === 'ops.recogida' &&
+        ['CONDUCTOR', 'AUX DE BODEGA', 'COORDINADOR DE OPERACIONES'].includes(normOperationalRole)
     ) {
         return true;
     }

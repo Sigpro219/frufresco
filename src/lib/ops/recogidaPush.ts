@@ -10,11 +10,10 @@ const DISPATCHER_ROLES = new Set([
   'sys_admin',
   'operations',
   'coordinador de operaciones',
-  'comprador',
 ]);
 
 /**
- * Valida que el solicitante tenga sesión activa y rol/permiso para asignar o reasignar paquetes de recogida.
+ * Valida que el solicitante tenga sesión activa y rol/permiso exclusivo de despacho para asignar o reasignar paquetes de recogida.
  */
 export async function verifyRecogidaDispatcher(request: Request): Promise<{
   authorized: boolean;
@@ -22,7 +21,7 @@ export async function verifyRecogidaDispatcher(request: Request): Promise<{
   error?: string;
   status?: number;
 }> {
-  const permAuth = await verifySessionAndPermission(request, 'ops.recogida');
+  const permAuth = await verifySessionAndPermission(request, 'ops.recogida.dispatch');
   if (permAuth.authorized && permAuth.user?.id) {
     return { authorized: true, userId: permAuth.user.id };
   }
@@ -51,7 +50,6 @@ export async function verifyRecogidaDispatcher(request: Request): Promise<{
   const allowed =
     DISPATCHER_ROLES.has(role) ||
     perms.includes('*') ||
-    perms.includes('ops.recogida') ||
     perms.includes('ops.recogida.*') ||
     perms.includes('ops.recogida.dispatch') ||
     perms.includes('ops.recogida.settings');
