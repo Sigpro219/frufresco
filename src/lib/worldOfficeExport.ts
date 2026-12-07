@@ -217,13 +217,13 @@ export function resolveWorldOfficeBranch(profile: any, parentProfile?: any, isB2
         return '';
     }
 
-    // Prioridad 1 (Fuente Única Canónica): Columna pre-apareada en BD (preserva caracteres literales exactos)
+    // Prioridad 1 (Fuente Única Canónica): Columna visible en UI (`billing_razon_social`) antes de `logistics_data.world_office_branch`
     const canonicalBranch =
-        (typeof profile?.logistics_data?.world_office_branch === 'string' && profile.logistics_data.world_office_branch.trim().length > 0
-            ? profile.logistics_data.world_office_branch
-            : undefined) ??
         (typeof profile?.billing_razon_social === 'string' && profile.billing_razon_social.trim().length > 0
             ? profile.billing_razon_social
+            : undefined) ??
+        (typeof profile?.logistics_data?.world_office_branch === 'string' && profile.logistics_data.world_office_branch.trim().length > 0
+            ? profile.logistics_data.world_office_branch
             : undefined);
 
     if (canonicalBranch) {
@@ -234,11 +234,11 @@ export function resolveWorldOfficeBranch(profile: any, parentProfile?: any, isB2
     const isBranch = Boolean(profile?.parent_id) || Boolean(profile?.branch_id);
     if (!isBranch && parentProfile) {
         const parentCanonical =
-            (typeof parentProfile?.logistics_data?.world_office_branch === 'string' && parentProfile.logistics_data.world_office_branch.trim().length > 0
-                ? parentProfile.logistics_data.world_office_branch
-                : undefined) ??
             (typeof parentProfile?.billing_razon_social === 'string' && parentProfile.billing_razon_social.trim().length > 0
                 ? parentProfile.billing_razon_social
+                : undefined) ??
+            (typeof parentProfile?.logistics_data?.world_office_branch === 'string' && parentProfile.logistics_data.world_office_branch.trim().length > 0
+                ? parentProfile.logistics_data.world_office_branch
                 : undefined);
         if (parentCanonical) {
             return parentCanonical;
@@ -271,11 +271,11 @@ export function resolveWorldOfficeBranch(profile: any, parentProfile?: any, isB2
         if (candidate) return candidate;
     }
 
-    if (isBranch && fullName) {
+    if (isBranch && fullName && !parentCandidates.some(p => p.toLowerCase() === fullName.toLowerCase())) {
         return fullName;
     }
 
-    return legalName || fullName;
+    return isBranch ? '' : (legalName || fullName);
 }
 
 /**
@@ -357,7 +357,7 @@ export async function downloadWorldOfficeExcel(
             ? ''
             : ((typeof item.sucursal === 'string' && item.sucursal.trim().length > 0)
                 ? item.sucursal
-                : (item.razonSocial || ''));
+                : '');
         const cleanProducto = typeof item.codigoProducto === 'number'
             ? item.codigoProducto
             : (/^\d+$/.test(String(item.codigoProducto || '').trim()) ? Number(String(item.codigoProducto).trim()) : item.codigoProducto);

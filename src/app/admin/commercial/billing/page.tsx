@@ -2391,7 +2391,7 @@ export default function BillingDashboard() {
                 const prof = o.profiles || {};
                 const parent = prof.parent_id ? parentProfilesMap.get(prof.parent_id) : null;
                 const clientMatriz = parent?.razon_social || parent?.company_name || prof.razon_social || prof.company_name || 'Cliente';
-                const sucursal = prof.company_name || prof.razon_social || 'Sede Principal';
+                const sucursal = resolveWorldOfficeBranch(prof, parent, true) || prof.company_name || prof.razon_social || 'Sede Principal';
                 const pqr = (o.customer_service_pqrs || [])[0];
                 const { prodName, ncAmount } = resolveReturnProductAndAmount(ret, pqr);
                 const invoiceRef = ret.reference_invoice_number || (o.sequence_id ? `FV-${o.sequence_id}` : '');

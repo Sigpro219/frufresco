@@ -1925,7 +1925,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, availabl
         is_corporate_parent: editData?.is_corporate_parent || false,
         parent_id: editData?.parent_id || '',
         billing_nit: editData?.billing_nit || '',
-        billing_razon_social: editData?.billing_razon_social || '',
+        billing_razon_social: editData?.billing_razon_social || (editData as any)?.logistics_data?.world_office_branch || '',
         document_requirement: editData?.document_requirement || 'remision_post_entrega'
     });
     const [saving, setSaving] = useState(false);
@@ -1939,6 +1939,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, availabl
                     .from('profiles')
                     .update({
                         ...formData,
+                        billing_razon_social: formData.billing_razon_social?.trim() || null,
                         latitude: formData.latitude ? parseFloat(String(formData.latitude)) : null,
                         longitude: formData.longitude ? parseFloat(String(formData.longitude)) : null
                     })
@@ -1951,6 +1952,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, availabl
                     .from('profiles')
                     .insert([{ 
                         ...formData, 
+                        billing_razon_social: formData.billing_razon_social?.trim() || null,
                         role: targetRole,
                         latitude: formData.latitude ? parseFloat(String(formData.latitude)) : null,
                         longitude: formData.longitude ? parseFloat(String(formData.longitude)) : null

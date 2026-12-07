@@ -15011,7 +15011,7 @@ flowchart TD
 #### 2. Especificación Técnica y Orden de Precedencia en `resolveWorldOfficeBranch`
 - **When** el módulo de Facturación (`/admin/commercial/billing`) exporta planos `.xlsx` para World Office Desktop:
 - **Then** `resolveWorldOfficeBranch(profile, parentProfile)` resuelve la Columna AD bajo el siguiente orden determinista:
-  1. **Prioridad 0 — Override Explícito (`logistics_data.world_office_branch`):** Si el perfil (o su matriz en cuentas unisede) define `logistics_data.world_office_branch`, retorna la cadena literal exacta (preservando espacios internos o finales exigidos por World Office).
+  1. **Prioridad 0 — Fuente Canónica UI (`billing_razon_social`) sobre `logistics_data.world_office_branch` *(Enmendado por Escenario 564)*:** Retorna `profile.billing_razon_social` primero (fuente única visible y editada en `ClientsModule.tsx`) y `profile.logistics_data.world_office_branch` únicamente como respaldo, evitando que registros heredados con `world_office_branch` igual al nombre de la matriz eclipsen la sucursal real. En `downloadWorldOfficeExcel`, si `isB2B !== false` y `sucursal` llega vacío, jamás cae al fallback `item.razonSocial` de la matriz.
   2. **Prioridad 1 — Remoción Exacta del Prefijo de Casa Matriz (`parentCandidates`):** Antes de dividir por guiones genéricos, verifica si `company_name` inicia con `parentProfile.company_name`, `parentProfile.razon_social` o `profile.razon_social` (en sucursales), removiendo el nombre completo de la matriz y el separador ` - ` subsiguiente.
   3. **Prioridad 2 — Patrón `'EMPRESA - SUCURSAL'`:** Para sucursales sin objeto padre cargado en memoria, extrae el segmento posterior al primer `' - '`.
   4. **Prioridad 3 & 4 — Sucursal Directa / Razón Social Unisede:** Retorna el nombre limpio de la sucursal o la razón social legal del cliente único (nunca `'Principal'`).
@@ -20787,6 +20787,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   6. **Cumplimiento 100% `docs/OPS_DESIGN_MANUAL.md`, Día/Noche y Limpieza:**
      - Erradicar todos los hexadecimales quemados (`#fff`, `#ddd`, `#555`, `#131F2E`, `#1C0D0D`, `#1E293B`) usando tokens `--ops-*` de `src/app/ops/layout.tsx` y respetar Semáforo Táctico 3AM (`pending`, `partial`, `done`, `danger`).
      - Soportar modo **Dark-First aislado** (`dark` por defecto para TV 60" en bodega, con preferencia local `picking_dashboard_theme_mode` sin sobrescribir `ops_theme` global de `/ops/*`, más opciones `Noche`, `Día` y `Auto` Bogotá `18:00–06:30`).
+     - Incluir **Timbre de Alertas Andon (Web Audio API)** en `src/lib/ops/pickingBoardAudio.ts` con toggle `Timbre` (`Volume2`/`VolumeX`) en la barra superior: reproduce tonos diferenciados (`truck_ready`, `team_relay`, `quality_rejection`) únicamente ante nuevos eventos post-carga inicial (cooldown `3s`, sin archivos MP3 externos).
      - Eliminar `src/app/ops/picking/dashboard/components/AirportBoard.tsx` (código muerto), corregir `handleSelectNoneCategories` y reemplazar `window.alert()` por notificación no bloqueante.
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1 (Zero-Chrome TV & Día/Noche):** En `?view=fids` y `?view=kpis`, `OpsLayout` no renderiza `#ops-main-header` ni `#ops-main-footer` ni tickers duplicados; tanto en Modo Noche como en Modo Día todos los textos/porcentajes/celdas mantienen contraste WCAG AA/AAA con tokens `--ops-*`.
@@ -20795,3 +20796,24 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Equipos por Color 1:N, Realtime & Relevo Dinámico):** Un mismo color puede tener múltiples células de las 13 de `OPERATIONAL_CELLS` (ej. `Azul = Aguacates + Batavia`) persistidas en `app_settings.picking_cell_teams_config` con migración Realtime activa. Cuando todas las células de `Azul` llegan a `100%`, TV 2 dispara la alerta de relevo hacia la célula pendiente más atrasada; al confirmar apoyo, TV 1 y TV 2 reflejan el doble color en tiempo real.
   - **GC-5 (Quiebre Real de Stock & Bugs Corregidos):** Un producto con `current_stock = -30` o `current_stock < demanda_pendiente` se marca en rojo como quiebre real (nunca en verde); query vacía `orderIds.length === 0` protegida; no existe `window.alert()`; `AirportBoard.tsx` eliminado.
   - **GC-6 (Verificación Técnica):** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs --test` y `node scripts/audit-bogota-dates.mjs` pasan con 0 errores.
+
+---
+
+### Escenario 564: Alineación Canónica de Sucursales World Office (`Columna AD: Encab: Sucursal`) y Erradicación de Eclipsamiento por Matriz (`Escenario 393` Enmendado)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO EN LOCAL`
+- **Causa Raíz del Gemba (Corte PM #78 — Aldimark, Puerto Peñalisa, MilSen):**
+  1. **Inversión de prioridad entre UI y Exportador:** `ClientsModule.tsx` exhibe y edita `billing_razon_social` como campo maestro de sucursal World Office, pero `resolveWorldOfficeBranch` (`src/lib/worldOfficeExport.ts`) leía primero `logistics_data.world_office_branch`. En **48 sucursales** de BD (incluyendo `SERVICIOS ALIMENTICIOS ALDIMARK SAS` y `CORPORACION CLUB PUERTO PENALISA`), `world_office_branch` contenía históricamente el nombre de la casa matriz mientras `billing_razon_social` tenía la sucursal correcta, provocando errores rojos en la Columna 30 (`Encab: Sucursal`) de World Office Desktop.
+  2. **Fallbacks peligrosos a Matriz y lectores desalineados:** `downloadWorldOfficeExcel` caía a `item.razonSocial` cuando `item.sucursal` llegaba vacío; `resolveWorldOfficeBranch` podía devolver `fullName` igual al nombre de la matriz en sucursales sin homologar; `src/app/admin/clients/page.tsx` inicializaba `billing_razon_social` sin respaldo de `world_office_branch` y guardaba `""`; `exportRelacionDocumentosExcel.ts` y `creditNotesItems` (`billing/page.tsx`) no enrutaban por `resolveWorldOfficeBranch`.
+  3. **Perfil huérfano MilSen (`af5fef38-cbe3-4bd9-b152-d01f8096c926`):** `MILSEN S A S` (`jefedeplanta@yanuba.com`, `nit: 860049609-7`) tenía `parent_id: null` y `billing_razon_social: null`; saneado en Supabase hacia su matriz `MILSEN SAS` (`fa1ae6a5-de5c-4f37-b4e9-a1af12a32aec`) con sucursal `YANUBA PLANTA`, NIT `860049609` y `document_type: 'invoice'`.
+- **Contrato Técnico:**
+  1. **`src/lib/worldOfficeExport.ts`:**
+     - `resolveWorldOfficeBranch` prioriza estrictamente `profile.billing_razon_social` antes que `profile.logistics_data.world_office_branch` (tanto en el perfil como en herencia unisede de `parentProfile`).
+     - Para sucursales (`isBranch === true`), el fallback de emergencia por `fullName` bloquea explícitamente retornar cualquier candidato coincidente con `parentCandidates` (devuelve `''` si no hay sucursal diferenciada).
+     - En `downloadWorldOfficeExcel`, para `item.isB2B !== false`, si `item.sucursal` es vacío, `cleanSucursal` se mantiene en `''` (prohibido caer a `item.razonSocial`).
+  2. **`src/app/admin/clients/page.tsx`:** Inicializa `billing_razon_social` con respaldo de `logistics_data.world_office_branch` y persiste `formData.billing_razon_social?.trim() || null` (nunca `""`).
+  3. **`src/lib/exportRelacionDocumentosExcel.ts` & `src/app/admin/commercial/billing/page.tsx` (`creditNotesItems`):** Enrutan primero por `resolveWorldOfficeBranch(..., true)` antes de cualquier split por `' - '` o fallback visual.
+  4. **Saneamiento de BD:** Sincronización de `logistics_data.world_office_branch = billing_razon_social` en los **48** perfiles de sucursales contaminados y vinculación de `MILSEN S A S` (`YANUBA PLANTA`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Aldimark / Puerto Peñalisa / MilSen en Corte #78):** Ninguna sucursal de `SERVICIOS ALIMENTICIOS ALDIMARK SAS`, `CORPORACION CLUB PUERTO PENALISA` o `MILSEN SAS` resuelve el nombre de la casa matriz en `resolveWorldOfficeBranch`; todas emiten su sucursal exacta (`ALDIMARK-DORIA`, `CLUB PUERTO PEÑALISA-SEDE`, `YANUBA PLANTA`, etc.).
+  - **GC-2 (Cero Fallback a Matriz):** Si una sucursal B2B carece de `billing_razon_social` y `world_office_branch` y su `razon_social` coincide con el padre, `resolveWorldOfficeBranch` retorna `''` y `downloadWorldOfficeExcel` no sustituye `Encab: Sucursal` con `item.razonSocial`.
+  - **GC-3 (Compilación):** `npx.cmd tsc --noEmit` pasa con `exit 0`.

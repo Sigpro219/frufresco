@@ -213,13 +213,16 @@ export function buildRelacionDocumentosSheet(
                 } else {
                     sucursal = rawName !== parentName ? rawName : 'Principal';
                 }
-            } else if (rawName.includes(' - ')) {
-                const split = rawName.split(' - ');
-                cliente = split[0].trim();
-                sucursal = split.slice(1).join(' - ').trim();
             } else {
-                cliente = rawName;
-                sucursal = resolveWorldOfficeBranch(prof, undefined) || 'Principal';
+                const canonicalBranch = resolveWorldOfficeBranch(prof, undefined, true);
+                if (rawName.includes(' - ')) {
+                    const split = rawName.split(' - ');
+                    cliente = split[0].trim();
+                    sucursal = canonicalBranch || split.slice(1).join(' - ').trim();
+                } else {
+                    cliente = rawName;
+                    sucursal = canonicalBranch || 'Principal';
+                }
             }
         }
 
