@@ -51,7 +51,9 @@ export const formatNumber = (num: number, decimals: number = 0): string => {
 
 export const formatMoney = (num: number): string => {
     if (num === null || num === undefined || isNaN(num)) return '-';
-    return `$${formatNumber(Math.round(num))}`;
+    const rounded = Math.round(num);
+    const absStr = formatNumber(Math.abs(rounded));
+    return rounded < 0 ? `-$${absStr}` : `$${absStr}`;
 };
 
 // Smart money formatter: formats >= 1.000.000 as "$X,X M" (Millions of Colombian Pesos)
@@ -59,8 +61,8 @@ export const formatSmartMoney = (num: number): string => {
     if (num === null || num === undefined || isNaN(num)) return '$0';
     const abs = Math.abs(num);
     if (abs >= 1_000_000) {
-        const millions = num / 1_000_000;
-        return `$${millions.toFixed(1).replace('.', ',')} M`;
+        const millions = (abs / 1_000_000).toFixed(1).replace('.', ',');
+        return num < 0 ? `-$${millions} M` : `$${millions} M`;
     }
     return formatMoney(num);
 };

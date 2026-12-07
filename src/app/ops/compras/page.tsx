@@ -4911,33 +4911,61 @@ export default function ProcurementPage() {
 
                 {(() => {
                   const liveTotal = (parseFloat(qty) || 0) * (parseFloat(price) || 0);
+                  const availableCash = receivedCash - spentCash;
+                  const isCashOverdraft = paymentMethod === 'cash' && liveTotal > 0 && liveTotal > availableCash;
+                  const overdraftDiff = liveTotal - Math.max(0, availableCash);
                   return (
-                    <button
-                      onClick={handleSavePurchase}
-                      disabled={submitting}
-                      style={{
-                        width: "100%",
-                        minHeight: "56px",
-                        padding: "1rem",
-                        borderRadius: "12px",
-                        backgroundColor: "#10B981",
-                        color: "#031810",
-                        border: "none",
-                        fontWeight: 900,
-                        fontSize: "1.05rem",
-                        fontVariantNumeric: "tabular-nums",
-                        marginTop: "0.5rem",
-                        boxShadow: "0 4px 6px rgba(16, 185, 129, 0.2)",
-                        opacity: submitting ? 0.6 : 1,
-                        cursor: "pointer",
-                      }}
-                    >
-                      {submitting
-                        ? "GUARDANDO..."
-                        : liveTotal > 0
-                          ? `REGISTRAR COMPRA · ${formatMoney(liveTotal)}`
-                          : "REGISTRAR COMPRA"}
-                    </button>
+                    <>
+                      {isCashOverdraft && (
+                        <div
+                          style={{
+                            marginBottom: "0.55rem",
+                            padding: "0.7rem 0.85rem",
+                            borderRadius: "10px",
+                            backgroundColor: "rgba(245, 158, 11, 0.16)",
+                            border: "1.5px solid #F59E0B",
+                            color: "#FDE68A",
+                            fontSize: "0.78rem",
+                            fontWeight: 800,
+                            display: "flex",
+                            alignItems: "flex-start",
+                            gap: "0.5rem",
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: "2px", color: "#FBBF24" }} />
+                          <span>
+                            Excede tu saldo en mano por <strong>{formatMoney(overdraftDiff)}</strong> (Saldo actual: {formatMoney(availableCash)}). Pide refuerzo en Compras &amp; Caja o cámbiala a Crédito.
+                          </span>
+                        </div>
+                      )}
+                      <button
+                        onClick={handleSavePurchase}
+                        disabled={submitting}
+                        style={{
+                          width: "100%",
+                          minHeight: "56px",
+                          padding: "1rem",
+                          borderRadius: "12px",
+                          backgroundColor: "#10B981",
+                          color: "#031810",
+                          border: "none",
+                          fontWeight: 900,
+                          fontSize: "1.05rem",
+                          fontVariantNumeric: "tabular-nums",
+                          marginTop: "0.5rem",
+                          boxShadow: "0 4px 6px rgba(16, 185, 129, 0.2)",
+                          opacity: submitting ? 0.6 : 1,
+                          cursor: "pointer",
+                        }}
+                      >
+                        {submitting
+                          ? "GUARDANDO..."
+                          : liveTotal > 0
+                            ? `REGISTRAR COMPRA · ${formatMoney(liveTotal)}`
+                            : "REGISTRAR COMPRA"}
+                      </button>
+                    </>
                   );
                 })()}
 

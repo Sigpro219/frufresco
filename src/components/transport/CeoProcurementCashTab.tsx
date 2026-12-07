@@ -32,6 +32,7 @@ import {
   detectPurchaseAnomalies,
   computeWeeklyMedianPriceByProduct,
   filterLivePurchases,
+  isActiveCashBudgetStatus,
   parseAppSettingJson,
   PurchaseAnomaly,
 } from '@/lib/procurement/doubleEntryCashEngine';
@@ -411,7 +412,7 @@ export default function CeoProcurementCashTab() {
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(selectedDate);
+      const { endUtcIso } = getBogotaDayRangeUtcIso(selectedDate);
       const { startUtcIso: weekStartUtcIso } = getBogotaDayRangeUtcIso(addBogotaDays(selectedDate, -7));
 
       const [
@@ -420,7 +421,7 @@ export default function CeoProcurementCashTab() {
         productsRes,
         settingsRes,
         budgetsRes,
-        purchasesRes,
+        tasksDayRes,
         weekPurchasesRes,
         providersRes,
         costMatrixRes,
@@ -446,12 +447,9 @@ export default function CeoProcurementCashTab() {
           .select('*')
           .eq('target_date', selectedDate),
         supabase
-          .from('purchases')
-          .select(
-            'id, product_id, purchase_unit, status, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at, voided_at'
-          )
-          .gte('created_at', startUtcIso)
-          .lte('created_at', endUtcIso),
+          .from('procurement_tasks')
+          .select('id')
+          .eq('delivery_date', selectedDate),
         supabase
           .from('purchases')
           .select('product_id, purchase_unit, unit_price, created_at, status, voided_at')
@@ -526,19 +524,44 @@ export default function CeoProcurementCashTab() {
         )
       );
 
-      // 4. Budgets & Purchases (tolerar columna voided_at opcional antes de migración)
-      setBudgets((budgetsRes.data || []) as CashBudgetRow[]);
+      // 4. Budgets & Purchases cruzados por turno operativo (procurement_tasks.delivery_date o budget_id)
+      const dayBudgets = (budgetsRes.data || []) as CashBudgetRow[];
+      setBudgets(dayBudgets);
+      const dayBudgetIds = dayBudgets.map((b) => b.id).filter(Boolean) as string[];
+      const dayTaskIds = (tasksDayRes.data || []).map((t: any) => t.id).filter(Boolean) as string[];
+      const purchaseCols =
+        'id, product_id, purchase_unit, status, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at, voided_at';
+
       let loadedPurchases: PurchaseRow[] = [];
-      if (purchasesRes.error) {
-        // Fallback si voided_at aún no existe en entorno remoto
-        const fallbackPurchases = await supabase
+      if (dayTaskIds.length > 0 || dayBudgetIds.length > 0) {
+        let q = supabase
           .from('purchases')
-          .select('id, product_id, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at')
-          .gte('created_at', startUtcIso)
-          .lte('created_at', endUtcIso);
-        loadedPurchases = (fallbackPurchases.data || []) as PurchaseRow[];
-      } else {
-        loadedPurchases = (purchasesRes.data || []) as PurchaseRow[];
+          .select(purchaseCols)
+          .is('voided_at', null)
+          .neq('status', 'rejected');
+        if (dayTaskIds.length > 0 && dayBudgetIds.length > 0) {
+          q = q.or(`task_id.in.(${dayTaskIds.join(',')}),budget_id.in.(${dayBudgetIds.join(',')})`);
+        } else if (dayTaskIds.length > 0) {
+          q = q.in('task_id', dayTaskIds);
+        } else {
+          q = q.in('budget_id', dayBudgetIds);
+        }
+        const purchasesRes = await q;
+        if (purchasesRes.error) {
+          const fallbackCols = 'id, product_id, provider_id, quantity, unit_price, total_cost, payment_method, notes, budget_id, created_at';
+          let fq = supabase.from('purchases').select(fallbackCols);
+          if (dayTaskIds.length > 0 && dayBudgetIds.length > 0) {
+            fq = fq.or(`task_id.in.(${dayTaskIds.join(',')}),budget_id.in.(${dayBudgetIds.join(',')})`);
+          } else if (dayTaskIds.length > 0) {
+            fq = fq.in('task_id', dayTaskIds);
+          } else {
+            fq = fq.in('budget_id', dayBudgetIds);
+          }
+          const fallbackPurchases = await fq;
+          loadedPurchases = (fallbackPurchases.data || []) as PurchaseRow[];
+        } else {
+          loadedPurchases = (purchasesRes.data || []) as PurchaseRow[];
+        }
       }
       setPurchases(loadedPurchases);
 
@@ -735,6 +758,7 @@ export default function CeoProcurementCashTab() {
         buyerName: string;
         rolloverIn: number;
         delivered: number;
+        pendingAcceptance: number;
         cashSpent: number;
         creditSpent: number;
         statuses: string[];
@@ -752,6 +776,7 @@ export default function CeoProcurementCashTab() {
           buyerName: name,
           rolloverIn: 0,
           delivered: 0,
+          pendingAcceptance: 0,
           cashSpent: 0,
           creditSpent: 0,
           statuses: [],
@@ -772,8 +797,17 @@ export default function CeoProcurementCashTab() {
         rawName ||
         (id === 'general' ? 'Bolsa General Plaza' : 'Comprador');
       const entry = ensureEntry(id, name);
-      entry.rolloverIn += Number(b.rollover_in_amount) || 0;
-      entry.delivered += Number(b.amount) || 0;
+      const isCountable =
+        isActiveCashBudgetStatus(b.status) ||
+        b.status === 'closed' ||
+        b.status === 'closed_verified' ||
+        b.status === 'pending_close';
+      if (isCountable) {
+        entry.rolloverIn += Number(b.rollover_in_amount) || 0;
+        entry.delivered += Number(b.amount) || 0;
+      } else if (b.status === 'pending_acceptance') {
+        entry.pendingAcceptance += (Number(b.amount) || 0) + (Number(b.rollover_in_amount) || 0);
+      }
       entry.statuses.push(b.status);
       if (b.dispute_note) entry.disputeNotes.push(b.dispute_note);
       if (b.status === 'pending_close' && b.id) entry.pendingCloseBudgetIds.push(b.id);
@@ -819,7 +853,17 @@ export default function CeoProcurementCashTab() {
         providerTypeById,
         priceAlertPct: policy.price_alert_threshold_pct,
       });
-      const primaryStatus = entry.statuses[0] || 'pending';
+      const statusPriority = [
+        'disputed',
+        'pending_close',
+        'accepted',
+        'authorized',
+        'pending_acceptance',
+        'closed',
+        'closed_verified',
+      ];
+      const primaryStatus =
+        statusPriority.find((st) => entry.statuses.includes(st)) || entry.statuses[0] || 'pending';
       return { ...entry, balance, anomalies, primaryStatus };
     });
   }, [budgets, purchases, receptionByPurchaseId, productNameById, refPriceByProduct, weeklyMedianByKey, providerTypeById, policy]);
@@ -1204,20 +1248,59 @@ export default function CeoProcurementCashTab() {
                       <span style={{ fontSize: '0.9rem', fontWeight: 800, color: THEME.colors.textMain }}>
                         {card.buyerName}
                       </span>
-                      <span
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                        {card.pendingAcceptance > 0 && (
+                          <span
+                            style={{
+                              fontSize: '0.66rem',
+                              fontWeight: 800,
+                              padding: '2px 7px',
+                              borderRadius: '99px',
+                              backgroundColor: '#FEF3C7',
+                              color: '#B45309',
+                              border: '1px solid #FDE68A',
+                            }}
+                          >
+                            Por aceptar: {formatMoney(card.pendingAcceptance)}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: '0.68rem',
+                            fontWeight: 800,
+                            padding: '2px 8px',
+                            borderRadius: '99px',
+                            backgroundColor: badge.bg,
+                            color: badge.color,
+                            border: `1px solid ${badge.border}`,
+                          }}
+                        >
+                          {badge.label}
+                        </span>
+                      </div>
+                    </div>
+
+                    {card.balance.expectedCashInHand <= 0 && (card.delivered > 0 || card.cashSpent > 0) && (
+                      <div
                         style={{
-                          fontSize: '0.68rem',
+                          padding: '0.38rem 0.6rem',
+                          borderRadius: '8px',
+                          backgroundColor: '#FEF2F2',
+                          border: '1px solid #FECACA',
+                          color: '#B91C1C',
+                          fontSize: '0.72rem',
                           fontWeight: 800,
-                          padding: '2px 8px',
-                          borderRadius: '99px',
-                          backgroundColor: badge.bg,
-                          color: badge.color,
-                          border: `1px solid ${badge.border}`,
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '5px',
                         }}
                       >
-                        {badge.label}
-                      </span>
-                    </div>
+                        <AlertTriangle size={13} />
+                        {card.balance.expectedCashInHand < 0
+                          ? 'Sobregiro de caja — Asignar refuerzo'
+                          : 'Saldo agotado — Asignar refuerzo'}
+                      </div>
+                    )}
 
                     <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.45rem', fontSize: '0.76rem' }}>
                       <div style={{ color: THEME.colors.textSecondary }}>

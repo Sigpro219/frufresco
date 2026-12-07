@@ -440,7 +440,8 @@ export function checkUserPermission(
 
     // 3. Fallback to role-level base permissions
     if (rolesConfig && rolesConfig.length > 0) {
-        const userRole = rolesConfig.find(r => r.value === profile.role);
+        const normRole = String(profile.role || '').trim().toUpperCase();
+        const userRole = rolesConfig.find(r => String(r.value || '').trim().toUpperCase() === normRole);
         if (userRole) {
             const rolePerms = userRole.permissions || [];
             const hasRoleAllow = rolePerms.some(p => {
@@ -452,6 +453,15 @@ export function checkUserPermission(
             });
             if (hasRoleAllow) return true;
         }
+    }
+
+    // 4. Default operational access for active buyer roles into /ops/compras (respects explicit '-' deny above)
+    const normBuyerRole = String(profile.role || '').trim().toUpperCase();
+    if (
+        requiredPerm === 'ops.compras' &&
+        ['COMPRADOR', 'COORDINADOR DE OPERACIONES', 'COMPRADOR ESPECIALISTA', 'LIDER DE LISTA'].includes(normBuyerRole)
+    ) {
+        return true;
     }
 
     return false;

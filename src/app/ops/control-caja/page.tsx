@@ -424,7 +424,7 @@ export default function OpsControlCajaPage() {
         backgroundColor: 'var(--ops-bg)',
         color: 'var(--ops-text)',
         fontFamily: 'system-ui, -apple-system, sans-serif',
-        paddingBottom: '5rem',
+        paddingBottom: 'calc(7rem + env(safe-area-inset-bottom))',
       }}
     >
       {/* Toast Inline No Bloqueante */}

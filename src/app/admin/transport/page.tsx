@@ -571,7 +571,7 @@ export default function TransportControlTower() {
             try {
                 const { data: cProfiles } = await supabase
                     .from('profiles')
-                    .select('id, company_name, contact_name, identification, needs_crates, crate_balance, parent_id, is_corporate_parent');
+                    .select('id, company_name, contact_name, needs_crates, crate_balance, parent_id, is_corporate_parent');
                 if (cProfiles && isMounted.current) {
                     setCrateProfiles(cProfiles);
                 }
@@ -1965,7 +1965,7 @@ export default function TransportControlTower() {
                                                                             </span>
                                                                         )}
                                                                     </td>
-                                                                    <td style={{ padding: '0.65rem 1rem', color: THEME.colors.textSecondary, fontWeight: '700' }}>{p.identification || 'N/A'}</td>
+                                                                    <td style={{ padding: '0.65rem 1rem', color: THEME.colors.textSecondary, fontWeight: '700' }}>{p.nit || p.id?.slice(0, 8) || 'N/A'}</td>
                                                                     <td style={{ padding: '0.65rem 1rem', textAlign: 'center' }}>
                                                                         <span style={{ color: p.needs_crates ? THEME.colors.primary : '#D97706', fontWeight: '800' }}>
                                                                             {p.needs_crates ? (p.is_corporate_parent ? 'SI (Matriz)' : 'Heredado') : 'No Autorizado'}
