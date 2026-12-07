@@ -1125,26 +1125,8 @@ interface CommittedSaleData {
         };
     }, [isNoveltyMenuOpen]);
 
-    // Medición reactiva de la Toolbar Dock para sincronización con cabecera de tabla
-    const dockRef = useRef<HTMLDivElement>(null);
-    const [dockHeight, setDockHeight] = useState(48);
-
-    useEffect(() => {
-        if (!dockRef.current) return;
-        const updateHeight = () => {
-            if (dockRef.current) {
-                setDockHeight(dockRef.current.offsetHeight);
-            }
-        };
-        updateHeight();
-        const observer = new ResizeObserver(updateHeight);
-        observer.observe(dockRef.current);
-        window.addEventListener('resize', updateHeight);
-        return () => {
-            observer.disconnect();
-            window.removeEventListener('resize', updateHeight);
-        };
-    }, []);
+    // Referencia estable a la celda activa para auto-scroll sin re-ejecución por render (Escenario 566)
+    const activeCellElRef = useRef<HTMLElement | null>(null);
 
     // Filtro para mostrar únicamente SKUs y familias con movimientos en el día
     const [onlyWithMovement, setOnlyWithMovement] = useState(false);
@@ -3333,22 +3315,34 @@ interface CommittedSaleData {
         const stickyTopHeight = isPanesFrozen ? (isColumnFilterOpen ? 66 : 32) : 0;
         const stickyBottomHeight = isPanesFrozen ? 36 : 0;
 
+        const SCROLL_TOLERANCE_PX = 2;
         const leftBound = contRect.left + stickyLeftWidth + 6;
         const rightBound = contRect.right - 16;
-        if (cellRect.left < leftBound) {
+        if (leftBound - cellRect.left > SCROLL_TOLERANCE_PX) {
             container.scrollLeft -= (leftBound - cellRect.left);
-        } else if (cellRect.right > rightBound) {
+        } else if (cellRect.right - rightBound > SCROLL_TOLERANCE_PX) {
             container.scrollLeft += (cellRect.right - rightBound);
         }
 
         const topBound = contRect.top + stickyTopHeight + 4;
         const bottomBound = contRect.bottom - stickyBottomHeight - 4;
-        if (cellRect.top < topBound) {
+        if (topBound - cellRect.top > SCROLL_TOLERANCE_PX) {
             container.scrollTop -= (topBound - cellRect.top);
-        } else if (cellRect.bottom > bottomBound) {
+        } else if (cellRect.bottom - bottomBound > SCROLL_TOLERANCE_PX) {
             container.scrollTop += (cellRect.bottom - bottomBound);
         }
     };
+
+    useEffect(() => {
+        if (!editingCell) return;
+        const el = activeCellElRef.current;
+        if (!el) return;
+        if (el.tagName !== 'INPUT') {
+            el.focus({ preventScroll: true });
+        }
+        scrollCellIntoVisiblePane(el);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editingCell?.rowKey, editingCell?.colKey]);
 
     // Renderizado de celda editable o navegable estilo Excel con soporte de navegación fluida
     const renderEditableCell = (
@@ -3402,11 +3396,7 @@ interface CommittedSaleData {
             return (
                 <td key={`cell-${rowKey}-${colKey}`} style={{ ...style, padding: '2px 4px', textAlign: 'right' }}>
                     <input
-                        ref={el => {
-                            if (el) {
-                                scrollCellIntoVisiblePane(el);
-                            }
-                        }}
+                        ref={el => { activeCellElRef.current = el; }}
                         type="text"
                         autoFocus
                         value={editingCell.currentValue}
@@ -3449,12 +3439,7 @@ interface CommittedSaleData {
             <td
                 key={`cell-${rowKey}-${colKey}`}
                 tabIndex={isViewCursor ? 0 : -1}
-                ref={isViewCursor ? (el => {
-                    if (el) {
-                        el.focus({ preventScroll: true });
-                        scrollCellIntoVisiblePane(el);
-                    }
-                }) : undefined}
+                ref={isViewCursor ? (el => { activeCellElRef.current = el; }) : undefined}
                 onKeyDown={isViewCursor ? handleCellKeyDown : undefined}
                 onBlur={isViewCursor ? () => {
                     if (isNavigatingRef.current) {
@@ -4387,17 +4372,6 @@ interface CommittedSaleData {
                     opacity: 1 !important;
                     background-color: #38BDF8 !important;
                 }
-                @keyframes subtlePulseAmber {
-                    0%, 100% {
-                        box-shadow: 0 1px 3px rgba(217, 119, 6, 0.3), 0 0 0 0 rgba(217, 119, 6, 0.45);
-                    }
-                    50% {
-                        box-shadow: 0 2px 8px rgba(217, 119, 6, 0.45), 0 0 0 3px rgba(217, 119, 6, 0.15);
-                    }
-                }
-                .modo-edicion-pulse {
-                    animation: subtlePulseAmber 2.2s infinite ease-in-out;
-                }
             `}</style>
 
             {/* BANNER STICKY POKA-YOKE DE MODO SANDBOX (SPEC.md §8.8.13) */}
@@ -4413,8 +4387,7 @@ interface CommittedSaleData {
                     flexWrap: 'wrap',
                     gap: '8px',
                     boxShadow: '0 2px 8px rgba(217, 119, 6, 0.2)',
-                    zIndex: 80,
-                    animation: 'subtlePulseAmber 3s infinite ease-in-out'
+                    zIndex: 80
                 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#92400E', fontSize: '0.78rem', fontWeight: '800' }}>
                         <AlertTriangle size={17} strokeWidth={2.6} color="#D97706" />
@@ -4640,14 +4613,11 @@ interface CommittedSaleData {
 
             {/* 2. MASTER COMMAND CONSOLE: TOOLBAR ENTERPRISE UNIFICADA DE 2 NIVELES */}
             <div 
-                ref={dockRef}
                 style={{
                     position: isFullscreen ? 'relative' : 'sticky',
                     top: isFullscreen ? 0 : '80px',
                     zIndex: 70,
-                    backgroundColor: 'rgba(255, 255, 255, 0.98)',
-                    backdropFilter: 'blur(16px)',
-                    WebkitBackdropFilter: 'blur(16px)',
+                    backgroundColor: '#FFFFFF',
                     borderRadius: isFullscreen ? '10px' : '14px',
                     border: '1px solid #E2E8F0',
                     padding: '0.50rem 0.85rem',
@@ -4656,8 +4626,7 @@ interface CommittedSaleData {
                     flexDirection: 'column',
                     gap: '0.45rem',
                     marginBottom: '0.55rem',
-                    flexShrink: 0,
-                    transition: 'all 0.2s ease-in-out'
+                    flexShrink: 0
                 }}
             >
                 {/* LÍNEA 1: CONTEXTO TEMPORAL, MODO DE HOJA, BÚSQUEDA, FILTRO Y ACCIONES */}
@@ -4828,7 +4797,6 @@ interface CommittedSaleData {
                             <button
                                 type="button"
                                 onClick={() => handleSwitchMode('manual_edit')}
-                                className={sheetMode === 'manual_edit' ? 'modo-edicion-pulse' : ''}
                                 style={{
                                     padding: '0 0.65rem',
                                     height: '100%',
@@ -4843,7 +4811,7 @@ interface CommittedSaleData {
                                     alignItems: 'center',
                                     gap: '5px',
                                     transition: 'all 0.15s ease',
-                                    boxShadow: sheetMode === 'manual_edit' ? '0 1px 3px rgba(217, 119, 6, 0.35)' : 'none'
+                                    boxShadow: sheetMode === 'manual_edit' ? '0 0 0 2px rgba(217, 119, 6, 0.28), 0 1px 3px rgba(217, 119, 6, 0.35)' : 'none'
                                 }}
                                 title={canEditSheet ? "Modo Edición: Ajuste de celdas, contingencias y registros de inventario" : "Acceso restringido a Jefatura de Inventarios"}
                             >
