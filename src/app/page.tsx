@@ -10,6 +10,7 @@ import {
   filterStorefrontProductsByFrioganMode,
   isFrioganProteinProduct,
   isOfferOrPromoProduct,
+  pickStorefrontCardProduct,
   resolveProductStorefrontPresentation,
   resolveRecipeBundleProducts,
   resolveStorefrontPrice,
@@ -149,10 +150,11 @@ export default async function Home({
       }
     }
   }
-  const recipeProducts = Array.from(recipeProductsMap.values());
+  const recipeProducts = Array.from(recipeProductsMap.values()).map(pickStorefrontCardProduct);
+  const compactFeaturedProducts = featuredProducts.map(pickStorefrontCardProduct);
   const frioganRailProducts =
     config.frioganMode === 'LIVE'
-      ? visibleProducts.filter((p) => isFrioganProteinProduct(p)).slice(0, 12)
+      ? visibleProducts.filter((p) => isFrioganProteinProduct(p)).slice(0, 12).map(pickStorefrontCardProduct)
       : [];
 
   return (
@@ -253,7 +255,7 @@ export default async function Home({
               {isEn ? 'See all deals →' : 'Ver todas las ofertas →'}
             </Link>
           </div>
-          <FeaturedProductsCarousel products={featuredProducts} locale={locale} />
+          <FeaturedProductsCarousel products={compactFeaturedProducts} locale={locale} />
         </section>
       )}
 

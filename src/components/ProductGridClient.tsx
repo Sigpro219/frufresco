@@ -135,29 +135,6 @@ export default function ProductGridClient({ products, totalCount, category, q, n
         </div>
       )}
 
-      <style jsx>{`
-        .sf-product-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
-          gap: 14px;
-          padding: 4px 0;
-        }
-        .sf-load-more-btn {
-          padding: 0.78rem 2.4rem;
-          font-size: 0.95rem;
-          font-weight: 700;
-          border-radius: 9999px;
-          border: 1.5px solid #0D7A57;
-          color: #0D7A57;
-          background-color: #FFFFFF;
-          cursor: pointer;
-          transition: background-color 160ms ease, color 160ms ease, border-color 160ms ease;
-        }
-        .sf-load-more-btn:hover {
-          background-color: #0D7A57;
-          color: #FFFFFF;
-        }
-      `}</style>
     </div>
   );
 }

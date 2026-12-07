@@ -37,25 +37,10 @@ export const PUBLIC_APP_SETTINGS_KEYS = [
  * Fetches all products visible on the web.
  * Cached for 1 hour by default and deduplicated per-request via React.cache.
  */
+const DEFAULT_PRICING_MODEL_ID = 'f7043ca1-94d5-4d25-bd10-fbf30ce120ee';
+
 const getVisibleProductsCached = unstable_cache(
-  async (pricingModelId?: string) => {
-    const modelId = pricingModelId || 'f7043ca1-94d5-4d25-bd10-fbf30ce120ee';
-
-    let lockedIds = new Set<string>();
-    try {
-      const { data: scarcitySetting } = await supabase
-        .from('app_settings')
-        .select('value')
-        .eq('key', 'scarcity_locked_skus')
-        .limit(1);
-      if (scarcitySetting && scarcitySetting.length > 0 && scarcitySetting[0].value) {
-        const parsed = JSON.parse(scarcitySetting[0].value);
-        lockedIds = new Set(Object.keys(parsed));
-      }
-    } catch (e) {
-      console.error('Error reading scarcity_locked_skus in getVisibleProducts:', e);
-    }
-
+  async (modelId: string) => {
     let dbClient: any = supabase;
     try {
       dbClient = createAdminClient();
@@ -63,7 +48,12 @@ const getVisibleProductsCached = unstable_cache(
       // Safe fallback
     }
 
-    const [{ data, error }, { data: ccmRows, error: ccmErr }] = await Promise.all([
+    const [{ data: scarcitySetting, error: scarcityErr }, { data, error }, { data: ccmRows, error: ccmErr }] = await Promise.all([
+      supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'scarcity_locked_skus')
+        .limit(1),
       dbClient
         .from('products')
         .select(STOREFRONT_PRODUCT_COLUMNS)
@@ -77,6 +67,16 @@ const getVisibleProductsCached = unstable_cache(
         .select('product_id, manual_cost, updated_at')
         .eq('is_active', true)
     ]);
+
+    let lockedIds = new Set<string>();
+    try {
+      if (!scarcityErr && scarcitySetting && scarcitySetting.length > 0 && scarcitySetting[0].value) {
+        const parsed = JSON.parse(scarcitySetting[0].value);
+        lockedIds = new Set(Object.keys(parsed));
+      }
+    } catch (e) {
+      console.error('Error reading scarcity_locked_skus in getVisibleProducts:', e);
+    }
 
     let validCostIds: Set<string> | null = null;
     if (!ccmErr && Array.isArray(ccmRows)) {
@@ -116,7 +116,10 @@ const getVisibleProductsCached = unstable_cache(
   { revalidate: 900, tags: ['products'] }
 );
 
-export const getVisibleProducts = cache((pricingModelId?: string) => getVisibleProductsCached(pricingModelId));
+const getVisibleProductsByModel = cache((modelId: string) => getVisibleProductsCached(modelId));
+
+export const getVisibleProducts = (pricingModelId?: string) =>
+  getVisibleProductsByModel(pricingModelId || DEFAULT_PRICING_MODEL_ID);
 
 const getProductSalesRankingCached = unstable_cache(
   async (): Promise<Record<string, number>> => {

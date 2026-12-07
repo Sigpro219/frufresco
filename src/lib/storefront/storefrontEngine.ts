@@ -365,6 +365,34 @@ export function resolveRecipeBundleProducts(
   return results;
 }
 
+export function pickStorefrontCardProduct(p: Product): Product {
+  return {
+    id: p.id,
+    sku: p.sku,
+    name: p.name,
+    display_name: p.display_name,
+    name_en: p.name_en,
+    description: p.description,
+    category: p.category,
+    inventory_group: p.inventory_group,
+    tags: p.tags,
+    unit_of_measure: p.unit_of_measure,
+    web_unit: p.web_unit,
+    weight_kg: p.weight_kg,
+    options_config: p.options_config,
+    image_url: p.image_url,
+    web_conversion_factor: p.web_conversion_factor,
+    accounting_id: p.accounting_id,
+    iva_rate: p.iva_rate,
+    is_active: p.is_active,
+    show_on_web: p.show_on_web,
+    pricing_model_prices: p.pricing_model_prices,
+    ...((p as { campaign_info?: unknown }).campaign_info
+      ? { campaign_info: (p as { campaign_info?: unknown }).campaign_info }
+      : {}),
+  } as Product;
+}
+
 export const DEFAULT_STOREFRONT_CONFIG: StorefrontRuntimeConfig = {
   frioganMode: 'OFF',
   cutoffHourPublic: 17,
@@ -434,7 +462,7 @@ export function buildStorefrontRuntimeConfig(
   for (const p of eligible) {
     const pres = resolveProductStorefrontPresentation(p, 'es');
     if (resolveStorefrontPrice(p, pres.defaultOption).isPriceAvailable) {
-      quickSuggestions.push(p);
+      quickSuggestions.push(pickStorefrontCardProduct(p));
       if (quickSuggestions.length >= 6) break;
     }
   }

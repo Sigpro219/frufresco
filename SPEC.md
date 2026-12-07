@@ -20678,3 +20678,34 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** `buildStorefrontRuntimeConfig` precalcula `nextValidDeliveryDate` e `isVacationRecessActive`, y `StorefrontHeader` prioriza `closed` y `vacation_preorder` sobre `global_banner`.
   - **GC-4:** `admin/settings/page.tsx` mantiene sincronizados `store_status` y `store_vacation_config.enabled` sin errores de zona horaria.
   - **GC-5:** `tests/orders/deliveryDateGate.test.ts`, `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs --test` y `node scripts/audit-bogota-dates.mjs` pasan al 100%.
+
+---
+
+### Escenario 561: Storefront Zero-FOUC (CSS en `<head>`) & Aceleración de Arranque SSR/RSC en `/`
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba:**
+  - En el arranque de `/` (tanto en `localhost` como en producción `frufresco.co`, donde se midió TTFB `1,833 ms`, `353 KB` HTML y `hasSfBrandLogoCss: false`), el header y el primer pantallazo muestran un **FOUC severo** (logo `/logo.png` a tamaño nativo gigante, botón hamburguesa `[≡]` visible en desktop, barra de categorías sin estilo y `SANDBOX • BD AISLADA` sin formato) mientras se descargan e hidratan 15 chunks JS.
+- **Contrato Técnico:**
+  1. **Zero-FOUC en `src/app/globals.css` (CSS bloqueante en `<head>`):**
+     - Migrar las reglas de primer pantallazo actualmente atrapadas en `<style jsx>` / `<style jsx global>` hacia `src/app/globals.css`:
+       - `src/components/storefront/StorefrontHeader.tsx:415-439` (`.sf-header-root`, `.sf-container`, `.sf-brand-logo`, `.sf-cat-rail`, `.sf-cat-pill*`, `.sf-show-mobile-only`, `.sf-hide-md`, `.sf-hide-sm`, `.sf-main-row`, `.sf-cart-btn`, `.sf-search-slot`, `.sf-top-bar-open`).
+       - `src/components/storefront/StorefrontPromoStage.tsx:396-497` (`.sf-stage-section`, `.sf-stage-grid`, `.sf-promo-hero`, `.sf-hero-cta`, `.sf-recipe-card`, `.sf-recipe-grid`, `.sf-recipe-tile`, `.sf-recipe-modal`, `@keyframes sfModalIn`).
+       - `src/components/ProductGridClient.tsx:138-160` (`.sf-product-grid`, `.sf-load-more-btn`).
+       - `src/components/ProductCard.tsx:296-375` (`.sf-card`, `.sf-card-img` sin `:global()`, `.sf-card-friogan`, `.sf-card-footer`, `.sf-add-btn*`).
+     - Fijar dimensiones explícitas en `<img className="sf-brand-logo">` (`width={220}`, `height={74}`) en `StorefrontHeader.tsx` para CLS = 0.
+     - Reemplazar las clases Tailwind inexistentes en `src/components/SandboxModeBadge.tsx` (`tailwindcss` no está instalado en `package.json`) por `.no-print` + CSS nativo.
+  2. **Deduplicación & Paralelización de Caché (`src/lib/data.ts`):**
+     - Normalizar `pricingModelId = pricingModelId || 'f7043ca1-94d5-4d25-bd10-fbf30ce120ee'` antes de invocar `cache(...)` y `unstable_cache(...)` en `getVisibleProducts` para que `layout.tsx`, `page.tsx` y `ProductGridContainer.tsx` compartan exactamente la misma clave de caché.
+     - Eliminar el round-trip secuencial previo de `scarcity_locked_skus` en `getVisibleProductsCached`, ejecutándolo en paralelo dentro del `Promise.all` con `products` y `commercial_cost_matrix`.
+  3. **Evitación de Sesión SSR en Visitantes Anónimos (`src/components/ProductGridContainer.tsx`):**
+     - Inspeccionar `cookies()` buscando cookies de sesión Supabase (`c.name.startsWith('sb-') && c.name.includes('-auth-token')`).
+     - Si no existe cookie de sesión, omitir `createServerSideClient()` / `auth.getSession()` y usar el cliente público de solo lectura `supabase` como fallback seguro en el bloque de búsqueda (`q.length > 2`, `L319-371`).
+  4. **Reducción de Payload RSC & Prefetch en `/` (Recomendación 80/20 `/rendimiento`):**
+     - Exportar `pickStorefrontCardProduct(p: Product)` en `src/lib/storefront/storefrontEngine.ts` para proyectar únicamente los campos requeridos por tarjeta/modal antes de cruzar la frontera RSC → Client (`quickSuggestions` en `buildStorefrontRuntimeConfig`, `recipeProducts`/`featuredProducts` en `src/app/page.tsx`, y `products` en `ProductGridContainer.tsx`), recortando el HTML de `353 KB`.
+     - Añadir `prefetch={false}` en los `<Link href={detailHref}>` de `src/components/ProductCard.tsx` para evitar ~80 prefetches RSC automáticos al cargar `/`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** El HTML SSR de `/` contiene el `<link rel="stylesheet">` con `.sf-brand-logo`, `.sf-cat-rail`, `.sf-stage-grid`, `.sf-product-grid` y `.sf-card` sin depender de hidratación JS de `styled-jsx`.
+  - **GC-2:** `getVisibleProducts()` y `getVisibleProducts(CLIENTES_HOGAR_ID)` comparten la misma entrada de `React.cache` y `unstable_cache`, sin query secuencial previa.
+  - **GC-3:** Un visitante anónimo (sin cookie `sb-*-auth-token`) en `/` o `/?q=papa` resuelve catálogo y búsqueda usando `supabase` sin invocar `auth.getSession()` ni lanzar `Cannot read properties of undefined`.
+  - **GC-4:** `SandboxModeBadge` se posiciona `fixed` y se oculta al imprimir (`.no-print`) sin clases Tailwind muertas.
+  - **GC-5:** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs --test` y `node scripts/audit-bogota-dates.mjs` pasan al 100%, y la medición en vivo en `localhost:3015` confirma TTFB reducido y CSS presente desde el primer byte.

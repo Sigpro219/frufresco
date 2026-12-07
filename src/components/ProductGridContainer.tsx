@@ -1,4 +1,5 @@
-import { type Product } from '../lib/supabase';
+import { cookies } from 'next/headers';
+import { supabase, type Product } from '../lib/supabase';
 import { getAppSettings, getVisibleProducts, getTranslationCache, getProductSalesRanking } from '../lib/data';
 import { expandSearchQuery } from '@/lib/ai_search';
 import { CATEGORY_MAP } from '../lib/constants';
@@ -12,6 +13,7 @@ import {
     filterStorefrontProductsByFrioganMode,
     isOfferOrPromoProduct,
     parseFrioganStorefrontMode,
+    pickStorefrontCardProduct,
 } from '@/lib/storefront/storefrontEngine';
 
 interface Props {
@@ -23,9 +25,18 @@ interface Props {
 export default async function ProductGridContainer({ q, category, locale }: Props) {
     const t = translations[locale];
 
-    const serverSupabase = await createServerSideClient();
-    const { data: { session } } = await serverSupabase.auth.getSession();
-    const userId = session?.user?.id;
+    const cookieStore = await cookies();
+    const hasSupabaseSessionCookie = cookieStore
+        .getAll()
+        .some((c) => c.name.startsWith('sb-') && c.name.includes('-auth-token'));
+
+    let serverSupabase: any = supabase;
+    let userId: string | undefined;
+    if (hasSupabaseSessionCookie) {
+        serverSupabase = await createServerSideClient();
+        const { data: { session } } = await serverSupabase.auth.getSession();
+        userId = session?.user?.id;
+    }
 
     let pricingModelId = CLIENTES_HOGAR_ID;
     let agreementItems: any[] = [];
@@ -486,7 +497,7 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
             )}
             
             <ProductGridClient 
-                products={rawProducts.slice(0, 20).map((p) => (p.keywords ? { ...p, keywords: '' } : p))}
+                products={rawProducts.slice(0, 20).map(pickStorefrontCardProduct)}
                 totalCount={rawProducts.length}
                 category={category}
                 q={q} 

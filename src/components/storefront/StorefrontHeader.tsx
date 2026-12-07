@@ -221,6 +221,8 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
             <img
               src={config.logoUrl || '/logo.png'}
               alt="FruFresco"
+              width={220}
+              height={74}
               className="sf-brand-logo"
               onError={(e) => {
                 if (!e.currentTarget.src.endsWith('/logo.png')) {
@@ -411,32 +413,6 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
           </div>
         )}
       </header>
-
-      <style jsx global>{`
-        .sf-header-root { position: sticky; top: 0; z-index: 80; max-width: 100%; overflow-x: clip; background-color: rgba(250, 249, 246, 0.97); backdrop-filter: blur(12px); border-bottom: 1px solid #E7E3DA; }
-        .sf-container { max-width: 1440px; width: 100%; margin: 0 auto; box-sizing: border-box; }
-        .sf-brand-logo { height: 74px; width: auto; max-width: 280px; object-fit: contain; display: block; }
-        .sf-cat-rail { padding: 10px 20px; display: flex; align-items: center; justify-content: center; gap: 10px; overflow-x: auto; max-width: 100%; scrollbar-width: none; }
-        @media (max-width: 1180px) { .sf-cat-rail { justify-content: flex-start; } }
-        @media (max-width: 900px) { .sf-brand-logo { height: 54px; max-width: 195px; } }
-        .sf-cat-rail::-webkit-scrollbar { display: none; }
-        .sf-cat-pill { display: inline-flex; align-items: center; gap: 7px; padding: 8px 15px; border-radius: 9999px; font-size: 0.875rem; font-weight: 600; color: #1E293B; background-color: #F7F4ED; border: 1px solid #E5DFD3; white-space: nowrap; text-decoration: none; transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease, box-shadow 150ms ease; }
-        .sf-cat-pill:hover { background-color: #ECFDF5; border-color: rgba(13, 122, 87, 0.4); color: #0D7A57; box-shadow: 0 2px 6px rgba(13, 122, 87, 0.08); }
-        .sf-cat-pill-active { background-color: #081C15 !important; color: #FFFFFF !important; border-color: #081C15 !important; box-shadow: 0 3px 10px rgba(8, 28, 21, 0.16); }
-        .sf-cat-pill-promo { color: #92400E; background-color: #FEF3C7; border-color: #FCD34D; }
-        .sf-cat-pill-promo-active { background-color: #B45309 !important; color: #FFFFFF !important; border-color: #B45309 !important; }
-        .sf-cat-pill-friogan { color: #7F1D1D; background-color: #FFF5F5; border-color: rgba(127, 29, 29, 0.3); }
-        .sf-show-mobile-only { display: none; }
-        @media (max-width: 900px) {
-          .sf-hide-md { display: none !important; }
-          .sf-show-mobile-only { display: inline-flex; }
-          .sf-main-row { flex-wrap: wrap; row-gap: 10px; }
-          .sf-cart-btn { margin-left: auto; }
-          .sf-search-slot { order: 4; flex: 1 0 100% !important; max-width: 100% !important; margin-left: 0 !important; }
-        }
-        @media (max-width: 768px) { .sf-top-bar-open { display: none !important; } }
-        @media (max-width: 640px) { .sf-hide-sm { display: none !important; } }
-      `}</style>
     </>
   );
 }

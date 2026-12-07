@@ -101,7 +101,7 @@ export default function ProductCard({ product, locale = 'es' }: { product: Produ
       <article className={`sf-card ${isFriogan ? 'sf-card-friogan' : ''}`}>
         <div>
           <div style={{ position: 'relative', borderRadius: '14px', overflow: 'hidden', backgroundColor: '#F7F4ED', width: '100%', aspectRatio: '4 / 3', marginBottom: '11px' }}>
-            <Link href={detailHref} style={{ position: 'relative', display: 'flex', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+            <Link href={detailHref} prefetch={false} style={{ position: 'relative', display: 'flex', width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
               {hasImage && product.image_url ? (
                 <Image
                   src={product.image_url}
@@ -161,7 +161,7 @@ export default function ProductCard({ product, locale = 'es' }: { product: Produ
             </span>
           </div>
 
-          <Link href={detailHref} style={{ display: 'block', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: 700, fontSize: 'clamp(0.92rem, 2.4vw, 1.02rem)', lineHeight: 1.25, color: '#081C15', marginBottom: '10px' }}>
+          <Link href={detailHref} prefetch={false} style={{ display: 'block', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: 700, fontSize: 'clamp(0.92rem, 2.4vw, 1.02rem)', lineHeight: 1.25, color: '#081C15', marginBottom: '10px' }}>
             {title}
           </Link>
 
@@ -293,86 +293,6 @@ export default function ProductCard({ product, locale = 'es' }: { product: Produ
         />
       )}
 
-      <style jsx>{`
-        .sf-card {
-          background-color: #FFFFFF;
-          border-radius: 18px;
-          border: 1px solid #EAE5DC;
-          padding: 13px;
-          width: 100%;
-          display: flex;
-          flex-direction: column;
-          justify-content: space-between;
-          transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms cubic-bezier(0.16, 1, 0.3, 1), border-color 220ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .sf-card:hover {
-          transform: translateY(-2px);
-          box-shadow: 0 14px 28px -12px rgba(8, 28, 21, 0.14);
-          border-color: rgba(13, 122, 87, 0.34);
-        }
-        :global(.sf-card-img) {
-          transition: transform 260ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .sf-card:hover :global(.sf-card-img) {
-          transform: scale(1.03);
-        }
-        .sf-card-friogan {
-          border-color: rgba(127, 29, 29, 0.22);
-          background-color: #FFFDFD;
-        }
-        .sf-card-footer {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          padding-top: 10px;
-          border-top: 1px solid #EFECE6;
-        }
-        .sf-add-btn {
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          gap: 5px;
-          min-height: 44px;
-          background-color: #0D7A57;
-          color: #FFFFFF;
-          border: none;
-          border-radius: 9999px;
-          padding: 10px 16px;
-          font-weight: 800;
-          font-size: 0.84rem;
-          transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
-        }
-        .sf-add-btn:hover {
-          background-color: #081C15;
-        }
-        .sf-add-btn-friogan {
-          background-color: #7F1D1D;
-        }
-        .sf-add-btn-friogan:hover {
-          background-color: #450A0A;
-        }
-        @media (max-width: 480px) {
-          .sf-card {
-            padding: 11px;
-            border-radius: 16px;
-          }
-          .sf-card-footer {
-            flex-wrap: wrap;
-          }
-        }
-        @media (prefers-reduced-motion: reduce) {
-          .sf-card,
-          :global(.sf-card-img),
-          .sf-add-btn {
-            transition: none;
-          }
-          .sf-card:hover,
-          .sf-card:hover :global(.sf-card-img) {
-            transform: none;
-          }
-        }
-      `}</style>
     </>
   );
 }
