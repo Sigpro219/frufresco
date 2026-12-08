@@ -368,45 +368,6 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
                     <button
-                        onClick={() => setIsWafleOpen(true)}
-                        title="Abrir menú de módulos OPS"
-                        aria-label="Abrir menú de módulos"
-                        style={{
-                            backgroundColor: 'var(--ops-chip-bg)',
-                            border: '1px solid var(--ops-border)',
-                            color: 'var(--ops-text)',
-                            padding: '6px 10px',
-                            minHeight: '36px',
-                            borderRadius: '8px',
-                            fontSize: '0.75rem',
-                            fontWeight: 800,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px'
-                        }}
-                    >
-                        <LayoutGrid size={16} style={{ color: 'var(--ops-primary)' }} />
-                        <span className="desktop-text">Módulos</span>
-                    </button>
-                    <Link href="/">
-                        <button style={{
-                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
-                            border: '1px solid var(--ops-primary)',
-                            color: 'var(--ops-primary)',
-                            padding: '6px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.75rem',
-                            fontWeight: 'bold',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px'
-                        }}>
-                            <Home size={14} /> <span className="desktop-text">Volver al Sitio</span><span className="mobile-text">Volver</span>
-                        </button>
-                    </Link>
-                    <button
                         onClick={() => setIsDarkMode(!isDarkMode)}
                         style={{
                             background: 'none',
@@ -422,9 +383,28 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                     >
                         {isDarkMode ? <Sun size={18} style={{ color: '#F59E0B' }} /> : <Moon size={18} style={{ color: 'var(--ops-primary)' }} />}
                     </button>
-                    <div className="hide-mobile" style={{ fontSize: '0.75rem', color: 'var(--ops-text-muted)' }}>
-                        V1.0
-                    </div>
+                    <button
+                        onClick={() => setIsWafleOpen(true)}
+                        title="Abrir menú de módulos OPS"
+                        aria-label="Abrir menú de módulos"
+                        style={{
+                            backgroundColor: 'var(--ops-chip-bg)',
+                            border: '1px solid var(--ops-border)',
+                            color: 'var(--ops-text)',
+                            padding: '6px 12px',
+                            minHeight: '36px',
+                            borderRadius: '8px',
+                            fontSize: '0.75rem',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                        }}
+                    >
+                        <LayoutGrid size={16} style={{ color: 'var(--ops-primary)' }} />
+                        <span className="desktop-text">Módulos</span>
+                    </button>
                 </div>
             </header>}
 
