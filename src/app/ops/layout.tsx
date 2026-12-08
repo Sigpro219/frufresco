@@ -367,6 +367,24 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                     </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Link href="/">
+                        <button style={{
+                            backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                            border: '1px solid var(--ops-primary)',
+                            color: 'var(--ops-primary)',
+                            padding: '6px 12px',
+                            minHeight: '36px',
+                            borderRadius: '8px',
+                            fontSize: '0.75rem',
+                            fontWeight: 'bold',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                        }}>
+                            <Home size={14} /> <span className="desktop-text">Volver al Sitio</span><span className="mobile-text">Volver</span>
+                        </button>
+                    </Link>
                     <button
                         onClick={() => setIsDarkMode(!isDarkMode)}
                         style={{
