@@ -18,8 +18,10 @@ import {
   Moon,
   ClipboardCheck,
   Layers,
-  RotateCcw
+  RotateCcw,
+  LayoutGrid
 } from 'lucide-react';
+import { OpsWafleDrawer, OpsWafleItem } from '@/components/ops/OpsWafleDrawer';
 
 export const getOpsThemeVars = (dark: boolean): Record<string, string> => (
     dark
@@ -100,6 +102,11 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
     const [dynamicLogosymbol, setDynamicLogosymbol] = useState<string | null>(null);
     const [appShortName, setAppShortName] = useState('FRUFRESCO');
     const [roles, setRoles] = useState<any[]>([]);
+    const [isWafleOpen, setIsWafleOpen] = useState(false);
+
+    useEffect(() => {
+        setIsWafleOpen(false);
+    }, [pathname]);
 
     useEffect(() => {
         setIsMounted(true);
@@ -239,6 +246,19 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
 
     const isPickingDashboardRoute = Boolean(pathname?.startsWith('/ops/picking/dashboard'));
 
+    const wafleItems: OpsWafleItem[] = [
+        ...(hasPermission('ops.compras') ? [{ href: '/ops/compras', icon: ShoppingBag, label: 'COMPRAS' }] : []),
+        ...(hasPermission('ops.recogida') ? [{ href: '/ops/recogida', icon: ShoppingCart, label: 'RECOGIDA' }] : []),
+        ...(hasPermission('ops.recepcion') ? [{ href: '/ops/recepcion', icon: Scale, label: 'RECEPCIÓN' }] : []),
+        ...(hasPermission('ops.picking.terminal') ? [{ href: '/ops/picking', icon: Package, label: 'ALISTAR' }] : []),
+        ...(hasPermission('ops.picking.dashboard') ? [{ href: '/ops/picking/dashboard', icon: Monitor, label: 'TABLERO' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders')) ? [{ href: '/ops/procesados', icon: Layers, label: 'PROCESADOS' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: '/ops/devoluciones', icon: RotateCcw, label: 'RETORNOS' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('ops.picking.terminal') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: '/ops/rectificacion', icon: ClipboardCheck, label: 'RECTIFICAR' }] : []),
+        ...(hasPermission('ops.driver') ? [{ href: '/ops/driver', icon: Truck, label: 'TRANSPORTE' }] : []),
+        { href: '/ops', icon: Home, label: 'INICIO' },
+    ];
+
     return (
         <div 
             className={`ops-theme-wrapper ${isDarkMode ? 'dark' : 'light'}`} 
@@ -258,6 +278,11 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
             <style>{`
                 @media (max-width: 767px) {
                     .ops-field-hide-mobile-header {
+                        display: none !important;
+                    }
+                }
+                @media (min-width: 768px) {
+                    .ops-field-wafle-fab {
                         display: none !important;
                     }
                 }
@@ -342,6 +367,28 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                     </div>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <button
+                        onClick={() => setIsWafleOpen(true)}
+                        title="Abrir menú de módulos OPS"
+                        aria-label="Abrir menú de módulos"
+                        style={{
+                            backgroundColor: 'var(--ops-chip-bg)',
+                            border: '1px solid var(--ops-border)',
+                            color: 'var(--ops-text)',
+                            padding: '6px 10px',
+                            minHeight: '36px',
+                            borderRadius: '8px',
+                            fontSize: '0.75rem',
+                            fontWeight: 800,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '6px'
+                        }}
+                    >
+                        <LayoutGrid size={16} style={{ color: 'var(--ops-primary)' }} />
+                        <span className="desktop-text">Módulos</span>
+                    </button>
                     <Link href="/">
                         <button style={{
                             backgroundColor: 'rgba(16, 185, 129, 0.1)',
@@ -381,7 +428,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 </div>
             </header>}
 
-            <main style={{ paddingBottom: isPickingDashboardRoute ? '0px' : '90px', flex: isPickingDashboardRoute ? 1 : undefined, display: isPickingDashboardRoute ? 'flex' : undefined, flexDirection: isPickingDashboardRoute ? 'column' : undefined, overflow: isPickingDashboardRoute ? 'hidden' : undefined }}>
+            <main style={{ paddingBottom: isPickingDashboardRoute ? '0px' : '16px', flex: isPickingDashboardRoute ? 1 : undefined, display: isPickingDashboardRoute ? 'flex' : undefined, flexDirection: isPickingDashboardRoute ? 'column' : undefined, overflow: isPickingDashboardRoute ? 'hidden' : undefined }}>
                 {canAccessOpsRoute ? children : (
                     <div style={{ maxWidth: '480px', margin: '4rem auto', padding: '2rem', borderRadius: '20px', backgroundColor: 'var(--ops-surface)', border: '1px solid var(--ops-border)', textAlign: 'center' }}>
                         <h2 style={{ margin: '0 0 0.5rem 0', fontSize: '1.2rem', fontWeight: 800, color: '#EF4444' }}>Acceso Restringido (RBAC)</h2>
@@ -395,37 +442,43 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 )}
             </main>
 
-            {/* Bottom Navigation for Mobile Speed */}
-            {!isPickingDashboardRoute && <nav id="ops-main-footer" style={{
-                position: 'fixed',
-                bottom: 0,
-                left: 0,
-                right: 0,
-                backgroundColor: 'var(--ops-surface)',
-                backdropFilter: 'blur(12px)',
-                WebkitBackdropFilter: 'blur(12px)',
-                borderTop: '1px solid var(--ops-border)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                gap: '4px',
-                overflowX: 'auto',
-                scrollbarWidth: 'none',
-                padding: '0.45rem 0.5rem',
-                paddingBottom: 'calc(0.45rem + env(safe-area-inset-bottom, 0px))',
-                zIndex: 100,
-                boxShadow: '0 -4px 30px rgba(0,0,0,0.15)'
-            }}>
-                {hasPermission('ops.compras') && <NavItem href="/ops/compras" icon={ShoppingBag} label="COMPRAS" />}
-                {hasPermission('ops.recogida') && <NavItem href="/ops/recogida" icon={ShoppingCart} label="RECOGIDA" />}
-                {hasPermission('ops.recepcion') && <NavItem href="/ops/recepcion" icon={Scale} label="RECEPCIÓN" />}
-                {hasPermission('ops.picking.terminal') && <NavItem href="/ops/picking" icon={Package} label="ALISTAR" />}
-                {hasPermission('ops.picking.dashboard') && <NavItem href="/ops/picking/dashboard" icon={Monitor} label="TABLERO" />}
-                {(hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders')) && <NavItem href="/ops/procesados" icon={Layers} label="PROCESADOS" />}
-                {(hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) && <NavItem href="/ops/devoluciones" icon={RotateCcw} label="RETORNOS" />}
-                {(hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('ops.picking.terminal') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) && <NavItem href="/ops/rectificacion" icon={ClipboardCheck} label="RECTIFICAR" />}
-                {hasPermission('ops.driver') && <NavItem href="/ops/driver" icon={Truck} label="TRANSPORTE" />}
-                <NavItem href="/ops" icon={Home} label="INICIO" />
-            </nav>}
+            {/* Botón flotante Wafle exclusivo en móvil para rutas de campo sin header */}
+            {!isPickingDashboardRoute && isFieldExecutionRoute && (
+                <button
+                    className="ops-field-wafle-fab"
+                    onClick={() => setIsWafleOpen(true)}
+                    aria-label="Abrir módulos OPS"
+                    title="Módulos OPS"
+                    style={{
+                        position: 'fixed',
+                        left: '12px',
+                        bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))',
+                        width: '48px',
+                        height: '48px',
+                        borderRadius: '14px',
+                        backgroundColor: 'var(--ops-surface)',
+                        border: '1.5px solid var(--ops-primary)',
+                        color: 'var(--ops-primary)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 90,
+                        cursor: 'pointer',
+                        boxShadow: '0 8px 24px rgba(0, 0, 0, 0.35)',
+                    }}
+                >
+                    <LayoutGrid size={22} strokeWidth={2.2} />
+                </button>
+            )}
+
+            <OpsWafleDrawer
+                open={isWafleOpen}
+                onClose={() => setIsWafleOpen(false)}
+                items={wafleItems}
+                pathname={pathname}
+                isDarkMode={isDarkMode}
+                onToggleDarkMode={() => setIsDarkMode((d) => !d)}
+            />
             <style jsx global>{`
                 :root {
                     ${Object.entries(getOpsThemeVars(isDarkMode)).map(([k, v]) => `${k}: ${v};`).join('\n                    ')}
@@ -478,17 +531,6 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                     color: var(--ops-text);
                 }
                 
-                /* EFECO MACBOOK DOCK TRANSITIONS */
-                .ops-nav-item {
-                    transform-origin: bottom center;
-                }
-                .ops-nav-item:hover {
-                    transform: scale(1.28) translateY(-6px) !important;
-                }
-                .ops-nav-item:hover .icon-wrapper {
-                    color: var(--ops-primary) !important;
-                }
-                
                 @media (max-width: 480px) {
                     .desktop-text { display: none !important; }
                     .mobile-text { display: inline !important; }
@@ -500,56 +542,5 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
                 }
             `}</style>
         </div>
-    );
-}
-
-function NavItem({ href, icon: Icon, label }: { href: string, icon: any, label: string }) {
-    const pathname = usePathname();
-    const isActive = href === '/ops' ? pathname === '/ops' : pathname.startsWith(href);
-    
-    return (
-        <Link href={href} className="ops-nav-item" style={{ 
-            textAlign: 'center', 
-            textDecoration: 'none', 
-            color: isActive ? 'var(--ops-primary)' : 'var(--ops-text-muted)',
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: '4px',
-            flex: '1 0 auto',
-            minWidth: '68px',
-            padding: '0 4px',
-            position: 'relative',
-            transition: 'transform 0.25s cubic-bezier(0.175, 0.885, 0.32, 1.275), color 0.2s',
-            transformOrigin: 'bottom center',
-            paddingBottom: '0px'
-        }}>
-            <div className="icon-wrapper" style={{ 
-                display: 'flex', 
-                alignItems: 'center', 
-                justifyContent: 'center',
-                transition: 'all 0.25s ease-in-out',
-                backgroundColor: isActive ? 'rgba(16, 185, 129, 0.15)' : 'transparent',
-                padding: isActive ? '6px 16px' : '6px 12px',
-                borderRadius: '12px',
-                boxShadow: isActive ? '0 2px 10px rgba(16, 185, 129, 0.15), inset 0 0 0 1px rgba(16, 185, 129, 0.25)' : 'none'
-            }}>
-                <Icon size={isActive ? 22 : 20} strokeWidth={isActive ? 2.2 : 1.8} style={{
-                    filter: isActive ? 'drop-shadow(0 0 8px rgba(16, 185, 129, 0.45))' : 'none',
-                    transition: 'all 0.2s',
-                    color: isActive ? 'var(--ops-primary)' : 'inherit'
-                }} />
-            </div>
-            <div style={{ 
-                fontSize: '0.72rem', 
-                fontWeight: isActive ? '900' : '700', 
-                letterSpacing: '0.03em', 
-                marginTop: '1px',
-                whiteSpace: 'nowrap',
-                color: isActive ? 'var(--ops-primary)' : 'var(--ops-text-muted)',
-                transition: 'color 0.2s',
-                textShadow: isActive ? '0 0 8px rgba(16, 185, 129, 0.2)' : 'none'
-            }}>{label}</div>
-        </Link>
     );
 }

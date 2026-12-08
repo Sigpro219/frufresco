@@ -2362,7 +2362,7 @@ Con el fin de garantizar una experiencia visual, ergonómica y cognitiva 100% ho
 3. **Anatomía Estandarizada de Cabecera de Estación y Tarjetas Táctiles (Gemba Touch Ergonomics):**
    - **Cabecera de Estación:** Contenedor en `--ops-surface` con borde `1px solid var(--ops-border)` y radio `16px–18px` que integra: botón táctil de retorno a `/ops` (`42px × 42px`), insignia de estación (`ESTACIÓN XX`), título principal con icono Lucide en `#10B981`, selector de fecha de jornada y acción de refresco en vivo.
    - **Objetivos Táctiles de Guante / Muelle (`>= 44px`):** Todos los botones de acción primaria, selectores e inputs numéricos de pesaje mantienen una altura mínima de `44px` a `48px` y radios de `10px–14px` para operación sin errores con manos húmedas o guantes en planta.
-   - **Dock Inferior Unificado (`#ops-main-footer`):** Navegación persistente con efecto dock que conecta en 1 toque `COMPRAS`, `RECOGIDA`, `RECEPCIÓN`, `ALISTAR`, `TABLERO`, `PROCESADOS`, `RETORNOS`, `RECTIFICAR`, `TRANSPORTE` e `INICIO`.
+   - **Menú Wafle Táctico (`LayoutGrid` — Escenario 572):** Reemplaza el antiguo dock inferior `#ops-main-footer` mediante `OpsWafleDrawer` (`zIndex: 1100`) con grid RBAC (`COMPRAS`, `RECOGIDA`, `RECEPCIÓN`, `ALISTAR`, `TABLERO`, `PROCESADOS`, `RETORNOS`, `RECTIFICAR`, `TRANSPORTE`, `INICIO`) + Día/Noche + Volver al Sitio.
 
 ---
 
@@ -19492,7 +19492,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Estado del Contrato:** `🟢 IMPLEMENTADO Y VERIFICADO EN LOCAL + SANDBOX (tsc 0 errores + audit:dates 0 violaciones + Golden Cases 529)`
 - **Alcance & Contratos Tipados:**
   1. **Arquitectura Responsive Mobile-First (`< 768px` vs `>= 768px`) + HUD `OpsMobileHudBar.tsx`:**
-     - En rutas de ejecución de campo (`/ops/compras`, `/ops/recogida`, futura `/ops/recepcion`), `OpsLayout` (`src/app/ops/layout.tsx`) aplica una clase CSS responsive (`ops-field-hide-mobile-header`, `@media (max-width: 767px) { display: none !important; }`) sobre `#ops-main-header` (`61px`), eliminando la doble barra fija en celular sin afectar desktop ni otras rutas `/ops/*`. `#ops-main-footer` mantiene `zIndex: 100`.
+     - En rutas de ejecución de campo (`/ops/compras`, `/ops/recogida`, futura `/ops/recepcion`), `OpsLayout` (`src/app/ops/layout.tsx`) aplica una clase CSS responsive (`ops-field-hide-mobile-header`, `@media (max-width: 767px) { display: none !important; }`) sobre `#ops-main-header` (`61px`), eliminando la doble barra fija en celular sin afectar desktop ni otras rutas `/ops/*`. *(Enmienda Escenario 572: `#ops-main-footer` retirado y sustituido por Menú Wafle `LayoutGrid` en `OpsWafleDrawer`).*
      - Los headers sticky actuales (`top: 60px`) de `compras/page.tsx` y `recogida/page.tsx` se reemplazan en `< 768px` (vía `OpsMobileHudBar` con `position: sticky`, `top: 0` en móvil y `top: 60px` en `>= 768px`, altura `52px`, `zIndex: 50`, micro-barra de progreso `3px` en el borde inferior):
        - **`/ops/compras`:** Muestra **Saldo en Mano (`$X`, `18px` bold `tabular-nums`, rojo si `< 0`, tocar abre `Mis Compras / Desglose Caja`)** + **Avance (`X/Y · Z%`)** + botón menú **`☰`** (`48×48px`). En desktop (`>= 768px`), incluye en la misma fila limpia `Hoy | Mañana` y `Mis Compras (N)`.
        - **`/ops/recogida`:** Muestra **Carga en zorrito (`X/Y kg`)** o **`N viajes`** + **Avance (`X/Y · Z%`)** + `Refresh` (`48×48px`) + botón **`☰`** (`48×48px`).
@@ -20962,3 +20962,57 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Colaboradores de `BODEGA` sin `profiles` vinculado aparecen visibles pero `disabled` (`Sin cuenta`), y nunca pueden enviarse a `pickup_dispatches.assigned_to`.
   - **GC-3:** Un usuario con rol `'AUX DE RUTA'` es reconocido por `isWarehouseCollaboratorRole` y tiene acceso por defecto a `ops.recogida`.
   - **GC-4:** `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/recogida/recogidaRailEngine.test.ts` y `node scripts/audit-bogota-dates.mjs` pasan con 0 errores.
+
+---
+
+### Escenario 571: Enmienda Canónica de `orders.status` (Exclusión de `pending_approval` en Compras, Poda de Estados Zombi y Blindaje `pending_payment`)
+- **Contexto del Gemba & Auditoría Producción (`.env.local` solo lectura, `1,318` pedidos):**
+  - El conteo real en Producción confirma únicamente 4 estados con registros: `para_compra` (`1,169`), `pending_approval` (`142`), `billing_only` (`5`), `cancelled` (`2`). Los estados `pending`, `recibido`, `approved`, `in_preparation`, `ready_for_dispatch`, `in_transit` y `completed` tienen `0` filas históricas en Producción.
+  - Asimismo, `/goldfish` (`65d941b3`) detectó contradicción contractual en `SPEC.md` (`Escenario 287 / L14064` vs. `Escenario 34 L4357-4360`) al incluir `pending_approval` dentro de `ops/compras`, además de 9 listas divergentes y fuga de `pending_payment` en consultas de inventario/transporte.
+- **Enmiendas Contractuales Explícitas:**
+  - Se deroga la inclusión de `'pending_approval'` en `/ops/compras` (`SPEC.md:14064` acotado únicamente a proyección comercial en Monitor Diario) y se deroga `SPEC.md:17636` respecto a incluir `'ready_for_dispatch'` e `'in_transit'` dentro de `OPERATIONAL_STATUSES` de `orders` (ambos pertenecen exclusivamente a `routes.status`), así como los alias zombi sin escritor vivo (`'pending'`, `'recibido'`, `'approved'`, `'completed'`).
+  - Se preservan intactos `'in_preparation'` (por compatibilidad con `ops/picking/cliente/[id]`), `contingency-print` (`GC-5`, `SPEC.md:20037`) y las etiquetas/badges de histórico en `orders/[id]` / `billing`.
+- **Contrato Técnico (`src/lib/constants.ts` + Consumidores OPS):**
+  1. **Fuente Única Canónica (`src/lib/constants.ts`):**
+     - `PICKING_PIPELINE_STATUSES = ['para_compra', 'picking', 'in_preparation'] as const`
+     - `ACTIVE_PIPELINE_STATUSES = ['para_compra', 'picking', 'in_preparation', 'shipped'] as const`
+     - `LAUNCHED_OPERATIONAL_STATUSES = ['para_compra', 'picking', 'in_preparation', 'shipped', 'delivered'] as const`
+     - `OPERATIONAL_STATUSES = ['pending_approval', ...LAUNCHED_OPERATIONAL_STATUSES] as const` (exclusivo para Monitor Diario Comercial / `api/inventory/daily-sales`).
+  2. **Aislamiento de Compras (`src/app/ops/compras/page.tsx:1044, 1344`):**
+     - `syncProcurementTasks` (`L1044`) filtra `orders.status` con `LAUNCHED_OPERATIONAL_STATUSES` (excluye `'pending_approval'` y zombis para eliminar riesgo de sobrecompra antes de aprobación).
+     - La asignación PQRS/sustitución (`L1344`) usa `PICKING_PIPELINE_STATUSES`.
+  3. **Unificación de Picking, Transporte, Turnos e Inventario Inicial:**
+     - `src/app/ops/picking/page.tsx:132`, `src/app/ops/picking/terminal/page.tsx:108`, `src/hooks/usePickingBoardData.ts:70` y `src/app/api/transport/orders/route.ts:27` consumen `PICKING_PIPELINE_STATUSES`.
+     - `src/app/api/ops/shifts/route.ts:131, 192` consume `ACTIVE_PIPELINE_STATUSES`.
+     - `src/lib/inventory/resolveInitialInventory.ts:5-12` exporta/alinea `OPERATIONAL_ORDER_STATUSES` con `LAUNCHED_OPERATIONAL_STATUSES`.
+     - `src/app/admin/orders/[id]/page.tsx:1325` retira `<option value="approved">` del selector manual (evitando pedidos huérfanos fuera de Picking/Compras).
+  4. **Blindaje `pending_payment` (`ops/inventory`, `transport/confirm`, `StagingSpacesManagement`):**
+     - `src/app/ops/inventory/page.tsx:393`, `src/app/api/transport/confirm/route.ts:195` y `src/components/StagingSpacesManagement.tsx:114` excluyen `pending_payment`: `.not('status', 'in', '(cancelled,billing_only,pending_payment)')`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Un pedido en `pending_approval` NO genera ni alimenta tareas en `/ops/compras` hasta ser lanzado a `para_compra`.
+  - **GC-2:** Ningún módulo operativo hardcodea `'pending'`, `'recibido'`, `'approved'`, `'ready_for_dispatch'`, `'in_transit'` ni `'completed'` para filtrar `orders.status`; todos importan las constantes canónicas de `src/lib/constants.ts`.
+  - **GC-3:** Órdenes en `pending_payment` quedan excluidas de `ops/inventory`, `api/transport/confirm` y `StagingSpacesManagement`.
+  - **GC-4:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` pasan con `0` errores.
+
+---
+
+### Escenario 572: Menú Wafle Táctico (`LayoutGrid`) en `OpsLayout` y Retiro de `#ops-main-footer` (Recuperación de Viewport Móvil)
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO (`/GOLDFISH POST-VUELO`)
+- **Contexto del Gemba (`/frontend-design` + `/goldfish` Pre-Vuelo):**
+  - El dock inferior fijo `#ops-main-footer` (`src/app/ops/layout.tsx`) con 10 ítems y `paddingBottom: '90px'` robaba `~75–90px` (`~11%`) de altura útil en móvil (`390×844`), generaba scroll horizontal oculto para roles multi-módulo y sobredimensionaba la pantalla para operarios que solo acceden a 1–2 módulos por RBAC. Además, en `isFieldExecutionRoute` (`compras`, `recogida`, `recepcion`), `#ops-main-header` se oculta en móvil, por lo que retirar el footer exige un disparador táctil dedicado que devuelva navegación, toggle Día/Noche y retorno al sitio.
+- **Contrato Técnico (`src/components/ops/OpsWafleDrawer.tsx` y `src/app/ops/layout.tsx`):**
+  1. **Retiro de `#ops-main-footer` & Recuperación de Altura:**
+     - Eliminar `<nav id="ops-main-footer">`, `NavItem` y los estilos CSS de MacBook Dock (`.ops-nav-item:hover`).
+     - Cambiar `<main>` `paddingBottom` a `'16px'` (preservando `'0px'` en `isPickingDashboardRoute`).
+  2. **Disparadores del Menú Wafle (`LayoutGrid`):**
+     - **En `#ops-main-header` (Desktop `>= 768px` y rutas móviles con header visible):** Botón compacto `Módulos` (`LayoutGrid`, `>= 36px`) junto al toggle Día/Noche.
+     - **En móvil `< 768px` exclusivo para `isFieldExecutionRoute` (`/ops/compras`, `/ops/recogida`, `/ops/recepcion`):** Botón flotante `48×48px` (`className="ops-field-wafle-fab"`, `zIndex: 90`, `left: '12px'`, `bottom: 'calc(12px + env(safe-area-inset-bottom, 0px))'`) oculto en `>= 768px`, sin colisión con `RedBoxDrawerButton` (`right: 1rem`) ni toasts (`left: 50%`).
+     - **`/ops/picking/dashboard` (`isPickingDashboardRoute`):** Conserva aislamiento Zero-Chrome total (sin header ni botón flotante).
+  3. **Bottom Sheet / Modal `OpsWafleDrawer` (`zIndex: 1100`, 100% tokens `--ops-*`):**
+     - Construido exclusivamente con variables CSS `--ops-*` de `docs/OPS_DESIGN_MANUAL.md` (prohibido heredar hexadecimales quemados de `OpsMenuSheet.tsx`).
+     - Grid responsivo (2 columnas en móvil / 3 en desktop) con los módulos habilitados vía `checkUserPermission(profile, ..., roles)` + `INICIO (/ops)`, botones `>= 56px` con icono `lucide-react` y estado activo.
+     - Pie de utilidades con toggle **Modo Claro / Modo Oscuro** y enlace **Volver al Sitio (`/`)** (`>= 48px`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `#ops-main-footer` no existe en el DOM de `/ops/*` y `<main>` usa `paddingBottom: '16px'` (`'0px'` en `/ops/picking/dashboard`).
+  - **GC-2:** En móvil `< 768px` sobre `/ops/compras`, `/ops/recogida` y `/ops/recepcion` aparece el botón flotante Wafle (`48×48px`, `zIndex: 90`, esquina inferior izquierda) abriendo `OpsWafleDrawer` (`zIndex: 1100`) con módulos RBAC, Día/Noche y Volver al Sitio.
+  - **GC-3:** `OpsWafleDrawer` usa exclusivamente tokens `--ops-*` (0 hexadecimales fijos de superficie/texto) y `npx.cmd tsc --noEmit` + `node scripts/audit-bogota-dates.mjs` pasan con `0` errores.
