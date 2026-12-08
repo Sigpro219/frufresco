@@ -8,6 +8,7 @@ import {
   formatSlaDuration,
   hasUnresolvedTripItems,
   isWarehouseCollaboratorRole,
+  mergeWarehouseOperators,
 } from '../../src/lib/ops/recogidaHelpers';
 import {
   estimatePurchaseWeightKg,
@@ -136,6 +137,88 @@ describe('Recogidas Rail Engine & RBAC Helpers (Escenario 562)', () => {
         (item) => estimatePurchaseWeightKg(item, false)
       ),
       null
+    );
+  });
+
+  it('cruza colaboradores BODEGA con profiles (collaborator_id, email y AUX DE RUTA) marcando sin cuenta como disabled (Escenario 570)', () => {
+    assert.equal(isWarehouseCollaboratorRole('AUX DE RUTA'), true);
+
+    const merged = mergeWarehouseOperators(
+      [
+        {
+          id: 'col-1',
+          full_name: 'Carlos Ruta',
+          role: 'AUX DE RUTA',
+          email: 'carlos@frufresco.com',
+          specialty: 'BODEGA',
+          is_active: true,
+        },
+        {
+          id: 'col-2',
+          full_name: 'Maria Auxiliar',
+          role: 'AUX DE BODEGA',
+          email: 'MARIA@frufresco.com',
+          specialty: 'BODEGA',
+          is_active: true,
+        },
+        {
+          id: 'col-3',
+          full_name: 'Pedro Sin Cuenta',
+          role: 'AUX DE BODEGA',
+          email: null,
+          specialty: 'BODEGA',
+          is_active: true,
+        },
+        {
+          id: 'col-admin',
+          full_name: 'Admin Contable',
+          role: 'CONTADOR',
+          email: 'admin@frufresco.com',
+          specialty: 'ADMINISTRACION',
+          is_active: true,
+        },
+      ],
+      [
+        {
+          id: 'prof-1',
+          role: null,
+          contact_name: 'Carlos P',
+          email: 'otro@frufresco.com',
+          collaborator_id: 'col-1',
+        },
+        {
+          id: 'prof-2',
+          role: 'AUX DE BODEGA',
+          contact_name: 'Maria P',
+          email: 'maria@frufresco.com',
+          collaborator_id: null,
+        },
+        {
+          id: 'prof-sandbox',
+          role: 'CONDUCTOR',
+          contact_name: 'Conductor Sandbox',
+          email: 'cond@sandbox.local',
+          collaborator_id: null,
+        },
+        {
+          id: 'prof-client',
+          role: 'b2b_client',
+          contact_name: 'Cliente B2B',
+          email: 'cli@b2b.com',
+          collaborator_id: 'col-3',
+        },
+      ]
+    );
+
+    assert.equal(merged.length, 4);
+    assert.deepEqual(
+      merged.map((m) => ({ id: m.id, disabled: m.disabled, linked: m.linked })),
+      [
+        { id: 'prof-1', disabled: false, linked: true },
+        { id: 'prof-sandbox', disabled: false, linked: true },
+        { id: 'prof-2', disabled: false, linked: true },
+        { id: 'collab:col-3', disabled: true, linked: false },
+      ]
     );
   });
 });

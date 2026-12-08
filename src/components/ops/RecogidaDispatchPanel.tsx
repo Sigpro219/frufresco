@@ -62,7 +62,7 @@ interface RecogidaDispatchPanelProps {
   availablePurchases: RecogidaPurchase[];
   dispatches: PickupDispatchRecord[];
   onlineOperators: OnlineOperatorPresence[];
-  fallbackOperators: Array<{ id: string; display_name: string; role: string }>;
+  fallbackOperators: Array<{ id: string; display_name: string; role: string; disabled?: boolean }>;
   nowMs: number;
   assigning: boolean;
   reassigningId: string | null;
@@ -110,27 +110,37 @@ export default function RecogidaDispatchPanel({
 
   const operatorOptions = useMemo(() => {
     const fallbackIds = new Set(fallbackOperators.map((fb) => fb.id));
-    const map = new Map<string, { id: string; label: string; online: boolean }>();
+    const map = new Map<string, { id: string; label: string; online: boolean; disabled: boolean }>();
     for (const op of onlineOperators) {
       if (isWarehouseCollaboratorRole(op.role) || fallbackIds.has(op.user_id)) {
         map.set(op.user_id, {
           id: op.user_id,
           label: `${op.display_name} (${op.role || 'Bodega'} · En línea)`,
           online: true,
+          disabled: false,
         });
       }
     }
     for (const fb of fallbackOperators) {
       if (!map.has(fb.id)) {
+        const isDisabled = Boolean(fb.disabled);
         map.set(fb.id, {
           id: fb.id,
-          label: `${fb.display_name} (${fb.role})`,
+          label: isDisabled
+            ? `${fb.display_name} (${fb.role} · Sin cuenta)`
+            : `${fb.display_name} (${fb.role})`,
           online: false,
+          disabled: isDisabled,
         });
       }
     }
     return Array.from(map.values());
   }, [onlineOperators, fallbackOperators]);
+
+  const selectableOperators = useMemo(
+    () => operatorOptions.filter((o) => !o.disabled),
+    [operatorOptions]
+  );
 
   const operatorNameById = useMemo(() => {
     const m = new Map<string, string>();
@@ -275,8 +285,8 @@ export default function RecogidaDispatchPanel({
   };
 
   const handleAssignGroup = async (group: DraftGroup, explicitTargetId?: string) => {
-    const targetUserId = explicitTargetId || groupTargets[group.id] || operatorOptions[0]?.id || '';
-    if (group.itemIds.length === 0 || !targetUserId) return;
+    const targetUserId = explicitTargetId || groupTargets[group.id] || selectableOperators[0]?.id || '';
+    if (group.itemIds.length === 0 || !targetUserId || targetUserId.startsWith('collab:')) return;
     const ok = await onAssignPackage(group.itemIds, targetUserId);
     if (ok) {
       setGroups((prev) => prev.filter((g) => g.id !== group.id));
@@ -447,7 +457,7 @@ export default function RecogidaDispatchPanel({
             const totalKg =
               Math.round(items.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, false), 0) * 10) / 10;
             const bodegas = Array.from(new Set(items.map((p) => resolveBodegaAndPuesto(p).bodegaLabel)));
-            const resolvedTarget = groupTargets[group.id] || operatorOptions[0]?.id || '';
+            const resolvedTarget = groupTargets[group.id] || selectableOperators[0]?.id || '';
             const isOver = dragOverTarget === group.id;
 
             return (
@@ -539,7 +549,9 @@ export default function RecogidaDispatchPanel({
                     ? operatorOptions.filter((op) => op.label.toLowerCase().includes(opQuery))
                     : operatorOptions;
                   const effectiveTarget =
-                    (filteredOps.some((o) => o.id === resolvedTarget) ? resolvedTarget : filteredOps[0]?.id) || '';
+                    (filteredOps.some((o) => !o.disabled && o.id === resolvedTarget)
+                      ? resolvedTarget
+                      : filteredOps.find((o) => !o.disabled)?.id) || '';
 
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
@@ -561,8 +573,8 @@ export default function RecogidaDispatchPanel({
                             setOperatorSearch((prev) => ({ ...prev, [group.id]: val }));
                             const q = val.trim().toLowerCase();
                             const firstMatch = q
-                              ? operatorOptions.find((op) => op.label.toLowerCase().includes(q))
-                              : operatorOptions[0];
+                              ? selectableOperators.find((op) => op.label.toLowerCase().includes(q))
+                              : selectableOperators[0];
                             if (firstMatch) {
                               setGroupTargets((prev) => ({ ...prev, [group.id]: firstMatch.id }));
                             }
@@ -605,7 +617,7 @@ export default function RecogidaDispatchPanel({
                             <option value="">Sin colaboradores de bodega coincidente</option>
                           )}
                           {filteredOps.map((op) => (
-                            <option key={op.id} value={op.id}>
+                            <option key={op.id} value={op.id} disabled={op.disabled}>
                               {op.label}
                             </option>
                           ))}
@@ -904,8 +916,8 @@ export default function RecogidaDispatchPanel({
             const opName = operatorNameById.get(d.assigned_to) || 'Operador';
             const selectedReassign =
               reassignTargets[d.id] ||
-              operatorOptions.find((o) => o.id !== d.assigned_to)?.id ||
-              operatorOptions[0]?.id ||
+              selectableOperators.find((o) => o.id !== d.assigned_to)?.id ||
+              selectableOperators[0]?.id ||
               '';
             const canReassign = canReassignDispatchStatus(d.status);
 
@@ -972,7 +984,7 @@ export default function RecogidaDispatchPanel({
                   </span>
                 </div>
 
-                {canReassign && operatorOptions.length > 0 && (
+                {canReassign && selectableOperators.length > 0 && (
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                     <select
                       value={selectedReassign}
@@ -993,14 +1005,14 @@ export default function RecogidaDispatchPanel({
                       }}
                     >
                       {operatorOptions.map((op) => (
-                        <option key={op.id} value={op.id}>
+                        <option key={op.id} value={op.id} disabled={op.disabled}>
                           {op.label}
                         </option>
                       ))}
                     </select>
                     <button
                       type="button"
-                      disabled={reassigningId === d.id || !selectedReassign}
+                      disabled={reassigningId === d.id || !selectedReassign || selectedReassign.startsWith('collab:')}
                       onClick={() => onReassignDispatch(d.id, selectedReassign)}
                       style={{
                         minHeight: '44px',

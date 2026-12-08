@@ -346,6 +346,10 @@ function PickingDashboardInner() {
     };
 
     const localThemeVars = useMemo(() => getOpsThemeVars(isBoardDark), [isBoardDark]);
+    const hasPersistentRedQuality = useMemo(
+        () => snapshot.qualityAlerts.some((q) => q.severity === 'red'),
+        [snapshot.qualityAlerts]
+    );
 
     if (loading) {
         return (
@@ -367,11 +371,6 @@ function PickingDashboardInner() {
             </div>
         );
     }
-
-    const hasPersistentRedQuality = useMemo(
-        () => snapshot.qualityAlerts.some((q) => q.severity === 'red'),
-        [snapshot.qualityAlerts]
-    );
 
     const { globalStats } = snapshot;
 

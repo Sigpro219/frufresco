@@ -465,7 +465,7 @@ export function checkUserPermission(
     }
     if (
         requiredPerm === 'ops.recogida' &&
-        ['CONDUCTOR', 'AUX DE BODEGA', 'COORDINADOR DE OPERACIONES'].includes(normOperationalRole)
+        ['CONDUCTOR', 'AUX DE BODEGA', 'AUX DE RUTA', 'COORDINADOR DE OPERACIONES'].includes(normOperationalRole)
     ) {
         return true;
     }

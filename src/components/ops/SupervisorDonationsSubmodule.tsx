@@ -13,13 +13,13 @@ import {
     CheckCircle2,
     AlertTriangle,
     Search,
-    Package
+    Package,
+    Check
 } from 'lucide-react';
 
 interface CatalogProduct {
     id: string;
     name: string;
-    sku: string;
     accounting_id: number | null;
     unit_of_measure: string;
     category: string;
@@ -28,7 +28,7 @@ interface CatalogProduct {
 interface DonationDraftLine {
     productId: string;
     productName: string;
-    sku: string;
+    accountingId: number | null;
     uom: string;
     quantity: number;
     productPhotoUrl: string | null;
@@ -43,7 +43,7 @@ interface TodayDonationMovement {
     created_at: string;
     products?: {
         name?: string | null;
-        sku?: string | null;
+        accounting_id?: number | null;
         unit_of_measure?: string | null;
     } | null;
 }
@@ -92,6 +92,7 @@ export default function SupervisorDonationsSubmodule({
 
     const [submitting, setSubmitting] = useState(false);
     const [todayDonations, setTodayDonations] = useState<TodayDonationMovement[]>([]);
+    const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
     const loadData = useCallback(async () => {
         const todayStr = getBogotaDateString();
@@ -99,13 +100,13 @@ export default function SupervisorDonationsSubmodule({
         const [prodRes, movRes] = await Promise.all([
             supabase
                 .from('products')
-                .select('id, name, sku, accounting_id, unit_of_measure, category')
+                .select('id, name, accounting_id, unit_of_measure, category')
                 .eq('is_active', true)
                 .order('name', { ascending: true })
                 .limit(2000),
             supabase
                 .from('inventory_movements')
-                .select('id, product_id, quantity, notes, evidence_url, created_at, products(name, sku, unit_of_measure)')
+                .select('id, product_id, quantity, notes, evidence_url, created_at, products(name, accounting_id, unit_of_measure)')
                 .eq('reference_type', 'food_bank')
                 .gte('created_at', startUtcIso)
                 .lte('created_at', endUtcIso)
@@ -146,10 +147,11 @@ export default function SupervisorDonationsSubmodule({
         if (!file) return;
         setLinePhotoUploading(true);
         try {
+            setErrorBanner(null);
             const url = await uploadPhotoFile(file, 'donacion_prod');
             setCurrentLinePhotoUrl(url);
-        } catch (err) {
-            alert('Error cargando foto del producto');
+        } catch {
+            setErrorBanner('Error cargando foto del producto');
         } finally {
             setLinePhotoUploading(false);
         }
@@ -160,10 +162,11 @@ export default function SupervisorDonationsSubmodule({
         if (!file) return;
         setSupportDocUploading(true);
         try {
+            setErrorBanner(null);
             const url = await uploadPhotoFile(file, 'donacion_soporte_banco_alimentos');
             setSupportDocUrl(url);
-        } catch (err) {
-            alert('Error cargando foto del documento soporte');
+        } catch {
+            setErrorBanner('Error cargando foto del documento soporte');
         } finally {
             setSupportDocUploading(false);
         }
@@ -174,24 +177,24 @@ export default function SupervisorDonationsSubmodule({
         const q = productSearch.toLowerCase().trim();
         return (
             p.name.toLowerCase().includes(q) ||
-            String(p.accounting_id || '').includes(q) ||
-            (p.sku || '').toLowerCase().includes(q)
+            String(p.accounting_id || '').includes(q)
         );
     });
 
     const handleAddLine = () => {
+        setErrorBanner(null);
         const prod = catalog.find(p => p.id === selectedProductId);
         const qty = parseFloat(qtyInput);
         if (!prod) {
-            alert('Selecciona un producto para donación.');
+            setErrorBanner('Selecciona un producto para donación.');
             return;
         }
         if (!Number.isFinite(qty) || qty <= 0) {
-            alert('Ingresa una cantidad válida mayor a 0.');
+            setErrorBanner('Ingresa una cantidad válida mayor a 0.');
             return;
         }
         if (!currentLinePhotoUrl) {
-            alert('Debes adjuntar la foto de evidencia del producto a donar.');
+            setErrorBanner('Debes adjuntar la foto de evidencia del producto a donar.');
             return;
         }
 
@@ -200,7 +203,7 @@ export default function SupervisorDonationsSubmodule({
             {
                 productId: prod.id,
                 productName: prod.name,
-                sku: prod.sku,
+                accountingId: prod.accounting_id ?? null,
                 uom: prod.unit_of_measure || 'Kg',
                 quantity: Number(qty.toFixed(2)),
                 productPhotoUrl: currentLinePhotoUrl
@@ -216,16 +219,17 @@ export default function SupervisorDonationsSubmodule({
     };
 
     const handleAuthorizeDonation = async () => {
+        setErrorBanner(null);
         if (!isAuthorizedSupervisor) {
-            alert('Restricción de Gobernanza (DT-19): Solo el Supervisor de Planta autenticado tiene autorización para aprobar y registrar donaciones en la Columna X.');
+            setErrorBanner('Restricción de Gobernanza (DT-19): Solo el Supervisor de Planta autenticado tiene autorización para aprobar y registrar donaciones en la Columna X.');
             return;
         }
         if (lines.length === 0) {
-            alert('Agrega al menos un producto a la donación.');
+            setErrorBanner('Agrega al menos un producto a la donación.');
             return;
         }
         if (!supportDocUrl) {
-            alert('Es OBLIGATORIO adjuntar la foto del Documento Soporte de Donación al Banco de Alimentos.');
+            setErrorBanner('Es OBLIGATORIO adjuntar la foto del Documento Soporte de Donación al Banco de Alimentos.');
             return;
         }
 
@@ -257,7 +261,7 @@ export default function SupervisorDonationsSubmodule({
             }
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : 'Error desconocido';
-            alert('Error al registrar donación: ' + msg);
+            setErrorBanner('Error al registrar donación: ' + msg);
         } finally {
             setSubmitting(false);
         }
@@ -310,6 +314,23 @@ export default function SupervisorDonationsSubmodule({
                     DESTINO: COLUMNA X (DONACIONES -)
                 </span>
             </div>
+
+            {errorBanner && (
+                <div
+                    role="alert"
+                    style={{
+                        padding: '0.75rem 1rem',
+                        borderRadius: '12px',
+                        border: '1px solid rgba(239, 68, 68, 0.45)',
+                        backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                        color: '#FCA5A5',
+                        fontSize: '0.84rem',
+                        fontWeight: 700,
+                    }}
+                >
+                    {errorBanner}
+                </div>
+            )}
 
             {/* Formulario de Registro de Productos y Evidencias */}
             <div style={{
@@ -465,12 +486,16 @@ export default function SupervisorDonationsSubmodule({
                             <tbody>
                                 {lines.map((l, idx) => (
                                     <tr key={idx} style={{ borderTop: '1px solid var(--ops-border)' }}>
-                                        <td style={{ padding: '0.6rem 0.75rem', fontWeight: 800 }}>{l.productName}</td>
+                                        <td style={{ padding: '0.6rem 0.75rem', fontWeight: 800 }}>
+                                            {l.accountingId ? `#${l.accountingId} ` : ''}{l.productName}
+                                        </td>
                                         <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', fontWeight: 900, color: '#F472B6' }}>
                                             -{l.quantity.toFixed(2)} {l.uom}
                                         </td>
                                         <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: '#34D399', fontWeight: 700 }}>
-                                            ✓ Foto Adjunta
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', justifyContent: 'center' }}>
+                                                <Check size={14} /> Foto Adjunta
+                                            </span>
                                         </td>
                                         <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
                                             <button
@@ -545,11 +570,15 @@ export default function SupervisorDonationsSubmodule({
                         }}>
                             <FileCheck size={16} />
                             <span>
-                                {supportDocUploading
-                                    ? 'Subiendo soporte...'
-                                    : supportDocUrl
-                                        ? '✓ Documento Soporte Cargado'
-                                        : 'Adjuntar Foto Acta / Soporte Banco de Alimentos'}
+                                {supportDocUploading ? (
+                                    'Subiendo soporte...'
+                                ) : supportDocUrl ? (
+                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <Check size={14} /> Documento Soporte Cargado
+                                    </span>
+                                ) : (
+                                    'Adjuntar Foto Acta / Soporte Banco de Alimentos'
+                                )}
                             </span>
                             <input type="file" accept="image/*" onChange={handleSupportDocUpload} style={{ display: 'none' }} />
                         </label>

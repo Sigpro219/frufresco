@@ -11,7 +11,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | `/ops/compras` | Compradores de plaza, Supervisor de Compras | `ops.compras` \| `admin.orders` | Móvil en plaza | 🟡 Por detallar |
 | `/ops/recogida` y `/display/recogida` | Supervisor de Recogida, Operadores de Recogida (Bodega/Conductores), Tablet Planta | Supervisor: `ops.recogida.dispatch`<br>Operador: `ops.recogida`<br>Planta: `/display/recogida` (Kiosco token `recogida_display_token` o sesión staff) | Móvil / Tablet fija en planta | 🟢 Implementado y Certificado (Escenario 562) |
-| `/ops/recepcion` | Recibidor / Basculero en bodega | `ops.recepcion` \| `admin.orders` | Tablet / Móvil báscula | 🟡 Por detallar |
+| `/ops/recepcion` | Recibidor / Basculero en bodega | `ops.recepcion` \| `admin.orders` | Tablet / Móvil báscula | 🟢 Mapeado (Ficha 2.5 · Escenario 569) |
 | `/ops/picking` | Alistadores por célula de color | `ops.picking.terminal` \| `ops.picking` \| `admin.orders` | Móvil / Terminal | 🟡 Por detallar |
 | `/ops/picking/dashboard` (`?view=fids` / `?view=kpis`) | Operadores de piso (lectura TV), Supervisor de Picking (configuración/relevo) | `ops.picking.dashboard` \| `ops.picking` \| `admin.orders` (TV en modo Kiosco) | 2 TVs 60" (16:9) + Tablet Supervisor | 🟢 Definido en Escenario 563 |
 | `/ops/procesados` | Auxiliar de Procesados / Cuarto frío | `ops.recepcion` \| `ops.picking` \| `admin.orders` | Tablet / Móvil | 🟡 Por detallar |
@@ -56,10 +56,10 @@
 ---
 
 ### 2.3. Recogida (`/ops/recogida` + `/display/recogida`)
-- **Referencia Contractual:** [`SPEC.md` — Escenario 562](file:///c:/Projects/frufresco/SPEC.md#L20715) (🟢 Implementado y Certificado)
+- **Referencia Contractual:** [`SPEC.md` — Escenario 562](file:///c:/Projects/frufresco/SPEC.md#L20715) y [Escenario 570](file:///c:/Projects/frufresco/SPEC.md#L20941) (🟢 Implementado y Certificado)
 - **Actores en Piso:**
   - **Supervisor de Recogida (`ops.recogida.dispatch`):** Coordina en tiempo real qué compras pendientes se agrupan y quién sale a recogerlas.
-  - **Operador de Recogida en Plaza (`CONDUCTOR`, `AUX DE BODEGA`, `COORDINADOR DE OPERACIONES`, `LIDER DE INVENTARIO` u otro rol con `ops.recogida`):** Ejecuta en riel único los viajes que le asignan, sin decidir ni tomar rutas por cuenta propia.
+  - **Operador de Recogida en Plaza (`CONDUCTOR`, `AUX DE BODEGA`, `AUX DE RUTA`, `COORDINADOR DE OPERACIONES`, `LIDER DE INVENTARIO` u otro rol con `ops.recogida`):** Ejecuta en riel único los viajes que le asignan, sin decidir ni tomar rutas por cuenta propia.
   - **Tablet Informativa en Planta (`/display/recogida`):** Pantalla pasiva en bodega para visibilidad del equipo de planta (sin operador interactivo).
 - **Flujo de Movimiento Humano (Paso a Paso en el Gemba):**
   1. **Ingreso desde Compras:** Cada compra registrada en `/ops/compras` (`status = 'pending_pickup'`) aparece automáticamente en la bandeja del Supervisor y en la columna *Disponibles* de la Tablet de Planta.
@@ -89,11 +89,21 @@
 
 ---
 
-### 2.5. Recepción (`/ops/recepcion`)
-- **Actores en Piso:** *(Por diligenciar)*
-- **Qué ve / Qué NO debe ver (RBAC):** `ops.recepcion` \| `admin.orders`.
-- **Reglas de Relevo / Escalamiento:** *(Por diligenciar)*
-- **SLA / KPIs:** *(Por diligenciar)*
+### 2.5. Recepción (`/ops/recepcion` + `/ops/recepcion/supervisor`)
+- **Referencia Contractual:** [`SPEC.md` — Escenario 569](file:///c:/Projects/frufresco/SPEC.md#L20912-L20939)
+- **Actores en Piso:**
+  - **Receptor de Bodega (`ops.recepcion`):** Ejecuta el conteo a ciegas en báscula al llegar el zorrito desde plaza, valida calidad (Verde / Amarillo Cuarentena / Rojo Rechazo con foto) y cierra el ingreso real a inventario (`in_process` o `available`).
+  - **Supervisor de Recepción / Planta (`/ops/recepcion/supervisor`):** Resuelve cuarentenas (`received_review`), aprueba o descarta excedentes de báscula (`weight_discrepancies`) y autoriza donaciones al Banco de Alimentos (`Columna X`).
+- **Flujo de Movimiento Humano (Paso a Paso en el Gemba):**
+  1. **Ingreso desde Recogida:** Cuando el recogedor entrega en bodega (`picked_up` / `partial_pickup`), la línea aparece en `/ops/recepcion` sin mostrar la cantidad esperada (conteo a ciegas en báscula).
+  2. **Conteo, Masa Padre y Cierre de Despacho:** El receptor pesa el producto, el sistema convierte automáticamente unidades hijo hacia el `parent_id` padre (`computeTargetMass`), y **solo cierra `pickup_dispatches` (`received_closed`) cuando todos los ítems vivos pasan a estado terminal** (`received_ok`, `received_review`, `received_rejected`; nunca `received_partial`).
+  3. **Escalamiento a Supervisor:** Cualquier novedad amarilla (`received_review`) o excedente (`weight_discrepancies`) entra en `in_process` hasta que el Supervisor la libera a `available` o la rechaza/descarta (`handle_inventory_movement`) reabriendo compra si aplica.
+- **Qué ve / Qué NO debe ver (RBAC):**
+  - **Receptor (`ops.recepcion`):** Ve conteo a ciegas y categorías permitidas (`ops.recepcion.category:*`), sin precios de compra ni autorizaciones de donación.
+  - **Supervisor (`supervisor`, `plant_supervisor`, `ops_supervisor`, `inventory_manager`, `admin`, `sys_admin`, `super_admin`, `director`):** Único autorizado para liberar cuarentenas, aprobar excedentes y firmar donaciones en Columna `X`.
+- **SLA / KPIs:**
+  - Cierre real del cronómetro de Recogida (`pickup_dispatches.received_closed_at`) al confirmar ingreso físico completo en bodega.
+  - Cero saldo colgado en `in_process` por conversión asimétrica `parent_id` / UOM.
 
 ---
 
@@ -104,6 +114,7 @@
 
 ## 3. Gobernanza Multi-Rol, Backup en OPS y Sincronización en Doble Vía (`/admin/hr` ↔ `/ops/*`)
 
+> **Estado:** 🟡 **Por implementar** (arquitectura acordada para la Fase 2 tras cerrar el mapeo de flujo humano de todos los módulos en Sección 2).
 > **Decisión Arquitectónica (CTO + Gerencia):** No se crea un sistema aislado paralelo; se evoluciona el módulo existente de **Talento Humano (`/admin/hr`)** como fuente primaria de asignación **multi-rol**, con un **Backup operativo controlado en Supervisor OPS (`/ops/*`)** conectado sobre una única fuente de verdad en tiempo real.
 
 ### 3.1. Principio de Multi-Rol (Más de un rol por colaborador)

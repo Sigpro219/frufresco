@@ -8,8 +8,13 @@ import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { CATEGORY_MAP } from '@/lib/constants';
-import { normalizeDemandToKg } from '@/lib/procurement/procurementNettingEngine';
-import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
+import {
+  addBogotaDays,
+  formatBogotaDate,
+  getBogotaDateString,
+  parseBogotaDate,
+} from '@/lib/dateUtils';
 import { 
   Calendar, 
   BookOpen, 
@@ -110,6 +115,16 @@ export default function ReceptionPage() {
     const [expandedVouchers, setExpandedVouchers] = useState<Record<string, boolean>>({});
     const [rejectionFile, setRejectionFile] = useState<File | null>(null);
     const [rejectionPreview, setRejectionPreview] = useState<string | null>(null);
+    const [showCustomRejectInput, setShowCustomRejectInput] = useState(false);
+    const [customRejectReason, setCustomRejectReason] = useState('');
+    const [toastMsg, setToastMsg] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+
+    const showRecepcionToast = (text: string, type: 'success' | 'error' = 'success') => {
+        setToastMsg({ text, type });
+        setTimeout(() => {
+            setToastMsg((prev) => (prev?.text === text ? null : prev));
+        }, 3500);
+    };
 
     const { profile } = useAuth();
 
@@ -168,16 +183,14 @@ export default function ReceptionPage() {
 
     const formatDateFriendly = (dateStr: string) => {
         if (!dateStr) return "";
-        const date = new Date(`${dateStr}T12:00:00-05:00`);
-        const dayName = date.toLocaleDateString("es-ES", { timeZone: "America/Bogota", weekday: "long" });
-        const day = date.getUTCDate();
-        const month = date.toLocaleDateString("es-ES", { timeZone: "America/Bogota", month: "short" });
-        // Capitalize first letter
-        return `${dayName.charAt(0).toUpperCase() + dayName.slice(1)} ${day} ${month}`;
+        const safeDate = parseBogotaDate(dateStr);
+        const dayName = formatBogotaDate(safeDate, { weekday: 'long' });
+        const dayNum = formatBogotaDate(safeDate, { day: 'numeric' });
+        const month = formatBogotaDate(safeDate, { month: 'short' });
+        return `${dayName.charAt(0).toUpperCase() + dayName.slice(1)} ${dayNum} ${month}`;
     };
 
-    const currentTime = new Date();
-    const timeString = currentTime.getHours().toString().padStart(2, '0') + ':' + currentTime.getMinutes().toString().padStart(2, '0');
+    const timeString = formatBogotaDate(new Date(), { hour: '2-digit', minute: '2-digit', hour12: false });
     const isLocked = false; // Suspended for today
 
     useEffect(() => {
@@ -189,28 +202,20 @@ export default function ReceptionPage() {
     const fetchIncoming = async () => {
         setLoading(true);
         try {
-            // Bogota is always UTC-5
-            const bogotaOffsetMs = -5 * 60 * 60 * 1000;
-            const nowUTC = new Date();
-            const nowBogota = new Date(nowUTC.getTime() + bogotaOffsetMs);
-
-            const year = nowBogota.getUTCFullYear();
-            const month = String(nowBogota.getUTCMonth() + 1).padStart(2, '0');
-            const day = String(nowBogota.getUTCDate()).padStart(2, '0');
-            const todayBogota = `${year}-${month}-${day}`;
+            const now = new Date();
+            const todayBogota = getBogotaDateString(now);
             setTargetDateLabel(todayBogota);
 
-            // Jornada de Compra starts at 5:00 PM (17:00) of previous day (Colombia time)
-            const shiftDate = new Date(nowBogota);
-            if (nowBogota.getUTCHours() < 17) {
-                // If before 5:00 PM Bogota time, the shift started the previous day
-                shiftDate.setUTCDate(nowBogota.getUTCDate() - 1);
-            }
-            
-            const sy = shiftDate.getUTCFullYear();
-            const sm = String(shiftDate.getUTCMonth() + 1).padStart(2, '0');
-            const sd = String(shiftDate.getUTCDate()).padStart(2, '0');
-            const shiftStartISO = `${sy}-${sm}-${sd}T22:00:00.000Z`; // 17:00 Bogota is 22:00 UTC
+            // Jornada de Compra inicia a las 17:00 COT del día anterior si aún no son las 17:00 COT
+            const bogotaHour = Number(
+                new Intl.DateTimeFormat('en-GB', {
+                    timeZone: 'America/Bogota',
+                    hour: '2-digit',
+                    hour12: false,
+                }).format(now)
+            );
+            const shiftDateStr = bogotaHour < 17 ? addBogotaDays(todayBogota, -1) : todayBogota;
+            const shiftStartISO = new Date(`${shiftDateStr}T17:00:00-05:00`).toISOString();
 
             // Fetch ALL relevant statuses for Reception context to calculate global progress (since shift start)
             const { data, error } = await supabase
@@ -285,10 +290,12 @@ export default function ReceptionPage() {
             setValidationMessage(null);
             setQualityStatus(null);
             setShowRejectionOptions(false);
+            setShowCustomRejectInput(false);
+            setCustomRejectReason('');
         } catch (err: unknown) {
             if (isAbortError(err)) return;
             console.error(err);
-            alert('Error al iniciar recepción');
+            showRecepcionToast('Error al iniciar recepción', 'error');
         }
     };
 
@@ -381,7 +388,9 @@ export default function ReceptionPage() {
                     const allReceived =
                         Array.isArray(dispatchItems) &&
                         dispatchItems.length > 0 &&
-                        dispatchItems.every((di) => String(di.status || '').startsWith('received_'));
+                        dispatchItems.every((di) =>
+                            ['received_ok', 'received_review', 'received_rejected'].includes(String(di.status || ''))
+                        );
 
                     if (allReceived) {
                         await supabase
@@ -501,28 +510,8 @@ export default function ReceptionPage() {
             if (warehouseData) {
                 const hasParent = Boolean(selectedItem.product?.parent_id);
                 const targetProductId = selectedItem.product?.parent_id || selectedItem.product_id;
-                const toTargetMass = (qty: number) => {
-                    if (!hasParent) return qty;
-                    const childUom = (selectedItem.product?.unit_of_measure || '').trim();
-                    const parentUom = (selectedItem.product?.parent_unit_of_measure || '').trim();
-                    if (parentUom && childUom.toLowerCase() !== parentUom.toLowerCase()) {
-                        const massKg = computeLineWeightKg({
-                            quantity: qty,
-                            billingUnit: childUom,
-                            productUnitOfMeasure: childUom,
-                            productWeightKg: selectedItem.product?.weight_kg
-                        });
-                        return Math.round(massKg * 100) / 100;
-                    }
-                    const norm = normalizeDemandToKg({
-                        quantity: qty,
-                        rawUnit: childUom,
-                        productUom: childUom,
-                        variantLabel: selectedItem.variant_label,
-                        productWeightKg: selectedItem.product?.weight_kg
-                    });
-                    return Math.round(norm.effectiveQty * 100) / 100;
-                };
+                const toTargetMass = (qty: number) =>
+                    computeTargetMass(qty, selectedItem.product, selectedItem.variant_label);
                 const originTag = hasParent
                     ? ` [Origen hijo ${selectedItem.product?.accounting_id ? `#${selectedItem.product.accounting_id} ` : ''}${selectedItem.product?.name || ''}]`
                     : '';
@@ -602,19 +591,21 @@ export default function ReceptionPage() {
             }
 
             if (finalStatus !== 'received_rejected' && receivedQty > expected) {
-                window.showToast?.('Recepción registrada. Excedente enviado al supervisor.', 'success');
+                showRecepcionToast('Recepción registrada. Excedente enviado al supervisor.', 'success');
             } else {
-                window.showToast?.('Recepción registrada e inventario actualizado', 'success');
+                showRecepcionToast('Recepción registrada e inventario actualizado', 'success');
             }
             setSelectedItem(null);
             setRejectionFile(null);
             setRejectionPreview(null);
+            setShowCustomRejectInput(false);
+            setCustomRejectReason('');
             setInputQty('');
             fetchIncoming();
         } catch (err: unknown) {
             console.error('Error in handleSubmitResult:', err);
             const message = err instanceof Error ? err.message : 'Error desconocido';
-            alert('Error al guardar recepción: ' + message);
+            showRecepcionToast('Error al guardar recepción: ' + message, 'error');
         } finally {
             setProcessing(false);
         }
@@ -1535,8 +1526,7 @@ export default function ReceptionPage() {
                                             disabled={!rejectionFile || processing}
                                             onClick={() => {
                                                 if (!rejectionFile) return;
-                                                const reason = prompt("Describe el motivo:");
-                                                if (reason) handleSubmitResult('received_rejected', reason);
+                                                setShowCustomRejectInput((prev) => !prev);
                                             }}
                                             style={{ 
                                                 padding: '1rem', borderRadius: '12px', 
@@ -1551,6 +1541,45 @@ export default function ReceptionPage() {
                                         >
                                             <HelpCircle size={14} /> Otro Motivo...
                                         </button>
+                                        {showCustomRejectInput && (
+                                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginTop: '0.25rem' }}>
+                                                <input
+                                                    type="text"
+                                                    value={customRejectReason}
+                                                    onChange={(e) => setCustomRejectReason(e.target.value)}
+                                                    placeholder="Describe el motivo del rechazo..."
+                                                    style={{
+                                                        width: '100%',
+                                                        padding: '0.75rem',
+                                                        borderRadius: '10px',
+                                                        border: '1px solid var(--ops-border)',
+                                                        backgroundColor: 'var(--ops-surface)',
+                                                        color: 'var(--ops-text)',
+                                                        fontSize: '0.92rem',
+                                                    }}
+                                                />
+                                                <button
+                                                    type="button"
+                                                    disabled={!rejectionFile || !customRejectReason.trim() || processing}
+                                                    onClick={() => {
+                                                        if (!rejectionFile || !customRejectReason.trim()) return;
+                                                        handleSubmitResult('received_rejected', customRejectReason.trim());
+                                                    }}
+                                                    style={{
+                                                        padding: '0.8rem',
+                                                        borderRadius: '10px',
+                                                        border: 'none',
+                                                        backgroundColor: '#EF4444',
+                                                        color: '#FFFFFF',
+                                                        fontWeight: 800,
+                                                        cursor: !rejectionFile || !customRejectReason.trim() || processing ? 'not-allowed' : 'pointer',
+                                                        opacity: !rejectionFile || !customRejectReason.trim() || processing ? 0.5 : 1,
+                                                    }}
+                                                >
+                                                    Confirmar Rechazo
+                                                </button>
+                                            </div>
+                                        )}
                                         <button
                                             onClick={handleCloseModal}
                                             style={{ marginTop: '0.5rem', background: 'none', border: 'none', textDecoration: 'underline', color: 'var(--ops-text-muted)', cursor: 'pointer', fontSize: '0.9rem' }}
@@ -1814,7 +1843,7 @@ export default function ReceptionPage() {
                                 e.currentTarget.style.color = '#94A3B8';
                             }}
                         >
-                            
+                            <X size={20} />
                         </button>
 
                         {/* Step Content */}
@@ -1948,6 +1977,27 @@ export default function ReceptionPage() {
                     }
                 }
             `}} />
+            {toastMsg && (
+                <div
+                    role="status"
+                    style={{
+                        position: 'fixed',
+                        bottom: '5.5rem',
+                        left: '50%',
+                        transform: 'translateX(-50%)',
+                        zIndex: 1200,
+                        padding: '0.75rem 1.25rem',
+                        borderRadius: '999px',
+                        backgroundColor: toastMsg.type === 'error' ? '#EF4444' : '#10B981',
+                        color: toastMsg.type === 'error' ? '#FFFFFF' : '#031810',
+                        fontWeight: 800,
+                        fontSize: '0.9rem',
+                        boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+                    }}
+                >
+                    {toastMsg.text}
+                </div>
+            )}
             <RedBoxDrawerButton stage="recepcion" quarantineDefault floating />
         </div>
     );

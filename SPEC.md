@@ -20937,3 +20937,28 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** Un ítem marcado como `received_partial` NO cierra `pickup_dispatches` a `received_closed`.
   - **GC-4:** Al aprobar/rechazar un excedente o cuarentena de un producto hijo con `parent_id`, `handle_inventory_movement` impacta al `targetProductId` padre en masa/UOM padre sin dejar saldo colgado en `in_process`.
   - **GC-5:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` pasan con 0 errores.
+
+---
+
+### Escenario 570: Universo Completo de Colaboradores de Bodega en Buscador de Recogidas (`GET /api/ops/recogida/operators` + `AUX DE RUTA`)
+- **Contexto del Gemba (Auditoría Goldfish `452998d4`):**
+  - En producción/sandbox, la tabla `collaborators` registra a todo el personal activo con `specialty = 'BODEGA'` (`34` colaboradores incluyendo `AUX DE RUTA`, `CONDUCTOR`, `AUX DE BODEGA`, `LIDER DE LISTA`, etc.), pero el navegador bloquea la lectura directa de `collaborators` por RLS para varios despachadores y `pickup_dispatches.assigned_to` exige FK estricto hacia `public.profiles(id)`. Además, el filtro `.not('role', 'in', ...)` en Supabase excluía filas con `role IS NULL` y faltaba el rol `'AUX DE RUTA'`.
+- **Contrato Técnico:**
+  1. **Endpoint Server-Side (`src/app/api/ops/recogida/operators/route.ts`):**
+     - `GET` protegido con `verifyRecogidaDispatcher(request)` y ejecutado con `createAdminClient()`.
+     - Consulta `collaborators` (`is_active = true`, `specialty ilike 'BODEGA'`) y `profiles` no-clientes (`.or('role.is.null,role.not.in.(b2b_client,b2c_client,client)')`).
+     - Cruza ambas fuentes mediante helper puro `mergeWarehouseOperators` (`src/lib/ops/recogidaHelpers.ts`): vincula por `profiles.collaborator_id === collaborators.id` o fallback por `email` (case-insensitive).
+     - Los colaboradores `BODEGA` vinculados devuelven su `profiles.id` (`disabled: false`); los perfiles warehouse extra sin fila en `collaborators` también se incluyen (`disabled: false`); los colaboradores `BODEGA` sin cuenta en `profiles` se incluyen con `id: 'collab:<id>'` y `disabled: true` para visibilidad del despachador sin violar la FK.
+  2. **Soporte de Rol `AUX DE RUTA`:**
+     - Agregar `'AUX DE RUTA'` a `WAREHOUSE_COLLABORATOR_ROLES` (`src/lib/ops/recogidaHelpers.ts`) y al acceso por defecto `ops.recogida` en `src/lib/authContext.tsx`.
+  3. **Integración en UI (`src/app/ops/recogida/page.tsx` y `src/components/ops/RecogidaDispatchPanel.tsx`):**
+     - `recogida/page.tsx` consume `GET /api/ops/recogida/operators` en lugar de consultar `profiles` directo desde el navegador.
+     - `RecogidaDispatchPanel.tsx` muestra las opciones deshabilitadas como `(Rol · Sin cuenta)` en los `<select>` pero impide que `selectableOperators`, la autoselección del buscador, `ASIGNAR GRUPO` o `REASIGNAR` elijan o envíen un `id` deshabilitado (`collab:*`).
+  4. **Blindaje P0 de Operador en Turno (`recogida/page.tsx` y `PickupValidationSheet.tsx`):**
+     - `handleConfirmLoad` persiste `picked_up_quantity = qty` (reemplazo directo al editar carga, eliminando el doble conteo `(picked_up_quantity || 0) + qty`) y `PickupValidationSheet` prellena `picked_up_quantity` al editar con tope `purchase.quantity`.
+     - El botón `Activar Turno` / `Turno Activo` muestra su etiqueta de texto también en dispositivos móviles (sin `hidden sm:inline`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** El buscador de Recogidas lista a todos los colaboradores activos con `specialty = 'BODEGA'` más los perfiles operativos de bodega, sin quedar bloqueado por RLS.
+  - **GC-2:** Colaboradores de `BODEGA` sin `profiles` vinculado aparecen visibles pero `disabled` (`Sin cuenta`), y nunca pueden enviarse a `pickup_dispatches.assigned_to`.
+  - **GC-3:** Un usuario con rol `'AUX DE RUTA'` es reconocido por `isWarehouseCollaboratorRole` y tiene acceso por defecto a `ops.recogida`.
+  - **GC-4:** `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/recogida/recogidaRailEngine.test.ts` y `node scripts/audit-bogota-dates.mjs` pasan con 0 errores.

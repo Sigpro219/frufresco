@@ -101,7 +101,7 @@ export default function RecogidaPage() {
   const [migrationMissing, setMigrationMissing] = useState(false);
   const [dispatches, setDispatches] = useState<PickupDispatchRecord[]>([]);
   const [onlineOperators, setOnlineOperators] = useState<OnlineOperatorPresence[]>([]);
-  const [fallbackOperators, setFallbackOperators] = useState<Array<{ id: string; display_name: string; role: string }>>([]);
+  const [fallbackOperators, setFallbackOperators] = useState<Array<{ id: string; display_name: string; role: string; disabled?: boolean }>>([]);
   const [shiftAlertsActive, setShiftAlertsActive] = useState(false);
   const [assigningDispatch, setAssigningDispatch] = useState(false);
   const [reassigningId, setReassigningId] = useState<string | null>(null);
@@ -245,28 +245,18 @@ export default function RecogidaPage() {
     return () => clearInterval(interval);
   }, [fetchRecogidaData]);
 
-  // Cargar lista de colaboradores en bodega / recogida para selector de despacho
+  // Cargar universo completo de colaboradores en bodega (vía endpoint server-side con bypass RLS)
   useEffect(() => {
     if (!canDispatch) return;
     let cancelled = false;
-    supabase
-      .from('profiles')
-      .select('id, role, contact_name, company_name, email, custom_permissions')
-      .not('role', 'in', '("b2b_client","b2c_client","client")')
-      .limit(120)
-      .then(({ data }) => {
-        if (cancelled || !data) return;
-        const mapped = data
-          .filter((p: { role?: string | null; custom_permissions?: string[] | null }) =>
-            isWarehouseCollaboratorRole(p.role, p.custom_permissions)
-          )
-          .map((p: { id: string; role?: string | null; contact_name?: string | null; company_name?: string | null; email?: string | null }) => ({
-            id: p.id,
-            display_name: p.contact_name || p.company_name || p.email || 'Operador',
-            role: p.role || 'ops',
-          }))
-          .sort((a, b) => a.display_name.localeCompare(b.display_name));
-        setFallbackOperators(mapped);
+    fetch('/api/ops/recogida/operators', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (cancelled || !json?.operators || !Array.isArray(json.operators)) return;
+        setFallbackOperators(json.operators);
+      })
+      .catch(() => {
+        // Silencioso: Realtime Presence sigue proveyendo operadores en línea
       });
     return () => {
       cancelled = true;
@@ -654,7 +644,7 @@ export default function RecogidaPage() {
     const { purchase, qty, quality, notes } = params;
     setProcessing(true);
     try {
-      const newPickedUpQty = (purchase.picked_up_quantity || 0) + qty;
+      const newPickedUpQty = qty;
       const { error } = await supabase
         .from('purchases')
         .update({
@@ -1074,7 +1064,7 @@ export default function RecogidaPage() {
                 }}
               >
                 {shiftAlertsActive ? <BellRing size={17} /> : <Bell size={17} />}
-                <span className="hidden sm:inline">{shiftAlertsActive ? 'Turno Activo' : 'Activar Turno'}</span>
+                <span>{shiftAlertsActive ? 'Turno Activo' : 'Activar Turno'}</span>
               </button>
               <button
                 type="button"

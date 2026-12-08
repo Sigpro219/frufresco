@@ -64,11 +64,13 @@ export default function PickupValidationSheet({
 
   useEffect(() => {
     if (!purchase) return;
-    const pending = Math.max(0, Number(purchase.quantity || 0) - Number(purchase.picked_up_quantity || 0));
-    const initialQty = pending > 0 ? pending : Number(purchase.quantity || 0);
+    const isEditingLoaded = Boolean(purchase.pickup_loaded_at);
+    const initialQty = isEditingLoaded
+      ? Number(purchase.picked_up_quantity || purchase.quantity || 0)
+      : Number(purchase.quantity || 0);
     setQtyStr(String(initialQty));
-    setQuality('green');
-    setNotes('');
+    setQuality(purchase.quality_status === 'yellow' ? 'yellow' : 'green');
+    setNotes(purchase.quality_notes || '');
     setShowRejectView(false);
     setSelectedReason('');
     setCustomReason('');
@@ -95,7 +97,7 @@ export default function PickupValidationSheet({
   const loc = resolveBodegaAndPuesto(purchase);
   const buyer = parseBuyerFromNotes(purchase.notes);
   const acct = purchase.product?.accounting_id ? `#${purchase.product.accounting_id}` : '';
-  const maxPending = Math.max(0, Number(purchase.quantity || 0) - Number(purchase.picked_up_quantity || 0)) || Number(purchase.quantity || 0);
+  const maxPending = Number(purchase.quantity || 0);
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

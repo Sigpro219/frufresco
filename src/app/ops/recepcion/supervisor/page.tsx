@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { useAuth } from '@/lib/authContext';
+import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
 import SupervisorDonationsSubmodule from '@/components/ops/SupervisorDonationsSubmodule';
 import { 
   ShieldAlert, 
@@ -37,7 +38,10 @@ interface Product {
   unit_of_measure: string;
   category: string;
   image_url?: string;
-  sku: string;
+  accounting_id?: number | null;
+  parent_id?: string | null;
+  parent_unit_of_measure?: string | null;
+  weight_kg?: number | null;
 }
 
 interface Provider {
@@ -51,6 +55,7 @@ interface PurchaseQuarantine {
   quantity: number; // Cantidad original
   picked_up_quantity?: number; // Cantidad recogida (si aplica)
   received_quantity?: number; // Cantidad pesada en bodega
+  hasMovementQuantity?: boolean; // Si viene de inventory_movements (ya está en UOM/masa padre)
   status: string;
   variant_label?: string;
   task_id?: string;
@@ -178,13 +183,16 @@ export default function SupervisorDashboard() {
             unit_of_measure,
             category,
             image_url,
-            sku
+            accounting_id,
+            parent_id,
+            weight_kg
           ),
           provider:providers (
             name
           )
         `)
         .eq('status', 'received_review')
+        .is('voided_at', null)
         .order('created_at', { ascending: false });
 
       if (purchaseError) throw purchaseError;
@@ -192,32 +200,36 @@ export default function SupervisorDashboard() {
       // Calculate received quantity if there's inventory movements
       const purchaseList = purchaseData || [];
       
-      // Fetch received_quantity from inventory movements for these purchases to be accurate
+      // Fetch received_quantity from inventory movements for these purchases to be accurate (accumulating by reference_id)
       const purchaseIds = purchaseList.map(p => p.id);
-      let movementsMap: Record<string, number> = {};
+      const movementsMap: Record<string, number> = {};
       
       if (purchaseIds.length > 0) {
-        const { data: movementsData } = await supabase
+        const { data: movementsData, error: movementsError } = await supabase
           .from('inventory_movements')
           .select('reference_id, quantity')
           .in('reference_id', purchaseIds)
           .eq('reference_type', 'purchase_reception');
           
+        if (movementsError) throw movementsError;
+
         if (movementsData) {
           movementsData.forEach((mv: any) => {
-            movementsMap[mv.reference_id] = mv.quantity;
+            movementsMap[mv.reference_id] = (movementsMap[mv.reference_id] || 0) + Number(mv.quantity || 0);
           });
         }
       }
       
       const formattedQuarantines = purchaseList.map((p: any) => ({
         ...p,
-        received_quantity: movementsMap[p.id] || p.picked_up_quantity || p.quantity
+        hasMovementQuantity: Boolean(movementsMap[p.id] && movementsMap[p.id] > 0),
+        received_quantity:
+          movementsMap[p.id] && movementsMap[p.id] > 0
+            ? movementsMap[p.id]
+            : (p.picked_up_quantity || p.quantity)
       }));
 
-      setQuarantines(formattedQuarantines);
-
-      // 2. Fetch weight discrepancies (pending_approval)
+      // 2. Fetch weight discrepancies (pending_approval) excluding voided purchases
       const { data: discData, error: discError } = await supabase
         .from('weight_discrepancies')
         .select(`
@@ -235,12 +247,15 @@ export default function SupervisorDashboard() {
             unit_of_measure,
             category,
             image_url,
-            sku
+            accounting_id,
+            parent_id,
+            weight_kg
           ),
           purchase:purchases (
             variant_label,
             task_id,
             provider_id,
+            voided_at,
             provider:providers (
               name
             )
@@ -250,7 +265,39 @@ export default function SupervisorDashboard() {
         .order('created_at', { ascending: false });
 
       if (discError) throw discError;
-      setDiscrepancies(discData || []);
+      const activeDiscrepancies = (discData || []).filter((d: any) => !d.purchase?.voided_at);
+
+      // Resolver parent_unit_of_measure para productos hijos en cuarentenas y discrepancias
+      const parentIds = Array.from(
+        new Set([
+          ...formattedQuarantines.map((q: any) => q.product?.parent_id).filter(Boolean),
+          ...activeDiscrepancies.map((d: any) => d.product?.parent_id).filter(Boolean),
+        ])
+      );
+      if (parentIds.length > 0) {
+        const { data: parentRows, error: parentErr } = await supabase
+          .from('products')
+          .select('id, unit_of_measure')
+          .in('id', parentIds);
+        if (parentErr) throw parentErr;
+        const parentUomMap: Record<string, string | null> = {};
+        (parentRows || []).forEach((pr: any) => {
+          parentUomMap[pr.id] = pr.unit_of_measure ?? null;
+        });
+        formattedQuarantines.forEach((q: any) => {
+          if (q.product?.parent_id) {
+            q.product.parent_unit_of_measure = parentUomMap[q.product.parent_id] ?? null;
+          }
+        });
+        activeDiscrepancies.forEach((d: any) => {
+          if (d.product?.parent_id) {
+            d.product.parent_unit_of_measure = parentUomMap[d.product.parent_id] ?? null;
+          }
+        });
+      }
+
+      setQuarantines(formattedQuarantines);
+      setDiscrepancies(activeDiscrepancies);
 
       // 3. Fetch active floor collaborators and their current shifts
       const { data: collabData, error: collabError } = await supabase
@@ -333,7 +380,12 @@ export default function SupervisorDashboard() {
       if (!warehouseData) throw new Error('No se encontró bodega activa');
       
       const warehouseId = warehouseData.id;
-      const targetQty = selectedQuarantine.received_quantity || selectedQuarantine.picked_up_quantity || selectedQuarantine.quantity;
+      const rawQuarantineQty = selectedQuarantine.received_quantity || selectedQuarantine.picked_up_quantity || selectedQuarantine.quantity;
+      // Regla Anti-Doble-Conversión: si viene de inventory_movements ya está en masa/UOM padre; solo convertir si es fallback UOM hijo
+      const targetQty = selectedQuarantine.hasMovementQuantity
+        ? rawQuarantineQty
+        : computeTargetMass(rawQuarantineQty, selectedQuarantine.product, selectedQuarantine.variant_label);
+      const targetProductId = selectedQuarantine.product?.parent_id || selectedQuarantine.product_id;
       let finalVoucherUrl = null;
 
       // Handle file upload if rejected
@@ -368,7 +420,7 @@ export default function SupervisorDashboard() {
         if (pErr) throw pErr;
 
         // Resolve any active provider novelties for this purchase (e.g. quality warnings)
-        await supabase
+        const { error: novErr } = await supabase
           .from('provider_novelties')
           .update({
             resolved: true,
@@ -377,11 +429,12 @@ export default function SupervisorDashboard() {
           })
           .eq('purchase_id', selectedQuarantine.id)
           .eq('resolved', false);
+        if (novErr) throw novErr;
 
         // 2. Transfer stock from in_process to available
         // Call handle_inventory_movement using RPC
         const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: selectedQuarantine.product_id,
+          p_product_id: targetProductId,
           p_warehouse_id: warehouseId,
           p_quantity: targetQty,
           p_type: 'transfer',
@@ -412,7 +465,7 @@ export default function SupervisorDashboard() {
         if (pErr) throw pErr;
 
         // Resolve any active provider novelties for this purchase (e.g. quality warnings)
-        await supabase
+        const { error: novRejErr } = await supabase
           .from('provider_novelties')
           .update({
             resolved: true,
@@ -421,10 +474,11 @@ export default function SupervisorDashboard() {
           })
           .eq('purchase_id', selectedQuarantine.id)
           .eq('resolved', false);
+        if (novRejErr) throw novRejErr;
 
         // 2. Discard/Exit from in_process stock
         const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: selectedQuarantine.product_id,
+          p_product_id: targetProductId,
           p_warehouse_id: warehouseId,
           p_quantity: targetQty,
           p_type: 'exit',
@@ -492,7 +546,8 @@ export default function SupervisorDashboard() {
           evidence_url: finalVoucherUrl || null,
         };
 
-        await supabase.from('provider_novelties').insert([noveltyPayload]);
+        const { error: insertNovErr } = await supabase.from('provider_novelties').insert([noveltyPayload]);
+        if (insertNovErr) throw insertNovErr;
         showToastMsg('Mercancía rechazada. Se reabrió la compra y se registró la novedad.', 'error');
       }
 
@@ -529,6 +584,13 @@ export default function SupervisorDashboard() {
       
       const warehouseId = warehouseData.id;
       const excessQty = parseFloat(selectedDiscrepancy.excess_quantity.toString());
+      const targetProductId = selectedDiscrepancy.product?.parent_id || selectedDiscrepancy.product_id;
+      // En weight_discrepancies, excess_quantity siempre está en UOM hijo -> convertir siempre a masa/UOM padre
+      const targetExcessQty = computeTargetMass(
+        excessQty,
+        selectedDiscrepancy.product,
+        selectedDiscrepancy.purchase?.variant_label
+      );
 
       if (actionType === 'approve') {
         // 1. Update discrepancy status
@@ -545,9 +607,9 @@ export default function SupervisorDashboard() {
 
         // 2. Transfer excess quantity from in_process to available
         const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: selectedDiscrepancy.product_id,
+          p_product_id: targetProductId,
           p_warehouse_id: warehouseId,
-          p_quantity: excessQty,
+          p_quantity: targetExcessQty,
           p_type: 'transfer',
           p_status_from: 'in_process',
           p_status_to: 'available',
@@ -560,12 +622,13 @@ export default function SupervisorDashboard() {
 
         // 3. Consolidate purchase quantity in the record
         // Update purchase to contain the final full quantity (expected + excess = received)
-        await supabase
+        const { error: updPurchaseErr } = await supabase
           .from('purchases')
           .update({
             picked_up_quantity: selectedDiscrepancy.received_quantity
           })
           .eq('id', selectedDiscrepancy.purchase_id);
+        if (updPurchaseErr) throw updPurchaseErr;
 
         showToastMsg('Excedente aprobado e ingresado a inventario disponible');
 
@@ -584,9 +647,9 @@ export default function SupervisorDashboard() {
 
         // 2. Discard/Exit excess quantity from in_process stock
         const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: selectedDiscrepancy.product_id,
+          p_product_id: targetProductId,
           p_warehouse_id: warehouseId,
-          p_quantity: excessQty,
+          p_quantity: targetExcessQty,
           p_type: 'exit',
           p_status_from: 'in_process',
           p_status_to: '',
@@ -620,13 +683,13 @@ export default function SupervisorDashboard() {
   // Filter items based on search input
   const filteredQuarantines = quarantines.filter(item => 
     item.product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    item.product.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    String(item.product.accounting_id || '').includes(searchQuery.trim()) ||
     item.provider?.name?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
   const filteredDiscrepancies = discrepancies.filter(item => 
     item.product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    item.product.sku.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    String(item.product.accounting_id || '').includes(searchQuery.trim()) ||
     item.purchase?.provider?.name?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
@@ -961,7 +1024,9 @@ export default function SupervisorDashboard() {
                   </div>
                   <div style={{ flex: 1 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-                      <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', fontWeight: '800' }}>{item.product.name}</h4>
+                      <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', fontWeight: '800' }}>
+                        {item.product.accounting_id ? `#${item.product.accounting_id} ` : ''}{item.product.name}
+                      </h4>
                       <span style={{ 
                         fontSize: '0.65rem', 
                         fontWeight: '800', 
@@ -1118,7 +1183,9 @@ export default function SupervisorDashboard() {
                   </div>
                   <div style={{ flex: 1 }}>
                     <div style={{ display: 'flex', justifySelf: 'stretch', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '4px' }}>
-                      <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', fontWeight: '800' }}>{item.product.name}</h4>
+                      <h4 style={{ margin: '0 0 4px 0', fontSize: '1.05rem', fontWeight: '800' }}>
+                        {item.product.accounting_id ? `#${item.product.accounting_id} ` : ''}{item.product.name}
+                      </h4>
                       <span style={{ 
                         fontSize: '0.65rem', 
                         fontWeight: '800', 
