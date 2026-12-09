@@ -150,3 +150,65 @@ test('GC-5: computeDedupedPostCutoffKg prevents double count with Escenario 488 
     assert.equal(result.activeDetails.length, 1);
     assert.equal(result.activeDetails[0].orderSeq, 2690);
 });
+
+test('GC-6: extractDispatchSnapshot & projectOrderFromDispatchSnapshot ignore foreign parent snapshot frozen before order.created_at', () => {
+    const foreignParentSnap = buildOrderDispatchSnapshot(
+        { total: 4500000, subtotal: 4500000, tax: 0, total_weight_kg: 320 },
+        [
+            {
+                id: 'parent-item-aguacate',
+                product_id: 'prod-211',
+                quantity: 80,
+                unit: 'Lb',
+                unit_price: 5500,
+                variant_label: null,
+                nickname: null,
+                selected_options: null,
+            },
+        ],
+        { id: 'user-print', name: 'Impresión Contingencia' },
+        'contingency_print',
+        '2026-12-07T16:43:08.017Z'
+    );
+
+    const childReplacementOrder = {
+        id: 'order-2972',
+        created_at: '2026-12-09T14:12:51.677Z',
+        total: 0,
+        subtotal: 0,
+        tax: 0,
+        total_weight_kg: 3,
+        logistics_data: {
+            is_replacement: true,
+            parent_order_sequence_id: 2896,
+            dispatch_snapshot: foreignParentSnap,
+        },
+        order_items: [
+            {
+                id: 'child-item-yuca',
+                product_id: 'prod-1668',
+                quantity: 3,
+                unit: 'Kg',
+                unit_price: 0,
+                products: { accounting_id: 1668, name: 'Yuca Armenia' },
+            },
+        ],
+    };
+
+    assert.equal(extractDispatchSnapshot(childReplacementOrder.logistics_data, childReplacementOrder.created_at), null);
+    const projected = projectOrderFromDispatchSnapshot(childReplacementOrder);
+    assert.equal(projected.order_items?.length, 1);
+    assert.equal(projected.order_items?.[0].id, 'child-item-yuca');
+    assert.equal(projected.order_items?.[0].quantity, 3);
+    assert.equal(projected.total, 0);
+
+    // Tolerancia anti-clock-skew (< 60s): snapshot 15s antes de created_at sí se acepta
+    const skewedOrder = {
+        ...childReplacementOrder,
+        created_at: '2026-12-07T16:43:23.017Z',
+    };
+    assert.ok(extractDispatchSnapshot(skewedOrder.logistics_data, skewedOrder.created_at));
+
+    // Retrocompatibilidad sin orderCreatedAt
+    assert.ok(extractDispatchSnapshot(childReplacementOrder.logistics_data));
+});

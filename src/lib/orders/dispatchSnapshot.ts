@@ -72,12 +72,24 @@ export interface SnapshotSourceItem {
     selected_options?: Record<string, unknown> | null;
 }
 
-export function extractDispatchSnapshot(logisticsData: unknown): OrderDispatchSnapshot | null {
+export const FOREIGN_SNAPSHOT_CLOCK_SKEW_MS = 60_000;
+
+export function extractDispatchSnapshot(
+    logisticsData: unknown,
+    orderCreatedAt?: string | null
+): OrderDispatchSnapshot | null {
     if (!logisticsData || typeof logisticsData !== 'object') return null;
     const raw = (logisticsData as Record<string, unknown>).dispatch_snapshot;
     if (!raw || typeof raw !== 'object') return null;
     const candidate = raw as Partial<OrderDispatchSnapshot>;
     if (candidate.version !== 1 || !Array.isArray(candidate.items)) return null;
+    if (orderCreatedAt && typeof candidate.frozen_at === 'string') {
+        const createdMs = Date.parse(orderCreatedAt);
+        const frozenMs = Date.parse(candidate.frozen_at);
+        if (Number.isFinite(createdMs) && Number.isFinite(frozenMs) && createdMs - frozenMs > FOREIGN_SNAPSHOT_CLOCK_SKEW_MS) {
+            return null;
+        }
+    }
     return candidate as OrderDispatchSnapshot;
 }
 
@@ -193,6 +205,7 @@ export interface RemissionProjectableItem {
 }
 
 export interface RemissionProjectableOrder {
+    created_at?: string | null;
     total?: number;
     subtotal?: number;
     tax?: number;
@@ -205,7 +218,7 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
     order: T,
     productsById?: Map<string, NonNullable<RemissionProjectableItem['products']>>
 ): T {
-    const snapshot = extractDispatchSnapshot(order.logistics_data);
+    const snapshot = extractDispatchSnapshot(order.logistics_data, order.created_at);
     if (!snapshot) return order;
 
     const liveItems = Array.isArray(order.order_items) ? order.order_items : [];

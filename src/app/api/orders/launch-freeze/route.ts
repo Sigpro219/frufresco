@@ -20,6 +20,7 @@ interface LaunchFreezeRequestBody {
 interface FreezeOrderRow {
     id: string;
     sequence_id: number | null;
+    created_at: string | null;
     delivery_date: string | null;
     total: number | null;
     subtotal: number | null;
@@ -70,7 +71,7 @@ export async function POST(req: Request) {
             .from('orders')
             .select(
                 `
-                id, sequence_id, delivery_date, total, subtotal, tax, total_weight_kg, logistics_data,
+                id, sequence_id, created_at, delivery_date, total, subtotal, tax, total_weight_kg, logistics_data,
                 order_items (id, product_id, quantity, unit, unit_price, variant_label, nickname, selected_options)
                 `
             )
@@ -98,7 +99,7 @@ export async function POST(req: Request) {
                 ordersByDate.set(dDate, list);
             }
 
-            const existingSnapshot = extractDispatchSnapshot(order.logistics_data);
+            const existingSnapshot = extractDispatchSnapshot(order.logistics_data, order.created_at);
             if (existingSnapshot) {
                 skippedCount += 1;
                 continue;

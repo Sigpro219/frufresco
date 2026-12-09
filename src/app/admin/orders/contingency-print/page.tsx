@@ -18,7 +18,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { resolveRemissionPaymentSeal, buildRemissionItemSpecLine } from '@/lib/storefront/storefrontEngine';
-import { projectOrderFromDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
+import { extractDispatchSnapshot, projectOrderFromDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
 
 interface OrderItem {
     id: string;
@@ -807,7 +807,7 @@ function ContingencyPrintContent() {
                     const missingSnapProdIds = Array.from(new Set(
                         enrichedOrders.flatMap((o: any) => {
                             const livePids = new Set((o.order_items || []).map((it: any) => it.product_id).filter(Boolean));
-                            const snapItems = o.logistics_data?.dispatch_snapshot?.items;
+                            const snapItems = extractDispatchSnapshot(o.logistics_data, o.created_at)?.items;
                             if (!Array.isArray(snapItems)) return [];
                             return snapItems
                                 .map((si: any) => si?.product_id)

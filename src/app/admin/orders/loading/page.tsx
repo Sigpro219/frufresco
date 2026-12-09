@@ -7624,7 +7624,7 @@ useEffect(() => {
                                 )}
 
                                 {editMode && !isOrderMonetarilyLocked(selectedOrder) && (
-                                    Boolean(extractDispatchSnapshot(selectedOrder?.logistics_data)) ||
+                                    Boolean(extractDispatchSnapshot(selectedOrder?.logistics_data, selectedOrder?.created_at)) ||
                                     (selectedOrderLaunchCutoffIso !== null &&
                                         Boolean(selectedOrder?.created_at) &&
                                         Date.parse(selectedOrder.created_at) > Date.parse(selectedOrderLaunchCutoffIso))

@@ -290,7 +290,7 @@ export function aggregateDailyOrderSales(params: {
             postCutoffOrderIdsSet.add(o.id);
         }
 
-        const snapshot = extractDispatchSnapshot(o.logistics_data);
+        const snapshot = extractDispatchSnapshot(o.logistics_data, o.created_at);
         if (snapshot) {
             orderSnapshots.set(o.id, snapshot);
         }

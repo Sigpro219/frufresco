@@ -211,7 +211,7 @@ export async function POST(req: Request) {
       previousOrder?.logistics_data && typeof previousOrder.logistics_data === 'object'
         ? { ...(previousOrder.logistics_data as Record<string, any>) }
         : {};
-    const existingSnapshot = extractDispatchSnapshot(existingLogistics);
+    const existingSnapshot = extractDispatchSnapshot(existingLogistics, previousOrder?.created_at);
     const postLaunchDiffs = existingSnapshot
       ? computePostLaunchItemDiffs(
           ((previousOrder?.order_items as any[]) || []).map((pi: any) => ({

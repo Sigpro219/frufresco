@@ -2975,6 +2975,34 @@ export default function PqrAuditModal({
                         return;
                     }
 
+                    const INHERITABLE_PROFILE_LOGISTICS_KEYS = [
+                        'windows', 'days', 'allowed_days', 'start_time', 'end_time',
+                        'special_notes', 'parsing_date', 'billing_weight_unit', 'special_attention',
+                        'world_office_branch', 'world_office_tercero_name', 'world_office_verified',
+                        'zone_name', 'sap_center_code', 'is_colsubsidio',
+                    ] as const;
+                    const profileLogistics = (pqr?.profiles?.logistics_data && typeof pqr.profiles.logistics_data === 'object')
+                        ? (pqr.profiles.logistics_data as Record<string, unknown>)
+                        : {};
+                    const parentLogistics = (originalOrder?.logistics_data && typeof originalOrder.logistics_data === 'object')
+                        ? (originalOrder.logistics_data as Record<string, unknown>)
+                        : {};
+                    const replacementLogisticsData: Record<string, unknown> = {};
+                    for (const key of INHERITABLE_PROFILE_LOGISTICS_KEYS) {
+                        if (profileLogistics[key] !== undefined) {
+                            replacementLogisticsData[key] = profileLogistics[key];
+                        } else if (parentLogistics[key] !== undefined) {
+                            replacementLogisticsData[key] = parentLogistics[key];
+                        }
+                    }
+                    Object.assign(replacementLogisticsData, {
+                        is_replacement: true,
+                        parent_order_id: originalOrder.id,
+                        parent_order_sequence: originalOrder.sequence_id,
+                        parent_order_sequence_id: originalOrder.sequence_id,
+                        pqr_id: pqr.id,
+                    });
+
                     const { data: newOrder, error: newOrderErr } = await supabase
                         .from('orders')
                         .insert([{
@@ -2984,13 +3012,7 @@ export default function PqrAuditModal({
                             origin_source: 'customer_service',
                             delivery_date: scheduledDate,
                             delivery_slot: scheduledSlot,
-                            logistics_data: {
-                                ...(originalOrder.logistics_data || pqr?.profiles?.logistics_data || {}),
-                                is_replacement: true,
-                                parent_order_id: originalOrder.id,
-                                parent_order_sequence_id: originalOrder.sequence_id,
-                                pqr_id: pqr.id
-                            },
+                            logistics_data: replacementLogisticsData,
                             shipping_address: originalOrder.shipping_address,
                             latitude: originalOrder.latitude,
                             longitude: originalOrder.longitude,
