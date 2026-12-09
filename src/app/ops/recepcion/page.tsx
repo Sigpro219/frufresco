@@ -238,6 +238,7 @@ export default function ReceptionPage() {
                     )
                 `)
                 .is('voided_at', null)
+                .not('is_pre_digital_entry', 'is', true)
                 .or(`status.in.(picked_up,partial_pickup,receiving),and(status.in.(received_ok,received_review,received_rejected,received_partial),created_at.gte.${shiftStartISO})`)
                 .order('created_at', { ascending: false });
 

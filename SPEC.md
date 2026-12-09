@@ -21164,3 +21164,72 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Cancelar modal de un ítem `partial_pickup` restaura `partial_pickup` (nunca sobreescribe a `picked_up`).
   - **GC-3:** En Supervisor, una compra con excedente + calidad amarilla no libera doblemente el excedente, la pestaña `Colaboradores` / `allowed_modules` queda podada, y Donaciones convierte masa padre/hijo sin guardar Base64 en PostgreSQL.
   - **GC-4:** En móvil (`390px`) y Modo Día/Noche, `/ops/recepcion` y `/ops/recepcion/supervisor` renderizan con `OpsMobileHudBar` + `OpsMenuSheet`, cero texto blanco sobre fondo claro, inputs `5B`, `#accounting_id` visible, `0` emojis, `npx.cmd tsc --noEmit` en `0` y `audit-bogota-dates.mjs` en `0`.
+
+---
+
+### Escenario 580: Saneamiento Pre-Digital en Recogida (`48h`), Congelamiento UI de Caja Roja y Rediseño UX de Plaza (`Posponer`, Viajes Independientes `REC-XXXX`, Sin Tope 3 y Móvil `375px`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-08; `/goldfish` Pre-Vuelo + Post-Vuelo `🟢 CERTIFICADO` + `12/12 PASS` E2E en Sandbox)
+- **Contexto del Gemba & Auditoría `/calidad` (20 ítems en Sandbox):**
+  - `purchases` contiene `3,100` (Sandbox) / `3,127` (Prod) filas históricas `is_pre_digital_entry = true` atascadas en `status = 'pending_pickup'` por defecto, que saturan `/ops/recogida` y `/display/recogida` (escenario `567` no acotaba antigüedad ni excluía `is_pre_digital_entry`).
+  - La prueba de 20 ítems detectó 4 brechas UX reales: (1) imposibilidad de reportar *Puesto cerrado* o *Vuelva en 30 min* sin anular compra y sin bloquear el resto del zorrito; (2) múltiples `REC-XXXX` mezclados en una lista plana en `Mi Viaje`; (3) tope rígido de 3 ítems por grupo y freeze en `Sugerir Grupos por Bodega`; (4) solapamientos/altura `< 44px` en móvil `375px`, además de requerirse congelar Caja Roja UI (`RedBoxDrawerButton`) hasta conectar todos los módulos.
+- **Contrato Técnico:**
+  1. **Migración SQL Idempotente (`supabase/migrations/20261208211000_recogida_postpone_and_cleanup.sql`):**
+     - `UPDATE public.purchases SET status = 'received_ok' WHERE status = 'pending_pickup' AND voided_at IS NULL AND (is_pre_digital_entry IS TRUE OR created_at < NOW() - INTERVAL '48 hours');` (usa estado terminal cerrado `'received_ok'`, nunca `'picked_up'`, evitando inundar `/ops/recepcion`).
+     - La metadata de posposición (`postponed_reason`, `postponed_at`) se persiste en la columna existente `purchases.notes` (JSON preservando `buyer_id`/`buyer_name`), sin requerir DDL adicional en `purchases`.
+  2. **Enmienda a Escenario 567 & Exclusión `is_pre_digital_entry`:**
+     - En `src/lib/ops/recogidaHelpers.ts`, `buildPickupContinuityOrFilter(shiftStartISO, activeDispatchIds, pendingCutoffISO)` acota la continuidad de `pending_pickup` a `and(status.eq.pending_pickup,created_at.gte.${pendingCutoffISO})` (`pendingCutoffISO` = 48h atrás), enmendando la continuidad ilimitada de `Escenario 567`.
+     - En `src/app/ops/recogida/page.tsx`, `src/app/api/ops/recogida/display/route.ts` y `src/app/ops/recepcion/page.tsx`, filtrar `.not('is_pre_digital_entry', 'is', true)`.
+     - Actualizar `tests/recogida/recogidaRailEngine.test.ts` para cubrir `pendingCutoffISO`.
+  3. **Congelamiento UI de Caja Roja (`src/components/ops/RedBoxDrawerButton.tsx`):**
+     - Definir `export const RED_BOX_UI_FROZEN = true;` y retornar `null` en `RedBoxDrawerButton` **antes** de montar `useEffect`, fetches o canales Realtime (moviendo la implementación actual a `RedBoxDrawerButtonInner`), sin eliminar tablas ni endpoints.
+  4. **UX de Plaza (`ops/recogida/page.tsx`, `RecogidaDispatchPanel.tsx`, `api/ops/recogida/assign/route.ts`):**
+     - **`Posponer / Vuelvo luego` (`handlePostponePurchase`):** Acción en cada ítem `pending_pickup` de `Mi Viaje` con motivos (`Puesto cerrado`, `Vuelva en 30 min`, `Otro`). Actualiza la compra a `pickup_dispatch_id = null, pickup_claimed_by = null, pickup_trip_id = null, pickup_loaded_at = null, picked_up_quantity = null, notes = mergeNotes(notes, { postponed_reason, postponed_at })` manteniendo `status = 'pending_pickup'`. Al reasignar en `/api/ops/recogida/assign`, limpia `postponed_reason`/`postponed_at` de `notes`. En `Despacho`, muestra badge con el motivo de posposición.
+     - **Recálculo / Cierre de `pickup_dispatches` al posponer:** Si quedan `>= 1` ítems en el despacho, recalcula `item_count` y `total_estimated_kg` (y si no quedan `pending_pickup`, cierra vía `closeDispatchBySiblingItems`). Si quedan `0` ítems en el despacho, cierra `pickup_dispatches` con `status = 'cancelled'`, `delivered_at = nowIso`, `received_closed_at = nowIso`, `notes = 'closed_by: postponed_all'` (misma guarda en `closeDispatchBySiblingItems` cuando `siblingItems.length === 0`).
+     - **Viajes Separados por `REC-XXXX` en `Mi Viaje`:** Agrupar `myTripPurchases` por `pickup_dispatch_id` (más grupo opcional sin despacho), mostrando barra de progreso y botón **`ENTREGAR ${dispatch_code} EN BODEGA`** independiente por cada despacho (validando `hasUnresolvedTripItems` solo sobre los ítems de ese despacho). Ocultar `Soltar viaje` cuando no haya ítems legacy sin `pickup_dispatch_id` (y garantizar `minHeight: '44px'` cuando sea visible).
+     - **Agrupación Fluida (`RecogidaDispatchPanel.tsx`):** Retirar el tope de `3` ítems en `createSingleOrAppendGroup` y `handleSuggestByBodega` (particionando por `bodegaKey` y `cart_capacity_kg` si aplica, sin cap artificial de 3).
+     - **Móvil `375px`:** Ajustar `OpsMobileHudBar` / `rightAction` de `ops/recogida/page.tsx` para evitar solapamientos en `375px` y asegurar targets `>= 44px`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `Recogida` y `/display/recogida` muestran `0` filas `is_pre_digital_entry = true` y `0` rezagos `> 48h`; `/ops/recepcion` no recibe histórico tras la migración.
+  - **GC-2:** `RedBoxDrawerButton` no renderiza ni abre fetches/canales Realtime en ningún `/ops/*`.
+  - **GC-3:** Un operador con 2 viajes (`REC-A` y `REC-B`) ve ambos separados en `Mi Viaje`, pospone un ítem de `REC-A` por `Puesto cerrado` / `Vuelva en 30 min`, entrega `REC-A` en bodega sin bloquearse, y el ítem pospuesto reaparece en `Despacho` con su motivo.
+  - **GC-4:** `npx.cmd tsc --noEmit`, `node scripts/audit-bogota-dates.mjs` y `npx.cmd tsx --test tests/recogida/recogidaRailEngine.test.ts` pasan al 100%, y el layout móvil `375px` no presenta solapamientos ni botones `< 44px`.
+
+---
+
+### Escenario 582: Saneamiento Forense de Alistamiento (Picking) ↔ Tableros TV (`RED-PICK-01..06`)
+- **Estado:** 🟡 EN DEFINICIÓN / BORRADOR PRE-CÓDIGO (2026-12-08 — Post Auditoría `/cartografo` & `/goldfish`)
+- **Principio Rector del Gemba:** Ni en Alistamiento (`/ops/picking`, `/ops/picking/terminal`) ni en el Tablero TV (`/ops/picking/dashboard`) aplica consolidación padre/hijo (`parent_id`): se alista y monitorea **1:1 exactamente lo que dicen las remisiones (`order_items` de cada pedido)**.
+- **Brechas a Cerrar (`RED-PICK-01..06`):**
+  1. **`RED-PICK-01` (`ESCASO EN PLAZA` en Tablero TV):** Conectar `fetchActiveShortagesByDate` (por `product_id` directo del `order_item`) en `src/hooks/usePickingBoardData.ts` y `src/lib/ops/pickingBoardEngine.ts` para visibilizar escasez en plaza en TV 1 (`?view=fids`) y TV 2 (`?view=kpis`).
+  2. **`RED-PICK-02` (Homologación OPS Día/Noche & Diálogos):** Migrar `src/app/ops/picking/terminal/page.tsx` (`bg-black`/`text-white`) y los estilos fijos del modal de `src/app/ops/picking/page.tsx` a tokens `--ops-*`; reemplazar `alert()` / `window.confirm()` por toast y confirmación inline no bloqueante.
+  3. **`RED-PICK-03` (Ruta huérfana `/ops/picking/cliente/[id]`):** *Pendiente decisión CTO:* deprecar/eliminar la ruta (sin enlaces entrantes en `src/`) o migrarla a `OPERATIONAL_CELLS`, `status = 'available'`, `#accounting_id`, `isSandboxMode()` y tokens `--ops-*`.
+  4. **`RED-PICK-04` (Reglas de Corte y Unidades en Tablero):** Unificar `app_settings.enable_cutoff_rules` entre `picking/page.tsx`, `terminal/page.tsx` y `usePickingBoardData.ts`, y comparar `stock < pendingQty` en la misma unidad de la remisión (sin `parent_id`).
+  5. **`RED-PICK-05` (Cables Pelados Realtime):** Retirar el broadcast muerto `'picking-realtime'` de `src/app/ops/picking/page.tsx` y añadir suscripción `postgres_changes` (`order_items`, `inventory_stocks`) con debounce en `picking/page.tsx` y `inventory_stocks` en `terminal/page.tsx`.
+  6. **`RED-PICK-06` (Aislamiento Sandbox, `DT-17` y Kardex `trigger_deduct_picking`):**
+     - Aplicar `isSandboxMode()` (`sandbox_waste_weighing`, `sandbox_order_picking`) y verificación `{ error }` en `picking/page.tsx` (y corregir `T12:00:00.000Z` -> `-05:00` en `terminal/page.tsx:342`).
+     - *Pendiente decisión CTO:* unificar si `DT-17` en `terminal/page.tsx` bloquea o advierte igual que `picking/page.tsx`, y formalizar en `SPEC.md` / migraciones la verdad de BD sobre `trigger_deduct_picking` (hoy ausente en `supabase/migrations/`).
+
+---
+
+### Escenario 581: Vista Tablet de Despacho (`RecogidaDispatchPanel` 2 Columnas + Info Operativa) & Botón Flotante `Subir` en `/ops/recogida`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-08)
+- **Contexto:** Al escalar el despacho en Corabastos a `20–40+` compras simultáneas desde tablet, la vista de 1 sola columna (`920px`), la ausencia del botón `Subir` (sí presente en `/ops/compras`), la falta de `created_at`/antigüedad, comprador (`notes`), `variant_label`/`quality_notes`, ordenamiento rápido y agrupación táctil multi-grupo dificultan la operación sin mouse.
+- **Contrato Técnico:**
+  1. **Botón Flotante `Subir` & Móvil `375px` (`src/app/ops/recogida/page.tsx`):**
+     - Estado `showScrollTop` con listener `scroll` pasivo (`window.scrollY > 320`), mostrando botón fijo `Subir` (`ArrowUp`, `minHeight: '44px'`, `bottom: '1rem'`, `right: '1rem'`, `zIndex: 90`, `window.scrollTo({ top: 0, behavior: 'smooth' })`), con `paddingBottom: '5rem'` en el contenedor principal para despejar botones inferiores en `375px` y ocultamiento de etiqueta `.ops-recogida-alerts-label` en `<= 440px` para evitar colisión con `kg` en `OpsMobileHudBar`.
+  2. **Contenedor & Layout 2 Columnas en Tablet (`ops/recogida/page.tsx` + `RecogidaDispatchPanel.tsx`):**
+     - En `ops/recogida/page.tsx`, usar `maxWidth: activeTab === 'dispatch' ? '1280px' : '920px'`.
+     - En `RecogidaDispatchPanel.tsx`, usar layout CSS responsivo (1 columna en `< 768px`, **2 columnas** en `>= 768px` vía clase CSS `.recogida-dispatch-grid`): columna izquierda sticky (`Operadores en turno` + `Grupos listos para asignar`), columna derecha (`Compras pendientes` con buscador y ordenamiento), y debajo a ancho completo `Despachos en curso hasta Recepción`.
+  3. **Información Suficiente y Necesaria + Ordenamiento (`RecogidaDispatchPanel.tsx`):**
+     - Selector de orden en `Compras pendientes`: `Antigüedad` (`created_at` ascendente, más antiguo primero) vs `Bodega / Puesto` (alfabético).
+     - Cada tarjeta pendiente muestra: `#accounting_id` + producto, badge **Bodega · Puesto**, **Proveedor**, **hora/antigüedad** (`formatBogotaDate(created_at, { hour: '2-digit', minute: '2-digit' })` + tiempo transcurrido en `America/Bogota`), **comprador** (`parseBuyerFromNotes(notes)` si existe), **`variant_label` / `quality_notes`** (si existen), cantidad/unidad y `~kg`. El buscador `purchaseSearch` incluye también comprador y variante/calidad.
+     - En `Despachos en curso`, cada `REC-XXXX` muestra también los nombres de producto/bodega asignados a ese `dispatch_id` (desde las compras cargadas en el turno) para trazabilidad rápida del supervisor.
+  4. **Agrupación Táctil Multi-Grupo (`RecogidaDispatchPanel.tsx`):**
+     - Además de drag & drop, cada ítem pendiente permite **agregar al grupo activo/último** (`+ Grupo N` o selector rápido de grupo destino cuando hay `>= 1` grupos) y **`+ Nuevo grupo`** (`createNewGroupWithItem`), evitando quedar atrapado en un solo grupo sin mouse.
+  5. **Limpieza `/display/recogida` (`src/app/api/ops/recogida/display/route.ts`):**
+     - Excluir de `delivered` los despachos `cancelled` cuyo `notes` sea `'closed_by: postponed_all'` o `'qa_sandbox_reset_before_calidad_40'` (evitando falsos `Rechazado` en tablero), y usar helper compartido `extractDisplayToken` en `GET` (`authorizeDisplayAccess`) y `POST` si `app_settings.value` viene serializado como JSON string `{ token }`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Con `0 %` datos mockeados, en viewport tablet (`768px` / `1024px`) el tab `Despacho` muestra las 2 columnas operativas y cada compra pendiente exhibe hora/antigüedad, comprador (si existe), variante (si existe), bodega/puesto, proveedor y peso.
+  - **GC-2:** Al hacer scroll `> 320px` en `/ops/recogida`, aparece el botón flotante `Subir` (`>= 44px`) que retorna suavemente al tope sin tapar toasts ni el menú wáfle.
+  - **GC-3:** En tablet táctil (sin arrastrar), el supervisor puede crear 2 grupos independientes (`Grupo 1`, `Grupo 2`), asignar ítems a cualquiera de los dos, reordenar por `Antigüedad` vs `Bodega / Puesto` y despacharlos.
+  - **GC-4:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` en `0` errores, más batería `/calidad` de 20–40 pedidos reales en Sandbox `PASS`.

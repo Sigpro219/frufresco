@@ -59,7 +59,9 @@ interface RedBoxDrawerButtonProps {
   floating?: boolean;
 }
 
-export default function RedBoxDrawerButton({
+export const RED_BOX_UI_FROZEN = true;
+
+function RedBoxDrawerButtonInner({
   stage,
   allowCreate = stage !== 'compras',
   quarantineDefault,
@@ -483,4 +485,9 @@ export default function RedBoxDrawerButton({
       )}
     </>
   );
+}
+
+export default function RedBoxDrawerButton(props: RedBoxDrawerButtonProps) {
+  if (RED_BOX_UI_FROZEN) return null;
+  return <RedBoxDrawerButtonInner {...props} />;
 }

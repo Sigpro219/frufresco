@@ -18,16 +18,22 @@ import {
   Copy,
   Check,
   Search,
+  ArrowUpDown,
+  User,
+  Plus,
 } from 'lucide-react';
+import { formatBogotaDate } from '@/lib/dateUtils';
 import {
   RecogidaPurchase,
   estimatePurchaseWeightKg,
   resolveBodegaAndPuesto,
+  parseBuyerFromNotes,
 } from '@/lib/ops/recogidaWaveEngine';
 import {
   canReassignDispatchStatus,
   formatSlaDuration,
   isWarehouseCollaboratorRole,
+  parsePostponedFromNotes,
 } from '@/lib/ops/recogidaHelpers';
 
 export interface PickupDispatchRecord {
@@ -60,6 +66,7 @@ interface DraftGroup {
 
 interface RecogidaDispatchPanelProps {
   availablePurchases: RecogidaPurchase[];
+  allShiftPurchases?: RecogidaPurchase[];
   dispatches: PickupDispatchRecord[];
   onlineOperators: OnlineOperatorPresence[];
   fallbackOperators: Array<{ id: string; display_name: string; role: string; disabled?: boolean }>;
@@ -86,8 +93,21 @@ function getBodegaBadgeStyle(bodegaKey: string) {
   return BODEGA_PALETTE[hash % BODEGA_PALETTE.length];
 }
 
+function formatWaitDuration(createdAt: string | undefined | null, nowMs: number): string {
+  if (!createdAt) return '';
+  const ts = new Date(createdAt).getTime();
+  if (!Number.isFinite(ts)) return '';
+  const diffMin = Math.max(0, Math.floor((nowMs - ts) / 60000));
+  if (diffMin < 1) return '<1m';
+  if (diffMin < 60) return `${diffMin}m`;
+  const h = Math.floor(diffMin / 60);
+  const m = diffMin % 60;
+  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+}
+
 export default function RecogidaDispatchPanel({
   availablePurchases,
+  allShiftPurchases,
   dispatches,
   onlineOperators,
   fallbackOperators,
@@ -107,6 +127,8 @@ export default function RecogidaDispatchPanel({
   const [loadingTablet, setLoadingTablet] = useState(false);
   const [operatorSearch, setOperatorSearch] = useState<Record<string, string>>({});
   const [purchaseSearch, setPurchaseSearch] = useState<string>('');
+  const [sortBy, setSortBy] = useState<'oldest' | 'bodega'>('oldest');
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
 
   const operatorOptions = useMemo(() => {
     const fallbackIds = new Set(fallbackOperators.map((fb) => fb.id));
@@ -188,6 +210,45 @@ export default function RecogidaDispatchPanel({
     [dispatches]
   );
 
+  const dispatchItemsById = useMemo(() => {
+    const map = new Map<string, RecogidaPurchase[]>();
+    const source = allShiftPurchases || availablePurchases;
+    for (const p of source) {
+      if (!p.pickup_dispatch_id) continue;
+      const list = map.get(p.pickup_dispatch_id) || [];
+      list.push(p);
+      map.set(p.pickup_dispatch_id, list);
+    }
+    return map;
+  }, [allShiftPurchases, availablePurchases]);
+
+  const sortedFilteredUngrouped = useMemo(() => {
+    const q = purchaseSearch.trim().toLowerCase();
+    const filtered = q
+      ? ungroupedPurchases.filter((item) => {
+          const loc = resolveBodegaAndPuesto(item);
+          const buyerName = parseBuyerFromNotes(item.notes);
+          const hay = `${item.product?.accounting_id || ''} ${item.product?.name || ''} ${loc.bodegaLabel} ${loc.puestoLabel} ${item.provider?.name || ''} ${buyerName || ''} ${item.variant_label || ''} ${item.quality_notes || ''}`.toLowerCase();
+          return hay.includes(q);
+        })
+      : [...ungroupedPurchases];
+
+    filtered.sort((a, b) => {
+      if (sortBy === 'bodega') {
+        const locA = resolveBodegaAndPuesto(a);
+        const locB = resolveBodegaAndPuesto(b);
+        const cmpB = locA.bodegaLabel.localeCompare(locB.bodegaLabel, 'es');
+        if (cmpB !== 0) return cmpB;
+        const cmpP = locA.puestoLabel.localeCompare(locB.puestoLabel, 'es');
+        if (cmpP !== 0) return cmpP;
+      }
+      const tsA = a.created_at ? new Date(a.created_at).getTime() : 0;
+      const tsB = b.created_at ? new Date(b.created_at).getTime() : 0;
+      return tsA - tsB;
+    });
+    return filtered;
+  }, [ungroupedPurchases, purchaseSearch, sortBy]);
+
   const nextGroupNumber = useMemo(() => {
     return validGroups.length + 1;
   }, [validGroups.length]);
@@ -225,23 +286,36 @@ export default function RecogidaDispatchPanel({
     });
   };
 
+  const createNewGroupWithItem = (itemId: string) => {
+    const newId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setGroups((prev) => {
+      const cleaned = prev
+        .map((g) => ({
+          ...g,
+          itemIds: g.itemIds.filter((x) => x !== itemId),
+        }))
+        .filter((g) => g.itemIds.length > 0);
+      return [
+        ...cleaned,
+        {
+          id: newId,
+          name: `Grupo ${cleaned.length + 1}`,
+          itemIds: [itemId],
+        },
+      ];
+    });
+    setActiveGroupId(newId);
+  };
+
   const createSingleOrAppendGroup = (itemId: string) => {
     if (validGroups.length > 0) {
-      const lastGroup = validGroups[validGroups.length - 1];
-      if (lastGroup.itemIds.length < 3) {
-        addItemToGroup(itemId, lastGroup.id);
-        return;
-      }
+      const targetGroup =
+        validGroups.find((g) => g.id === activeGroupId) || validGroups[validGroups.length - 1];
+      addItemToGroup(itemId, targetGroup.id);
+      setActiveGroupId(targetGroup.id);
+      return;
     }
-    const newId = `grp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setGroups((prev) => [
-      ...prev.filter((g) => g.itemIds.some((id) => purchaseById.has(id))),
-      {
-        id: newId,
-        name: `Grupo ${nextGroupNumber}`,
-        itemIds: [itemId],
-      },
-    ]);
+    createNewGroupWithItem(itemId);
   };
 
   const removeItemFromGroup = (groupId: string, itemId: string) => {
@@ -268,15 +342,13 @@ export default function RecogidaDispatchPanel({
     const suggested: DraftGroup[] = [];
     let idx = validGroups.length + 1;
     for (const [, list] of byBodega.entries()) {
-      for (let i = 0; i < list.length; i += 3) {
-        const chunk = list.slice(i, i + 3);
-        suggested.push({
-          id: `grp-${Date.now()}-${idx}`,
-          name: `Grupo ${idx}`,
-          itemIds: chunk.map((c) => c.id),
-        });
-        idx++;
-      }
+      if (list.length === 0) continue;
+      suggested.push({
+        id: `grp-${Date.now()}-${idx}`,
+        name: `Grupo ${idx}`,
+        itemIds: list.map((c) => c.id),
+      });
+      idx++;
     }
 
     if (suggested.length > 0) {
@@ -315,7 +387,36 @@ export default function RecogidaDispatchPanel({
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+    <>
+      <style>{`
+        .recogida-dispatch-grid {
+          display: flex;
+          flex-direction: column;
+          gap: 0.9rem;
+        }
+        .recogida-dispatch-rail {
+          display: flex;
+          flex-direction: column;
+          gap: 0.9rem;
+        }
+        @media (min-width: 768px) {
+          .recogida-dispatch-grid {
+            display: grid;
+            grid-template-columns: minmax(320px, 0.95fr) minmax(360px, 1.25fr);
+            align-items: start;
+            gap: 1rem;
+          }
+          .recogida-dispatch-rail {
+            position: sticky;
+            top: 72px;
+            max-height: calc(100vh - 88px);
+            overflow-y: auto;
+            padding-right: 2px;
+          }
+        }
+      `}</style>
+      <div className="recogida-dispatch-grid">
+        <div className="recogida-dispatch-rail">
       {/* Conectados en turno + Enlace Tablet en Planta */}
       <div
         style={{
@@ -492,9 +593,41 @@ export default function RecogidaDispatchPanel({
                     <Scale size={16} style={{ color: '#10B981' }} />
                     {group.name} · {items.length} pedido(s) · {totalKg} kg
                   </span>
-                  <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
-                    {bodegas.join(' · ')}
-                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--ops-text-secondary)' }}>
+                      {bodegas.join(' · ')}
+                    </span>
+                    {validGroups.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setActiveGroupId(group.id)}
+                        style={{
+                          minHeight: '26px',
+                          padding: '0 0.5rem',
+                          borderRadius: '999px',
+                          border:
+                            (activeGroupId || validGroups[validGroups.length - 1]?.id) === group.id
+                              ? '1px solid #10B981'
+                              : '1px solid var(--ops-border)',
+                          backgroundColor:
+                            (activeGroupId || validGroups[validGroups.length - 1]?.id) === group.id
+                              ? 'rgba(16, 185, 129, 0.18)'
+                              : 'var(--ops-chip-bg)',
+                          color:
+                            (activeGroupId || validGroups[validGroups.length - 1]?.id) === group.id
+                              ? '#34D399'
+                              : 'var(--ops-text-muted)',
+                          fontSize: '0.68rem',
+                          fontWeight: 800,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {(activeGroupId || validGroups[validGroups.length - 1]?.id) === group.id
+                          ? 'Destino activo'
+                          : 'Usar destino'}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Chips de ítems dentro de la carpeta/grupo */}
@@ -654,6 +787,7 @@ export default function RecogidaDispatchPanel({
           })}
         </div>
       )}
+        </div>
 
       {/* Listado de compras pendientes (Arrastra una sobre otra para crear grupo) */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
@@ -674,32 +808,59 @@ export default function RecogidaDispatchPanel({
               textTransform: 'uppercase',
             }}
           >
-            Compras pendientes ({ungroupedPurchases.length}) · Arrastra una sobre otra para agrupar
+            Compras pendientes ({sortedFilteredUngrouped.length}
+            {purchaseSearch.trim() ? `/${ungroupedPurchases.length}` : ''})
           </span>
 
-          {ungroupedPurchases.length >= 1 && (
-            <button
-              type="button"
-              onClick={handleSuggestByBodega}
-              style={{
-                minHeight: '32px',
-                padding: '0 0.7rem',
-                borderRadius: '8px',
-                border: '1px solid #10B981',
-                backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                color: '#34D399',
-                fontWeight: 800,
-                fontSize: '0.75rem',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '5px',
-                cursor: 'pointer',
-              }}
-            >
-              <Sparkles size={13} />
-              Sugerir Grupos por Bodega
-            </button>
-          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {ungroupedPurchases.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setSortBy((prev) => (prev === 'oldest' ? 'bodega' : 'oldest'))}
+                style={{
+                  minHeight: '34px',
+                  padding: '0 0.65rem',
+                  borderRadius: '8px',
+                  border: '1px solid var(--ops-border)',
+                  backgroundColor: 'var(--ops-chip-bg)',
+                  color: 'var(--ops-text)',
+                  fontWeight: 800,
+                  fontSize: '0.74rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <ArrowUpDown size={13} />
+                Orden: {sortBy === 'oldest' ? 'Antigüedad' : 'Bodega / Puesto'}
+              </button>
+            )}
+
+            {ungroupedPurchases.length >= 1 && (
+              <button
+                type="button"
+                onClick={handleSuggestByBodega}
+                style={{
+                  minHeight: '34px',
+                  padding: '0 0.7rem',
+                  borderRadius: '8px',
+                  border: '1px solid #10B981',
+                  backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                  color: '#34D399',
+                  fontWeight: 800,
+                  fontSize: '0.75rem',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Sparkles size={13} />
+                Sugerir Grupos por Bodega
+              </button>
+            )}
+          </div>
         </div>
 
         {ungroupedPurchases.length > 0 && (
@@ -717,7 +878,7 @@ export default function RecogidaDispatchPanel({
               type="text"
               value={purchaseSearch}
               onChange={(e) => setPurchaseSearch(e.target.value)}
-              placeholder="Buscar compra pendiente por #ID, producto, bodega o proveedor..."
+              placeholder="Buscar por #ID, producto, bodega, proveedor o comprador..."
               style={{
                 width: '100%',
                 minHeight: '40px',
@@ -748,23 +909,39 @@ export default function RecogidaDispatchPanel({
           >
             {availablePurchases.length === 0
               ? 'No hay compras sueltas pendientes de asignar.'
-              : 'Todas las compras pendientes ya están agrupadas arriba listas para asignar.'}
+              : 'Todas las compras pendientes ya están agrupadas para asignar.'}
+          </div>
+        ) : sortedFilteredUngrouped.length === 0 ? (
+          <div
+            style={{
+              padding: '1.25rem 1rem',
+              textAlign: 'center',
+              borderRadius: '12px',
+              border: '1px dashed var(--ops-border)',
+              backgroundColor: 'var(--ops-surface)',
+              color: 'var(--ops-text-muted)',
+              fontWeight: 700,
+              fontSize: '0.84rem',
+            }}
+          >
+            Ninguna compra pendiente coincide con &ldquo;{purchaseSearch}&rdquo;.
           </div>
         ) : (
-          ungroupedPurchases
-            .filter((item) => {
-              const q = purchaseSearch.trim().toLowerCase();
-              if (!q) return true;
-              const loc = resolveBodegaAndPuesto(item);
-              const hay = `${item.product?.accounting_id || ''} ${item.product?.name || ''} ${loc.bodegaLabel} ${loc.puestoLabel} ${item.provider?.name || ''}`.toLowerCase();
-              return hay.includes(q);
-            })
-            .map((item) => {
+          sortedFilteredUngrouped.map((item) => {
             const loc = resolveBodegaAndPuesto(item);
             const badge = getBodegaBadgeStyle(loc.bodegaKey);
             const estKg = estimatePurchaseWeightKg(item, false);
             const acct = item.product?.accounting_id ? `#${item.product.accounting_id}` : '';
             const isDropTarget = dragOverTarget === item.id;
+            const buyerName = parseBuyerFromNotes(item.notes);
+            const createdTimeLabel = item.created_at
+              ? formatBogotaDate(item.created_at, { hour: '2-digit', minute: '2-digit' })
+              : '';
+            const waitLabel = formatWaitDuration(item.created_at, nowMs);
+            const targetGroup =
+              validGroups.find((g) => g.id === activeGroupId) ||
+              validGroups[validGroups.length - 1] ||
+              null;
 
             return (
               <div
@@ -850,11 +1027,79 @@ export default function RecogidaDispatchPanel({
                         <MapPin size={11} /> {loc.bodegaLabel} · {loc.puestoLabel}
                       </span>
                       <span>· {item.provider?.name || 'Proveedor'}</span>
+                      {(createdTimeLabel || waitLabel) && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            color: 'var(--ops-text-muted)',
+                            fontWeight: 700,
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          <Clock size={11} />
+                          {createdTimeLabel}
+                          {waitLabel ? ` · hace ${waitLabel}` : ''}
+                        </span>
+                      )}
+                      {buyerName && (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            color: 'var(--ops-text-muted)',
+                            fontWeight: 700,
+                          }}
+                        >
+                          <User size={11} /> {buyerName}
+                        </span>
+                      )}
+                      {item.variant_label && (
+                        <span
+                          style={{
+                            padding: '0.08rem 0.4rem',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--ops-chip-bg)',
+                            border: '1px solid var(--ops-border)',
+                            color: 'var(--ops-text-secondary)',
+                            fontWeight: 700,
+                            fontSize: '0.7rem',
+                          }}
+                        >
+                          {item.variant_label}
+                        </span>
+                      )}
+                      {item.quality_notes && (
+                        <span style={{ color: 'var(--ops-badge-warn-text, #F59E0B)', fontWeight: 700, fontSize: '0.72rem' }}>
+                          · {item.quality_notes}
+                        </span>
+                      )}
+                      {(() => {
+                        const postponed = parsePostponedFromNotes(item.notes);
+                        if (!postponed) return null;
+                        return (
+                          <span
+                            style={{
+                              padding: '0.1rem 0.45rem',
+                              borderRadius: '999px',
+                              backgroundColor: 'rgba(245, 158, 11, 0.16)',
+                              color: 'var(--ops-badge-warn-text, #F59E0B)',
+                              border: '1px solid rgba(245, 158, 11, 0.4)',
+                              fontWeight: 800,
+                              fontSize: '0.7rem',
+                            }}
+                          >
+                            Reintentar · {postponed.reason}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                   <div style={{ textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                     <div style={{ fontWeight: 900, fontSize: '0.92rem', color: 'var(--ops-primary)' }}>
                       {item.quantity} {item.purchase_unit || 'Kg'}
@@ -866,10 +1111,10 @@ export default function RecogidaDispatchPanel({
 
                   <button
                     type="button"
-                    title="Agregar a grupo (toque rápido)"
+                    title={targetGroup ? `Agregar a ${targetGroup.name}` : 'Crear grupo (toque rápido)'}
                     onClick={() => createSingleOrAppendGroup(item.id)}
                     style={{
-                      minHeight: '36px',
+                      minHeight: '38px',
                       padding: '0 0.55rem',
                       borderRadius: '8px',
                       border: '1px solid var(--ops-border)',
@@ -884,13 +1129,39 @@ export default function RecogidaDispatchPanel({
                     }}
                   >
                     <FolderPlus size={13} />
-                    Grupo
+                    {targetGroup ? `+ ${targetGroup.name}` : 'Grupo'}
                   </button>
+
+                  {validGroups.length > 0 && (
+                    <button
+                      type="button"
+                      title="Crear un grupo nuevo con este ítem"
+                      onClick={() => createNewGroupWithItem(item.id)}
+                      style={{
+                        minHeight: '38px',
+                        padding: '0 0.5rem',
+                        borderRadius: '8px',
+                        border: '1px solid rgba(16, 185, 129, 0.45)',
+                        backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                        color: '#34D399',
+                        fontWeight: 800,
+                        fontSize: '0.72rem',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <Plus size={13} />
+                      Nuevo
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })
         )}
+      </div>
       </div>
 
       {/* Monitor de despachos vivos hasta cierre en Recepción (SLA en vivo + reasignación en assigned/accepted) */}
@@ -984,6 +1255,40 @@ export default function RecogidaDispatchPanel({
                   </span>
                 </div>
 
+                {(() => {
+                  const assignedItems = dispatchItemsById.get(d.id) || [];
+                  if (assignedItems.length === 0) return null;
+                  return (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}>
+                      {assignedItems.slice(0, 4).map((p) => {
+                        const loc = resolveBodegaAndPuesto(p);
+                        return (
+                          <span
+                            key={p.id}
+                            style={{
+                              padding: '0.15rem 0.45rem',
+                              borderRadius: '7px',
+                              backgroundColor: 'var(--ops-chip-bg)',
+                              border: '1px solid var(--ops-border)',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              color: 'var(--ops-text-secondary)',
+                            }}
+                          >
+                            {p.product?.accounting_id ? `#${p.product.accounting_id} ` : ''}
+                            {p.product?.name || 'Producto'} · {loc.bodegaLabel}
+                          </span>
+                        );
+                      })}
+                      {assignedItems.length > 4 && (
+                        <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-muted)', padding: '0.15rem 0.25rem' }}>
+                          +{assignedItems.length - 4} más
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {canReassign && selectableOperators.length > 0 && (
                   <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
                     <select
@@ -1039,6 +1344,6 @@ export default function RecogidaDispatchPanel({
           })}
         </div>
       )}
-    </div>
+    </>
   );
 }

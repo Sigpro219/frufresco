@@ -61,19 +61,79 @@ export function formatSlaDuration(startIso: string, endMs: number): string {
 }
 
 /**
- * Filtro OR compartido para continuidad operativa en el corte 17:00 COT:
- * mantiene visibles compras pending_pickup previas a las 17:00 e ítems de despachos aún vivos.
+ * Filtro OR compartido para continuidad operativa en el corte 17:00 COT (Enmienda Escenario 580):
+ * mantiene visibles compras pending_pickup dentro de una ventana máxima de 48h e ítems de despachos activos.
  */
 export function buildPickupContinuityOrFilter(
   shiftStartISO: string,
-  activeDispatchIds: string[] = []
+  activeDispatchIds: string[] = [],
+  pendingCutoffISO?: string
 ): string {
-  const parts = [`created_at.gte.${shiftStartISO}`, 'status.eq.pending_pickup'];
+  const effectiveCutoff =
+    pendingCutoffISO ||
+    (() => {
+      const shiftMs = new Date(shiftStartISO).getTime();
+      const baseMs = Number.isFinite(shiftMs) ? shiftMs : Date.now();
+      return new Date(baseMs - 48 * 3600 * 1000).toISOString();
+    })();
+  const parts = [
+    `created_at.gte.${shiftStartISO}`,
+    `and(status.eq.pending_pickup,created_at.gte.${effectiveCutoff})`,
+  ];
   const cleanIds = Array.from(new Set(activeDispatchIds.map((id) => id.trim()).filter(Boolean)));
   if (cleanIds.length > 0) {
     parts.push(`pickup_dispatch_id.in.(${cleanIds.join(',')})`);
   }
   return parts.join(',');
+}
+
+export interface PostponedMetadata {
+  reason: string;
+  at: string | null;
+}
+
+export function parsePostponedFromNotes(notes?: string | null): PostponedMetadata | null {
+  if (!notes) return null;
+  try {
+    const parsed = JSON.parse(notes);
+    if (parsed && typeof parsed === 'object' && typeof parsed.postponed_reason === 'string' && parsed.postponed_reason.trim()) {
+      return {
+        reason: parsed.postponed_reason.trim(),
+        at: typeof parsed.postponed_at === 'string' ? parsed.postponed_at : null,
+      };
+    }
+  } catch {
+    // notes puede ser texto plano legado
+  }
+  return null;
+}
+
+export function mergePostponedNotes(
+  existingNotes: string | null | undefined,
+  reason: string | null,
+  atIso?: string | null
+): string | null {
+  let base: Record<string, unknown> = {};
+  if (existingNotes) {
+    try {
+      const parsed = JSON.parse(existingNotes);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = { ...parsed };
+      } else {
+        base = { raw_note: existingNotes };
+      }
+    } catch {
+      base = { raw_note: existingNotes };
+    }
+  }
+  if (reason && reason.trim()) {
+    base.postponed_reason = reason.trim();
+    base.postponed_at = atIso || new Date().toISOString();
+  } else {
+    delete base.postponed_reason;
+    delete base.postponed_at;
+  }
+  return Object.keys(base).length > 0 ? JSON.stringify(base) : null;
 }
 
 /**

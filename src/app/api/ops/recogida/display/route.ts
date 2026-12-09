@@ -16,6 +16,20 @@ export const dynamic = 'force-dynamic';
 
 const DISPLAY_TOKEN_SETTING_KEY = 'recogida_display_token';
 
+function extractDisplayToken(value: unknown): string {
+  let raw = value;
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      // keep raw string
+    }
+  }
+  return typeof raw === 'string'
+    ? raw.trim()
+    : String((raw as { token?: string } | null)?.token || '').trim();
+}
+
 async function authorizeDisplayAccess(request: Request): Promise<{ ok: boolean; error?: string; status?: number }> {
   const url = new URL(request.url);
   const providedToken = (url.searchParams.get('token') || request.headers.get('x-display-token') || '').trim();
@@ -32,10 +46,7 @@ async function authorizeDisplayAccess(request: Request): Promise<{ ok: boolean; 
       .eq('key', DISPLAY_TOKEN_SETTING_KEY)
       .maybeSingle();
 
-    const savedToken =
-      typeof cfg?.value === 'string'
-        ? cfg.value.trim()
-        : String((cfg?.value as { token?: string } | null)?.token || '').trim();
+    const savedToken = extractDisplayToken(cfg?.value);
 
     if (savedToken && providedToken === savedToken) {
       return { ok: true };
@@ -125,8 +136,9 @@ export async function GET(request: Request) {
         )
       `)
       .is('voided_at', null)
+      .not('is_pre_digital_entry', 'is', true)
       .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
-      .or(buildPickupContinuityOrFilter(shiftStartISO, activeContinuityIds))
+      .or(buildPickupContinuityOrFilter(shiftStartISO, activeContinuityIds, new Date(Date.now() - 48 * 3600 * 1000).toISOString()))
       .order('created_at', { ascending: true });
 
     if (pErr) {
@@ -226,9 +238,15 @@ export async function GET(request: Request) {
       shiftDate: shiftDateStr,
       available,
       inRoute: enrichedDispatches.filter((d) => d.status === 'assigned' || d.status === 'accepted'),
-      delivered: enrichedDispatches.filter((d) =>
-        ['delivered_awaiting_reception', 'received_closed', 'cancelled'].includes(d.status)
-      ),
+      delivered: enrichedDispatches.filter((d) => {
+        if (d.status === 'cancelled') {
+          return (
+            d.notes !== 'closed_by: postponed_all' &&
+            d.notes !== 'qa_sandbox_reset_before_calidad_40'
+          );
+        }
+        return ['delivered_awaiting_reception', 'received_closed'].includes(d.status);
+      }),
     });
   } catch (err: unknown) {
     return NextResponse.json(
@@ -255,10 +273,7 @@ export async function POST(request: Request) {
       .eq('key', DISPLAY_TOKEN_SETTING_KEY)
       .maybeSingle();
 
-    let token =
-      typeof existing?.value === 'string'
-        ? existing.value.trim()
-        : String((existing?.value as { token?: string } | null)?.token || '').trim();
+    let token = extractDisplayToken(existing?.value);
 
     if (!token) {
       token = crypto.randomBytes(18).toString('hex');

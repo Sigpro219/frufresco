@@ -94,15 +94,16 @@ describe('Recogidas Rail Engine & RBAC Helpers (Escenario 562)', () => {
     assert.equal(kgFromLb, 5);
   });
 
-  it('construye filtro de continuidad 17:00 COT incluyendo pending_pickup y despachos activos', () => {
+  it('construye filtro de continuidad 17:00 COT acotado a 48h + despachos activos (Escenario 580)', () => {
     const shiftIso = '2026-12-07T22:00:00.000Z';
+    const cutoffIso = '2026-12-05T22:00:00.000Z';
     assert.equal(
-      buildPickupContinuityOrFilter(shiftIso, []),
-      `created_at.gte.${shiftIso},status.eq.pending_pickup`
+      buildPickupContinuityOrFilter(shiftIso, [], cutoffIso),
+      `created_at.gte.${shiftIso},and(status.eq.pending_pickup,created_at.gte.${cutoffIso})`
     );
     assert.equal(
-      buildPickupContinuityOrFilter(shiftIso, ['d1', 'd2', 'd1']),
-      `created_at.gte.${shiftIso},status.eq.pending_pickup,pickup_dispatch_id.in.(d1,d2)`
+      buildPickupContinuityOrFilter(shiftIso, ['d1', 'd2', 'd1'], cutoffIso),
+      `created_at.gte.${shiftIso},and(status.eq.pending_pickup,created_at.gte.${cutoffIso}),pickup_dispatch_id.in.(d1,d2)`
     );
   });
 

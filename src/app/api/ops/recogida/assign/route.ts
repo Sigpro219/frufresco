@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import crypto from 'crypto';
 import { createAdminClient } from '@/lib/supabase';
 import { estimatePurchaseWeightKg } from '@/lib/ops/recogidaWaveEngine';
+import { mergePostponedNotes } from '@/lib/ops/recogidaHelpers';
 import { sendPickupDispatchPush, verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
 
 export async function POST(request: Request) {
@@ -29,7 +30,7 @@ export async function POST(request: Request) {
 
     const { data: availablePurchases, error: fetchErr } = await admin
       .from('purchases')
-      .select('id, quantity, picked_up_quantity, purchase_unit, status, pickup_dispatch_id')
+      .select('id, quantity, picked_up_quantity, purchase_unit, status, pickup_dispatch_id, notes')
       .in('id', purchaseIds)
       .eq('status', 'pending_pickup')
       .is('pickup_dispatch_id', null)
@@ -93,6 +94,14 @@ export async function POST(request: Request) {
     if (updErr) {
       await admin.from('pickup_dispatches').delete().eq('id', dispatch.id);
       return NextResponse.json({ error: updErr.message }, { status: 500 });
+    }
+
+    // Limpiar metadata de posposición previa si alguna compra había sido pospuesta
+    for (const row of availablePurchases) {
+      const cleanedNotes = mergePostponedNotes(row.notes, null);
+      if (cleanedNotes !== (row.notes ?? null)) {
+        await admin.from('purchases').update({ notes: cleanedNotes }).eq('id', row.id);
+      }
     }
 
     const pushResult = await sendPickupDispatchPush({

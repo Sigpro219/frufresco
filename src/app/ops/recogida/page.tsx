@@ -20,6 +20,7 @@ import {
   buildRejectedAllDispatchClose,
   hasUnresolvedTripItems,
   isWarehouseCollaboratorRole,
+  mergePostponedNotes,
 } from '@/lib/ops/recogidaHelpers';
 import {
   unlockAudioContext,
@@ -58,6 +59,9 @@ import {
   Bell,
   BellRing,
   CheckSquare,
+  Clock,
+  X,
+  ArrowUp,
 } from 'lucide-react';
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -92,6 +96,8 @@ export default function RecogidaPage() {
   const hasAutoInitTabRef = useRef(false);
   const [viewFilter, setViewFilter] = useState<'pending' | 'all'>('pending');
   const [selectedPurchase, setSelectedPurchase] = useState<RecogidaPurchase | null>(null);
+  const [postponeTarget, setPostponeTarget] = useState<RecogidaPurchase | null>(null);
+  const [postponeCustomReason, setPostponeCustomReason] = useState('');
   const [processing, setProcessing] = useState(false);
   const [claimingWaveId, setClaimingWaveId] = useState<string | null>(null);
   const [deliveringTrip, setDeliveringTrip] = useState(false);
@@ -107,8 +113,18 @@ export default function RecogidaPage() {
   const [reassigningId, setReassigningId] = useState<string | null>(null);
   const [acceptingDispatch, setAcceptingDispatch] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showScrollTop, setShowScrollTop] = useState(false);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const onScroll = () => {
+      setShowScrollTop(window.scrollY > 320);
+    };
+    onScroll();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    return () => window.removeEventListener('scroll', onScroll);
+  }, []);
 
   const showToast = useCallback((text: string, type: 'success' | 'error' = 'success') => {
     setToast({ text, type });
@@ -215,8 +231,15 @@ export default function RecogidaPage() {
           )
         `)
         .is('voided_at', null)
+        .not('is_pre_digital_entry', 'is', true)
         .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'rejected'])
-        .or(buildPickupContinuityOrFilter(shiftStartISO, activeDispatchIds))
+        .or(
+          buildPickupContinuityOrFilter(
+            shiftStartISO,
+            activeDispatchIds,
+            new Date(Date.now() - 48 * 3600 * 1000).toISOString()
+          )
+        )
         .order('created_at', { ascending: true });
 
       if (error) {
@@ -660,7 +683,18 @@ export default function RecogidaPage() {
       .is('voided_at', null);
 
     if (sibErr) throw sibErr;
-    if (!siblingItems || siblingItems.length === 0) return;
+    const nowIso = new Date().toISOString();
+    if (!siblingItems || siblingItems.length === 0) {
+      const { error: emptyCloseErr } = await supabase
+        .from('pickup_dispatches')
+        .update({
+          ...buildRejectedAllDispatchClose(nowIso),
+          notes: 'closed_by: postponed_all',
+        })
+        .eq('id', dispatchId);
+      if (emptyCloseErr) throw emptyCloseErr;
+      return;
+    }
 
     const anyPending = siblingItems.some((s) => s.status === 'pending_pickup');
     if (anyPending) return;
@@ -668,7 +702,6 @@ export default function RecogidaPage() {
     const anyDelivered = siblingItems.some((s) =>
       ['picked_up', 'partial_pickup'].includes(s.status)
     );
-    const nowIso = new Date().toISOString();
     const { error: dispUpdateErr } = await supabase
       .from('pickup_dispatches')
       .update(
@@ -678,6 +711,64 @@ export default function RecogidaPage() {
       )
       .eq('id', dispatchId);
     if (dispUpdateErr) throw dispUpdateErr;
+  };
+
+  const handlePostponePurchase = async (purchase: RecogidaPurchase, reason: string) => {
+    const cleanReason = reason.trim() || 'Vuelva en 30 min';
+    setProcessing(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const nextNotes = mergePostponedNotes(purchase.notes, cleanReason, nowIso);
+      const prevDispatchId = purchase.pickup_dispatch_id || null;
+
+      const { error: updErr } = await supabase
+        .from('purchases')
+        .update({
+          pickup_dispatch_id: null,
+          pickup_claimed_by: null,
+          pickup_trip_id: null,
+          pickup_loaded_at: null,
+          picked_up_quantity: null,
+          notes: nextNotes,
+        })
+        .eq('id', purchase.id);
+      if (updErr) throw updErr;
+
+      if (prevDispatchId) {
+        const { data: remainingItems, error: remErr } = await supabase
+          .from('purchases')
+          .select('id, status, quantity, picked_up_quantity, purchase_unit')
+          .eq('pickup_dispatch_id', prevDispatchId)
+          .is('voided_at', null)
+          .neq('status', 'rejected');
+        if (remErr) throw remErr;
+
+        if (!remainingItems || remainingItems.length === 0) {
+          await closeDispatchBySiblingItems(prevDispatchId);
+        } else {
+          const totalKg =
+            Math.round(
+              remainingItems.reduce((acc, it) => acc + estimatePurchaseWeightKg(it as RecogidaPurchase, false), 0) * 100
+            ) / 100;
+          const { error: recErr } = await supabase
+            .from('pickup_dispatches')
+            .update({ item_count: remainingItems.length, total_estimated_kg: totalKg })
+            .eq('id', prevDispatchId);
+          if (recErr) throw recErr;
+          await closeDispatchBySiblingItems(prevDispatchId);
+        }
+      }
+
+      if (typeof navigator !== 'undefined') navigator.vibrate?.(35);
+      showToast(`Ítem pospuesto (${cleanReason}) y liberado a Despacho.`);
+      setPostponeTarget(null);
+      setPostponeCustomReason('');
+      await fetchRecogidaData(true);
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Error posponiendo ítem', 'error');
+    } finally {
+      setProcessing(false);
+    }
   };
 
   const handleConfirmLoad = async (params: {
@@ -775,19 +866,23 @@ export default function RecogidaPage() {
     }
   };
 
-  const handleDeliverTripToWarehouse = async () => {
-    if (myTripLoadedItems.length === 0) return;
-    if (hasUnresolvedTripItems(myTripPurchases)) {
-      const unloadedCount = myTripPurchases.filter((p) => !p.pickup_loaded_at).length;
+  const handleDeliverTripToWarehouse = async (sectionItems?: RecogidaPurchase[]) => {
+    const scopedItems = sectionItems || myTripPurchases;
+    const scopedLoaded = scopedItems.filter((p) => Boolean(p.pickup_loaded_at));
+    if (scopedLoaded.length === 0) return;
+    if (hasUnresolvedTripItems(scopedItems)) {
+      const unloadedCount = scopedItems.filter((p) => !p.pickup_loaded_at).length;
       showToast(
-        `Aún tienes ${unloadedCount} ítem(s) pendiente(s) en el viaje: cárgalos o repórtalos como rechazados antes de entregar.`,
+        `Aún tienes ${unloadedCount} ítem(s) pendiente(s) en este viaje: cárgalos, posponlos o repórtalos como rechazados antes de entregar.`,
         'error'
       );
       return;
     }
+    const scopedLoadedKg =
+      Math.round(scopedLoaded.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, true), 0) * 10) / 10;
     setDeliveringTrip(true);
     try {
-      for (const item of myTripLoadedItems) {
+      for (const item of scopedLoaded) {
         const picked = Number(item.picked_up_quantity || 0);
         const isPartial = picked < Number(item.quantity || 0);
         const finalStatus = isPartial ? 'partial_pickup' : 'picked_up';
@@ -830,7 +925,7 @@ export default function RecogidaPage() {
 
       const deliveredDispatchIds = Array.from(
         new Set(
-          myTripLoadedItems
+          scopedLoaded
             .map((i) => i.pickup_dispatch_id)
             .filter((id): id is string => Boolean(id))
         )
@@ -840,8 +935,8 @@ export default function RecogidaPage() {
       }
 
       if (typeof navigator !== 'undefined') navigator.vibrate?.(60);
-      showToast(`Viaje entregado en bodega (${myTripLoadedKg} kg · ${myTripLoadedItems.length} ítems).`);
-      setActiveTab(canDispatch ? 'dispatch' : 'my_trip');
+      showToast(`Viaje entregado en bodega (${scopedLoadedKg} kg · ${scopedLoaded.length} ítems).`);
+      setActiveTab(canDispatch && myTripPurchases.length === scopedItems.length ? 'dispatch' : 'my_trip');
       await fetchRecogidaData(true);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Error entregando viaje en bodega', 'error');
@@ -1066,9 +1161,10 @@ export default function RecogidaPage() {
                 aria-label="Activar alertas de turno"
                 title={shiftAlertsActive ? 'Alertas activas' : 'Iniciar Turno / Activar Alertas'}
                 style={{
-                  minWidth: '48px',
-                  height: '48px',
-                  padding: '0 0.65rem',
+                  minWidth: '44px',
+                  minHeight: '44px',
+                  height: '44px',
+                  padding: '0 0.55rem',
                   borderRadius: '10px',
                   border: shiftAlertsActive ? '1px solid #10B981' : '1px solid var(--ops-border)',
                   backgroundColor: shiftAlertsActive ? 'var(--ops-pill-done-bg)' : 'var(--ops-chip-bg)',
@@ -1076,23 +1172,29 @@ export default function RecogidaPage() {
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  gap: '5px',
-                  fontSize: '0.75rem',
+                  gap: '4px',
+                  fontSize: '0.72rem',
                   fontWeight: 800,
                   cursor: 'pointer',
                   flexShrink: 0,
+                  whiteSpace: 'nowrap',
                 }}
               >
-                {shiftAlertsActive ? <BellRing size={17} /> : <Bell size={17} />}
-                <span>{shiftAlertsActive ? 'Turno Activo' : 'Activar Turno'}</span>
+                {shiftAlertsActive ? <BellRing size={16} /> : <Bell size={16} />}
+                <span className="ops-recogida-alerts-label">{shiftAlertsActive ? 'Turno' : 'Activar'}</span>
               </button>
+              <style>{`
+                @media (max-width: 440px) {
+                  .ops-recogida-alerts-label { display: none; }
+                }
+              `}</style>
               <button
                 type="button"
                 onClick={() => fetchRecogidaData(false)}
                 aria-label="Actualizar"
                 style={{
-                  width: '48px',
-                  height: '48px',
+                  width: '44px',
+                  height: '44px',
                   borderRadius: '10px',
                   border: '1px solid var(--ops-border)',
                   backgroundColor: 'var(--ops-chip-bg)',
@@ -1177,7 +1279,7 @@ export default function RecogidaPage() {
       </div>
 
       {/* Main Content */}
-      <div style={{ maxWidth: '920px', margin: '0 auto', padding: '0.85rem 0.9rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+      <div style={{ maxWidth: activeTab === 'dispatch' ? '1280px' : '920px', margin: '0 auto', padding: '0.85rem 0.9rem 5rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
 
         {myAwaitingReceptionDispatches.length > 0 && (
           <div
@@ -1226,6 +1328,7 @@ export default function RecogidaPage() {
         ) : activeTab === 'dispatch' && canDispatch ? (
           <RecogidaDispatchPanel
             availablePurchases={availableForDispatch}
+            allShiftPurchases={purchases}
             dispatches={dispatches}
             onlineOperators={onlineOperators}
             fallbackOperators={fallbackOperators}
@@ -1424,26 +1527,29 @@ export default function RecogidaPage() {
                       {myTripLoadedKg} / {myTripTotalKg} kg ({myTripLoadedItems.length}/{myTripPurchases.length} listos)
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={processing}
-                    onClick={handleReleaseTrip}
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '5px',
-                      padding: '0.45rem 0.75rem',
-                      borderRadius: '10px',
-                      border: '1px solid var(--ops-border)',
-                      backgroundColor: 'transparent',
-                      color: 'var(--ops-text-muted)',
-                      fontSize: '0.78rem',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <RotateCcw size={13} /> Soltar viaje
-                  </button>
+                  {myTripPurchases.some((p) => !p.pickup_dispatch_id) && (
+                    <button
+                      type="button"
+                      disabled={processing}
+                      onClick={handleReleaseTrip}
+                      style={{
+                        minHeight: '44px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '0.5rem 0.85rem',
+                        borderRadius: '10px',
+                        border: '1px solid var(--ops-border)',
+                        backgroundColor: 'transparent',
+                        color: 'var(--ops-text-muted)',
+                        fontSize: '0.78rem',
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <RotateCcw size={13} /> Soltar viaje
+                    </button>
+                  )}
                 </div>
 
                 {/* Banner + SUMAR A MI VIAJE (De Paso) */}
@@ -1503,128 +1609,207 @@ export default function RecogidaPage() {
                   </div>
                 )}
 
-                {/* Items ordered by physical route */}
-                {myTripPurchases.map((item) => {
-                  const loc = resolveBodegaAndPuesto(item);
-                  const buyer = parseBuyerFromNotes(item.notes);
-                  const acct = item.product?.accounting_id ? `#${item.product.accounting_id}` : '';
-                  const isLoaded = Boolean(item.pickup_loaded_at);
-                  return (
-                    <div
-                      key={item.id}
-                      style={{
-                        backgroundColor: 'var(--ops-surface)',
-                        border: `1.5px solid ${isLoaded ? 'rgba(16, 185, 129, 0.55)' : 'var(--ops-border)'}`,
-                        borderRadius: '14px',
-                        padding: '0.85rem',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        gap: '0.55rem',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
-                        <div>
-                          <div style={{ fontSize: '1.12rem', fontWeight: 900, color: 'var(--ops-text)' }}>
-                            {acct ? `${acct} ` : ''}{(item.product?.name || 'PRODUCTO').toUpperCase()}
-                          </div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.2rem', fontSize: '0.8rem' }}>
-                            <span style={{ color: 'var(--ops-text-stock)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              <MapPin size={13} /> {loc.bodegaLabel} · {loc.puestoLabel}
-                            </span>
-                            <span style={{ color: 'var(--ops-text-muted)' }}>· {item.provider?.name || 'Proveedor'}</span>
-                            {buyer && (
-                              <span style={{ color: 'var(--ops-text-muted)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                <User size={12} /> {buyer}
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                {/* Trips grouped by dispatch (REC-XXXX) for independent delivery */}
+                {(() => {
+                  const dispatchMap = new Map(dispatches.map((d) => [d.id, d]));
+                  const buckets = new Map<string, RecogidaPurchase[]>();
+                  for (const item of myTripPurchases) {
+                    const key = item.pickup_dispatch_id || '__unassigned__';
+                    const arr = buckets.get(key) || [];
+                    arr.push(item);
+                    buckets.set(key, arr);
+                  }
+                  const sections = Array.from(buckets.entries());
+                  return sections.map(([bucketKey, sectionItems]) => {
+                    const dispatchInfo = bucketKey === '__unassigned__' ? null : dispatchMap.get(bucketKey) || null;
+                    const sectionLabel = dispatchInfo ? `Viaje ${dispatchInfo.dispatch_code}` : 'Adicionales en ruta';
+                    const secLoaded = sectionItems.filter((p) => Boolean(p.pickup_loaded_at));
+                    const secLoadedKg =
+                      Math.round(secLoaded.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, true), 0) * 10) / 10;
+                    const secTotalKg =
+                      Math.round(sectionItems.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, false), 0) * 10) / 10;
 
-                        <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)', fontVariantNumeric: 'tabular-nums' }}>
-                            {isLoaded ? item.picked_up_quantity : item.quantity} {item.purchase_unit || 'Kg'}
-                          </div>
-                          {isLoaded && (
-                            <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-stock)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                              <CheckCircle2 size={12} /> Cargado
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-                        {item.provider?.contact_phone && (
-                          <a
-                            href={`tel:${item.provider.contact_phone}`}
-                            style={{
-                              minHeight: '46px',
-                              padding: '0 0.85rem',
-                              borderRadius: '10px',
-                              border: '1px solid var(--ops-border)',
-                              backgroundColor: 'transparent',
-                              color: 'var(--ops-text-stock)',
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: '5px',
-                              fontWeight: 800,
-                              fontSize: '0.82rem',
-                              textDecoration: 'none',
-                            }}
-                          >
-                            <Phone size={15} /> Llamar
-                          </a>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPurchase(item)}
+                    return (
+                      <div
+                        key={bucketKey}
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.6rem',
+                          padding: sections.length > 1 ? '0.65rem' : '0',
+                          borderRadius: sections.length > 1 ? '16px' : '0',
+                          border: sections.length > 1 ? '1.5px solid var(--ops-border)' : 'none',
+                          backgroundColor: sections.length > 1 ? 'rgba(15, 23, 42, 0.04)' : 'transparent',
+                        }}
+                      >
+                        <div
                           style={{
-                            flex: 1,
-                            minHeight: '52px',
-                            borderRadius: '12px',
-                            border: 'none',
-                            backgroundColor: isLoaded ? 'rgba(16, 185, 129, 0.16)' : '#10B981',
-                            color: isLoaded ? 'var(--ops-text-stock)' : '#031810',
-                            fontWeight: 900,
-                            fontSize: '0.94rem',
-                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.5rem',
+                            padding: '0.25rem 0.35rem',
                           }}
                         >
-                          {isLoaded ? 'EDITAR CARGA' : 'CARGAR / VALIDAR'}
+                          <span style={{ fontWeight: 900, fontSize: '0.9rem', color: 'var(--ops-text)' }}>
+                            {sectionLabel}
+                          </span>
+                          <span style={{ fontSize: '0.78rem', fontWeight: 800, color: 'var(--ops-text-muted)', fontVariantNumeric: 'tabular-nums' }}>
+                            {secLoadedKg}/{secTotalKg} kg · {secLoaded.length}/{sectionItems.length} listos
+                          </span>
+                        </div>
+
+                        {sectionItems.map((item) => {
+                          const loc = resolveBodegaAndPuesto(item);
+                          const buyer = parseBuyerFromNotes(item.notes);
+                          const acct = item.product?.accounting_id ? `#${item.product.accounting_id}` : '';
+                          const isLoaded = Boolean(item.pickup_loaded_at);
+                          return (
+                            <div
+                              key={item.id}
+                              style={{
+                                backgroundColor: 'var(--ops-surface)',
+                                border: `1.5px solid ${isLoaded ? 'rgba(16, 185, 129, 0.55)' : 'var(--ops-border)'}`,
+                                borderRadius: '14px',
+                                padding: '0.85rem',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: '0.55rem',
+                              }}
+                            >
+                              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.5rem' }}>
+                                <div>
+                                  <div style={{ fontSize: '1.12rem', fontWeight: 900, color: 'var(--ops-text)' }}>
+                                    {acct ? `${acct} ` : ''}{(item.product?.name || 'PRODUCTO').toUpperCase()}
+                                  </div>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginTop: '0.2rem', fontSize: '0.8rem' }}>
+                                    <span style={{ color: 'var(--ops-text-stock)', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                      <MapPin size={13} /> {loc.bodegaLabel} · {loc.puestoLabel}
+                                    </span>
+                                    <span style={{ color: 'var(--ops-text-muted)' }}>· {item.provider?.name || 'Proveedor'}</span>
+                                    {buyer && (
+                                      <span style={{ color: 'var(--ops-text-muted)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                        <User size={12} /> {buyer}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div style={{ textAlign: 'right' }}>
+                                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                                    {isLoaded ? item.picked_up_quantity : item.quantity} {item.purchase_unit || 'Kg'}
+                                  </div>
+                                  {isLoaded && (
+                                    <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-stock)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                      <CheckCircle2 size={12} /> Cargado
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                {item.provider?.contact_phone && (
+                                  <a
+                                    href={`tel:${item.provider.contact_phone}`}
+                                    style={{
+                                      minHeight: '46px',
+                                      padding: '0 0.85rem',
+                                      borderRadius: '10px',
+                                      border: '1px solid var(--ops-border)',
+                                      backgroundColor: 'transparent',
+                                      color: 'var(--ops-text-stock)',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '5px',
+                                      fontWeight: 800,
+                                      fontSize: '0.82rem',
+                                      textDecoration: 'none',
+                                    }}
+                                  >
+                                    <Phone size={15} /> Llamar
+                                  </a>
+                                )}
+                                {!isLoaded && (
+                                  <button
+                                    type="button"
+                                    disabled={processing}
+                                    onClick={() => {
+                                      setPostponeTarget(item);
+                                      setPostponeCustomReason('');
+                                    }}
+                                    style={{
+                                      minHeight: '46px',
+                                      padding: '0 0.75rem',
+                                      borderRadius: '10px',
+                                      border: '1px solid rgba(245, 158, 11, 0.45)',
+                                      backgroundColor: 'rgba(245, 158, 11, 0.1)',
+                                      color: 'var(--ops-badge-warn-text, #F59E0B)',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      justifyContent: 'center',
+                                      gap: '5px',
+                                      fontWeight: 800,
+                                      fontSize: '0.8rem',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    <Clock size={15} /> Posponer
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedPurchase(item)}
+                                  style={{
+                                    flex: 1,
+                                    minHeight: '52px',
+                                    borderRadius: '12px',
+                                    border: 'none',
+                                    backgroundColor: isLoaded ? 'rgba(16, 185, 129, 0.16)' : '#10B981',
+                                    color: isLoaded ? 'var(--ops-text-stock)' : '#031810',
+                                    fontWeight: 900,
+                                    fontSize: '0.94rem',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {isLoaded ? 'EDITAR CARGA' : 'CARGAR / VALIDAR'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
+                        <button
+                          type="button"
+                          disabled={deliveringTrip || secLoaded.length === 0}
+                          onClick={() => void handleDeliverTripToWarehouse(sectionItems)}
+                          style={{
+                            width: '100%',
+                            minHeight: '54px',
+                            borderRadius: '14px',
+                            backgroundColor: secLoaded.length > 0 ? '#10B981' : 'var(--ops-chip-bg)',
+                            color: secLoaded.length > 0 ? '#031810' : 'var(--ops-text-muted)',
+                            border: secLoaded.length > 0 ? 'none' : '1px solid var(--ops-border)',
+                            fontSize: '0.98rem',
+                            fontWeight: 900,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '0.55rem',
+                            cursor: secLoaded.length > 0 && !deliveringTrip ? 'pointer' : 'not-allowed',
+                            marginTop: '0.2rem',
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          <PackageCheck size={20} />
+                          {deliveringTrip
+                            ? 'ENTREGANDO EN BODEGA...'
+                            : `ENTREGAR ${dispatchInfo ? dispatchInfo.dispatch_code : 'VIAJE'} EN BODEGA (${secLoadedKg} kg · ${secLoaded.length} ítems)`}
                         </button>
                       </div>
-                    </div>
-                  );
-                })}
-
-                {/* Giant Warehouse Delivery Button (triggers /ops/recepcion blind count) */}
-                <button
-                  type="button"
-                  disabled={deliveringTrip || myTripLoadedItems.length === 0}
-                  onClick={handleDeliverTripToWarehouse}
-                  style={{
-                    width: '100%',
-                    minHeight: '58px',
-                    borderRadius: '14px',
-                    backgroundColor: myTripLoadedItems.length > 0 ? '#10B981' : 'var(--ops-chip-bg)',
-                    color: myTripLoadedItems.length > 0 ? '#031810' : 'var(--ops-text-muted)',
-                    border: myTripLoadedItems.length > 0 ? 'none' : '1px solid var(--ops-border)',
-                    fontSize: '1.05rem',
-                    fontWeight: 900,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '0.55rem',
-                    cursor: myTripLoadedItems.length > 0 && !deliveringTrip ? 'pointer' : 'not-allowed',
-                    marginTop: '0.35rem',
-                    fontVariantNumeric: 'tabular-nums',
-                  }}
-                >
-                  <PackageCheck size={20} />
-                  {deliveringTrip
-                    ? 'ENTREGANDO EN BODEGA...'
-                    : `ENTREGAR VIAJE EN BODEGA (${myTripLoadedKg} kg · ${myTripLoadedItems.length} ítems)`}
-                </button>
+                    );
+                  });
+                })()}
               </>
             )}
           </div>
@@ -1760,6 +1945,128 @@ export default function RecogidaPage() {
         onSave={handleSaveSettings}
       />
 
+      {/* Modal Posponer / Vuelvo luego */}
+      {postponeTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 1200,
+            backgroundColor: 'rgba(2, 6, 23, 0.72)',
+            display: 'flex',
+            alignItems: 'flex-end',
+            justifyContent: 'center',
+            padding: '0.75rem',
+          }}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '480px',
+              backgroundColor: 'var(--ops-surface)',
+              border: '1.5px solid var(--ops-border)',
+              borderRadius: '18px',
+              padding: '1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+              <div>
+                <div style={{ fontWeight: 900, fontSize: '1rem', color: 'var(--ops-text)' }}>
+                  Posponer / Vuelvo luego
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--ops-text-muted)' }}>
+                  {(postponeTarget.product?.name || 'PRODUCTO').toUpperCase()} ({postponeTarget.quantity} {postponeTarget.purchase_unit || 'Kg'})
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Cerrar"
+                onClick={() => setPostponeTarget(null)}
+                style={{
+                  minWidth: '44px',
+                  minHeight: '44px',
+                  borderRadius: '10px',
+                  border: '1px solid var(--ops-border)',
+                  backgroundColor: 'transparent',
+                  color: 'var(--ops-text)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              {['Puesto cerrado', 'Vuelva en 30 min'].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  disabled={processing}
+                  onClick={() => void handlePostponePurchase(postponeTarget, preset)}
+                  style={{
+                    minHeight: '48px',
+                    padding: '0.65rem 0.9rem',
+                    borderRadius: '12px',
+                    border: '1.5px solid rgba(245, 158, 11, 0.5)',
+                    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                    color: 'var(--ops-text)',
+                    fontWeight: 800,
+                    fontSize: '0.92rem',
+                    textAlign: 'left',
+                    cursor: processing ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <input
+                type="text"
+                placeholder="Otro motivo..."
+                value={postponeCustomReason}
+                onChange={(e) => setPostponeCustomReason(e.target.value)}
+                style={{
+                  flex: 1,
+                  minHeight: '44px',
+                  padding: '0 0.75rem',
+                  borderRadius: '10px',
+                  border: '1px solid var(--ops-border)',
+                  backgroundColor: 'var(--ops-bg)',
+                  color: 'var(--ops-text)',
+                  fontSize: '0.88rem',
+                }}
+              />
+              <button
+                type="button"
+                disabled={processing || !postponeCustomReason.trim()}
+                onClick={() => void handlePostponePurchase(postponeTarget, postponeCustomReason)}
+                style={{
+                  minHeight: '44px',
+                  padding: '0 0.9rem',
+                  borderRadius: '10px',
+                  border: 'none',
+                  backgroundColor: '#F59E0B',
+                  color: '#0F172A',
+                  fontWeight: 900,
+                  fontSize: '0.85rem',
+                  cursor: processing || !postponeCustomReason.trim() ? 'not-allowed' : 'pointer',
+                }}
+              >
+                Posponer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Hamburger Menu */}
       <OpsMenuSheet
         isOpen={showMenuSheet}
@@ -1794,6 +2101,37 @@ export default function RecogidaPage() {
           },
         ]}
       />
+
+      {showScrollTop && (
+        <button
+          type="button"
+          className="no-print"
+          aria-label="Subir arriba"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          style={{
+            position: 'fixed',
+            bottom: '1rem',
+            right: '1rem',
+            zIndex: 90,
+            minHeight: '44px',
+            padding: '0 0.85rem',
+            borderRadius: '999px',
+            border: '1.5px solid var(--ops-primary, #10B981)',
+            backgroundColor: 'var(--ops-hud-bg, #070B12)',
+            color: 'var(--ops-text, #F9FAFB)',
+            fontSize: '0.78rem',
+            fontWeight: 900,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            boxShadow: '0 8px 20px rgba(0, 0, 0, 0.35)',
+            cursor: 'pointer',
+          }}
+        >
+          <ArrowUp size={15} color="var(--ops-primary, #10B981)" />
+          <span>Subir</span>
+        </button>
+      )}
     </div>
   );
 }
