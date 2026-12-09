@@ -773,8 +773,15 @@ export default function TransportControlTower() {
                     </div>
                 )}
                 
-                {/* ── LÍNEA 1: STICKY TABS BAR (85px + 48px = 133px exactos, sólido anti-bleed) ── */}
-                <div style={{ 
+                {/* ── LÍNEA 1: STICKY TABS BAR (85px desktop / 64px mobile, sólido anti-bleed) ── */}
+                <style jsx>{`
+                    @media (max-width: 768px) {
+                        .transport-sticky-tabs {
+                            top: 64px !important;
+                        }
+                    }
+                `}</style>
+                <div className="transport-sticky-tabs" style={{ 
                     position: 'sticky',
                     top: '85px',
                     height: '48px',
