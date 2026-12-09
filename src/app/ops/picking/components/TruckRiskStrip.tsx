@@ -18,6 +18,7 @@ interface TruckRiskStripProps {
 export default function TruckRiskStrip({ report, onTriggerManualAndon }: TruckRiskStripProps) {
     const [triggeringKey, setTriggeringKey] = useState<string | null>(null);
     const activeTrucks = report.trucks.filter((t) => t.completedItems < t.totalItems);
+    const [sentKeys, setSentKeys] = useState<Record<string, boolean>>({});
     if (activeTrucks.length === 0) return null;
 
     return (
@@ -168,6 +169,7 @@ export default function TruckRiskStrip({ report, onTriggerManualAndon }: TruckRi
                                                                 stage: b.stage,
                                                                 reason: `Urgente para ${t.departureTime || t.truckKey}`,
                                                             });
+                                                            setSentKeys((prev) => ({ ...prev, [key]: true }));
                                                         } finally {
                                                             setTriggeringKey(null);
                                                         }
@@ -180,16 +182,22 @@ export default function TruckRiskStrip({ report, onTriggerManualAndon }: TruckRi
                                                         gap: '0.2rem',
                                                         padding: '0.18rem 0.4rem',
                                                         borderRadius: '6px',
-                                                        border: '1px solid var(--ops-badge-danger-text, #EF4444)',
-                                                        backgroundColor: 'var(--ops-card-danger-bg)',
-                                                        color: 'var(--ops-badge-danger-text, #EF4444)',
+                                                        border: sentKeys[`${t.routeId}::${b.productId}`]
+                                                            ? '1px solid #10B981'
+                                                            : '1px solid var(--ops-badge-danger-text, #EF4444)',
+                                                        backgroundColor: sentKeys[`${t.routeId}::${b.productId}`]
+                                                            ? 'rgba(16, 185, 129, 0.14)'
+                                                            : 'var(--ops-card-danger-bg)',
+                                                        color: sentKeys[`${t.routeId}::${b.productId}`]
+                                                            ? '#10B981'
+                                                            : 'var(--ops-badge-danger-text, #EF4444)',
                                                         fontSize: '0.66rem',
                                                         fontWeight: 900,
                                                         cursor: 'pointer',
                                                     }}
                                                 >
                                                     <BellRing size={11} />
-                                                    <span>Andon</span>
+                                                    <span>{sentKeys[`${t.routeId}::${b.productId}`] ? 'Andon ✓' : 'Andon'}</span>
                                                 </button>
                                             )}
                                         </div>

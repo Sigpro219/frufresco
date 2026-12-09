@@ -1,0 +1,100 @@
+{
+  "timestamp": "2026-12-09T12:03:53.964Z",
+  "baseUrl": "http://localhost:3015",
+  "operationalDate": "2026-12-09",
+  "totalChecks": 15,
+  "passed": 14,
+  "failed": 1,
+  "checks": [
+    {
+      "id": "01-COMPRAS-MOBILE",
+      "section": "Compras UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=true/true emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-COMPRAS-01",
+      "section": "Compras Botón Registrar",
+      "ok": false,
+      "detail": "Modal abierto sin botón REGISTRAR COMPRA visible"
+    },
+    {
+      "id": "02-RECOGIDA-MOBILE",
+      "section": "Recogida UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=true/true emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-RECOGIDA-01",
+      "section": "Recogida Botón Despacho/Aceptar",
+      "ok": true,
+      "detail": "Pestaña de Recogida interactiva (sin despachos assigned pendientes)"
+    },
+    {
+      "id": "03-RECEPCION-MOBILE",
+      "section": "Recepción UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=true/true emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-RECEPCION-01",
+      "section": "Recepción Botón Ingreso",
+      "ok": true,
+      "detail": "Validar + botón de recepción oprimido en modal de báscula"
+    },
+    {
+      "id": "04-PICKING-TABLET",
+      "section": "Picking Tablet UI",
+      "ok": true,
+      "detail": "HTTP=200 1024x768 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-ANDON-01",
+      "section": "Picking Cuerda Andon 1-Toque",
+      "ok": true,
+      "detail": "Botón Andon oprimido"
+    },
+    {
+      "id": "FLOW-PICKING-01",
+      "section": "Picking 1-Tap Confirmar",
+      "ok": true,
+      "detail": "1-Tap oprimido y picked_at verificado"
+    },
+    {
+      "id": "05-PICKING-TV",
+      "section": "Tablero TV Aeropuerto",
+      "ok": true,
+      "detail": "HTTP=200 1920x1080 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "06-DRIVER-MOBILE",
+      "section": "Transporte Driver UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-DRIVER-01",
+      "section": "Driver Selector Vehículo",
+      "ok": true,
+      "detail": "Vehículo seleccionado en /ops/driver"
+    },
+    {
+      "id": "07-RECTIFICACION-MOBILE",
+      "section": "Rectificación UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "08-DEVOLUCIONES-MOBILE",
+      "section": "Devoluciones UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "09-PROCESADOS-MOBILE",
+      "section": "Procesados UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    }
+  ]
+}

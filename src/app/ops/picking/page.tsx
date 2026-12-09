@@ -214,7 +214,15 @@ export default function PickingCockpitPage() {
                             report={truckRiskReport}
                             onTriggerManualAndon={triggerManualAndon}
                         />
-                        <div className="picking-cockpit-grid">
+                        <div
+                            className="picking-cockpit-grid"
+                            style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'minmax(0, 1.35fr) minmax(320px, 0.95fr)',
+                                gap: '0.85rem',
+                                alignItems: 'start',
+                            }}
+                        >
                         <PickingTrayList
                             activeTray={activeTray}
                             onSelectTray={setActiveTray}
