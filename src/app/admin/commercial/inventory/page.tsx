@@ -987,7 +987,8 @@ export default function InventoryAdminPage() {
                     image_url: s.products.image_url,
                     is_active: s.products.is_active,
                     min_inventory_level: s.products.min_inventory_level,
-                    accounting_id: s.products.accounting_id
+                    accounting_id: s.products.accounting_id,
+                    parent_id: s.products.parent_id ?? null
                 });
             }
         });
@@ -6242,6 +6243,47 @@ export default function InventoryAdminPage() {
                                                 </div>
                                             </div>
 
+                                            {/* Escenario 588: Poka-Yoke Aclaratorio Célula vs Jerarquía Padre-Hijo */}
+                                            <div style={{
+                                                backgroundColor: '#EFF6FF',
+                                                border: '1px solid #BFDBFE',
+                                                borderRadius: '10px',
+                                                padding: '0.75rem 1rem',
+                                                marginBottom: '1rem',
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: '12px',
+                                                flexWrap: 'wrap'
+                                            }}>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#1E3A8A', fontSize: '0.78rem', lineHeight: 1.4 }}>
+                                                    <Info size={16} style={{ flexShrink: 0, color: '#2563EB' }} />
+                                                    <span>
+                                                        Esta tabla asigna únicamente la <strong>Célula de Bodega</strong> (<code>inventory_group</code>). Para asignar o cambiar un <strong>Producto Hijo a un Producto Padre</strong>, hazlo desde el <strong>Maestro de Productos</strong>.
+                                                    </span>
+                                                </div>
+                                                <Link
+                                                    href="/admin/products"
+                                                    title="Flujo para asignar un Hijo a un Producto Padre: 1) Abre Maestro de Productos, 2) Busca el producto hijo y haz clic en Editar, 3) Selecciona el Padre en 'Vincular a Producto Padre (Hijo de...)' y guarda."
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '5px',
+                                                        padding: '6px 12px',
+                                                        borderRadius: '8px',
+                                                        backgroundColor: '#1D4ED8',
+                                                        color: '#FFFFFF',
+                                                        fontSize: '0.76rem',
+                                                        fontWeight: '700',
+                                                        textDecoration: 'none',
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    <span>Ir a Maestro SKU (Padre / Hijo)</span>
+                                                    <ArrowRight size={13} />
+                                                </Link>
+                                            </div>
+
                                             {/* SKUs Reassignment Table */}
                                             <div style={{
                                                 backgroundColor: '#FFFFFF',
@@ -6312,10 +6354,55 @@ export default function InventoryAdminPage() {
                                                                             </span>
                                                                         </td>
 
-                                                                        {/* Column 2: Product Name (Limpio, Sin SKU) */}
+                                                                        {/* Column 2: Product Name (Limpio, Sin SKU, con cápsula P/H) */}
                                                                         <td style={styles.td}>
-                                                                            <div style={{ fontWeight: '700', color: '#0F172A', fontSize: '0.88rem', lineHeight: 1.35 }}>
-                                                                                {p.name}
+                                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                                                <span style={{ fontWeight: '700', color: '#0F172A', fontSize: '0.88rem', lineHeight: 1.35 }}>
+                                                                                    {p.name}
+                                                                                </span>
+                                                                                {(() => {
+                                                                                    const isSelfParentChild = p.parent_id === p.id;
+                                                                                    const hasOtherChildren = activeProductsCatalog.some(other => other.parent_id === p.id && other.id !== p.id);
+                                                                                    const isP = isSelfParentChild || hasOtherChildren;
+                                                                                    const isH = isSelfParentChild || Boolean(p.parent_id && p.parent_id !== p.id);
+                                                                                    if (!isP && !isH) return null;
+                                                                                    return (
+                                                                                        <span style={{ display: 'inline-flex', gap: '3px', alignItems: 'center' }}>
+                                                                                            {isP && (
+                                                                                                <span
+                                                                                                    title="Producto Padre (Cabeza de Familia)"
+                                                                                                    style={{
+                                                                                                        fontSize: '0.6rem',
+                                                                                                        fontWeight: '800',
+                                                                                                        padding: '2px 5px',
+                                                                                                        borderRadius: '4px',
+                                                                                                        backgroundColor: '#4F46E5',
+                                                                                                        color: '#FFFFFF',
+                                                                                                        lineHeight: 1
+                                                                                                    }}
+                                                                                                >
+                                                                                                    P
+                                                                                                </span>
+                                                                                            )}
+                                                                                            {isH && (
+                                                                                                <span
+                                                                                                    title={isP ? 'Producto Hijo / SKU Base de la Familia' : 'Producto Hijo / SKU Fraccionado'}
+                                                                                                    style={{
+                                                                                                        fontSize: '0.6rem',
+                                                                                                        fontWeight: '800',
+                                                                                                        padding: '2px 5px',
+                                                                                                        borderRadius: '4px',
+                                                                                                        backgroundColor: '#0D7A57',
+                                                                                                        color: '#FFFFFF',
+                                                                                                        lineHeight: 1
+                                                                                                    }}
+                                                                                                >
+                                                                                                    H
+                                                                                                </span>
+                                                                                            )}
+                                                                                        </span>
+                                                                                    );
+                                                                                })()}
                                                                             </div>
                                                                         </td>
 
@@ -6397,6 +6484,28 @@ export default function InventoryAdminPage() {
                                                                                         <CheckCircle2 size={14} /> ¡BD Actualizada!
                                                                                     </span>
                                                                                 )}
+
+                                                                                <Link
+                                                                                    href={`/admin/products?search=${encodeURIComponent(String(p.accounting_id || p.name || ''))}`}
+                                                                                    title="Flujo para asignar Hijo a un Producto Padre: 1) Abre Maestro de Productos (se abrirá filtrado por este ítem), 2) Haz clic en Editar, 3) Busca el Padre en 'Vincular a Producto Padre (Hijo de...)' y guarda."
+                                                                                    style={{
+                                                                                        display: 'inline-flex',
+                                                                                        alignItems: 'center',
+                                                                                        gap: '4px',
+                                                                                        padding: '0.38rem 0.6rem',
+                                                                                        borderRadius: '7px',
+                                                                                        border: '1px solid #BFDBFE',
+                                                                                        backgroundColor: '#EFF6FF',
+                                                                                        color: '#1D4ED8',
+                                                                                        fontSize: '0.72rem',
+                                                                                        fontWeight: '700',
+                                                                                        textDecoration: 'none',
+                                                                                        whiteSpace: 'nowrap'
+                                                                                    }}
+                                                                                >
+                                                                                    <span>Maestro SKU</span>
+                                                                                    <ArrowRight size={12} />
+                                                                                </Link>
                                                                             </div>
                                                                         </td>
                                                                     </tr>

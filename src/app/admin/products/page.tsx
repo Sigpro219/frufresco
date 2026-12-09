@@ -162,6 +162,15 @@ export default function AdminProductsPage() {
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [currentPage, setCurrentPage] = useState(1);
+
+    useEffect(() => {
+        if (typeof window === 'undefined') return;
+        const param = new URLSearchParams(window.location.search).get('search');
+        if (param && param.trim()) {
+            setSearchQuery(param.trim());
+            setCurrentPage(1);
+        }
+    }, []);
     const [isInfoGuideOpen, setIsInfoGuideOpen] = useState(false);
     const ITEMS_PER_PAGE = 50;
 

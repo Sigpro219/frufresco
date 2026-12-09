@@ -21443,3 +21443,23 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Ratificación Pasiva en Creación + Mesa IA `isStaging` + Deshacer + Neutralidad B2C):** En `/admin/orders/create`, cuando la fecha efectiva (`deliveryDate || minDeliveryDate`) salta ≥ 2 días, el cintillo ámbar es visible tanto en `!isStaging` como en `isStaging` (con chip `[ Restaurar ... ]` cuando Express HOY está activo en `isStaging`), los 3 botones de envío muestran la fecha formateada (`Mié 09 Dic`), `[ Cambiar entrega a HOY ]` desbloquea tanto `handleSubmit` como `handleDirectConfirmOrder` (si hoy es operativo), y en `clientType === 'B2C'` no estampa `[EXCEPCIÓN B2B SAME-DAY]`.
   - **GC-5 (Rebalanceo de Bahías sin Colisión al Mover Fecha):** Si un pedido tenía `warehouse_spaces` y `spaces_locked_at` en fecha futura y cambia a `todayBogota` vía `POST /api/orders/update`, `applyDeliveryDateChangeSpaceReset` limpia bahías/candado previos preservando `dispatch_snapshot` y rebalancea ambas fechas en una sola invocación sin colisión.
   - **GC-6 (Candados Transaccionales Pre-Ítems `409` y Migración `Col N` Nómina):** Si el pedido tiene `invoice_id`, `billing_cut_id` o `status` cerrado (`picking`, `shipped`, `in_transit`, `delivered`, `cancelled`, `rejected`), la UI abre impresión directa sin modal y `POST /api/orders/update` rechaza cualquier cambio efectivo de `delivery_date` con `409 Conflict` antes de mutar `order_items`; si es `payroll_deduction` editable, al mover `delivery_date` migra también `inventory_movements.created_at` (`employee_sale`, sin canastilla) a la nueva fecha.
+
+---
+
+### Escenario 588: Poka-Yoke de Clarificación y Atajo a Maestro SKU desde Gobernanza (Jerarquía Padre–Hijo vs Célula de Bodega)
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-09)
+- **Origen Operativo (Gemba Inventarios — Punto 8):**
+  - Evitar que el personal de Inventarios confunda la subpestaña **Gobernanza → Reasignación de SKUs Activos** (`inventory_group` / Célula de Trabajo) con la asignación de **Producto Hijo a un Producto Padre** (`parent_id`), cuyo flujo oficial vive exclusivamente en **Maestro de Productos** (`/admin/products`, Escenario 300).
+- **Contrato Técnico:**
+  1. **Banner Aclaratorio & Botón Maestro con Tooltip en Gobernanza (`src/app/admin/commercial/inventory/page.tsx`):**
+     - `activeProductsCatalog` incluye `parent_id` desde la consulta existente de `products`.
+     - En `policySubTab === 'skus'` (`Reasignación de SKUs Activos`), mostrar un cintillo informativo compacto (con iconos `lucide-react`, cero emojis) aclarando que esa tabla reasigna únicamente la **Célula de Bodega (`inventory_group`)** y que la vinculación **Producto Hijo → Producto Padre (`parent_id`)** se realiza en **Maestro de Productos** (`/admin/products`), junto con un botón directo `<Link href="/admin/products">` con tooltip (`title`) explicando el flujo completo paso a paso.
+     - En cada fila de la tabla:
+       - Mostrar cápsula `P` (Padre) / `H` (Hijo) cuando corresponda (`isSelfParentChild = p.parent_id === p.id`, `hasOtherChildren = activeProductsCatalog.some(other => other.parent_id === p.id && other.id !== p.id)`), con `title` descriptivo.
+       - Agregar junto al selector de célula un enlace/botón compacto **`Maestro SKU`** apuntando a `/admin/products?search=<accounting_id || name>` con atributo `title` (tooltip) que explique explícitamente el flujo: *"Para asignar o cambiar un Hijo a un Producto Padre: 1) Abre Maestro de Productos (se abrirá filtrado por este SKU), 2) Haz clic en Editar, 3) Busca el Padre en 'Vincular a Producto Padre (Hijo de...)' y guarda."*
+  2. **Pre-filtrado por `?search=` en Maestro de Productos (`src/app/admin/products/page.tsx`):**
+     - Leer el parámetro `search` de `window.location.search` al montar (`useEffect`) y aplicarlo sobre `searchQuery` (reseteando `currentPage` a `1`) para aterrizar directamente en el SKU objetivo sin requerir `<Suspense>`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al abrir **Control de Inventarios → Gobernanza → Reasignación de SKUs Activos**, es visible el aviso de separación de conceptos (Célula vs Padre–Hijo) y el botón con tooltip explicativo.
+  - **GC-2:** Cada fila muestra sus badges `P`/`H` reales (si tiene jerarquía) y el botón `Maestro SKU` con tooltip explicando el flujo y enlace `/admin/products?search=<#ID>`.
+  - **GC-3:** Al hacer clic en `Maestro SKU` desde una fila, `/admin/products?search=...` abre pre-filtrado por ese `#ID Contable` o nombre.
