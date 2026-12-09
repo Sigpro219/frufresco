@@ -28,6 +28,9 @@ export interface BuyerCardGroup<T extends PurchaseRowInput = PurchaseRowInput> {
     hasRejection: boolean;
     hasDeficit: boolean;
     hasWarning: boolean;
+    isShortage?: boolean;
+    shortageQty?: number;
+    shortageReason?: string;
 }
 
 export interface BuildBuyerCardGroupsParams<T extends PurchaseRowInput> {
@@ -129,6 +132,8 @@ export function buildBuyerCardGroups<T extends PurchaseRowInput>(
                 hasRejection: false,
                 hasDeficit: false,
                 hasWarning: false,
+                isShortage: false,
+                shortageQty: 0,
             };
         }
 
@@ -157,6 +162,13 @@ export function buildBuyerCardGroups<T extends PurchaseRowInput>(
             if (row.hasRejection) g.hasRejection = true;
             if (row.hasDeficit) g.hasDeficit = true;
             if (row.hasWarning) g.hasWarning = true;
+            if ((row as any).isShortage) {
+                g.isShortage = true;
+                g.shortageQty = Number(((g.shortageQty || 0) + Number((row as any).shortageQty || 0)).toFixed(2));
+                if (!g.shortageReason && (row as any).shortageReason) {
+                    g.shortageReason = String((row as any).shortageReason);
+                }
+            }
         }
     });
 
@@ -197,12 +209,19 @@ export function buildBuyerCardGroups<T extends PurchaseRowInput>(
         // V4: Exige stock real > 0 para etiquetar CUBIERTO EN BODEGA
         group.isCoveredByStock = group.netToBuy <= 0 && group.familyTotalStock > 0;
 
+        const shortageCovered = Number(group.shortageQty || 0);
         if (group.items.length === 0 || group.isCoveredByStock) {
             group.status = 'completed';
-        } else if (group.netToBuy <= 0 || group.total_purchased >= group.netToBuy) {
+        } else if (
+            group.netToBuy <= 0 ||
+            group.total_purchased >= group.netToBuy ||
+            group.items.every((item) => item.status === 'completed') ||
+            (Boolean(group.isShortage) && group.total_purchased + shortageCovered >= group.netToBuy)
+        ) {
             group.status = 'completed';
         } else if (
             group.total_purchased > 0 ||
+            Boolean(group.isShortage) ||
             group.items.some((item) => item.status === 'partial')
         ) {
             group.status = 'partial';

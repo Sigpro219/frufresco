@@ -34,12 +34,17 @@ function StorefrontCartGuard({ frioganMode }: { frioganMode: FrioganStorefrontMo
 
 export default function ClientLayout({ children, initialStorefrontConfig }: ClientLayoutProps) {
   const pathname = usePathname();
+  const isDisplayPage = pathname?.startsWith('/display');
   const isOpsOrAdmin = pathname?.startsWith('/ops') || pathname?.startsWith('/admin');
   const isTrackPage = pathname?.startsWith('/track');
   const isPrintPage = pathname?.includes('/print') || pathname?.includes('-print');
   const isB2BDashboard = pathname === '/b2b/dashboard';
   const usePublicStorefront = isPublicStorefrontRoute(pathname);
   const storefrontConfig = initialStorefrontConfig || DEFAULT_STOREFRONT_CONFIG;
+
+  if (isDisplayPage) {
+    return <>{children}</>;
+  }
 
   return (
     <Providers>

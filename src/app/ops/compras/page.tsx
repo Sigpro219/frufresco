@@ -6,7 +6,7 @@ import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useAuth } from "../../../lib/authContext";
 import { isAbortError } from "@/lib/errorUtils";
 import { reportErrorToBlackBox } from "@/lib/telemetry/gembaBlackBox";
-import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR } from '@/lib/constants';
+import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR, LAUNCHED_OPERATIONAL_STATUSES, PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
 import { formatBogotaDate, getBogotaDateString, parseBogotaDate, addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
@@ -104,6 +104,9 @@ interface ProcurementTask {
   hasRejection?: boolean;
   hasDeficit?: boolean;
   hasWarning?: boolean;
+  isShortage?: boolean;
+  shortageQty?: number;
+  shortageReason?: string;
 }
 
 function formatNumber(num: number | string | null | undefined, maxDecimals = 2): string {
@@ -217,6 +220,8 @@ export default function ProcurementPage() {
   const [shortageReason, setShortageReason] = useState("Agotado en plaza / No lo hay");
   const [shortageQty, setShortageQty] = useState("");
   const [isSubmittingShortage, setIsSubmittingShortage] = useState(false);
+  const [isReopeningShortage, setIsReopeningShortage] = useState(false);
+  const lastAutoProviderIdRef = useRef<string>("");
 
   // Form states
   const [qty, setQty] = useState("");
@@ -249,13 +254,17 @@ export default function ProcurementPage() {
           setContingencyPuesto("");
         }
 
-        if (prov.type === 'credito') {
-          setPaymentMethod('credit');
-        } else {
-          setPaymentMethod('cash');
+        if (lastAutoProviderIdRef.current !== selectedProvider) {
+          lastAutoProviderIdRef.current = selectedProvider;
+          if (prov.type === 'credito') {
+            setPaymentMethod('credit');
+          } else {
+            setPaymentMethod('cash');
+          }
         }
       }
     } else {
+      lastAutoProviderIdRef.current = "";
       setProviderSearchText("");
       setLocation("");
     }
@@ -628,7 +637,7 @@ export default function ProcurementPage() {
         const productIds = Array.from(new Set(rawTasks.map(t => t.product_id)));
 
         // 2. Fetch details in parallel to eliminate sequential round-trip latency
-        const [productsRes, resolvedInv, purchasesRes, noveltiesRes] = await Promise.all([
+        const [productsRes, resolvedInv, purchasesRes, noveltiesRes, shortageNovsRes] = await Promise.all([
           supabase
             .from("products")
             .select("id, name, parent_id, min_inventory_level, category, purchase_sublist, unit_of_measure, weight_kg, accounting_id")
@@ -653,6 +662,13 @@ export default function ProcurementPage() {
             .from("provider_novelties")
             .select("*")
             .eq("resolved", false)
+            .abortSignal(signal as any),
+          supabase
+            .from("provider_novelties")
+            .select("task_id, quantity, reason, created_at")
+            .in("task_id", rawTaskIds)
+            .eq("novelty_type", "shortage")
+            .eq("resolution_action", "marked_as_shortage")
             .abortSignal(signal as any)
         ]);
 
@@ -733,6 +749,16 @@ export default function ProcurementPage() {
         });
         setNovelties(unresolvedNovelties);
 
+        const shortageByTaskId = new Map<string, { qty: number; reason: string }>();
+        for (const sn of (shortageNovsRes.data || []) as any[]) {
+          if (!sn?.task_id) continue;
+          const prev = shortageByTaskId.get(sn.task_id) || { qty: 0, reason: "" };
+          shortageByTaskId.set(sn.task_id, {
+            qty: Number((prev.qty + Number(sn.quantity || 0)).toFixed(2)),
+            reason: sn.reason || prev.reason || "Escasez en plaza",
+          });
+        }
+
         // Map raw tasks to tasks with details
         let formatted: ProcurementTask[] = rawTasks.map((t: any) => {
           const prod = productMap[t.product_id];
@@ -748,6 +774,7 @@ export default function ProcurementPage() {
           const hasRejection = taskNovs.some(n => n.novelty_type === 'rejection');
           const hasDeficit = taskNovs.some(n => n.novelty_type === 'deficit');
           const hasWarning = taskNovs.some(n => n.novelty_type === 'warning');
+          const shortageInfo = shortageByTaskId.get(t.id);
 
           return {
             id: t.id,
@@ -768,6 +795,9 @@ export default function ProcurementPage() {
             hasRejection,
             hasDeficit,
             hasWarning,
+            isShortage: Boolean(shortageInfo),
+            shortageQty: shortageInfo?.qty || 0,
+            shortageReason: shortageInfo?.reason || "",
             // placeholders to be computed in netting
             raw_order_qty: t.total_requested,
             applied_stock: 0,
@@ -1041,7 +1071,7 @@ export default function ProcurementPage() {
                   `,
           )
           .gte("orders.delivery_date", todayBogota)
-          .in("orders.status", ["pending_approval", "pending", "recibido", "para_compra", "approved", "picking", "in_preparation", "shipped", "delivered", "completed"])
+          .in("orders.status", [...LAUNCHED_OPERATIONAL_STATUSES])
           .range(from, to)
           .abortSignal(signal as any)
       );
@@ -1052,11 +1082,7 @@ export default function ProcurementPage() {
         return { hasChanges: false, syncedDates: [] };
       }
 
-      if (!items || items.length === 0) {
-        return { hasChanges: false, syncedDates: [] };
-      }
-
-      // 2. Agrupar por producto, variante canónica Y FECHA
+      // 2. Agrupar por producto, variante canónica Y FECHA (si items está vacío, continúa para limpiar orphanTasks)
       const totals: Record<
         string,
         {
@@ -1067,7 +1093,7 @@ export default function ProcurementPage() {
           delivery_date: string;
         }
       > = {};
-      items.forEach((item: ConsolidatedOrderItemRow) => {
+      (items || []).forEach((item: ConsolidatedOrderItemRow) => {
         const pName = item.products?.name || item.nickname || '';
         const canonicalVariant = getCanonicalProcurementSpec({
           selected_options: item.selected_options,
@@ -1099,14 +1125,12 @@ export default function ProcurementPage() {
         totals[key].qty += norm.effectiveQty;
       });
 
-      const syncedDates = Array.from(new Set([targetDate, ...Object.values(totals).map(t => t.delivery_date)])).filter(Boolean);
-      const { data: existingTasks } = syncedDates.length > 0
-        ? await supabase
-            .from("procurement_tasks")
-            .select("id, product_id, variant_label, delivery_date, total_requested, unit")
-            .in("delivery_date", syncedDates)
-            .abortSignal(signal as any)
-        : { data: [] as any[] };
+      const syncedDates = Array.from(new Set([targetDate, addBogotaDays(todayBogota, 1), ...Object.values(totals).map(t => t.delivery_date)])).filter(Boolean);
+      const { data: existingTasks } = await supabase
+        .from("procurement_tasks")
+        .select("id, product_id, variant_label, delivery_date, total_requested, unit")
+        .gte("delivery_date", todayBogota)
+        .abortSignal(signal as any);
 
       const existingByKey = new Map<string, any>();
       (existingTasks || []).forEach((et: any) => {
@@ -1286,102 +1310,38 @@ export default function ProcurementPage() {
     if (!selectedTask) return;
     const qtyToDeclare = parseFloat(shortageQty);
     if (isNaN(qtyToDeclare) || qtyToDeclare <= 0) {
-      (window as any).showToast?.("Por favor ingresa una cantidad válida a declarar como escasa.", 'error');
+      showToast("Por favor ingresa una cantidad válida a declarar como escasa.", 'error');
       return;
     }
 
     try {
       setIsSubmittingShortage(true);
-      // 1. Obtener almacén por defecto
-      let warehouseId: string | null = null;
-      try {
-        const { data: whData } = await supabase.from('warehouses').select('id').limit(1).single();
-        if (whData) warehouseId = whData.id;
-      } catch (e) {
-        console.warn("No se pudo obtener warehouse_id para shortage:", e);
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
       }
 
-      // 2. Registrar en inventory_movements con type 'exit' y reference_type 'order_shortage'
-      // Esto alimenta automáticamente la COLUMNA K (Escasez) en la Sábana de Inventario
-      const targetDate = selectedTask.delivery_date || selectedDate || getBogotaDateString();
-      const movementPayload: any = {
-        product_id: selectedTask.product_id,
-        quantity: qtyToDeclare,
-        type: 'exit',
-        reference_type: 'order_shortage',
-        notes: `[ESCASEZ EN PLAZA]: ${shortageReason} | Declarado por comprador (${(profile as any)?.full_name || user?.email || 'Comprador'}) | Tarea #${selectedTask.id.substring(0, 8)}`,
-        created_at: `${targetDate}T10:00:00.000Z`
-      };
-      if (warehouseId) {
-        movementPayload.warehouse_id = warehouseId;
+      const res = await fetch('/api/ops/compras/shortage', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'declare',
+          taskId: selectedTask.id,
+          quantity: qtyToDeclare,
+          reason: shortageReason || 'Agotado en plaza / No lo hay',
+        }),
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `Error HTTP ${res.status}`);
       }
 
-      const { error: movErr } = await supabase
-        .from('inventory_movements')
-        .insert([movementPayload]);
-
-      if (movErr) throw movErr;
-
-      // 3. Registrar novedad en provider_novelties para trazabilidad del equipo
-      await supabase.from('provider_novelties').insert([{
-        task_id: selectedTask.id,
-        product_id: selectedTask.product_id,
-        novelty_type: 'shortage',
-        quantity: qtyToDeclare,
-        unit: selectedTask.unit || null,
-        reason: shortageReason || 'Escasez en plaza',
-        description: `Producto escaso declarado en compras: ${shortageReason}`,
-        resolved: true,
-        resolution_action: 'marked_as_shortage'
-      }]);
-
-      // 3.5 Generar PQRS Proactiva en Servicio al Cliente (SAC) para gestión inmediata de sustitución HORECA
-      try {
-        const { data: targetOrders } = await supabase
-          .from('orders')
-          .select('id, profile_id, sequence_id, profiles(company_name, contact_name)')
-          .eq('delivery_date', targetDate)
-          .in('status', ['para_compra', 'approved', 'picking', 'in_preparation']);
-
-        if (targetOrders && targetOrders.length > 0) {
-          for (const ord of targetOrders) {
-            const { data: ordItem } = await supabase
-              .from('order_items')
-              .select('id, quantity')
-              .eq('order_id', ord.id)
-              .eq('product_id', selectedTask.product_id)
-              .maybeSingle();
-
-            if (ordItem) {
-              await supabase.from('customer_service_pqrs').insert([{
-                order_id: ord.id,
-                client_id: ord.profile_id,
-                type: 'queja',
-                priority: 'urgent',
-                status: 'pending',
-                subject: `[ALERTA: Quiebre en Plaza - Requiere Acción Inmediata] ${selectedTask.accounting_id ? `#${selectedTask.accounting_id} ` : ""}${selectedTask.product_name} (${ordItem.quantity} ${selectedTask.unit})`,
-                description: `El comprador en Corabastos reportó quiebre de abastecimiento ("NO LO HAY") a las ${new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota' })}.\nMotivo: ${shortageReason}.\n\nSe requiere contactar al cliente de inmediato para acordar: 1) Sustitución de SKU en bodega, 2) Retiro limpio de remisión (Col K), o 3) Anexión a próximo pedido (D+1).`,
-                defect_category_l1: 'comercial_cliente',
-                defect_subtype_l2: 'producto_agotado_plaza',
-                imputed_responsible: 'proveedor',
-                resolution_notes: `[ALERTA TEMPRANA CORABASTOS]: Notificado por Compras (${(profile as any)?.full_name || user?.email || 'Comprador'})`
-              }]);
-            }
-          }
-        }
-      } catch (pqrErr) {
-        console.warn("Error creando PQRS proactiva para escasez:", pqrErr);
-      }
-
-      // 4. Actualizar la tarea en procurement_tasks
-      const newTotalPurchased = (selectedTask.total_purchased || 0);
-      const isTotallyCovered = (newTotalPurchased + qtyToDeclare) >= selectedTask.total_requested;
-
-      await supabase.from('procurement_tasks').update({
-        status: isTotallyCovered ? 'completed' : 'partial'
-      }).eq('id', selectedTask.id);
-
-      (window as any).showToast?.(`Producto declarado escaso (${qtyToDeclare} ${selectedTask.unit}). Registrado en Columna K de Inventario.`, 'info');
+      const pqrMsg = payload.affectedCount > 0
+        ? ` Alerta PQRS enviada a SAC (${payload.affectedCount} pedido(s)).`
+        : ' Alerta enviada a SAC.';
+      showToast(`Producto declarado escaso (${qtyToDeclare} ${selectedTask.unit}).${pqrMsg}`, 'success');
 
       setIsShortageModalOpen(false);
       setSelectedTask(null);
@@ -1389,9 +1349,45 @@ export default function ProcurementPage() {
       fetchTasks(undefined, filterCategory, selectedDate);
     } catch (err: any) {
       console.error("Error al declarar producto escaso:", err);
-      (window as any).showToast?.("Error al declarar producto escaso: " + (err.message || err), 'error');
+      showToast("Error al declarar producto escaso: " + (err.message || err), 'error');
     } finally {
       setIsSubmittingShortage(false);
+    }
+  };
+
+  const handleReopenShortage = async () => {
+    if (!selectedTask) return;
+    try {
+      setIsReopeningShortage(true);
+      const { data: { session } } = await supabase.auth.getSession();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (session?.access_token) {
+        headers.Authorization = `Bearer ${session.access_token}`;
+      }
+
+      const res = await fetch('/api/ops/compras/shortage', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          action: 'reopen',
+          taskId: selectedTask.id,
+        }),
+      });
+
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(payload.error || `Error HTTP ${res.status}`);
+      }
+
+      showToast("Escasez revertida. La tarea quedó abierta para comprar.", "success");
+      setSelectedTask(null);
+      resetForm();
+      fetchTasks(undefined, filterCategory, selectedDate);
+    } catch (err: any) {
+      console.error("Error reabriendo escasez:", err);
+      showToast("Error reabriendo escasez: " + (err.message || err), "error");
+    } finally {
+      setIsReopeningShortage(false);
     }
   };
 
@@ -2390,8 +2386,9 @@ export default function ProcurementPage() {
           alerts: "Alertas",
           alpha: "A-Z",
         };
-        const activeBuyerLabel =
-          selectedBuyerFilter === 'ALL'
+        const activeBuyerLabel = !isSupervisorOrAdmin
+          ? (buyerName || 'Mis Listas')
+          : selectedBuyerFilter === 'ALL'
             ? 'Todos los compradores'
             : (buyerGroupsForSelector.find((g) => g.key === selectedBuyerFilter)?.label || 'Comprador');
         const activeScopeLabel =
@@ -3075,6 +3072,7 @@ export default function ProcurementPage() {
               const isHierarchical = !!group.familyRow || group.childRows.length > 1 || (group.items[0] && group.items[0].variant_label);
               const isDone = group.status === "completed";
               const isCovered = group.isCoveredByStock;
+              const isShortageClosed = Boolean(group.isShortage) && isDone;
               const isPartial = (group.status === "partial" || group.total_purchased > 0) && !isDone && !isCovered;
               const heroQty = isPartial ? group.familyRemaining : group.netToBuy;
               const locLabel = providerLocationByProductId.get(group.product_id);
@@ -3084,7 +3082,7 @@ export default function ProcurementPage() {
               let cardBgColor = "var(--ops-card-pending-bg, #0F2138)";
               let leftBarWidth = "6px";
 
-              if (group.hasRejection) {
+              if (group.hasRejection || isShortageClosed) {
                 groupBorderColor = "#EF4444";
                 outerBorderColor = "var(--ops-card-danger-border, rgba(239, 68, 68, 0.65))";
                 cardBgColor = "var(--ops-card-danger-bg, rgba(239, 68, 68, 0.16))";
@@ -3118,7 +3116,10 @@ export default function ProcurementPage() {
                     boxShadow: group.hasRejection ? "0 0 12px rgba(239, 68, 68, 0.18)" : "0 2px 8px rgba(2, 6, 23, 0.12)",
                   }}
                   onClick={() => {
-                    const primaryTask = group.items.find((it) => it.product_id === group.product_id) || group.items[0];
+                    const primaryTask =
+                      group.items.find((it) => it.status !== "completed") ||
+                      group.items.find((it) => it.product_id === group.product_id) ||
+                      group.items[0];
                     if (primaryTask) {
                       openTaskForPurchase(primaryTask, group.familyRemaining);
                     }
@@ -3199,6 +3200,16 @@ export default function ProcurementPage() {
                           fontSize: "12px", fontWeight: 900,
                         }}>
                           <CheckCircle2 size={14} /> CUBIERTO EN BODEGA
+                        </span>
+                      ) : isShortageClosed ? (
+                        <span style={{
+                          display: "inline-flex", alignItems: "center", gap: "5px",
+                          padding: "6px 10px", borderRadius: "10px",
+                          backgroundColor: "rgba(239, 68, 68, 0.16)", color: "#FCA5A5",
+                          border: "1px solid rgba(239, 68, 68, 0.45)",
+                          fontSize: "12px", fontWeight: 900,
+                        }}>
+                          <AlertTriangle size={14} /> ESCASO (NO LO HAY)
                         </span>
                       ) : isDone ? (
                         <span style={{
@@ -3320,6 +3331,10 @@ export default function ProcurementPage() {
                         return (
                           <div
                             key={item.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openTaskForPurchase(item, !isDone && !isCovered ? group.familyRemaining : undefined);
+                            }}
                             style={{
                               display: "grid",
                               gridTemplateColumns: "1fr auto",
@@ -3328,7 +3343,7 @@ export default function ProcurementPage() {
                               borderRadius: "10px",
                               backgroundColor: "var(--ops-surface)",
                               border: `1px solid ${item.hasRejection || item.hasDeficit || item.hasWarning ? itemStatusColor : "var(--ops-border)"}`,
-                              cursor: "default",
+                              cursor: "pointer",
                               transition: "all 0.2s ease"
                             }}
                           >
@@ -3574,6 +3589,7 @@ export default function ProcurementPage() {
                   }}
                   style={{
                     marginTop: "0.35rem",
+                    marginBottom: "3.5rem",
                     minHeight: "42px",
                     padding: "0 1.25rem",
                     borderRadius: "10px",
@@ -3588,35 +3604,84 @@ export default function ProcurementPage() {
                   Continuar
                 </button>
               </div>
-            ) : selectedTask.status === "completed" ? (
+            ) : selectedTask.status === "completed" && (Boolean(selectedTask.isShortage) || !(modalTargetQty !== null && modalTargetQty > 0)) ? (
               <div
                 style={{
                   padding: "2rem 1.5rem",
                   textAlign: "center",
-                  backgroundColor: "rgba(16, 185, 129, 0.1)",
-                  border: "1px solid var(--ops-primary)",
+                  backgroundColor: selectedTask.isShortage && selectedTask.total_purchased < selectedTask.total_requested
+                    ? "rgba(239, 68, 68, 0.10)"
+                    : "rgba(16, 185, 129, 0.1)",
+                  border: selectedTask.isShortage && selectedTask.total_purchased < selectedTask.total_requested
+                    ? "1px solid rgba(239, 68, 68, 0.45)"
+                    : "1px solid var(--ops-primary)",
                   borderRadius: "16px",
                 }}
               >
-                <div className="flex justify-center mb-4"><CheckCircle2 size={40} className="text-emerald-500" /></div>
-                <h3
-                  style={{
-                    color: "var(--ops-primary)",
-                    margin: "0 0 0.5rem 0",
-                  }}
-                >
-                  ¡Compra Finalizada!
-                </h3>
-                <p
-                  style={{
-                    color: "var(--ops-text-muted)",
-                    fontSize: "0.9rem",
-                    margin: 0,
-                  }}
-                >
-                  Ya se compraron las {selectedTask.total_requested}{" "}
-                  {selectedTask.unit} requeridas. Esta tarea está cerrada.
-                </p>
+                {selectedTask.isShortage && selectedTask.total_purchased < selectedTask.total_requested ? (
+                  <>
+                    <div className="flex justify-center mb-4"><AlertTriangle size={40} className="text-red-400" /></div>
+                    <h3 style={{ color: "#FCA5A5", margin: "0 0 0.5rem 0", fontWeight: 900 }}>
+                      Declarado Escaso (No lo hay)
+                    </h3>
+                    <p style={{ color: "var(--ops-text-muted)", fontSize: "0.9rem", margin: "0 0 0.5rem 0" }}>
+                      Cantidad reportada: <strong style={{ color: "var(--ops-text)" }}>{selectedTask.shortageQty || selectedTask.total_requested} {selectedTask.unit}</strong>
+                      {selectedTask.shortageReason ? ` · Motivo: ${selectedTask.shortageReason}` : ""}
+                    </p>
+                    <p style={{ color: "var(--ops-text-muted)", fontSize: "0.8rem", margin: "0 0 1rem 0" }}>
+                      SAC fue notificado mediante PQRS consolidada y Picking tiene alerta visual activa.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={isReopeningShortage}
+                      onClick={handleReopenShortage}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        minHeight: "40px",
+                        padding: "0 1rem",
+                        borderRadius: "10px",
+                        border: "1px solid rgba(245, 158, 11, 0.45)",
+                        backgroundColor: "rgba(245, 158, 11, 0.14)",
+                        color: "#FDE68A",
+                        fontSize: "0.82rem",
+                        fontWeight: 800,
+                        cursor: isReopeningShortage ? "not-allowed" : "pointer",
+                      }}
+                    >
+                      <RotateCcw size={15} />
+                      {isReopeningShortage ? "Reabriendo..." : "Reabrir (Lo conseguí)"}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex justify-center mb-4"><CheckCircle2 size={40} className="text-emerald-500" /></div>
+                    <h3
+                      style={{
+                        color: "var(--ops-primary)",
+                        margin: "0 0 0.5rem 0",
+                      }}
+                    >
+                      ¡Compra Finalizada!
+                    </h3>
+                    <p
+                      style={{
+                        color: "var(--ops-text-muted)",
+                        fontSize: "0.9rem",
+                        margin: 0,
+                      }}
+                    >
+                      Ya se compraron{" "}
+                      {formatNumber(selectedTask.total_purchased || selectedTask.total_requested)}{" "}
+                      {selectedTask.unit}
+                      {(selectedTask.total_purchased || 0) > (selectedTask.total_requested || 0)
+                        ? ` (requerido: ${formatNumber(selectedTask.total_requested)} ${selectedTask.unit})`
+                        : " requeridas"}
+                      . Esta tarea está cerrada.
+                    </p>
+                  </>
+                )}
 
                 {/* Desglose de Compras Realizadas */}
                 <div style={{ marginTop: "2rem", textAlign: "left" }}>
@@ -5067,7 +5132,9 @@ export default function ProcurementPage() {
                   <button
                     type="button"
                     onClick={() => {
-                      const missing = Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
+                      const missing = modalTargetQty !== null
+                        ? Math.max(0, modalTargetQty)
+                        : Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0));
                       setShortageQty(String(missing));
                       setIsShortageModalOpen(true);
                     }}
@@ -5726,7 +5793,7 @@ export default function ProcurementPage() {
         actions={[
           {
             id: 'my_purchases',
-            label: 'Mis Compras de Hoy (Devoluciones)',
+            label: `Mis Compras · ${selectedDate === todayBogota ? 'Hoy' : selectedDate === tomorrowBogota ? 'Mañana' : selectedDate} (Devoluciones)`,
             sublabel: 'Anular compra cancelada por vendedor (Caso Pimentón)',
             icon: <Receipt size={18} />,
             accent: 'green',
@@ -5795,6 +5862,7 @@ export default function ProcurementPage() {
       {/* Today Purchases & Cancel / Return Sheet */}
       <TodayPurchasesSheet
         isOpen={showTodayPurchasesSheet}
+        dateLabel={selectedDate === todayBogota ? 'Hoy' : selectedDate === tomorrowBogota ? 'Mañana' : selectedDate}
         cashBalance={receivedCash - spentCash}
         creditTotal={creditTotal}
         receivedCash={receivedCash}

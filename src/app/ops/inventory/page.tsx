@@ -390,7 +390,7 @@ export default function OpsInventoryPage() {
                         .from('orders')
                         .select('id, order_items(product_id)')
                         .eq('delivery_date', todayStr)
-                        .not('status', 'in', '(cancelled,billing_only)')
+                        .not('status', 'in', '(cancelled,billing_only,pending_payment)')
                 ]);
 
                 if (specSettingsRes.data && specSettingsRes.data.length > 0) {

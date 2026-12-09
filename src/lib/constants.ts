@@ -18,20 +18,32 @@ export const CATEGORY_MAP: Record<string, string> = {
 export const DEFAULT_CUTOFF_HOUR = 17; // 5:00 PM - Fallback tienda web pública para entrega mañana
 export const ADMIN_EDIT_CUTOFF_HOUR = 20; // 8:00 PM - Fallback toma manual Admin / B2B para entrega mañana
 
-// Estados operativos canónicos compartidos entre Monitor Diario, Compras y Sábana de Inventarios
-export const OPERATIONAL_STATUSES = [
-    'pending_approval',
-    'pending',
-    'recibido',
+// Estados operativos canónicos de orders.status (Escenario 571)
+export const PICKING_PIPELINE_STATUSES = [
     'para_compra',
-    'approved',
     'picking',
     'in_preparation',
-    'ready_for_dispatch',
-    'in_transit',
+] as const;
+
+export const ACTIVE_PIPELINE_STATUSES = [
+    'para_compra',
+    'picking',
+    'in_preparation',
+    'shipped',
+] as const;
+
+export const LAUNCHED_OPERATIONAL_STATUSES = [
+    'para_compra',
+    'picking',
+    'in_preparation',
     'shipped',
     'delivered',
-    'completed',
+] as const;
+
+// Incluye 'pending_approval' exclusivamente para proyecciones comerciales en Monitor Diario
+export const OPERATIONAL_STATUSES = [
+    'pending_approval',
+    ...LAUNCHED_OPERATIONAL_STATUSES,
 ] as const;
 
 

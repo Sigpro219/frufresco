@@ -21016,3 +21016,104 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** `#ops-main-footer` no existe en el DOM de `/ops/*` y `<main>` usa `paddingBottom: '16px'` (`'0px'` en `/ops/picking/dashboard`).
   - **GC-2:** En móvil `< 768px` sobre `/ops/compras`, `/ops/recogida` y `/ops/recepcion` aparece el botón flotante Wafle (`48×48px`, `zIndex: 90`, esquina inferior izquierda) abriendo `OpsWafleDrawer` (`zIndex: 1100`) con módulos RBAC, Día/Noche y Volver al Sitio.
   - **GC-3:** `OpsWafleDrawer` usa exclusivamente tokens `--ops-*` (0 hexadecimales fijos de superficie/texto) y `npx.cmd tsc --noEmit` + `node scripts/audit-bogota-dates.mjs` pasan con `0` errores.
+
+---
+
+### Escenario 573: Exclusión de Flota Elástica Virtual No Utilizada en `Justificación de Ruteo IA`
+- **Estado:** 🟡 PENDIENTE (Parking Lot — Hallazgo Sandbox 2026-12-08)
+- **Contexto del Gemba:**
+  - En `/admin/transport` (Planeación), `RoutePlanner.tsx` (`handleAutoOptimize`) inyecta `buildElasticSupportPool(...)` (`8` vehículos virtuales `APOYO-VAN-1` a `APOYO-FURGON-2` con `is_virtual_support: true`) como colchón de reserva para Google Route Optimization.
+  - Cuando la flota propia cubre el 100% de la demanda, esos `8` vehículos virtuales quedan con `0` pedidos asignados y la UI los oculta; sin embargo, `src/app/api/transport/optimize/route.ts` (`generateAiExplanation` y `buildDeterministicSummary`) incluye en el prompt y en `idlePlates` a todo vehículo con `0` pedidos sin filtrar `is_virtual_support`, haciendo que el modal **Justificación de Ruteo IA** reporte *"8 vehículos de apoyo (APOYO-VAN-1 a APOYO-FURGON-2) LIBRES"* aunque el usuario jamás los haya solicitado.
+- **Contrato Técnico Esperado:**
+  1. En `src/app/api/transport/optimize/route.ts` (`generateAiExplanation` y `buildDeterministicSummary`), omitir cualquier vehículo con `is_virtual_support === true` (o prefijo virtual elástico) cuando su `orderIds.length === 0`, reportándolo únicamente si recibió al menos `1` pedido asignado.
+  2. Mantener intacto el reporte de vehículos **propios** reales libres (`idleOwnVehicles`) para visibilidad de capacidad ociosa y recomendación de estrategia de velocidad.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Si la flota propia absorbe todos los pedidos, la `Justificación de Ruteo IA` no menciona vehículos `APOYO-*` ni los cuenta como flota libre.
+  - **GC-2:** Si Google asigna pedidos a un `APOYO-*` por desborde real, ese vehículo sí se reporta en la justificación con su carga y ocupación.
+
+---
+
+### Escenario 574: Caja Negra (`reportErrorToBlackBox` / `reportServerErrorToBlackBox`) y Auto-Verificador Vivo + Reglas Puras en Transporte
+- **Estado:** 🟡 PENDIENTE (Parking Lot — Hallazgo Sandbox 2026-12-08; contrato reparado tras `/goldfish` `51296a01`)
+- **Contexto del Gemba:**
+  - El proyecto ya cuenta con `src/lib/telemetry/gembaBlackBox.ts` (`reportErrorToBlackBox`) conectado en `src/app/global-error.tsx` y con `26` suites bajo `tests/` ejecutadas por `npm test` (`npx tsx --test tests/**/*.test.ts`).
+  - Sin embargo, el módulo crítico de Transporte (`RoutePlanner.tsx`, `/api/transport/optimize`, `/api/transport/confirm`) no reporta fallos silenciosos ni errores de Google/Gemini/Supabase a Caja Negra (y `reportErrorToBlackBox` usa `createBrowserClient`, incompatible con Route Handlers por RLS `TO authenticated` en `system_telemetry_errors`), y `tests/transport_capacity_stress.test.ts` prueba una función *espejo* local en vez de ejecutar lógica real exportada de `src/`.
+- **Contrato Técnico Esperado:**
+  1. **Caja Negra Cliente + Servidor (`src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts`):**
+     - Crear helper servidor `reportServerErrorToBlackBox(...)` (usando `createAdminClient()` de `@/lib/supabase` con `await` en el `.insert(...)` y `try/catch` no bloqueante) para Route Handlers donde no hay cookies de usuario, manteniendo `reportErrorToBlackBox` para componentes cliente (`RoutePlanner.tsx`).
+     - Instrumentar `reportServerErrorToBlackBox` en `src/app/api/transport/optimize/route.ts` (fallos de Google Route Optimization / cascada Gemini) y `src/app/api/transport/confirm/route.ts` (fallos al persistir rutas/paradas/pedidos), y `reportErrorToBlackBox` en `src/components/RoutePlanner.tsx`.
+  2. **Auto-Verificador Vivo en Sandbox (`scripts/verify-transport-live.mjs` — Solo lectura BD, cero rutas escritas):**
+     - Opera **exclusivamente** contra `.env.sandbox` / `http://localhost:3015` (prohibido apuntar a Producción `.env.local` y prohibido invocar `/api/transport/confirm` o escribir en `routes`/`route_stops`).
+     - Se autentica en Sandbox mediante `SANDBOX_ADMIN_EMAIL` / `SANDBOX_ADMIN_PASSWORD` (o añadiendo `admin@sandbox.frufresco.co` con rol `admin` en `scripts/seed-sandbox-users.mjs`) vía `supabase.auth.signInWithPassword` para enviar `Authorization: Bearer <token>` con permiso `admin.transport.edit`, y verifica que `ENABLE_SANDBOX_EXTERNAL_APIS=true` esté activo (si el endpoint responde `503 SANDBOX_EXTERNAL_API_DISABLED`, falla con instrucción explícita de habilitarla en Sandbox).
+     - **Caso A (Datos Vivos del Instante):** Lee los pedidos y flota reales actuales de Sandbox, invoca `POST /api/transport/optimize` real y valida los campos reales de respuesta (`routes`, `skipped_orders`, `excluded_no_gps_order_ids`, `explanation`): `0` pedidos perdidos en silencio (`eligibleOrderIds === assignedIds ∪ skipped_orders ∪ excluded_no_gps_order_ids`), `0` duplicados entre rutas, `0` excesos de `capacity_kg`/`max_crates_capacity`, y cumplimiento de `Escenario 573` (sin `APOYO-*` libres en `explanation` si la flota propia cubrió todo).
+     - **Caso B (Excepción Forzada de Capacidad en Memoria):** Toma esa misma foto de datos vivos y, únicamente en el payload de la llamada (sin modificar BD), reduce la flota o multiplica pesos para exceder la capacidad instalada, verificando que el motor real reaccione sin HTTP `500` (asignando `APOYO-*` o poblando `skipped_orders` con motivo explícito como `DEMAND_EXCEEDS_VEHICLE_CAPACITY`).
+  3. **Set de Pruebas Puras sobre Código Real (`src/lib/transport/optimizeSummary.ts`, `src/lib/transport/confirmGuards.ts` -> `tests/transport/`):**
+     - Extraer desde `optimize/route.ts` y `confirm/route.ts` las funciones puras `buildDeterministicOptimizationSummary` / `filterSummaryVehicles` (`src/lib/transport/optimizeSummary.ts`) y `validateConfirmRoutePayload` / `isEligibleOrderStatusForTransport` (`src/lib/transport/confirmGuards.ts`).
+     - Cubrirlas con pruebas deterministas en `tests/transport/transportGuards.test.ts` (`node:test` bajo `npm test`) importando directamente de `src/lib/transport/*` (prohibido copiar funciones espejo dentro del test).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Ante un fallo en `optimize`, `confirm` o `RoutePlanner`, se invoca `reportServerErrorToBlackBox` / `reportErrorToBlackBox` sin romper la respuesta HTTP/UI ni fallar por RLS.
+  - **GC-2:** `npm test` incluye y pasa `tests/transport/transportGuards.test.ts` ejecutando funciones reales exportadas de `src/lib/transport/*`.
+  - **GC-3:** `node scripts/verify-transport-live.mjs` valida en Sandbox tanto el flujo normal con datos vivos del instante como la excepción de sobrecarga de capacidad sin modificar registros en BD.
+
+---
+
+### Escenario 575: Escasez E2E en Plaza (Compras → PQRS Consolidada SAC → Alerta Visual Picking + Reapertura) y Ajustes UX Compras
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (Bloque 1 — Hallazgos Sandbox 2026-12-08)
+- **Contexto del Gemba:**
+  - Al declarar producto escaso (`"No lo hay"`) en `/ops/compras`, la tarjeta seguía apareciendo en `POR COMPRAR`, al reabrir mostraba *"¡Compra Finalizada! Ya se compraron las X KG requeridas"*, y la PQRS hacia SAC fallaba silenciosamente desde el navegador.
+- **Contrato Técnico:**
+  1. **Endpoint Servidor (`src/app/api/ops/compras/shortage/route.ts` — `POST`, `action: 'declare' | 'reopen'`):**
+     - Autentica sesión (`Authorization: Bearer <token>` o cookies Supabase) verificando acceso operativo de Compras/Admin, y ejecuta escrituras mediante `createAdminClient()`.
+     - **`declare`**: inserta `inventory_movements` (`type: 'exit'`, `reference_type: 'order_shortage'`, nota con `Tarea #id`), inserta `provider_novelties` (`novelty_type: 'shortage'`, `resolution_action: 'marked_as_shortage'`), consulta pedidos afectados del `targetDate` en `PICKING_PIPELINE_STATUSES`, crea **1 sola PQRS consolidada** en `customer_service_pqrs` (`type: 'queja'`, `category: 'producto'`, `priority: 'urgent'`, `status: 'pending'`, indicando comprador, motivo y lista de números de pedido `#sequence_id` que saldrán sin el producto), y actualiza `procurement_tasks.status` (`'completed'` si `(total_purchased + quantity) >= total_requested`, o `'partial'`).
+     - **`reopen`**: elimina los `inventory_movements` `order_shortage` de esa tarea, marca `provider_novelties.resolution_action = 'reopened_found'`, resuelve la PQRS `pending` vinculada con nota `[REABIERTO EN PLAZA]` y devuelve `procurement_tasks.status` a `total_purchased > 0 ? 'partial' : 'pending'`.
+  2. **Tarjetas & Modal en `/ops/compras` (`src/lib/procurement/buyerCardGroups.ts`, `src/app/ops/compras/page.tsx`):**
+     - `buyerCardGroups.ts` incorpora `isShortage`, `shortageQty` y `shortageReason`, contabilizando las tareas escasas cubiertas en `completed` (Avance).
+     - En la lista, la tarjeta escasa muestra badge rojo/ámbar **`ESCASO (NO LO HAY)`** (icono `AlertTriangle`).
+     - Al reabrir el modal de una tarea escasa, muestra título **`Declarado Escaso (No lo hay)`**, motivo reportado, cantidad escasa y botón **`Reabrir (Lo conseguí)`**; si es compra completada/sobrecompra normal, muestra el `total_purchased` real en lugar de `total_requested`.
+  3. **Alerta Visual en Picking (`src/app/ops/picking/page.tsx`, `terminal/page.tsx`, `cliente/[id]/page.tsx`):**
+     - Sin eliminar `order_items`, consulta escaseces activas del día (`marked_as_shortage`) por `product_id` y renderiza el badge rojo **`ESCASO EN PLAZA`** con `AlertTriangle`.
+  4. **Ajustes UX en `/ops/compras` y `TodayPurchasesSheet.tsx`:**
+     - Título dinámico `Mis Compras · ${dateLabel}` (`Hoy` / `Mañana` / fecha) en `TodayPurchasesSheet.tsx`.
+     - Foco del comprador (`buyerName || 'Mis Listas'`) en lugar de `'Todos los compradores'` cuando `!isSupervisorOrAdmin`.
+     - Evitar que el refresco de `providers` pise la selección manual `En Efectivo` (`lastAutoProviderIdRef`).
+     - Espaciado inferior (`paddingBottom: '4.5rem'`) en confirmación para que el toast no tape el botón `Continuar`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Declarar escaso marca la tarjeta `ESCASO (NO LO HAY)`, incrementa `Avance` y crea **1 PQRS consolidada** en `customer_service_pqrs` con `category: 'producto'` y los números de pedido afectados.
+  - **GC-2:** Pulsar `Reabrir (Lo conseguí)` devuelve la tarjeta a `POR COMPRAR`, limpia `order_shortage` y resuelve la PQRS.
+  - **GC-3:** Picking muestra **`ESCASO EN PLAZA`** sobre los productos afectados manteniendo los `order_items` intactos.
+  - **GC-4:** UX #4–#7 validados en vivo en Sandbox + `tsc --noEmit` y `audit-bogota-dates.mjs` en `0`.
+- **Addendum Parches A & B (2026-12-08 — Guardrails Goldfish `9f631a3e` · Post-Vuelo `f4d7740a` 🟢 CERTIFICADO):**
+  1. **Parche A (Familias con saldo pendiente en `src/app/ops/compras/page.tsx`):**
+     - Al hacer clic en una tarjeta padre, `primaryTask` prioriza el primer ítem no completado (`status !== 'completed'`).
+     - Se habilita clic directo en sub-filas normales (`!childRow.is_stock_only`) con `stopPropagation` pasando `group.familyRemaining` cuando `!isDone && !isCovered`, manteniendo `childRow.is_stock_only` bloqueado (`cursor: "not-allowed"`).
+     - En el modal de compra, se desbloquea una tarea `completed` si existe saldo familiar pendiente (`modalTargetQty !== null && modalTargetQty > 0`) **excluyendo explícitamente `Boolean(selectedTask.isShortage)`** para preservar la vista `Declarado Escaso` y el botón `Reabrir (Lo conseguí)`.
+     - El botón `Declarar Escaso ("No lo hay")` pre-llena con `modalTargetQty !== null ? Math.max(0, modalTargetQty) : Math.max(0, (selectedTask.meta_neteo ?? selectedTask.total_requested) - (selectedTask.total_purchased || 0))`.
+  2. **Parche B (`POST /api/ops/compras/shortage`):**
+     - En `declare`, resuelve el stock real de bodega del día vía `resolveInitialInventory({ supabase: admin, targetDate })` (sumando stock de miembros de la familia por `parent_id` cuando aplica) y suma todas las `provider_novelties` activas (`novelty_type = 'shortage'`, `resolution_action = 'marked_as_shortage'`) de esa `task_id` antes de evaluar `(total_purchased + warehouseStock + totalShortageQty) + 0.001 >= total_requested` para cerrar en `'completed'` vs `'partial'`.
+     - En `reopen`, valida explícitamente `{ error }` en `inventory_movements.delete`, `provider_novelties.update`, consulta de `customer_service_pqrs` y cada `customer_service_pqrs.update` (retornando HTTP `500` ante fallas en lugar de ignorar errores).
+  3. **UX `TodayPurchasesSheet.tsx`:** sustituye el texto fijo `"hoy"` del estado vacío por `dateLabel`.
+
+---
+
+### Escenario 576: Blindaje Atómico de Cierre en Recogida, Cero Huérfanos `'accepted'`, `collaborators.contact_name` y Aislamiento Kiosco `/display/recogida`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-08; `/goldfish` Pre-Vuelo R2 `🟢 APROBADO` + Post-Vuelo `🟢 CERTIFICADO` + 4/4 Recogidas E2E en `delivered_awaiting_reception`)
+- **Contexto del Gemba & Hallazgos de Auditoría:**
+  1. `GET /api/ops/recogida/operators` consultaba `collaborators.full_name` (columna inexistente en PostgreSQL; el campo real es `contact_name`), devolviendo HTTP `500` y bloqueando `ASIGNAR GRUPO`.
+  2. En la prueba E2E de 4 recogidas con 2 perfiles (`qa_admin_sandbox@frufresco.com` + `qa_recogida_conductor@frufresco.com`), 3/4 despachos (`REC-7048`, `REC-6C13`, `REC-3F12`) cerraron en `delivered_awaiting_reception`, pero el caso parcial `REC-8829` (`partial_pickup`, `0.5/1 Kg`) quedó huérfano en `accepted` y desapareció de `Mi Viaje` al no verificarse errores en `pickup_dispatches.update` / `reopenTaskAndLogNovelty` ni existir conciliación de despachos `'accepted'` sin `pending_pickup`.
+  3. `/display/recogida` renderiza `<StorefrontHeader />` y `<CartDrawer />` porque `FRIOGAN_EXCLUDED_PREFIXES` (`src/lib/storefront/storefrontEngine.ts:18`) no excluye `'/display'`, y el polling cada `5000ms` (`src/app/display/recogida/page.tsx:111`) no se pausa ante `401`/`403`.
+- **Contrato Técnico:**
+  1. **Operadores Bodega (`src/app/api/ops/recogida/operators/route.ts` + `src/lib/ops/recogidaHelpers.ts`):**
+     - Consultar `collaborators.contact_name` (con fallback `col.contact_name || col.full_name` en `mergeWarehouseOperators`) y eliminar el `.limit(250)` en `profiles` no-cliente (reemplazándolo por consulta completa ordenada por `contact_name`).
+  2. **Cierre Verificado y Cero Huérfanos `'accepted'` (`src/app/ops/recogida/page.tsx`):**
+     - Verificar `{ error }` explícitamente en `remainingPending` / `siblingItems` y en `pickup_dispatches.update` dentro de `handleDeliverTripToWarehouse` y `handleConfirmReject` (lanzar error y nunca mostrar toast de éxito si falla el cierre del despacho).
+     - En `reopenTaskAndLogNovelty`, aislar las llamadas en `try/catch` no bloqueante respecto al cierre de `pickup_dispatches` (loggear/notificar advertencia sin abortar el cierre del despacho), verificar `{ error }` en `procurement_tasks.update` y `provider_novelties.insert`, y consultar `product_conversions` por `product_id` filtrando `from_unit` / `to_unit` en memoria con `.trim().toLowerCase()`.
+     - En `Mi Viaje` (`ops/recogida/page.tsx`), detectar despachos huérfanos `orphanedAcceptedDispatches` (`d.assigned_to === myUserId && d.status === 'accepted'` con `0` compras en `pending_pickup` para ese `pickup_dispatch_id`) y mostrar tarjeta de recuperación con botón explícito **`CERRAR Y ENTREGAR VIAJE`** que consulta sus ítems en `purchases` (`['picked_up', 'partial_pickup']` -> `delivered_awaiting_reception`, o `buildRejectedAllDispatchClose` si todos fueron `'rejected'`).
+  3. **Aislamiento Kiosco & Polling `/display/recogida` (`src/lib/storefront/storefrontEngine.ts`, `src/components/ClientLayout.tsx`, `src/app/display/recogida/page.tsx`, `src/components/Navbar.tsx`):**
+     - Agregar `'/display'` a `FRIOGAN_EXCLUDED_PREFIXES` (`storefrontEngine.ts`) **y** declarar `const isDisplayPage = Boolean(pathname?.startsWith('/display'))` en `ClientLayout.tsx` (retornando `<>{children}</>` sin `GlobalBanner`, `Navbar`, `StorefrontHeader`, `CartDrawer`, `FloatingCartBar`, `Footer` ni `SandboxModeBadge`).
+     - En `src/app/display/recogida/page.tsx`, inspeccionar `res.status === 401 || res.status === 403` dentro de `fetchBoard`; si ocurre, detener/pausar el `setInterval` de `5000ms` (manteniendo el botón manual `Refrescar` que reactiva la consulta).
+     - Enmienda en `Navbar.tsx`: `.navbar-logo-wrap` con `flexShrink: 0` y subtítulo `OPERATIONAL SYSTEM` (en lugar de `OPERATIONAL OS`) con `whiteSpace: 'nowrap'`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `GET /api/ops/recogida/operators` responde `200 OK` y permite asignar grupos a colaboradores activos de `BODEGA` (`CONDUCTOR`, `AUX DE BODEGA`, `AUX DE RUTA`).
+  - **GC-2:** Una entrega parcial (`partial_pickup`) cierra el despacho en `pickup_dispatches` (`delivered_awaiting_reception`) sin dejar huérfanos `'accepted'` ni desaparecer de `Mi Viaje` antes del cierre.
+  - **GC-3:** `/display/recogida` renderiza sin `<StorefrontHeader />` ni `<CartDrawer />`, y detiene el polling de `5s` si recibe `401`/`403`.
+  - **GC-4:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` pasan con `0` errores, y las 4/4 recogidas E2E en Sandbox cierran en `delivered_awaiting_reception`.

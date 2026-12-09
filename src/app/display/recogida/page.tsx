@@ -81,8 +81,9 @@ export default function RecogidaPlantDisplayPage() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [pollingPaused, setPollingPaused] = useState(false);
 
-  const fetchBoard = useCallback(async () => {
+  const fetchBoard = useCallback(async (forceManual = false) => {
     try {
       const search = typeof window !== 'undefined' ? window.location.search : '';
       const params = new URLSearchParams(search);
@@ -94,8 +95,12 @@ export default function RecogidaPlantDisplayPage() {
       const res = await fetch(endpoint, { cache: 'no-store' });
       const json = await res.json();
       if (!res.ok) {
+        if (res.status === 401 || res.status === 403) {
+          setPollingPaused(true);
+        }
         setError(json?.error || 'No se pudo cargar el tablero de planta.');
       } else {
+        if (forceManual || pollingPaused) setPollingPaused(false);
         setError(null);
         setData(json as DisplayPayload);
       }
@@ -104,17 +109,17 @@ export default function RecogidaPlantDisplayPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [pollingPaused]);
 
   useEffect(() => {
     fetchBoard();
-    const poll = setInterval(fetchBoard, 5000);
+    const poll = pollingPaused ? null : setInterval(() => fetchBoard(), 5000);
     const tick = setInterval(() => setNowMs(Date.now()), 1000);
     return () => {
-      clearInterval(poll);
+      if (poll) clearInterval(poll);
       clearInterval(tick);
     };
-  }, [fetchBoard]);
+  }, [fetchBoard, pollingPaused]);
 
   return (
     <div
@@ -186,7 +191,7 @@ export default function RecogidaPlantDisplayPage() {
           </span>
           <button
             type="button"
-            onClick={fetchBoard}
+            onClick={() => void fetchBoard(true)}
             style={{
               minHeight: '38px',
               padding: '0 0.85rem',

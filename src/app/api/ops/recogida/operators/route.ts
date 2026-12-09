@@ -14,14 +14,14 @@ export async function GET(request: Request) {
     const [{ data: collaborators, error: colErr }, { data: profiles, error: profErr }] = await Promise.all([
       admin
         .from('collaborators')
-        .select('id, full_name, role, email, specialty, is_active')
+        .select('id, contact_name, role, email, specialty, is_active')
         .eq('is_active', true)
         .ilike('specialty', 'BODEGA'),
       admin
         .from('profiles')
         .select('id, role, contact_name, company_name, email, custom_permissions, collaborator_id')
         .or('role.is.null,role.not.in.(b2b_client,b2c_client,client)')
-        .limit(250),
+        .order('contact_name', { ascending: true }),
     ]);
 
     if (colErr) {

@@ -1,15 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { parseBlindCountQuantity } from '@/lib/pricingUtils';
+import { LAUNCHED_OPERATIONAL_STATUSES } from '@/lib/constants';
 
-export const OPERATIONAL_ORDER_STATUSES = [
-    'para_compra',
-    'approved',
-    'picking',
-    'shipped',
-    'delivered',
-    'completed',
-] as const;
+export const OPERATIONAL_ORDER_STATUSES = LAUNCHED_OPERATIONAL_STATUSES;
 
 export const OPERATIONAL_INVENTORY_REF_TYPES = [
     'purchase_reception',

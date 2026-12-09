@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createClient } from '@supabase/supabase-js';
 import { verifySessionAndPermission, verifySessionAndRole } from '@/lib/auth';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { ACTIVE_PIPELINE_STATUSES } from '@/lib/constants';
 import { isOperationalStaffProfile, type OperationalShiftMode, type OperationalShiftState } from '@/lib/ops/operationalShift';
 
 export const dynamic = 'force-dynamic';
@@ -128,7 +129,7 @@ export async function GET(req: NextRequest) {
             .from('orders')
             .select('id', { count: 'exact', head: true })
             .lt('delivery_date', targetDate)
-            .in('status', ['para_compra', 'approved', 'picking', 'in_preparation', 'ready_for_dispatch', 'in_transit', 'shipped']);
+            .in('status', [...ACTIVE_PIPELINE_STATUSES]);
 
         return NextResponse.json({
             success: true,
@@ -189,7 +190,7 @@ export async function POST(req: NextRequest) {
         }
 
         // action === 'close_day': Cierre de la Operación del Día
-        const activeStatuses = ['para_compra', 'approved', 'picking', 'in_preparation', 'ready_for_dispatch', 'in_transit', 'shipped'];
+        const activeStatuses = [...ACTIVE_PIPELINE_STATUSES];
         const { data: openOrders, error: ordErr } = await supabase
             .from('orders')
             .select('id, sequence_id, status, billing_cut_id, invoice_id, delivery_date')

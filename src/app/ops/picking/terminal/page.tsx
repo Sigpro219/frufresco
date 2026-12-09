@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { fetchAllRows } from '@/lib/supabase';
 import { isAbortError } from '@/lib/errorUtils';
+import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import { resolvePhysicalInstruction } from '@/lib/orderUtils';
 import { OPERATIONAL_CELLS, getOperationalTargetDate, normalizeOperationalCell } from '@/lib/ops/operationalCells';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
@@ -14,7 +15,8 @@ import {
     formatFamilyStockBadgeText,
     type FamilyCatalogProduct
 } from '@/lib/inventory/familyStockResolver';
-import { CornerDownRight, CheckCircle2, Scale } from 'lucide-react';
+import { CornerDownRight, CheckCircle2, Scale, AlertTriangle } from 'lucide-react';
+import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 
 // Types
 type PickingItem = {
@@ -68,6 +70,7 @@ const supabase = createClient();
 export default function PickingTerminal() {
     // State
     const isMounted = useRef(true);
+    const [shortagesByProduct, setShortagesByProduct] = useState<Record<string, ActiveShortageInfo>>({});
 
     useEffect(() => {
         isMounted.current = true;
@@ -89,28 +92,32 @@ export default function PickingTerminal() {
         try {
             const targetDate = getOperationalTargetDate(20);
             const normalizedTargetCell = normalizeOperationalCell(cell);
-            const { data, error } = await fetchAllRows<SupabaseOrderItem>((from, to) =>
-                supabase
-                    .from('order_items')
-                    .select(`
-                        id, product_id, quantity, picked_quantity, unit, variant_label, nickname, selected_options,
-                        products!inner (id, name, category, unit_of_measure, buying_team, accounting_id, parent_id),
-                        orders!inner (
-                            status, delivery_date, warehouse_spaces, logistics_data,
-                            profiles:profile_id (
-                                role,
-                                company_name,
-                                contact_name
+            const [shortageMap, rowsResult] = await Promise.all([
+                fetchActiveShortagesByDate(supabase, targetDate),
+                fetchAllRows<SupabaseOrderItem>((from, to) =>
+                    supabase
+                        .from('order_items')
+                        .select(`
+                            id, product_id, quantity, picked_quantity, unit, variant_label, nickname, selected_options,
+                            products!inner (id, name, category, unit_of_measure, buying_team, accounting_id, parent_id),
+                            orders!inner (
+                                status, delivery_date, warehouse_spaces, logistics_data,
+                                profiles:profile_id (
+                                    role,
+                                    company_name,
+                                    contact_name
+                                )
                             )
-                        )
-                    `)
-                    .eq('orders.delivery_date', targetDate)
-                    .in('orders.status', ['para_compra', 'approved', 'picking', 'in_preparation'])
-                    .range(from, to)
-                    .abortSignal(signal as any)
-            );
-
+                        `)
+                        .eq('orders.delivery_date', targetDate)
+                        .in('orders.status', [...PICKING_PIPELINE_STATUSES])
+                        .range(from, to)
+                        .abortSignal(signal as any)
+                )
+            ]);
+            const { data, error } = rowsResult;
             if (!isMounted.current) return;
+            setShortagesByProduct(shortageMap);
             if (error) throw error;
 
             if (data) {
@@ -455,6 +462,14 @@ export default function PickingTerminal() {
                                 {item.family_stock_badge && (
                                     <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/40 text-xs font-bold">
                                         {item.family_stock_badge}
+                                    </span>
+                                )}
+                                {shortagesByProduct[item.product_id] && (
+                                    <span
+                                        title={`Declarado escaso en plaza: ${shortagesByProduct[item.product_id].reason}`}
+                                        className="px-2 py-0.5 rounded bg-red-500/25 text-red-200 border border-red-400/50 text-xs font-black inline-flex items-center gap-1"
+                                    >
+                                        <AlertTriangle size={11} /> ESCASO EN PLAZA
                                     </span>
                                 )}
                             </div>

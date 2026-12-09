@@ -11,6 +11,7 @@ interface TodayPurchasesSheetProps {
   creditTotal: number;
   receivedCash?: number;
   spentCash?: number;
+  dateLabel?: string;
   onClose: () => void;
   onSelectCancel: (purchase: CancellablePurchase) => void;
 }
@@ -29,6 +30,7 @@ export default function TodayPurchasesSheet({
   creditTotal,
   receivedCash,
   spentCash,
+  dateLabel = 'Hoy',
   onClose,
   onSelectCancel,
 }: TodayPurchasesSheetProps) {
@@ -68,7 +70,7 @@ export default function TodayPurchasesSheet({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
           <div>
             <div style={{ fontSize: '1.05rem', fontWeight: 900, color: '#FFFFFF' }}>
-              Mis Compras de Hoy ({purchases.length})
+              Mis Compras · {dateLabel} ({purchases.length})
             </div>
             <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#CBD5E1', fontVariantNumeric: 'tabular-nums', lineHeight: 1.4 }}>
               {(receivedCash !== undefined || spentCash !== undefined) && (
@@ -117,7 +119,7 @@ export default function TodayPurchasesSheet({
               fontWeight: 700,
             }}
           >
-            Aún no tienes compras activas registradas hoy.
+            Aún no tienes compras activas registradas para {(dateLabel || 'hoy').toLowerCase()}.
           </div>
         ) : (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>

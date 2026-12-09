@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { isAbortError } from '@/lib/errorUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import {
     computePickingBoardSnapshot,
     DEFAULT_PICKING_TEAM_CONFIG,
@@ -67,7 +68,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
                     `
                     )
                     .eq('delivery_date', resolvedDate)
-                    .in('status', ['para_compra', 'approved', 'picking', 'in_preparation']);
+                    .in('status', [...PICKING_PIPELINE_STATUSES]);
 
                 if (signal) ordersQuery = ordersQuery.abortSignal(signal);
                 const { data: fetchedOrders } = await ordersQuery;

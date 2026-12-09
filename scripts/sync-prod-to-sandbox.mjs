@@ -73,18 +73,38 @@ async function fetchAllJson(url, headers, pageSize = 1000) {
 async function upsertRows(table, rows, onConflict = 'id') {
   if (!rows || rows.length === 0) return 0;
   const batchSize = 100;
+  const strippedCols = new Set();
   for (let i = 0; i < rows.length; i += batchSize) {
-    const chunk = rows.slice(i, i + batchSize);
-    const res = await fetch(
-      `${sbx.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/${table}?on_conflict=${onConflict}`,
-      {
-        method: 'POST',
-        headers: sbxHeaders,
-        body: JSON.stringify(chunk),
+    let chunk = rows.slice(i, i + batchSize).map((r) => {
+      if (strippedCols.size === 0) return r;
+      const copy = { ...r };
+      for (const col of strippedCols) delete copy[col];
+      return copy;
+    });
+
+    for (let attempt = 0; attempt < 6; attempt++) {
+      const res = await fetch(
+        `${sbx.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/${table}?on_conflict=${onConflict}`,
+        {
+          method: 'POST',
+          headers: sbxHeaders,
+          body: JSON.stringify(chunk),
+        }
+      );
+      if (res.ok) break;
+      const errText = await res.text();
+      const match = res.status === 400 ? errText.match(/Could not find the '([^']+)' column/) : null;
+      if (match && match[1] && !strippedCols.has(match[1])) {
+        strippedCols.add(match[1]);
+        console.warn(`[SYNC] Omitiendo columna ausente en Sandbox (${table}.${match[1]})`);
+        chunk = chunk.map((r) => {
+          const copy = { ...r };
+          delete copy[match[1]];
+          return copy;
+        });
+        continue;
       }
-    );
-    if (!res.ok) {
-      throw new Error(`UPSERT ${table} failed (${res.status}): ${await res.text()}`);
+      throw new Error(`UPSERT ${table} failed (${res.status}): ${errText}`);
     }
   }
   return rows.length;

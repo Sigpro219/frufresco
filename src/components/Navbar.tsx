@@ -285,6 +285,7 @@ export default function Navbar() {
                         height: '76px', 
                         width: 'auto', 
                         minWidth: '110px', 
+                        flexShrink: 0,
                         display: 'flex', 
                         alignItems: 'center', 
                         position: 'relative' 
@@ -348,12 +349,13 @@ export default function Navbar() {
                                     <span style={{ 
                                         fontSize: '9px', 
                                         fontWeight: 700, 
-                                        letterSpacing: '0.22em', 
+                                        letterSpacing: '0.18em', 
                                         textTransform: 'uppercase', 
                                         color: '#64748B', 
-                                        marginTop: '3px' 
+                                        marginTop: '3px',
+                                        whiteSpace: 'nowrap'
                                     }}>
-                                        OPERATIONAL OS
+                                        OPERATIONAL SYSTEM
                                     </span>
                                 </div>
                             </div>

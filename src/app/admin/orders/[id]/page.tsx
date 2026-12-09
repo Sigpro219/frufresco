@@ -1322,7 +1322,6 @@ export default function OrderDetailPage() {
                                 >
                                     <option value="pending_approval">POR APROBAR</option>
                                     <option value="para_compra">PARA COMPRA</option>
-                                    <option value="approved">APROBADO</option>
                                     <option value="shipped">EN TRANSPORTE</option>
                                     <option value="delivered">ENTREGADO</option>
                                     <option value="cancelled" disabled={isOrderMonetarilyLocked(order)}>CANCELADO</option>

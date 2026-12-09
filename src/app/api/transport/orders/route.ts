@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { verifySessionAndPermission } from '@/lib/auth';
+import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 
 export const dynamic = 'force-dynamic';
 
@@ -24,7 +25,7 @@ export async function GET(request: Request) {
             let query = supabase
                 .from('orders')
                 .select('*, profiles:profiles(role, contact_phone, latitude, longitude, company_name, contact_name, nit, email, address_complement, logistics_data)')
-                .in('status', ['para_compra', 'approved', 'picking', 'in_preparation'])
+                .in('status', [...PICKING_PIPELINE_STATUSES])
                 .is('assigned_route_id', null);
 
             if (excludePickup) {

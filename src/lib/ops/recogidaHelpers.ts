@@ -107,6 +107,7 @@ export function buildDispatchUpdateOnPurchaseVoid<T extends { quantity?: number 
 
 export interface CollaboratorDirectoryRow {
   id: string;
+  contact_name?: string | null;
   full_name?: string | null;
   role?: string | null;
   email?: string | null;
@@ -173,7 +174,7 @@ export function mergeWarehouseOperators(
       result.set(matchedProfile.id, {
         id: matchedProfile.id,
         display_name:
-          String(col.full_name || '').trim() ||
+          String(col.contact_name || col.full_name || '').trim() ||
           String(matchedProfile.contact_name || '').trim() ||
           String(matchedProfile.company_name || '').trim() ||
           String(matchedProfile.email || '').trim() ||
@@ -186,7 +187,7 @@ export function mergeWarehouseOperators(
       const collabKey = `collab:${col.id}`;
       result.set(collabKey, {
         id: collabKey,
-        display_name: String(col.full_name || '').trim() || 'Colaborador Bodega',
+        display_name: String(col.contact_name || col.full_name || '').trim() || 'Colaborador Bodega',
         role: String(col.role || 'BODEGA').trim(),
         disabled: true,
         linked: false,

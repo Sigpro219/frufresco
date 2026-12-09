@@ -192,7 +192,7 @@ export async function POST(request: Request) {
                 .from('orders')
                 .select('id, warehouse_spaces')
                 .in('delivery_date', targetDeliveryDates)
-                .not('status', 'in', '(cancelled,billing_only)')
+                .not('status', 'in', '(cancelled,billing_only,pending_payment)')
                 .not('warehouse_spaces', 'is', null);
             if (preErr) throw preErr;
 

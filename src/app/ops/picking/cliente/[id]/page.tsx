@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { evaluateSpecialClientAttention, SpecialAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
+import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 
 interface ProductItem {
     id: string; // order_item_id
@@ -36,6 +37,7 @@ function PickingClientContent() {
     const category = searchParams.get('category');
     const [loading, setLoading] = useState(true);
     const [items, setItems] = useState<ProductItem[]>([]);
+    const [shortagesByProduct, setShortagesByProduct] = useState<Record<string, ActiveShortageInfo>>({});
     const [clientName, setClientName] = useState('');
     const [orderClientId, setOrderClientId] = useState<string | null>(null);
     const [specialAttention, setSpecialAttention] = useState<SpecialAttentionState | null>(null);
@@ -128,6 +130,8 @@ function PickingClientContent() {
                     };
                 });
             
+            const shortageMap = await fetchActiveShortagesByDate(supabase, (order as any).delivery_date);
+            setShortagesByProduct(shortageMap);
             setItems(filteredItems);
         } catch (err) {
             if (isAbortError(err)) return;
@@ -348,7 +352,17 @@ function PickingClientContent() {
                             className="item-card"
                         >
                             <div style={{ flex: 1 }}>
-                                <div style={{ fontWeight: '800', fontSize: '1.1rem' }}>{item.product_name}</div>
+                                <div style={{ fontWeight: '800', fontSize: '1.1rem', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                    <span>{item.product_name}</span>
+                                    {shortagesByProduct[item.product_id] && (
+                                        <span
+                                            title={`Declarado escaso en plaza: ${shortagesByProduct[item.product_id].reason}`}
+                                            style={{ fontSize: '0.7rem', color: '#FCA5A5', backgroundColor: 'rgba(239, 68, 68, 0.16)', border: '1px solid rgba(239, 68, 68, 0.45)', padding: '2px 8px', borderRadius: '6px', fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+                                        >
+                                            <AlertTriangle size={12} /> ESCASO EN PLAZA
+                                        </span>
+                                    )}
+                                </div>
                                 <div style={{ fontSize: '0.9rem', color: '#9CA3AF', marginTop: '0.3rem' }}>
                                     Pedido: <span style={{ color: 'white', fontWeight: 'bold' }}>{item.quantity} {item.unit_of_measure}</span> • <span style={{ color: (item.available_stock ?? 0) > 0 ? '#34D399' : '#FCA5A5', fontWeight: '800' }}>Stock Bodega: {Number(item.available_stock ?? 0).toFixed(2)} {item.unit_of_measure}</span>
                                 </div>

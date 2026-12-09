@@ -357,6 +357,17 @@ export default function RecogidaPage() {
     );
   }, [dispatches, myUserId]);
 
+  const orphanedAcceptedDispatches = useMemo(() => {
+    if (!myUserId) return [];
+    return dispatches.filter((d) => {
+      if (d.assigned_to !== myUserId || d.status !== 'accepted') return false;
+      const hasPending = allowedPurchases.some(
+        (p) => p.pickup_dispatch_id === d.id && p.status === 'pending_pickup'
+      );
+      return !hasPending;
+    });
+  }, [dispatches, allowedPurchases, myUserId]);
+
   useEffect(() => {
     if (pendingMyDispatch && pendingMyDispatchItems.length > 0) {
       startPickupAlarmLoop();
@@ -594,13 +605,17 @@ export default function RecogidaPage() {
           task.unit &&
           purchase.purchase_unit.trim().toLowerCase() !== task.unit.trim().toLowerCase()
         ) {
-          const { data: convData } = await supabase
+          const fromNorm = purchase.purchase_unit.trim().toLowerCase();
+          const toNorm = task.unit.trim().toLowerCase();
+          const { data: convRows } = await supabase
             .from('product_conversions')
-            .select('conversion_factor')
-            .eq('product_id', purchase.product_id)
-            .eq('from_unit', purchase.purchase_unit)
-            .eq('to_unit', task.unit)
-            .maybeSingle();
+            .select('from_unit, to_unit, conversion_factor')
+            .eq('product_id', purchase.product_id);
+          const convData = (convRows || []).find(
+            (c) =>
+              String(c.from_unit || '').trim().toLowerCase() === fromNorm &&
+              String(c.to_unit || '').trim().toLowerCase() === toNorm
+          );
           if (convData && parseFloat(convData.conversion_factor) > 0) {
             convertedDeduct = deductQty * parseFloat(convData.conversion_factor);
           }
@@ -613,14 +628,15 @@ export default function RecogidaPage() {
         const newTaskStatus =
           newPurchased <= 0 ? 'pending' : newPurchased >= task.total_requested ? 'completed' : 'partial';
 
-        await supabase
+        const { error: taskUpdateErr } = await supabase
           .from('procurement_tasks')
           .update({ total_purchased: newPurchased, status: newTaskStatus })
           .eq('id', task.id);
+        if (taskUpdateErr) throw taskUpdateErr;
       }
     }
 
-    await supabase.from('provider_novelties').insert({
+    const { error: novErr } = await supabase.from('provider_novelties').insert({
       purchase_id: purchase.id,
       task_id: purchase.task_id || null,
       provider_id: purchase.provider_id || null,
@@ -633,6 +649,35 @@ export default function RecogidaPage() {
       description,
       evidence_url: evidenceUrl,
     });
+    if (novErr) throw novErr;
+  };
+
+  const closeDispatchBySiblingItems = async (dispatchId: string) => {
+    const { data: siblingItems, error: sibErr } = await supabase
+      .from('purchases')
+      .select('id, status')
+      .eq('pickup_dispatch_id', dispatchId)
+      .is('voided_at', null);
+
+    if (sibErr) throw sibErr;
+    if (!siblingItems || siblingItems.length === 0) return;
+
+    const anyPending = siblingItems.some((s) => s.status === 'pending_pickup');
+    if (anyPending) return;
+
+    const anyDelivered = siblingItems.some((s) =>
+      ['picked_up', 'partial_pickup'].includes(s.status)
+    );
+    const nowIso = new Date().toISOString();
+    const { error: dispUpdateErr } = await supabase
+      .from('pickup_dispatches')
+      .update(
+        anyDelivered
+          ? { status: 'delivered_awaiting_reception', delivered_at: nowIso }
+          : buildRejectedAllDispatchClose(nowIso)
+      )
+      .eq('id', dispatchId);
+    if (dispUpdateErr) throw dispUpdateErr;
   };
 
   const handleConfirmLoad = async (params: {
@@ -702,39 +747,21 @@ export default function RecogidaPage() {
 
       if (error) throw error;
 
-      await reopenTaskAndLogNovelty({
-        purchase,
-        deductQty: purchase.quantity,
-        noveltyType: 'rejection',
-        reason,
-        description: notes || null,
-        evidenceUrl,
-      });
+      try {
+        await reopenTaskAndLogNovelty({
+          purchase,
+          deductQty: purchase.quantity,
+          noveltyType: 'rejection',
+          reason,
+          description: notes || null,
+          evidenceUrl,
+        });
+      } catch (auxErr) {
+        console.warn('[Recogida] Advertencia en novedad de rechazo:', auxErr);
+      }
 
       if (purchase.pickup_dispatch_id) {
-        const { data: siblingItems } = await supabase
-          .from('purchases')
-          .select('id, status')
-          .eq('pickup_dispatch_id', purchase.pickup_dispatch_id)
-          .is('voided_at', null);
-
-        if (siblingItems && siblingItems.length > 0) {
-          const anyPending = siblingItems.some((s) => s.status === 'pending_pickup');
-          if (!anyPending) {
-            const anyDelivered = siblingItems.some((s) =>
-              ['picked_up', 'partial_pickup'].includes(s.status)
-            );
-            const nowIso = new Date().toISOString();
-            await supabase
-              .from('pickup_dispatches')
-              .update(
-                anyDelivered
-                  ? { status: 'delivered_awaiting_reception', delivered_at: nowIso }
-                  : buildRejectedAllDispatchClose(nowIso)
-              )
-              .eq('id', purchase.pickup_dispatch_id);
-          }
-        }
+        await closeDispatchBySiblingItems(purchase.pickup_dispatch_id);
       }
 
       if (typeof navigator !== 'undefined') navigator.vibrate?.(40);
@@ -773,23 +800,31 @@ export default function RecogidaPage() {
 
         if (isPartial) {
           const deficit = Math.max(0, Number(item.quantity || 0) - picked);
-          await reopenTaskAndLogNovelty({
-            purchase: item,
-            deductQty: deficit,
-            noveltyType: 'deficit',
-            reason: 'Faltante en entrega',
-            description: item.quality_notes || 'Proveedor no entregó la cantidad completa',
-            evidenceUrl: item.voucher_image_url || null,
-          });
+          try {
+            await reopenTaskAndLogNovelty({
+              purchase: item,
+              deductQty: deficit,
+              noveltyType: 'deficit',
+              reason: 'Faltante en entrega',
+              description: item.quality_notes || 'Proveedor no entregó la cantidad completa',
+              evidenceUrl: item.voucher_image_url || null,
+            });
+          } catch (auxErr) {
+            console.warn('[Recogida] Advertencia registrando faltante en novedad/tarea:', auxErr);
+          }
         } else if (item.quality_status === 'yellow') {
-          await reopenTaskAndLogNovelty({
-            purchase: item,
-            deductQty: 0,
-            noveltyType: 'warning',
-            reason: 'Advertencia de Calidad',
-            description: item.quality_notes || null,
-            evidenceUrl: item.voucher_image_url || null,
-          });
+          try {
+            await reopenTaskAndLogNovelty({
+              purchase: item,
+              deductQty: 0,
+              noveltyType: 'warning',
+              reason: 'Advertencia de Calidad',
+              description: item.quality_notes || null,
+              evidenceUrl: item.voucher_image_url || null,
+            });
+          } catch (auxErr) {
+            console.warn('[Recogida] Advertencia registrando calidad:', auxErr);
+          }
         }
       }
 
@@ -801,22 +836,7 @@ export default function RecogidaPage() {
         )
       );
       for (const dispatchId of deliveredDispatchIds) {
-        const { data: remainingPending } = await supabase
-          .from('purchases')
-          .select('id')
-          .eq('pickup_dispatch_id', dispatchId)
-          .eq('status', 'pending_pickup')
-          .is('voided_at', null);
-
-        if (!remainingPending || remainingPending.length === 0) {
-          await supabase
-            .from('pickup_dispatches')
-            .update({
-              status: 'delivered_awaiting_reception',
-              delivered_at: new Date().toISOString(),
-            })
-            .eq('id', dispatchId);
-        }
+        await closeDispatchBySiblingItems(dispatchId);
       }
 
       if (typeof navigator !== 'undefined') navigator.vibrate?.(60);
@@ -1285,6 +1305,63 @@ export default function RecogidaPage() {
         ) : (
           /* Tab 2: Mi Viaje */
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+            {orphanedAcceptedDispatches.map((orphan) => (
+              <div
+                key={orphan.id}
+                style={{
+                  borderRadius: '14px',
+                  border: '1.5px solid #F59E0B',
+                  backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                  padding: '0.9rem 1rem',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.75rem',
+                }}
+              >
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
+                  <span style={{ fontWeight: 900, fontSize: '0.95rem', color: 'var(--ops-text)' }}>
+                    Viaje {orphan.dispatch_code} pendiente de cierre
+                  </span>
+                  <span style={{ fontSize: '0.8rem', color: 'var(--ops-text-muted)' }}>
+                    Todos sus ítems ya fueron procesados en campo. Ciérralo para enviarlo a Recepción.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={deliveringTrip}
+                  onClick={async () => {
+                    setDeliveringTrip(true);
+                    try {
+                      await closeDispatchBySiblingItems(orphan.id);
+                      showToast(`Viaje ${orphan.dispatch_code} cerrado y entregado a Recepción.`);
+                      await fetchRecogidaData(true);
+                    } catch (err: unknown) {
+                      showToast(
+                        err instanceof Error ? err.message : 'Error cerrando viaje pendiente',
+                        'error'
+                      );
+                    } finally {
+                      setDeliveringTrip(false);
+                    }
+                  }}
+                  style={{
+                    minHeight: '42px',
+                    padding: '0.55rem 1rem',
+                    borderRadius: '10px',
+                    border: 'none',
+                    backgroundColor: '#10B981',
+                    color: '#031810',
+                    fontWeight: 900,
+                    fontSize: '0.84rem',
+                    cursor: deliveringTrip ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  CERRAR Y ENTREGAR VIAJE
+                </button>
+              </div>
+            ))}
             {myTripPurchases.length === 0 ? (
               <div
                 style={{

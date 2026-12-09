@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { isAbortError } from '@/lib/errorUtils';
+import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { useAuth } from '@/lib/authContext';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
@@ -13,6 +14,7 @@ import { getOperationalTargetDate, OPERATIONAL_CELLS, normalizeOperationalCell }
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { resolvePhysicalInstruction } from '@/lib/orderUtils';
+import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 import {
     getFamilyRootId,
     resolveFamilyStockSummary,
@@ -76,6 +78,7 @@ export default function PickingExecutionPage() {
     const [selectedCategory, setSelectedCategory] = useState<string>('TODAS');
     const [showFilterGrid, setShowFilterGrid] = useState(false);
     const [tasks, setTasks] = useState<PickingTask[]>([]);
+    const [shortagesByProduct, setShortagesByProduct] = useState<Record<string, ActiveShortageInfo>>({});
     
     const [exceptionItem, setExceptionItem] = useState<PickingItem | null>(null);
     const [exceptionQty, setExceptionQty] = useState('');
@@ -129,7 +132,7 @@ export default function PickingExecutionPage() {
                             products (name, category, unit_of_measure, buying_team, accounting_id, parent_id)
                         )
                     `)
-                    .in('status', ['para_compra', 'approved', 'picking', 'in_preparation'])
+                    .in('status', [...PICKING_PIPELINE_STATUSES])
                     .range(from, to);
 
                 if (targetDate) {
@@ -154,14 +157,16 @@ export default function PickingExecutionPage() {
             const profileIds = Array.from(new Set((activeOrders || []).map((o: any) => o.profile_id || o.profiles?.id).filter(Boolean)));
             const sixtyDaysAgo = addBogotaDays(getBogotaDateString(), -60);
 
-            const [histOrdersRes, histPqrsRes] = await Promise.all([
+            const [histOrdersRes, histPqrsRes, activeShortages] = await Promise.all([
                 profileIds.length > 0
                     ? supabase.from('orders').select('id, profile_id, status, delivery_date, created_at, total, subtotal, logistics_data').in('profile_id', profileIds).gte('delivery_date', sixtyDaysAgo)
                     : Promise.resolve({ data: [], error: null }),
                 profileIds.length > 0
                     ? supabase.from('customer_service_pqrs').select('id, client_id, order_id, subject, created_at, status, primary_photo_url').in('client_id', profileIds).gte('created_at', sixtyDaysAgo)
-                    : Promise.resolve({ data: [], error: null })
+                    : Promise.resolve({ data: [], error: null }),
+                fetchActiveShortagesByDate(supabase, targetDate || activeOrders?.[0]?.delivery_date || getOperationalTargetDate(20))
             ]);
+            setShortagesByProduct(activeShortages);
 
             if (histOrdersRes.error && !isAbortError(histOrdersRes.error)) {
                 console.warn('Error fetching historical orders:', histOrdersRes.error.message);
@@ -1196,6 +1201,14 @@ export default function PickingExecutionPage() {
                                                         )}
                                                         {item.quality_status === 'red' && <span style={{ color: '#EF4444', fontSize: '0.7rem', display: 'flex', alignItems: 'center', gap: '2px' }}><AlertCircle size={10} /> RECHAZADO</span>}
                                                         {item.quality_status === 'yellow' && <span style={{ color: '#EAB308', fontSize: '0.7rem', display: 'flex', alignItems: 'center', gap: '2px' }}><AlertTriangle size={10} /> VERIFICAR</span>}
+                                                        {shortagesByProduct[item.product_id] && (
+                                                            <span
+                                                                title={`Declarado escaso en plaza: ${shortagesByProduct[item.product_id].reason}`}
+                                                                style={{ fontSize: '0.68rem', color: '#FCA5A5', backgroundColor: 'rgba(239, 68, 68, 0.16)', border: '1px solid rgba(239, 68, 68, 0.45)', padding: '1px 6px', borderRadius: '4px', fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: '3px' }}
+                                                            >
+                                                                <AlertTriangle size={10} /> ESCASO EN PLAZA
+                                                            </span>
+                                                        )}
                                                     </div>
                                                     <div style={{ fontSize: '0.8rem', color: item.quality_status === 'red' ? '#EF4444' : (isDone ? '#0D7A57' : '#EAB308'), fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                         <span>{item.quality_status === 'red' ? `RECHAZADO: ${item.quality_notes}` : (isDone ? 'COMPLETO' : `${item.quantity} ${item.unit}`)}</span>
@@ -1308,7 +1321,14 @@ export default function PickingExecutionPage() {
                             <div key={group.name} style={{ backgroundColor: 'var(--ops-surface)', borderRadius: '16px', overflow: 'hidden', border: '1px solid var(--ops-border)', boxShadow: '0 10px 15px -3px rgba(0, 0, 0, 0.3)' }}>
                                 <div style={{ padding: '1.2rem', backgroundColor: '#0D7A57', color: 'white', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                     <div>
-                                        <h2 style={{ fontSize: '1.2rem', fontWeight: '900', margin: 0 }}>{group.name.toUpperCase()}</h2>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                            <h2 style={{ fontSize: '1.2rem', fontWeight: '900', margin: 0 }}>{group.name.toUpperCase()}</h2>
+                                            {group.clients?.some((c: any) => shortagesByProduct[c.product_id]) && (
+                                                <span style={{ fontSize: '0.72rem', color: '#FEE2E2', backgroundColor: 'rgba(185, 28, 28, 0.85)', border: '1px solid rgba(254, 202, 202, 0.5)', padding: '2px 8px', borderRadius: '6px', fontWeight: 900, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                    <AlertTriangle size={12} /> ESCASO EN PLAZA
+                                                </span>
+                                            )}
+                                        </div>
                                         <p style={{ margin: 0, fontSize: '0.75rem', fontWeight: 'bold', opacity: 0.8 }}>REPARTIR A {group.clients.filter((c:any) => !c.isDone).length} RECINTOS</p>
                                     </div>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
