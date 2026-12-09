@@ -6,6 +6,11 @@ import { translations, Locale } from '@/lib/translations';
 import { supabase } from '@/lib/supabase';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import {
+    formatShortDeliveryDateLabel,
+    hasNonWorkingDayJump,
+    normalizeDateOnly,
+} from '@/lib/orders/deliveryDatePrintGuard';
 import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { sanitizeDocText, resolveClientProfile, findBestProductMatch, findBestProductMatchDetails, recordLearningMemory } from '@/lib/orders/order-parser-engine';
 import { GENERAL_INSTITUCIONAL_ID, CLIENTES_HOGAR_ID } from '@/lib/pricingUtils';
@@ -4111,9 +4116,18 @@ function CreateOrderContent() {
             }
         }
 
-        const targetDeliveryDate = deliveryDate || minDeliveryDate;
+        const targetDeliveryDate = normalizeDateOnly(deliveryDate || minDeliveryDate);
         if (!targetDeliveryDate) {
             showToast('Debes seleccionar la fecha de entrega.', 'error');
+            return;
+        }
+        if (targetDeliveryDate < minDeliveryDate && cutoffRulesEnabled && !isSameDayExpress) {
+            showToast(`Fecha no permitida: La fecha de despacho (${targetDeliveryDate}) no puede ser anterior a la ventana mínima operativa (${minDeliveryDate}). Si requieres procesarla de emergencia, desactiva las reglas de corte en Configuración o marca entrega Express.`, 'error');
+            return;
+        }
+        const directDateCheck = isValidDeliveryDate(targetDeliveryDate, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
+        if (!directDateCheck.valid) {
+            showToast(`${directDateCheck.reason || 'Día no habilitado según políticas de entrega.'}`, 'error');
             return;
         }
 
@@ -5053,12 +5067,12 @@ function CreateOrderContent() {
 
 
     const handleSubmit = async () => {
-        // POKA-YOKE SDD ESCENARIO 219: Blindaje Integral de Fecha de Despacho
-        if (!deliveryDate) {
+        // POKA-YOKE SDD ESCENARIO 219 + 587: Blindaje Integral de Fecha de Despacho
+        const deliveryOnly = normalizeDateOnly(deliveryDate);
+        if (!deliveryOnly) {
             return showToast('Debe seleccionar una fecha de entrega válida.', 'error');
         }
-        const deliveryOnly = deliveryDate.split('T')[0];
-        if (deliveryOnly < minDeliveryDate && cutoffRulesEnabled) {
+        if (deliveryOnly < minDeliveryDate && cutoffRulesEnabled && !isSameDayExpress) {
             return showToast(`Fecha no permitida: La fecha de despacho (${deliveryOnly}) no puede ser anterior a la ventana mínima operativa (${minDeliveryDate}). Si requieres procesarla de emergencia, desactiva las reglas de corte en Configuración o marca entrega Express.`, 'error');
         }
         const dateCheck = isValidDeliveryDate(deliveryOnly, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig);
@@ -5437,7 +5451,7 @@ function CreateOrderContent() {
                 } : {})
             };
 
-            if (expressActive && !primaryAdminNotes.includes('SAME-DAY')) {
+            if (expressActive && clientType === 'B2B' && !primaryAdminNotes.includes('SAME-DAY')) {
                 primaryAdminNotes = `[EXCEPCIÓN B2B SAME-DAY: Despacho Extemporáneo]
 ${primaryAdminNotes}`.trim();
             }
@@ -5481,7 +5495,7 @@ ${primaryAdminNotes}`.trim();
                 payment_method: orderNature === 'replacement' ? 'reposicion_garantia' : isGiftRemissionClient ? 'obsequio_cortesia' : (isCollaboratorOrder ? 'payroll_deduction' : paymentMethod),
                 origin: 'Admin Panel',
                 origin_source: orderNature === 'replacement' && originSource === 'phone' ? 'customer_service' : originSource,
-                delivery_date: deliveryDate,
+                delivery_date: deliveryOnly,
                 delivery_slot: finalDeliverySlot,
                 admin_notes: primaryAdminNotes,
                 shipping_address: (isCollaboratorOrder && collabFulfillmentMode === 'warehouse_pickup') ? 'RECOGIDA EN BODEGA CENTRAL FRUFRESCO' : shippingAddress,
@@ -5556,7 +5570,7 @@ ${primaryAdminNotes}`.trim();
                     if (whData?.id) warehouseId = whData.id;
 
                     const orderTag = order.sequence_id ? `#PED-${order.sequence_id}` : `#${order.id.slice(0, 6).toUpperCase()}`;
-                    const deliveryIso = `${deliveryDate}T12:00:00.000Z`;
+                    const deliveryIso = `${deliveryOnly}T17:00:00.000Z`;
 
                     const payrollMovements = primaryCartItems.map(item => {
                         const qtyNum = parseFloat(item.qty.toString().replace(",", ".") || "0");
@@ -5633,7 +5647,7 @@ ${primaryAdminNotes}`.trim();
                             payment_method: paymentMethod,
                             origin: 'Admin Panel',
                             origin_source: originSource,
-                            delivery_date: deliveryDate,
+                            delivery_date: deliveryOnly,
                             delivery_slot: finalDeliverySlot,
                             admin_notes: splitAdminNotes,
                             shipping_address: shippingAddress,
@@ -5685,7 +5699,7 @@ ${primaryAdminNotes}`.trim();
                     status: 'pending',
                     priority: 'critical',
                     title: `ASIGNAR PRECIO URGENTE: Pedido ${remSeq} (${b2bClientName})`,
-                    description: `Se despacharon ${offAgreementCartItems.length} producto(s) fuera del acuerdo comercial a precio provisional $0 COP (${offNames}) para entrega el ${deliveryDate}. Debes asignar el precio comercial para liberar la facturación.`,
+                    description: `Se despacharon ${offAgreementCartItems.length} producto(s) fuera del acuerdo comercial a precio provisional $0 COP (${offNames}) para entrega el ${deliveryOnly}. Debes asignar el precio comercial para liberar la facturación.`,
                     client_id: finalProfileId,
                     client_name: b2bClientName,
                     related_entity_id: offOrderTarget.id
@@ -5693,7 +5707,7 @@ ${primaryAdminNotes}`.trim();
             }
 
             // 1. If processing a draft, update its status
-            void triggerStagingSpaceRebalance([deliveryDate]);
+            void triggerStagingSpaceRebalance([deliveryOnly]);
             const draftId = searchParams.get('draft_id');
             if (draftId) {
                 await supabase
@@ -5764,7 +5778,7 @@ ${primaryAdminNotes}`.trim();
                 URL.revokeObjectURL(uploadedFileUrl);
                 setUploadedFileUrl(null);
             }
-            router.push(`/admin/orders/loading?date=${deliveryDate}`);
+            router.push(`/admin/orders/loading?date=${deliveryOnly}`);
 
         } catch (e: any) {
             console.error('Submit Full Error:', e);
@@ -9607,6 +9621,96 @@ ${primaryAdminNotes}`.trim();
                                         </div>
                                     </div>
 
+                                    {/* Escenario 587: Cintillo de salto de día no hábil + chip de deshacer Express HOY en Mesa IA (isStaging) */}
+                                    {(() => {
+                                        const todayBogotaStaging = getBogotaDateString();
+                                        const effectiveStagingDate = deliveryDate || minDeliveryDate;
+                                        const showJumpBanner = hasNonWorkingDayJump(effectiveStagingDate, todayBogotaStaging);
+                                        const showExpressUndo =
+                                            !showJumpBanner &&
+                                            isSameDayExpress &&
+                                            Boolean(minDeliveryDate && minDeliveryDate > todayBogotaStaging);
+                                        if (!showJumpBanner && !showExpressUndo) return null;
+                                        const todayOperational = isValidDeliveryDate(
+                                            todayBogotaStaging,
+                                            allowSundaysDelivery,
+                                            allowHolidaysDelivery,
+                                            storeVacationConfig
+                                        ).valid;
+                                        return (
+                                            <div style={{
+                                                padding: '0.65rem 2rem',
+                                                backgroundColor: showJumpBanner ? '#FFFBEB' : '#ECFDF5',
+                                                borderTop: showJumpBanner ? '1px solid #FDE68A' : '1px solid #A7F3D0',
+                                                color: showJumpBanner ? '#92400E' : '#065F46',
+                                                fontSize: '0.78rem',
+                                                fontWeight: 700,
+                                                display: 'flex',
+                                                alignItems: 'center',
+                                                justifyContent: 'space-between',
+                                                gap: '10px',
+                                                flexWrap: 'wrap',
+                                            }}>
+                                                {showJumpBanner ? (
+                                                    <>
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                            <AlertTriangle size={14} style={{ flexShrink: 0, color: '#D97706' }} />
+                                                            Salto por día no hábil · Entrega programada: <strong>{formatShortDeliveryDateLabel(effectiveStagingDate)}</strong>
+                                                        </span>
+                                                        {todayOperational && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setIsSameDayExpress(true);
+                                                                    setDayRestrictionExceptionDate(null);
+                                                                    setDeliveryDate(todayBogotaStaging);
+                                                                }}
+                                                                style={{
+                                                                    padding: '4px 10px',
+                                                                    borderRadius: '8px',
+                                                                    border: '1px solid #D97706',
+                                                                    backgroundColor: '#FEF3C7',
+                                                                    color: '#92400E',
+                                                                    fontSize: '0.74rem',
+                                                                    fontWeight: 800,
+                                                                    cursor: 'pointer',
+                                                                }}
+                                                            >
+                                                                Cambiar entrega a HOY
+                                                            </button>
+                                                        )}
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                            <Zap size={14} style={{ flexShrink: 0, color: '#059669' }} />
+                                                            Entrega Express HOY activa ({formatShortDeliveryDateLabel(todayBogotaStaging)})
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setIsSameDayExpress(false);
+                                                                setDeliveryDate(minDeliveryDate);
+                                                            }}
+                                                            style={{
+                                                                padding: '4px 10px',
+                                                                borderRadius: '8px',
+                                                                border: '1px solid #059669',
+                                                                backgroundColor: '#FFFFFF',
+                                                                color: '#065F46',
+                                                                fontSize: '0.74rem',
+                                                                fontWeight: 800,
+                                                                cursor: 'pointer',
+                                                            }}
+                                                        >
+                                                            Restaurar {formatShortDeliveryDateLabel(minDeliveryDate)}
+                                                        </button>
+                                                    </>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
+
                                     {/* Mesa de Trabajo Footer */}
                                     <div style={{ 
                                         padding: '1.5rem 2rem', 
@@ -9721,7 +9825,7 @@ ${primaryAdminNotes}`.trim();
                                                 ) : (
                                                     <>
                                                         <CheckCircle2 size={16} strokeWidth={2.5} />
-                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><Zap size={14} /> Confirmar y Crear Pedido Inmediato</span>
+                                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><Zap size={14} /> Confirmar y Crear Pedido Inmediato{(deliveryDate || minDeliveryDate) ? ` · Entrega: ${formatShortDeliveryDateLabel(deliveryDate || minDeliveryDate)}` : ''}</span>
                                                     </>
                                                 )}
                                             </button>
@@ -10890,9 +10994,12 @@ ${primaryAdminNotes}`.trim();
                                             })()}
                                         </div>
                                         {(() => {
-                                            const todayBogota = formatDateToYYYYMMDD(getBogotaNow());
-                                            const effectiveMinDate = isSameDayExpress 
-                                                ? (isB2BSameDayExpressAvailable(allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig).targetDeliveryDate || todayBogota)
+                                            const todayBogota = getBogotaDateString();
+                                            const todayOperationalForMin = isValidDeliveryDate(todayBogota, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig).valid;
+                                            const effectiveMinDate = isSameDayExpress
+                                                ? (todayOperationalForMin
+                                                    ? todayBogota
+                                                    : (isB2BSameDayExpressAvailable(allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig).targetDeliveryDate || todayBogota))
                                                 : (cutoffRulesEnabled && minDeliveryDate > todayBogota ? minDeliveryDate : todayBogota);
                                             const effectiveMaxDate = getMaxFutureDeliveryDate(maxFutureDays || 30);
 
@@ -10949,6 +11056,91 @@ ${primaryAdminNotes}`.trim();
                                                 <Zap size={10} strokeWidth={2.5} /> Pedido Express Extemporáneo: Solo Remisión Oficial.
                                             </div>
                                         )}
+                                        {(() => {
+                                            const todayBogotaBanner = getBogotaDateString();
+                                            const effectiveBannerDate = deliveryDate || minDeliveryDate;
+                                            const showJumpBanner = hasNonWorkingDayJump(effectiveBannerDate, todayBogotaBanner);
+                                            const showStandardUndo =
+                                                !showJumpBanner &&
+                                                isSameDayExpress &&
+                                                Boolean(minDeliveryDate && minDeliveryDate > todayBogotaBanner);
+                                            if (!showJumpBanner && !showStandardUndo) return null;
+                                            const todayOperational = isValidDeliveryDate(todayBogotaBanner, allowSundaysDelivery, allowHolidaysDelivery, storeVacationConfig).valid;
+                                            return (
+                                                <div style={{
+                                                    marginTop: '6px',
+                                                    padding: '6px 9px',
+                                                    borderRadius: '8px',
+                                                    backgroundColor: showJumpBanner ? '#FFFBEB' : '#ECFDF5',
+                                                    border: showJumpBanner ? '1px solid #FDE68A' : '1px solid #A7F3D0',
+                                                    color: showJumpBanner ? '#92400E' : '#065F46',
+                                                    fontSize: '0.7rem',
+                                                    fontWeight: 700,
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    gap: '8px',
+                                                    flexWrap: 'wrap',
+                                                }}>
+                                                    {showJumpBanner ? (
+                                                        <>
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                                                <AlertTriangle size={12} style={{ flexShrink: 0, color: '#D97706' }} />
+                                                                Salto por día no hábil · Entrega: <strong>{formatShortDeliveryDateLabel(effectiveBannerDate)}</strong>
+                                                            </span>
+                                                            {todayOperational && (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setIsSameDayExpress(true);
+                                                                        setDayRestrictionExceptionDate(null);
+                                                                        setDeliveryDate(todayBogotaBanner);
+                                                                    }}
+                                                                    style={{
+                                                                        padding: '3px 8px',
+                                                                        borderRadius: '6px',
+                                                                        border: '1px solid #D97706',
+                                                                        backgroundColor: '#FEF3C7',
+                                                                        color: '#92400E',
+                                                                        fontSize: '0.68rem',
+                                                                        fontWeight: 800,
+                                                                        cursor: 'pointer',
+                                                                    }}
+                                                                >
+                                                                    Cambiar entrega a HOY
+                                                                </button>
+                                                            )}
+                                                        </>
+                                                    ) : (
+                                                        <>
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                                                <Zap size={12} style={{ flexShrink: 0, color: '#059669' }} />
+                                                                Express HOY activo ({formatShortDeliveryDateLabel(todayBogotaBanner)})
+                                                            </span>
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setIsSameDayExpress(false);
+                                                                    setDeliveryDate(minDeliveryDate);
+                                                                }}
+                                                                style={{
+                                                                    padding: '3px 8px',
+                                                                    borderRadius: '6px',
+                                                                    border: '1px solid #059669',
+                                                                    backgroundColor: '#FFFFFF',
+                                                                    color: '#065F46',
+                                                                    fontSize: '0.68rem',
+                                                                    fontWeight: 800,
+                                                                    cursor: 'pointer',
+                                                                }}
+                                                            >
+                                                                Restaurar {formatShortDeliveryDateLabel(minDeliveryDate)}
+                                                            </button>
+                                                        </>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 </div>
 
@@ -11502,7 +11694,7 @@ ${primaryAdminNotes}`.trim();
                                     ) : (
                                         <>
                                             <CheckCircle2 size={17} />
-                                            <span>CONFIRMAR PEDIDO</span>
+                                            <span>CONFIRMAR PEDIDO{(deliveryDate || minDeliveryDate) ? ` · Entrega: ${formatShortDeliveryDateLabel(deliveryDate || minDeliveryDate)}` : ''}</span>
                                         </>
                                     )}
                                 </button>
@@ -13584,7 +13776,7 @@ ${primaryAdminNotes}`.trim();
                                 if (!loading && cart.length > 0) e.currentTarget.style.backgroundColor = orderNature === 'replacement' ? '#6D28D9' : '#1E293B';
                             }}
                         >
-                            {loading ? 'Creando...' : orderNature === 'replacement' ? 'Confirmar Reposición ($0 COP)' : 'Confirmar Pedido'}
+                            {loading ? 'Creando...' : `${orderNature === 'replacement' ? 'Confirmar Reposición ($0 COP)' : 'Confirmar Pedido'}${(deliveryDate || minDeliveryDate) ? ` · Entrega: ${formatShortDeliveryDateLabel(deliveryDate || minDeliveryDate)}` : ''}`}
                         </button>
                     </div>
                 </div>

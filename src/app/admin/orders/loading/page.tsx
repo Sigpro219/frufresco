@@ -25,6 +25,11 @@ import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpa
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
 import { extractDispatchSnapshot, getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
+import DeliveryDatePrintGuardModal, { type DeliveryDatePrintGuardOrder } from '@/components/orders/DeliveryDatePrintGuardModal';
+import {
+    applyDeliveryDateChangeSpaceReset,
+    shouldPromptDeliveryDateRatificationOnPrint,
+} from '@/lib/orders/deliveryDatePrintGuard';
 import { 
     MessageSquare, 
     Phone, 
@@ -517,6 +522,31 @@ function OrderLoadingContent() {
 
     // Modal States
     const [selectedOrder, setSelectedOrder] = useState<any>(null);
+    const [printGuardOrder, setPrintGuardOrder] = useState<DeliveryDatePrintGuardOrder | null>(null);
+    const handlePrintSingleRemission = useCallback(
+        (ord: {
+            id?: string;
+            sequence_id?: number | string | null;
+            delivery_date?: string | null;
+            status?: string | null;
+            invoice_id?: string | null;
+            billing_cut_id?: string | null;
+            profiles?: { company_name?: string | null; contact_name?: string | null } | null;
+        } | null | undefined) => {
+            if (!ord?.id) return;
+            if (shouldPromptDeliveryDateRatificationOnPrint(ord.delivery_date, undefined, ord)) {
+                setPrintGuardOrder({
+                    id: ord.id,
+                    sequence_id: ord.sequence_id,
+                    delivery_date: ord.delivery_date,
+                    clientName: ord.profiles?.company_name || ord.profiles?.contact_name || null,
+                });
+                return;
+            }
+            window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${ord.id}`, '_blank', 'noopener,noreferrer');
+        },
+        []
+    );
     const [orderItems, setOrderItems] = useState<any[]>([]);
     const [cancelledOrderItems, setCancelledOrderItems] = useState<any[]>([]);
     const [showCancelledSection, setShowCancelledSection] = useState(false);
@@ -5726,6 +5756,7 @@ useEffect(() => {
                                         onToggleSelect={() => toggleSelectOrder(order.id)}
                                         onClick={() => handleOrderClick(order)} 
                                         duplicateInfo={duplicatesMap.get(order.id)}
+                                        onPrintRemission={handlePrintSingleRemission}
                                     />
                                 ))}
                             </div>
@@ -6608,6 +6639,40 @@ useEffect(() => {
                 )}
 
                 {/* Asistente Guiado de Despacho Manual (Poka-Yoke) */}
+                <DeliveryDatePrintGuardModal
+                    order={printGuardOrder}
+                    onClose={() => setPrintGuardOrder(null)}
+                    onDeliveryDateUpdated={(oid, newDate) => {
+                        const applyLocalDateReset = <T extends { id?: string; logistics_data?: Record<string, unknown> | null }>(row: T): T =>
+                            row.id === oid
+                                ? {
+                                      ...row,
+                                      ...applyDeliveryDateChangeSpaceReset(
+                                          { delivery_date: newDate },
+                                          row.logistics_data ?? null
+                                      ),
+                                  }
+                                : row;
+                        setOrders((prev) => prev.map((o) => applyLocalDateReset(o)));
+                        setGlobalSearchOrders((prev) => (prev ? prev.map((o) => applyLocalDateReset(o)) : null));
+                        setSelectedOrder((prev: Record<string, unknown> | null) =>
+                            prev && prev.id === oid
+                                ? {
+                                      ...prev,
+                                      ...applyDeliveryDateChangeSpaceReset(
+                                          { delivery_date: newDate },
+                                          (prev.logistics_data as Record<string, unknown> | null | undefined) ?? null
+                                      ),
+                                  }
+                                : prev
+                        );
+                        if (selectedOrder?.id === oid) {
+                            setEditDeliveryDate(newDate);
+                        }
+                        setRefreshTrigger((prev) => prev + 1);
+                    }}
+                />
+
                 <ManualDispatchWizardModal
                     isOpen={showManualWizard}
                     onClose={() => setShowManualWizard(false)}
@@ -6858,6 +6923,18 @@ useEffect(() => {
                                             href={`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}`}
                                             target="_blank"
                                             rel="noreferrer"
+                                            onClick={(e) => {
+                                                if (
+                                                    shouldPromptDeliveryDateRatificationOnPrint(
+                                                        selectedOrder?.delivery_date,
+                                                        undefined,
+                                                        selectedOrder
+                                                    )
+                                                ) {
+                                                    e.preventDefault();
+                                                    handlePrintSingleRemission(selectedOrder);
+                                                }
+                                            }}
                                             style={{
                                                 backgroundColor: '#F0FDF4',
                                                 color: '#166534',
@@ -10079,7 +10156,7 @@ function KPICard({ title, value, icon, color, subtitle, onClick, active = false 
     );
 }
 
-function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo }: any) {
+function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, onPrintRemission }: any) {
     const isB2B = order.type?.startsWith('b2b') || order.profiles?.role === 'b2b_client';
     const friendlyId = getFriendlyOrderId(order);
     const isSameDay = Boolean(order.is_same_day || order.logistics_data?.is_same_day || order.admin_notes?.includes('SAME-DAY'));
@@ -10358,7 +10435,16 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo }
                                 href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                onClick={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (
+                                        onPrintRemission &&
+                                        shouldPromptDeliveryDateRatificationOnPrint(order?.delivery_date, undefined, order)
+                                    ) {
+                                        e.preventDefault();
+                                        onPrintRemission(order);
+                                    }
+                                }}
                                 style={{
                                     backgroundColor: '#F59E0B',
                                     color: '#FFFFFF',

@@ -11,6 +11,12 @@ import {
   PostLaunchAdjustmentEntry,
 } from '@/lib/orders/dispatchSnapshot';
 import { validatePrepaidOrderUpdate } from '@/lib/orders/prepaidLock';
+import {
+  applyDeliveryDateChangeSpaceReset,
+  isOrderLockedForDeliveryDateRatification,
+  normalizeDateOnly,
+} from '@/lib/orders/deliveryDatePrintGuard';
+import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -50,22 +56,16 @@ export async function POST(req: Request) {
       );
     }
 
-    const { data: prevOrderMeta } = await supabaseAdmin
-      .from('orders')
-      .select('delivery_date')
-      .eq('id', orderId)
-      .maybeSingle();
-
     // 0. Consultar estado previo de la orden para auditoría y cálculo de diff
     const prevOrderSelectFull = `
         id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
-        total, subtotal, tax, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, fulfillment_mode, delivery_fee,
+        total, subtotal, tax, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, fulfillment_mode, delivery_fee, invoice_id, billing_cut_id,
         profiles (company_name, contact_name, contact_phone, email, nit),
         order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
       `;
     const prevOrderSelectFallback = `
         id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
-        total, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status,
+        total, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, invoice_id, billing_cut_id,
         profiles (company_name, contact_name, contact_phone, email, nit),
         order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
       `;
@@ -105,6 +105,33 @@ export async function POST(req: Request) {
     if ('error' in prepaidCheck) {
       return NextResponse.json(
         { success: false, code: prepaidCheck.code, error: prepaidCheck.error },
+        { status: 409 }
+      );
+    }
+
+    // 0.6. Candado Transaccional de Fecha de Entrega (Escenario 587 — antes de mutar order_items)
+    const prevDeliveryDate = normalizeDateOnly(previousOrder?.delivery_date);
+    let requestedDeliveryDate: string | null = prevDeliveryDate;
+    if (updates && typeof updates === 'object' && updates.delivery_date !== undefined) {
+      requestedDeliveryDate = normalizeDateOnly(updates.delivery_date);
+      if (!requestedDeliveryDate) {
+        return NextResponse.json(
+          { success: false, error: 'Fecha de entrega inválida' },
+          { status: 400 }
+        );
+      }
+    }
+    const didDeliveryDateChange = Boolean(
+      requestedDeliveryDate && prevDeliveryDate !== requestedDeliveryDate
+    );
+    if (didDeliveryDateChange && isOrderLockedForDeliveryDateRatification(previousOrder)) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'DELIVERY_DATE_LOCKED',
+          error:
+            'No se puede modificar la fecha de entrega de un pedido facturado, en corte o en estado cerrado/en alistamiento.',
+        },
         { status: 409 }
       );
     }
@@ -263,6 +290,19 @@ export async function POST(req: Request) {
       };
     }
 
+    // Escenario 587: Si cambia efectivamente delivery_date, liberar bahías y candado de fecha origen preservando dispatch_snapshot
+    if (didDeliveryDateChange && effectiveUpdates && requestedDeliveryDate) {
+      effectiveUpdates = {
+        ...applyDeliveryDateChangeSpaceReset(effectiveUpdates, existingLogistics),
+        delivery_date: requestedDeliveryDate,
+      };
+    } else if (effectiveUpdates && updates?.delivery_date !== undefined && requestedDeliveryDate) {
+      effectiveUpdates = {
+        ...effectiveUpdates,
+        delivery_date: requestedDeliveryDate,
+      };
+    }
+
     if (effectiveUpdates && Object.keys(effectiveUpdates).length > 0) {
       const { error: orderErr } = await supabaseAdmin
         .from('orders')
@@ -312,14 +352,14 @@ export async function POST(req: Request) {
     // 4.5. Rebalancear espacios de bodega en fila viva (fecha previa y fecha nueva si cambió)
     try {
       await rebalanceStagingSpacesForDates(supabaseAdmin, [
-        prevOrderMeta?.delivery_date,
-        updates?.delivery_date,
+        prevDeliveryDate ?? previousOrder?.delivery_date,
+        requestedDeliveryDate ?? updates?.delivery_date,
       ]);
     } catch (rebErr) {
       console.warn('[Order Update API] Advertencia rebalanceando espacios:', rebErr);
     }
 
-    // 4.6. Escenario 544: Sincronización / Reverso atómico de employee_sale en inventory_movements para pedidos payroll_deduction
+    // 4.6. Escenario 544 + 587: Sincronización / Reverso atómico de employee_sale en inventory_movements para pedidos payroll_deduction
     try {
       const effectivePaymentMethod = effectiveUpdates?.payment_method ?? previousOrder?.payment_method;
       const effectiveStatus = effectiveUpdates?.status ?? previousOrder?.status;
@@ -332,7 +372,8 @@ export async function POST(req: Request) {
             .eq('reference_id', orderId);
         } else if (
           (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
-          (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0)
+          (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0) ||
+          didDeliveryDateChange
         ) {
           const { data: currentOrderItems } = await supabaseAdmin
             .from('order_items')
@@ -343,12 +384,15 @@ export async function POST(req: Request) {
           const warehouseId = whData?.id || null;
           const seqId = previousOrder?.sequence_id;
           const orderTag = seqId ? `#PED-${seqId}` : `#${String(orderId).slice(0, 6).toUpperCase()}`;
-          const effectiveDeliveryDate = effectiveUpdates?.delivery_date ?? previousOrder?.delivery_date;
-          const deliveryIso = effectiveDeliveryDate ? `${effectiveDeliveryDate}T17:00:00.000Z` : new Date().toISOString();
-          const logData: any = effectiveUpdates?.logistics_data ?? previousOrder?.logistics_data ?? {};
-          const collabId = logData?.collaborator_id || null;
-          const collabName = logData?.collaborator_name || 'Colaborador FruFresco';
-          const collabDoc = logData?.collaborator_document_id || 'S/N';
+          const normEffDate = normalizeDateOnly(effectiveUpdates?.delivery_date ?? previousOrder?.delivery_date);
+          const deliveryIso = normEffDate ? `${normEffDate}T17:00:00.000Z` : new Date().toISOString();
+          const logData: Record<string, unknown> =
+            (effectiveUpdates?.logistics_data as Record<string, unknown>) ??
+            (previousOrder?.logistics_data as Record<string, unknown>) ??
+            {};
+          const collabId = (logData?.collaborator_id as string) || null;
+          const collabName = (logData?.collaborator_name as string) || 'Colaborador FruFresco';
+          const collabDoc = (logData?.collaborator_document_id as string) || 'S/N';
 
           await supabaseAdmin
             .from('inventory_movements')
@@ -357,7 +401,7 @@ export async function POST(req: Request) {
             .eq('reference_id', orderId);
 
           const rebuiltMovs = (currentOrderItems || [])
-            .filter((it: any) => Number(it.quantity) > 0)
+            .filter((it: any) => Number(it.quantity) > 0 && it.product_id !== STOREFRONT_CRATE_PRODUCT_ID)
             .map((it: any) => {
               const qtyNum = Number(it.quantity) || 0;
               const unitPrice = Number(it.unit_price) || 0;

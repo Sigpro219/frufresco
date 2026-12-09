@@ -6,6 +6,11 @@ import { getFriendlyOrderId, formatStructuredSpecification, getOrderReplacementI
 import { useParams } from 'next/navigation';
 import { ADMIN_EDIT_CUTOFF_HOUR } from '@/lib/constants';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
+import DeliveryDatePrintGuardModal from '@/components/orders/DeliveryDatePrintGuardModal';
+import {
+    applyDeliveryDateChangeSpaceReset,
+    shouldPromptDeliveryDateRatificationOnPrint,
+} from '@/lib/orders/deliveryDatePrintGuard';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import Link from 'next/link';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
@@ -111,6 +116,7 @@ export default function OrderDetailPage() {
 
     // UI States
     const [loading, setLoading] = useState(true);
+    const [showPrintDateGuard, setShowPrintDateGuard] = useState(false);
     const [isEditing, setIsEditing] = useState(false);
     const [saving, setSaving] = useState(false);
 
@@ -1250,6 +1256,12 @@ export default function OrderDetailPage() {
                                         boxShadow: '0 1px 2px rgba(15, 23, 42, 0.04)'
                                     }}
                                     title="Imprimir remisión de entrega oficial para este pedido"
+                                    onClick={(e) => {
+                                        if (shouldPromptDeliveryDateRatificationOnPrint(order.delivery_date, undefined, order)) {
+                                            e.preventDefault();
+                                            setShowPrintDateGuard(true);
+                                        }
+                                    }}
                                 >
                                     <Printer size={14} /> Imprimir Remisión <ExternalLink size={11} />
                                 </Link>
@@ -1948,6 +1960,36 @@ export default function OrderDetailPage() {
                     </div>
                 </div>
             )}
+
+            <DeliveryDatePrintGuardModal
+                order={showPrintDateGuard ? {
+                    id: order.id,
+                    sequence_id: order.sequence_id,
+                    delivery_date: order.delivery_date,
+                    clientName: order.profile?.company_name || order.profile?.contact_name || null,
+                } : null}
+                onClose={() => setShowPrintDateGuard(false)}
+                onDeliveryDateUpdated={(_oid, newDate) => {
+                    setOrder((prev) =>
+                        prev
+                            ? {
+                                  ...prev,
+                                  ...applyDeliveryDateChangeSpaceReset(
+                                      { delivery_date: newDate },
+                                      (prev.logistics_data as Record<string, unknown> | null | undefined) ?? null
+                                  ),
+                              }
+                            : prev
+                    );
+                    setEditForm((prev) => ({
+                        ...prev,
+                        ...applyDeliveryDateChangeSpaceReset(
+                            { delivery_date: newDate },
+                            (prev.logistics_data as Record<string, unknown> | null | undefined) ?? null
+                        ),
+                    }));
+                }}
+            />
 
             {/* Overweight Adjustment Modal */}
             <OverweightAdjustmentModal
