@@ -897,6 +897,85 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       }
 
       const durationSec = ((performance.now() - commitStartMs) / 1000).toFixed(1);
+
+      // Escenario 589: Persistir en Storage las planillas físicas confirmadas para consulta desde cada columna
+      if (files.length > 0) {
+        try {
+          const { data: { session } } = await supabase.auth.getSession();
+          const authHeaders: Record<string, string> = session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {};
+          const MAX_DIRECT_BYTES = 3.2 * 1024 * 1024;
+          const smallFiles = files.filter((f) => f.size > 0 && f.size <= MAX_DIRECT_BYTES);
+          const heavyFiles = files.filter((f) => f.size > MAX_DIRECT_BYTES);
+
+          if (smallFiles.length > 0) {
+            const persistFd = new FormData();
+            persistFd.append('balanceDate', balanceDate);
+            persistFd.append('sheetType', sheetType);
+            persistFd.append('uploadedBy', supervisorName || 'Operador Inventarios');
+            smallFiles.forEach((f) => persistFd.append('files', f));
+            await fetch('/api/commercial/inventory/physical-sheets', {
+              method: 'POST',
+              headers: authHeaders,
+              body: persistFd,
+            });
+          }
+
+          if (heavyFiles.length > 0) {
+            const uploadedHeavyItems: Array<{
+              fileName: string;
+              mimeType: string;
+              fileSize: number;
+              storagePath: string;
+              publicUrl: string;
+            }> = [];
+
+            for (const heavyFile of heavyFiles) {
+              const signRes = await fetch(
+                `/api/commercial/inventory/physical-sheets?action=signed-upload&fileName=${encodeURIComponent(heavyFile.name)}&balanceDate=${encodeURIComponent(balanceDate)}&sheetType=${encodeURIComponent(sheetType)}`,
+                { headers: authHeaders }
+              );
+              const signJson = (await signRes.json().catch(() => ({}))) as {
+                success?: boolean;
+                path?: string;
+                token?: string;
+                publicUrl?: string;
+              };
+              if (signRes.ok && signJson.success && signJson.path && signJson.token && signJson.publicUrl) {
+                const { error: upErr } = await supabase.storage
+                  .from('inventory-evidence')
+                  .uploadToSignedUrl(signJson.path, signJson.token, heavyFile);
+                if (!upErr) {
+                  uploadedHeavyItems.push({
+                    fileName: heavyFile.name,
+                    mimeType: heavyFile.type || 'application/octet-stream',
+                    fileSize: heavyFile.size,
+                    storagePath: signJson.path,
+                    publicUrl: signJson.publicUrl,
+                  });
+                }
+              }
+            }
+
+            if (uploadedHeavyItems.length > 0) {
+              await fetch('/api/commercial/inventory/physical-sheets', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...authHeaders },
+                body: JSON.stringify({
+                  balanceDate,
+                  sheetType,
+                  uploadedBy: supervisorName || 'Operador Inventarios',
+                  items: uploadedHeavyItems,
+                }),
+              });
+            }
+          }
+        } catch (persistErr) {
+          console.warn('[PhysicalSheetIngest] No se pudo archivar el respaldo en Storage:', persistErr);
+        }
+      }
+
       setCollapseTitleBar(false);
       setCommitSummary({
         balanceDate,

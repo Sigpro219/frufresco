@@ -21463,3 +21463,30 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Al abrir **Control de Inventarios → Gobernanza → Reasignación de SKUs Activos**, es visible el aviso de separación de conceptos (Célula vs Padre–Hijo) y el botón con tooltip explicativo.
   - **GC-2:** Cada fila muestra sus badges `P`/`H` reales (si tiene jerarquía) y el botón `Maestro SKU` con tooltip explicando el flujo y enlace `/admin/products?search=<#ID>`.
   - **GC-3:** Al hacer clic en `Maestro SKU` desde una fila, `/admin/products?search=...` abre pre-filtrado por ese `#ID Contable` o nombre.
+
+---
+
+### Escenario 589: Archivo Permanente en Storage y Visor por Columna de Planillas Escaneadas (Balance Diario 24 Col)
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-09)
+- **Origen Operativo (Gemba Inventarios):**
+  - Permitir que todas las planillas físicas escaneadas con IA en el Balance Diario de 24 Columnas (`Col G` Entradas, `Col Q/R` Desperdicio y Basura, `Col T` Conteo Físico, `Col X` Donaciones) queden almacenadas permanentemente en Supabase Storage (`inventory-evidence/physical-sheets/YYYY-MM-DD/<sheetType>/...`) y puedan consultarse directamente desde el encabezado de cada columna correspondiente.
+- **Contrato Técnico:**
+  1. **Helper Puro (`src/lib/inventory/physicalSheetDocs.ts` + `tests/inventory/physicalSheetDocs.test.ts`):**
+     - `PhysicalSheetDocRecord`: `{ id, balance_date, sheet_type, target_columns, file_name, mime_type, file_size, storage_path, public_url, uploaded_by, created_at }`.
+     - `getTargetColumnsForSheetType(sheetType)`: mapea `'entrada' -> ['G']`, `'inv_manual' -> ['T']`, `'desperdicio' | 'pedidos_desperdicio' -> ['Q', 'R']`, `'donaciones' -> ['X']`.
+     - `getPhysicalSheetsSettingKey(balanceDate)`: `'daily_physical_sheets_' + balanceDate`.
+     - `parsePhysicalSheetDocs(raw)` y `groupPhysicalSheetDocsByColumn(docs)`.
+  2. **API Segura de Almacenamiento & Consulta (`/api/commercial/inventory/physical-sheets/route.ts`):**
+     - Protegida por `verifySessionAndRole(req)` (mismo estándar que `extract-physical-sheet`).
+     - `GET ?date=YYYY-MM-DD`: retorna `{ success: true, docs }` desde `app_settings` (`daily_physical_sheets_${date}`).
+     - `GET ?action=signed-upload&fileName=...&balanceDate=...&sheetType=...`: genera URL firmada en `inventory-evidence/physical-sheets/${balanceDate}/${sheetType}/...` para archivos pesados (`> 3.2 MB`).
+     - `POST`: soporta `multipart/form-data` (sube `files` a `inventory-evidence/physical-sheets/...` y registra en `app_settings`) y `application/json` (registra archivos ya subidos vía `signedUrl`).
+  3. **Persistencia al Confirmar (`src/components/PhysicalSheetIngestModal.tsx`):**
+     - En `handleApproveAndCommit`, tras inyectar los ítems en BD, sube y registra los archivos confirmados en `/api/commercial/inventory/physical-sheets` (sin bloquear la confirmación contable si falla la red del adjunto).
+  4. **Indicador en Encabezado de Columna & Visor (`src/components/InventoryDailyBalanceTab.tsx`):**
+     - `loadDailyData` consulta `/api/commercial/inventory/physical-sheets?date=${balanceDate}` y agrupa por columna (`G`, `Q`, `R`, `T`, `X`).
+     - En cada encabezado `<th>` de columna con documentos cargados para `balanceDate`, muestra un botón compacto con `<FileText size={10} />` (y contador si `> 1`) + tooltip con nombres/usuario/hora. Al hacer clic abre el Modal Visor con soporte en línea para imágenes (`<img>`), PDFs (`<iframe>`) y descarga directa.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Confirmar una planilla física (`entrada`, `inv_manual`, `desperdicio`, `pedidos_desperdicio` o `donaciones`) guarda el archivo en `inventory-evidence/physical-sheets/${balanceDate}/${sheetType}/...` y lo registra en `daily_physical_sheets_${balanceDate}`.
+  - **GC-2:** Al recargar el Balance Diario en esa fecha, el encabezado de la columna impactada (`G`, `Q`/`R`, `T` o `X`) muestra el icono de documento cargado con tooltip informativo.
+  - **GC-3:** Hacer clic en el icono del encabezado abre el visor del documento (PDF/imagen/descarga) sin disparar el drag-and-drop ni el ordenamiento de la columna.

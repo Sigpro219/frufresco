@@ -81,6 +81,11 @@ import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { WorkCell } from '@/types/workCells';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { compareChildProducts } from '@/lib/productHierarchyUtils';
+import {
+    groupPhysicalSheetDocsByColumn,
+    type PhysicalSheetDocRecord,
+} from '@/lib/inventory/physicalSheetDocs';
+import { formatBogotaDate } from '@/lib/dateUtils';
 
 const renderCellLucideIcon = (cell?: WorkCell | null, size = 12) => {
     if (!cell) return <Layers size={size} />;
@@ -1041,6 +1046,13 @@ interface CommittedSaleData {
     const [isPhysicalSheetModalOpen, setIsPhysicalSheetModalOpen] = useState(false);
     const [isFastPlazaModalOpen, setIsFastPlazaModalOpen] = useState(false);
     const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+    const [physicalSheetDocs, setPhysicalSheetDocs] = useState<PhysicalSheetDocRecord[]>([]);
+    const [sheetDocsModalCol, setSheetDocsModalCol] = useState<string | null>(null);
+    const [activeSheetDocId, setActiveSheetDocId] = useState<string | null>(null);
+    const physicalDocsByCol = useMemo(
+        () => groupPhysicalSheetDocsByColumn(physicalSheetDocs),
+        [physicalSheetDocs]
+    );
 
     // Estado de Cierre Diario Oficial y Congelación Contable (SPEC.md v1.5.0)
     const [closingRecord, setClosingRecord] = useState<{
@@ -1309,6 +1321,30 @@ interface CommittedSaleData {
                     conflictCount: resolvedInitial.conflictProductIds.length,
                 });
                 setChecklistStatus(checklist);
+
+                // Escenario 589: Cargar documentos escaneados de planillas físicas de la fecha
+                try {
+                    const { data: { session } } = await supabase.auth.getSession();
+                    const docsRes = await fetch(
+                        `/api/commercial/inventory/physical-sheets?date=${encodeURIComponent(balanceDate)}`,
+                        {
+                            headers: session?.access_token
+                                ? { Authorization: `Bearer ${session.access_token}` }
+                                : {},
+                        }
+                    );
+                    if (docsRes.ok) {
+                        const docsJson = (await docsRes.json().catch(() => ({}))) as {
+                            success?: boolean;
+                            docs?: PhysicalSheetDocRecord[];
+                        };
+                        if (reqId === loadRequestIdRef.current) {
+                            setPhysicalSheetDocs(Array.isArray(docsJson.docs) ? docsJson.docs : []);
+                        }
+                    }
+                } catch {
+                    if (reqId === loadRequestIdRef.current) setPhysicalSheetDocs([]);
+                }
             } catch (prevErr) {
                 console.warn('No se pudo cargar conteo previo del día anterior:', prevErr);
             }
@@ -5922,6 +5958,42 @@ interface CommittedSaleData {
                                                 <span style={{ fontSize: '0.69rem', fontWeight: '800', letterSpacing: '0.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                                     {meta?.shortName || meta?.title || colKey}
                                                 </span>
+                                                {(physicalDocsByCol[colKey]?.length || 0) > 0 && (() => {
+                                                    const colDocs = physicalDocsByCol[colKey];
+                                                    const tooltipDocs = colDocs
+                                                        .map((d) => `${d.file_name} (${d.uploaded_by})`)
+                                                        .join('\n');
+                                                    return (
+                                                        <button
+                                                            type="button"
+                                                            draggable={false}
+                                                            onMouseDown={(e) => e.stopPropagation()}
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setSheetDocsModalCol(colKey);
+                                                                setActiveSheetDocId(colDocs[0]?.id || null);
+                                                            }}
+                                                            title={`Planilla(s) escaneada(s) en ${meta?.shortName || colKey} (${balanceDate}):\n${tooltipDocs}\n\nHaz clic para ver o descargar`}
+                                                            style={{
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '2px',
+                                                                padding: '1px 5px',
+                                                                borderRadius: '4px',
+                                                                border: '1px solid rgba(52, 211, 153, 0.5)',
+                                                                backgroundColor: 'rgba(16, 185, 129, 0.2)',
+                                                                color: '#6EE7B7',
+                                                                fontSize: '0.6rem',
+                                                                fontWeight: '800',
+                                                                cursor: 'pointer',
+                                                                flexShrink: 0,
+                                                            }}
+                                                        >
+                                                            <FileText size={10} strokeWidth={2.4} />
+                                                            {colDocs.length > 1 && <span>{colDocs.length}</span>}
+                                                        </button>
+                                                    );
+                                                })()}
                                                 {columnSort?.colKey === colKey && (
                                                     <span style={{ fontSize: '0.66rem', color: '#34D399', fontWeight: '900', flexShrink: 0 }}>
                                                         {columnSort.direction === 'asc' ? '↑' : '↓'}
@@ -6698,6 +6770,201 @@ interface CommittedSaleData {
                     <span>Tip: Usa <strong style={{ color: '#64748B' }}>Ctrl + F</strong> para búsqueda rápida en toda la sábana</span>
                 </div>
             </div>
+
+            {/* MODAL VISOR DE PLANILLAS ESCANEADAS POR COLUMNA (ESCENARIO 589) */}
+            {sheetDocsModalCol && (() => {
+                const colDocs = physicalDocsByCol[sheetDocsModalCol] || [];
+                const activeDoc = colDocs.find((d) => d.id === activeSheetDocId) || colDocs[0] || null;
+                const colMeta = COLUMN_METADATA[sheetDocsModalCol];
+                const isPdf = Boolean(
+                    activeDoc &&
+                        (activeDoc.mime_type?.includes('pdf') ||
+                            activeDoc.file_name.toLowerCase().endsWith('.pdf'))
+                );
+                const isImg = Boolean(
+                    activeDoc &&
+                        (activeDoc.mime_type?.startsWith('image/') ||
+                            /\.(png|jpe?g|webp|gif)$/i.test(activeDoc.file_name))
+                );
+                return (
+                    <div
+                        onClick={() => setSheetDocsModalCol(null)}
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            zIndex: 10000,
+                            backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                            backdropFilter: 'blur(3px)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '1.25rem',
+                        }}
+                    >
+                        <div
+                            onClick={(e) => e.stopPropagation()}
+                            style={{
+                                width: '100%',
+                                maxWidth: '920px',
+                                maxHeight: '90vh',
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '14px',
+                                border: '1px solid #CBD5E1',
+                                boxShadow: '0 25px 50px rgba(15, 23, 42, 0.35)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                overflow: 'hidden',
+                            }}
+                        >
+                            <div style={{
+                                padding: '0.85rem 1.25rem',
+                                backgroundColor: '#0F172A',
+                                color: '#F8FAFC',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '12px',
+                            }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <FileText size={18} style={{ color: '#34D399' }} />
+                                    <div>
+                                        <div style={{ fontSize: '0.9rem', fontWeight: '800' }}>
+                                            Planillas Escaneadas · Columna {sheetDocsModalCol} ({colMeta?.shortName || colMeta?.title || sheetDocsModalCol})
+                                        </div>
+                                        <div style={{ fontSize: '0.72rem', color: '#94A3B8' }}>
+                                            Fecha contable: {balanceDate} · {colDocs.length} documento(s) archivado(s)
+                                        </div>
+                                    </div>
+                                </div>
+                                <button
+                                    type="button"
+                                    onClick={() => setSheetDocsModalCol(null)}
+                                    style={{
+                                        border: 'none',
+                                        backgroundColor: 'rgba(255,255,255,0.12)',
+                                        color: '#F8FAFC',
+                                        borderRadius: '8px',
+                                        width: '32px',
+                                        height: '32px',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <X size={16} />
+                                </button>
+                            </div>
+
+                            {colDocs.length > 1 && (
+                                <div style={{
+                                    padding: '0.6rem 1.25rem',
+                                    backgroundColor: '#F8FAFC',
+                                    borderBottom: '1px solid #E2E8F0',
+                                    display: 'flex',
+                                    gap: '6px',
+                                    flexWrap: 'wrap',
+                                }}>
+                                    {colDocs.map((doc) => {
+                                        const isSel = activeDoc?.id === doc.id;
+                                        return (
+                                            <button
+                                                key={doc.id}
+                                                type="button"
+                                                onClick={() => setActiveSheetDocId(doc.id)}
+                                                style={{
+                                                    padding: '4px 10px',
+                                                    borderRadius: '8px',
+                                                    border: isSel ? '1.5px solid #059669' : '1px solid #CBD5E1',
+                                                    backgroundColor: isSel ? '#ECFDF5' : '#FFFFFF',
+                                                    color: isSel ? '#065F46' : '#334155',
+                                                    fontSize: '0.74rem',
+                                                    fontWeight: '700',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                {doc.file_name}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+
+                            {activeDoc ? (
+                                <div style={{ padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.75rem', overflowY: 'auto' }}>
+                                    <div style={{
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '10px',
+                                        flexWrap: 'wrap',
+                                        padding: '0.55rem 0.85rem',
+                                        backgroundColor: '#F1F5F9',
+                                        borderRadius: '8px',
+                                        fontSize: '0.76rem',
+                                        color: '#334155',
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+                                            <span style={{ fontWeight: '800', color: '#0F172A' }}>{activeDoc.file_name}</span>
+                                            <span>Cargado por: <strong>{activeDoc.uploaded_by}</strong></span>
+                                            <span>
+                                                Hora Bogotá:{' '}
+                                                <strong>
+                                                    {formatBogotaDate(activeDoc.created_at, { hour: '2-digit', minute: '2-digit' }, activeDoc.created_at)}
+                                                </strong>
+                                            </span>
+                                        </div>
+                                        <a
+                                            href={activeDoc.public_url}
+                                            target="_blank"
+                                            rel="noopener noreferrer"
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                padding: '5px 10px',
+                                                borderRadius: '7px',
+                                                backgroundColor: '#059669',
+                                                color: '#FFFFFF',
+                                                fontWeight: '800',
+                                                fontSize: '0.74rem',
+                                                textDecoration: 'none',
+                                            }}
+                                        >
+                                            <ExternalLink size={13} />
+                                            <span>Abrir / Descargar</span>
+                                        </a>
+                                    </div>
+
+                                    {isImg ? (
+                                        <div style={{ display: 'flex', justifyContent: 'center', backgroundColor: '#0F172A', borderRadius: '10px', padding: '0.75rem' }}>
+                                            <img
+                                                src={activeDoc.public_url}
+                                                alt={activeDoc.file_name}
+                                                style={{ maxWidth: '100%', maxHeight: '62vh', objectFit: 'contain', borderRadius: '6px' }}
+                                            />
+                                        </div>
+                                    ) : isPdf ? (
+                                        <iframe
+                                            src={activeDoc.public_url}
+                                            title={activeDoc.file_name}
+                                            style={{ width: '100%', height: '62vh', border: '1px solid #CBD5E1', borderRadius: '10px', backgroundColor: '#F8FAFC' }}
+                                        />
+                                    ) : (
+                                        <div style={{ padding: '2rem', textAlign: 'center', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px dashed #CBD5E1', color: '#475569', fontSize: '0.84rem' }}>
+                                            Vista previa no disponible para este formato. Usa el botón <strong>Abrir / Descargar</strong> para consultar el archivo original.
+                                        </div>
+                                    )}
+                                </div>
+                            ) : (
+                                <div style={{ padding: '2rem', textAlign: 'center', color: '#64748B', fontSize: '0.85rem' }}>
+                                    No hay planillas archivadas para esta columna en {balanceDate}.
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* MODAL LIGHTBOX PARA VISUALIZAR FOTO DE EVIDENCIA */}
             {previewImageUrl && (
