@@ -100,19 +100,21 @@ export function buildOrderDispatchSnapshot(
     reason: 'launch_operation' | 'contingency_print',
     frozenAtIso: string = new Date().toISOString()
 ): OrderDispatchSnapshot {
-    const snapshotItems: DispatchSnapshotItem[] = items.map((it) => ({
-        order_item_id: it.id,
-        product_id: it.product_id,
-        quantity: Number(it.quantity) || 0,
-        unit: it.unit || 'Kg',
-        unit_price: Number(it.unit_price) || 0,
-        variant_label: it.variant_label ?? null,
-        nickname: it.nickname ?? null,
-        selected_options:
-            it.selected_options && typeof it.selected_options === 'object'
-                ? { ...it.selected_options }
-                : null,
-    }));
+    const snapshotItems: DispatchSnapshotItem[] = items
+        .filter((it) => Number.isFinite(Number(it.quantity)) && Number(it.quantity) > 0)
+        .map((it) => ({
+            order_item_id: it.id,
+            product_id: it.product_id,
+            quantity: Number(it.quantity),
+            unit: it.unit || 'Kg',
+            unit_price: Number(it.unit_price) || 0,
+            variant_label: it.variant_label ?? null,
+            nickname: it.nickname ?? null,
+            selected_options:
+                it.selected_options && typeof it.selected_options === 'object'
+                    ? { ...it.selected_options }
+                    : null,
+        }));
 
     return {
         version: 1,
@@ -232,22 +234,24 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
         }
     }
 
-    const projectedItems: RemissionProjectableItem[] = snapshot.items.map((snapIt) => {
-        const matchedLive = byItemId.get(snapIt.order_item_id) || byProductId.get(snapIt.product_id);
-        const fallbackProd = productsById?.get(snapIt.product_id);
-        return {
-            ...(matchedLive || {}),
-            id: snapIt.order_item_id,
-            product_id: snapIt.product_id,
-            quantity: snapIt.quantity,
-            unit: snapIt.unit,
-            unit_price: snapIt.unit_price,
-            variant_label: snapIt.variant_label ?? undefined,
-            nickname: snapIt.nickname ?? undefined,
-            selected_options: snapIt.selected_options,
-            products: matchedLive?.products ?? fallbackProd ?? { name: snapIt.nickname || 'Producto' },
-        };
-    });
+    const projectedItems: RemissionProjectableItem[] = snapshot.items
+        .filter((snapIt) => Number.isFinite(Number(snapIt.quantity)) && Number(snapIt.quantity) > 0)
+        .map((snapIt) => {
+            const matchedLive = byItemId.get(snapIt.order_item_id) || byProductId.get(snapIt.product_id);
+            const fallbackProd = productsById?.get(snapIt.product_id);
+            return {
+                ...(matchedLive || {}),
+                id: snapIt.order_item_id,
+                product_id: snapIt.product_id,
+                quantity: snapIt.quantity,
+                unit: snapIt.unit,
+                unit_price: snapIt.unit_price,
+                variant_label: snapIt.variant_label ?? undefined,
+                nickname: snapIt.nickname ?? undefined,
+                selected_options: snapIt.selected_options,
+                products: matchedLive?.products ?? fallbackProd ?? { name: snapIt.nickname || 'Producto' },
+            };
+        });
 
     return {
         ...order,

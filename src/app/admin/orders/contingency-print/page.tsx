@@ -1007,7 +1007,13 @@ function ContingencyPrintContent() {
             ? withoutPickup.filter(o => !isOrderInvoiceRequiredForPrint(o))
             : withoutPickup;
         if (mode !== 'remissions') return base;
-        return base.map((o) => projectOrderFromDispatchSnapshot(o, snapshotProductsMap));
+        return base.map((o) => {
+            const projected = projectOrderFromDispatchSnapshot(o, snapshotProductsMap);
+            return {
+                ...projected,
+                order_items: (projected.order_items || []).filter((it: any) => Number(it.quantity || 0) > 0),
+            };
+        });
     }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides, snapshotProductsMap]);
 
     const totalRemissionSheets = useMemo(() => {
@@ -1797,7 +1803,9 @@ function ContingencyPrintContent() {
                         ? getOrderSpaceDisplayLabel(order, orders)
                         : 'S/A';
                     // Ordenamiento Canónico Escenario 299: productos con precio comercial > 0 arriba (A-Z), productos a $0 COP al final (A-Z)
-                    const items = [...(order.order_items || [])].sort((a: any, b: any) => {
+                    const items = [...(order.order_items || [])]
+                        .filter((it: any) => Number(it.quantity || 0) > 0)
+                        .sort((a: any, b: any) => {
                         const priceA = Number(a.unit_price || 0);
                         const priceB = Number(b.unit_price || 0);
                         const priceDiff = (priceB > 0 ? 1 : 0) - (priceA > 0 ? 1 : 0);

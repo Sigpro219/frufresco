@@ -212,3 +212,69 @@ test('GC-6: extractDispatchSnapshot & projectOrderFromDispatchSnapshot ignore fo
     // Retrocompatibilidad sin orderCreatedAt
     assert.ok(extractDispatchSnapshot(childReplacementOrder.logistics_data));
 });
+
+test('Escenario 590 GC-2: buildOrderDispatchSnapshot y projectOrderFromDispatchSnapshot omiten ítems con quantity <= 0', () => {
+    const snap = buildOrderDispatchSnapshot(
+        { total: 30000, subtotal: 30000, tax: 0, total_weight_kg: 2 },
+        [
+            {
+                id: 'item-valid',
+                product_id: 'prod-aguacate',
+                quantity: 2,
+                unit: 'Kg',
+                unit_price: 15000,
+                variant_label: null,
+                nickname: null,
+                selected_options: null,
+            },
+            {
+                id: 'item-zero',
+                product_id: 'prod-champinon',
+                quantity: 0,
+                unit: 'Kg',
+                unit_price: 39000,
+                variant_label: 'entero',
+                nickname: null,
+                selected_options: null,
+            },
+        ],
+        { id: 'u1', name: 'Operador' },
+        'contingency_print',
+        '2026-12-09T12:00:00.000Z'
+    );
+
+    assert.equal(snap.items.length, 1);
+    assert.equal(snap.items[0].product_id, 'prod-aguacate');
+
+    // Simular snapshot histórico ya congelado en BD con quantity: 0 (como #2954)
+    const legacyCorruptSnap = {
+        ...snap,
+        items: [
+            ...snap.items,
+            {
+                order_item_id: 'legacy-zero',
+                product_id: 'prod-champinon',
+                quantity: 0,
+                unit: 'Kg',
+                unit_price: 39000,
+                variant_label: 'entero',
+                nickname: null,
+                selected_options: null,
+            },
+        ],
+    };
+
+    const projected = projectOrderFromDispatchSnapshot({
+        id: 'order-2954',
+        created_at: '2026-12-08T23:07:35.000Z',
+        total: 30000,
+        subtotal: 30000,
+        tax: 0,
+        total_weight_kg: 2,
+        logistics_data: { dispatch_snapshot: legacyCorruptSnap },
+        order_items: [],
+    });
+
+    assert.equal(projected.order_items?.length, 1);
+    assert.equal(projected.order_items?.[0].product_id, 'prod-aguacate');
+});

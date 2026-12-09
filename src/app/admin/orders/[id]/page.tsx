@@ -474,6 +474,13 @@ export default function OrderDetailPage() {
     // --- SAVE CHANGES ---
 
     const handleSaveChanges = async () => {
+        const zeroOrInvalidItem = editItems.find(
+            (it: any) => !Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0
+        );
+        if (zeroOrInvalidItem) {
+            alert(`Cantidad inválida en "${(zeroOrInvalidItem as any).product?.name || 'producto'}": debe ser mayor a 0. Si deseas quitarlo, elimínalo de la lista.`);
+            return;
+        }
         setSaving(true);
         try {
             const agreementDiscountPct = extractAgreementDiscountPct(

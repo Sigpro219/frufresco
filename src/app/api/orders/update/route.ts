@@ -186,6 +186,16 @@ export async function POST(req: Request) {
         return clean;
       });
 
+      const invalidQtyItem = sanitizedItems.find(
+        (it) => it.quantity !== undefined && (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0)
+      );
+      if (invalidQtyItem) {
+        return NextResponse.json(
+          { success: false, error: 'Cantidad inválida: todos los productos del pedido deben tener cantidad mayor a 0.' },
+          { status: 400 }
+        );
+      }
+
       const existingItems = sanitizedItems.filter((it) => Boolean(it.id));
       const newItems = sanitizedItems.filter((it) => !it.id);
 

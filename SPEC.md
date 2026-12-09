@@ -21490,3 +21490,40 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Confirmar una planilla física (`entrada`, `inv_manual`, `desperdicio`, `pedidos_desperdicio` o `donaciones`) guarda el archivo en `inventory-evidence/physical-sheets/${balanceDate}/${sheetType}/...` y lo registra en `daily_physical_sheets_${balanceDate}`.
   - **GC-2:** Al recargar el Balance Diario en esa fecha, el encabezado de la columna impactada (`G`, `Q`/`R`, `T` o `X`) muestra el icono de documento cargado con tooltip informativo.
   - **GC-3:** Hacer clic en el icono del encabezado abre el visor del documento (PDF/imagen/descarga) sin disparar el drag-and-drop ni el ordenamiento de la columna.
+
+---
+
+### Deuda Técnica & Poka-Yokes Pendientes (Hallazgos Gemba SAC/PQRs — 2026-12-09)
+- **Estado:** 🟡 PENDIENTE DECISIÓN CTO/PO (Registrado para diseño e implementación)
+1. **Anti-Doble Reclamo / Cap Acumulado por Ítem en `billing_returns` & Opción 4 (`#0812_2962`):**
+   - **Hallazgo:** Sobre el pedido `#0812_2962` se radicaron y cerraron dos PQRs duplicadas (`#830ebf04` y `#ed3b46e2`) por `2.26 Kg` de `#42 Jengibre` cada una, acumulando `4.52 Kg` reclamados sobre `3 Kg` pedidos y descontando dos veces. (`#ed3b46e2` fue revertida en BD a `pending` el `2026-12-09` restaurando el total a `$925.446`).
+   - **Poka-Yoke requerido:** Bloquear en `FinancialAdjustmentModal.tsx` (y validar en backend/guardia) cualquier ajuste en Opción 4 / `billing_returns` donde `sum(quantity_returned previa) + nueva_cantidad > order_item.quantity`, además de alertar si ya existe otra PQR activa/resuelta para el mismo `(order_id, product_id)`.
+2. **Ítems en `$0` (Tarifa Pendiente / Fuera de Acuerdo) en Opción 4 (`#2776` / PQR `#89f7b908`):**
+   - **Hallazgo:** Cuando un ítem entra fuera de acuerdo con `unit_price = 0` (`#794 Granada` en `#2776`), Opción 4 deshabilita **"Aplicar Ajuste a Factura"** (`calculatedCreditAmount <= 0`) sin explicar que el ítem no tiene saldo a descontar o sin ofrecer ruta directa de cierre operativo sin impacto financiero.
+   - **Poka-Yoke requerido:** Decidir entre (a) mostrar alerta explícita *"Ítem en $0 (Tarifa Pendiente) — usa Cierre sin impacto financiero o valoriza primero"* o (b) habilitar cierre administrativo directo cuando la afectación financiera neta es `$0`.
+3. **Claridad de Auto-Cierre en Opción 4 vs `Habilitar Rectificación` (`#2941` / `SAC-0471`):**
+   - **Hallazgo:** Al ejecutar Opción 4, `FinancialAdjustmentModal.tsx` marca `status = 'resolved'` automáticamente, y al reabrir el caso la usuaria lo percibe como "bloqueado" (`CERRADO • SOLO LECTURA`) sin advertir que ya fue cerrado y que puede usar `🔓 Habilitar Rectificación` para editar Paso 3 sin duplicar descuentos.
+   - **Poka-Yoke requerido:** Confirmación/toast explícito tras Opción 4 (*"PQR cerrada automáticamente y ajuste aplicado"*) y micro-guía contextual en el banner de solo lectura.
+
+---
+
+### Escenario 590: Blindaje Integral Anti-Cantidad Cero (`quantity <= 0`) en Pedidos, Snapshot y Remisiones
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-09)
+- **Origen Operativo (Gemba Remisiones — Pedido `#0812_2954`):**
+  - Erradicar de raíz que un ítem con `quantity <= 0` pueda persistirse en `order_items`, congelarse en `dispatch_snapshot` o imprimirse como `CANT. 0 | TOTAL $0` en remisiones/alistamiento (sin colisionar con anulaciones de `Escenario 55`, que eliminan de `order_items` y archivan en `cancelled_items`).
+- **Contrato Técnico (4 Eslabones):**
+  1. **Ingesta & Creación (`src/app/admin/orders/create/page.tsx`):**
+     - `addToCartDirectly`, `handleDirectConfirmOrder`, `handleConfirmImport` y `handleSubmit` validan y bloquean cualquier ítem con `!Number.isFinite(qty) || qty <= 0` antes de insertar en `order_items`.
+  2. **Edición & Backend (`src/app/admin/orders/[id]/page.tsx` + `src/app/api/orders/update/route.ts`):**
+     - `handleSaveChanges` bloquea ítems con `quantity <= 0` antes de enviar.
+     - `POST /api/orders/update` rechaza con **HTTP `400`** cualquier elemento de `items` con `!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0` (con mensaje claro para el operador).
+  3. **Snapshot Inmutable & Proyección (`src/lib/orders/dispatchSnapshot.ts` + `tests/orders/dispatchSnapshot.test.ts`):**
+     - `buildOrderDispatchSnapshot` filtra `Number(it.quantity) > 0` para no congelar líneas en `0`.
+     - `projectOrderFromDispatchSnapshot` filtra `Number(it.quantity) > 0` al proyectar, saneando snapshots históricos ya congelados (como `#2954`).
+  4. **Impresores (`src/app/admin/orders/contingency-print/page.tsx` + `src/app/admin/orders/alistamiento-print/page.tsx`):**
+     - Excluyen ítems con `Number(quantity || 0) <= 0` antes de contar `itemsCount`, paginar (`paginateRemissionItems`) y renderizar tablas de remisión o alistamiento.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `POST /api/orders/update` con un ítem `quantity: 0` responde HTTP `400` y no persiste `0` en `order_items`.
+  - **GC-2:** `buildOrderDispatchSnapshot` y `projectOrderFromDispatchSnapshot` omiten cualquier ítem con `quantity <= 0` (test unitario automatizado).
+  - **GC-3:** En `contingency-print` y `alistamiento-print`, un pedido con un ítem histórico en `quantity: 0` no lo cuenta ni lo imprime en la remisión.
+

@@ -1976,6 +1976,11 @@ function CreateOrderContent() {
         const resolvedUnit = unit || product.unit_of_measure || 'Kg';
         const baseQty = isProdKg ? parseFloat((qty * resolvedFactor).toFixed(3)) : qty;
 
+        if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(baseQty) || baseQty <= 0) {
+            showToast(`La cantidad para ${product.name} debe ser mayor a 0`, 'error');
+            return;
+        }
+
         // Poka-Yoke: Validar cantidad mínima de venta para productos por peso
         const minAllowedKg = getProductMinSaleKg(product);
         if (minAllowedKg !== null && baseQty < minAllowedKg - 0.0001) {
@@ -4366,6 +4371,13 @@ function CreateOrderContent() {
             // 5. Inserción atómica en base de datos (Escenario 466: Split A/B cuando mezcla dentro y fuera de acuerdo)
             const hasMixedDirectSplit = hasActiveB2BAgreement && !isGiftRemissionClient && agreementItemsData.length > 0 && offAgreementItemsData.length > 0;
             const primaryItemsList = hasMixedDirectSplit ? agreementItemsData : sortedItemsDataForInsert;
+            const invalidDirectItem = sortedItemsDataForInsert.find(
+                (it: any) => !Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0
+            );
+            if (invalidDirectItem) {
+                showToast('Todos los productos del pedido deben tener cantidad mayor a 0.', 'error');
+                return;
+            }
             const primaryWeightKg = hasMixedDirectSplit ? totalWeightKg : (totalWeightKg + offAgreementWeightKg);
             const primaryDirectAdminNotes = hasMixedDirectSplit ? baseAdminNotes : finalAdminNotes;
 
@@ -4564,6 +4576,17 @@ function CreateOrderContent() {
     };
 
     const handleConfirmImport = async () => {
+        const invalidImportItem = stagedItems.find(
+            (i) => i.suggestedProduct && (!Number.isFinite(Number(i.quantity)) || Number(i.quantity) <= 0)
+        );
+        if (invalidImportItem) {
+            showToast(
+                `Cantidad inválida en "${invalidImportItem.suggestedProduct?.name || invalidImportItem.originalName}": debe ser mayor a 0 antes de importar.`,
+                'error'
+            );
+            return;
+        }
+
         // 1. Validación de Seguridad según el Canal (B2B vs B2C Hogar)
         if (clientType === 'B2B') {
             if (!selectedClient) {
@@ -5103,6 +5126,14 @@ function CreateOrderContent() {
         }
 
         if (cart.length === 0) return showToast('El pedido debe tener al menos un producto');
+
+        const zeroQtyCartItem = cart.find(item => {
+            const q = parseFloat(String(item.qty ?? '').replace(',', '.'));
+            return !Number.isFinite(q) || q <= 0;
+        });
+        if (zeroQtyCartItem) {
+            return showToast(`Cantidad inválida en "${zeroQtyCartItem.product.name}": debe ser mayor a 0.`, 'error');
+        }
 
         // SDD Escenario 312 / 332 / 479: Permitir guardado a $0 COP en Clientes B2B (Tarifa Pendiente / Remisión Fuera de Acuerdo) y Reposiciones/Obsequios
         const hasActiveAgreementSplit = clientType === 'B2B' && agreementProductIds.size > 0;

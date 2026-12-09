@@ -603,6 +603,7 @@ export default function AlistamientoSabanaPrintPage() {
                 const parentPid = o.profiles?.parent_id;
 
                 (o.order_items || []).forEach((it: any) => {
+                    if (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0) return;
                     const resolvedProdId = it.product_id || it.products?.id;
                     const exc = (pid && resolvedProdId ? nicknamesMap[`${pid}::${resolvedProdId}`] : undefined)
                         || (parentPid && resolvedProdId ? nicknamesMap[`${parentPid}::${resolvedProdId}`] : undefined);
