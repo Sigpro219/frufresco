@@ -1497,6 +1497,13 @@ export default function ProcurementPage() {
     }
   };
 
+  const isPurchaseResolvableForCancel = (p: any): boolean => {
+    if (!p || p.voided_at) return false;
+    if (['received_ok', 'received_partial', 'received_rejected'].includes(p.status || '')) return false;
+    if (p.status === 'rejected' && String(p.rejection_reason || '').includes('[COQ_ESCALADO]')) return false;
+    return true;
+  };
+
   const mapPurchaseToCancellable = (p: any): CancellablePurchase => {
     const catProd = catalogById[p.product_id];
     const taskMatch = tasks.find((t) => t.id === p.task_id || t.product_id === p.product_id);
@@ -1522,6 +1529,13 @@ export default function ProcurementPage() {
   ) => {
     setCancellingPurchase(true);
     try {
+      const { data: prevPurchaseRow } = await supabase
+        .from('purchases')
+        .select('status')
+        .eq('id', purchase.id)
+        .maybeSingle();
+      const wasAlreadyRejected = prevPurchaseRow?.status === 'rejected';
+
       const nowIso = new Date().toISOString();
       let voidedDispatchId: string | null = null;
       if (resolution === 'credit_voided' || resolution === 'cash_returned') {
@@ -1613,7 +1627,7 @@ export default function ProcurementPage() {
         }
       }
 
-      if (purchase.task_id) {
+      if (purchase.task_id && !wasAlreadyRejected) {
         const { data: taskRow } = await supabase
           .from('procurement_tasks')
           .select('id, total_requested, total_purchased, unit')
@@ -1658,11 +1672,17 @@ export default function ProcurementPage() {
       ]);
 
       showToast(
-        resolution === 'cash_returned'
-          ? 'Compra anulada: efectivo sumado al Saldo y tarea reabierta.'
-          : resolution === 'credit_voided'
-            ? 'Compra a crédito anulada y tarea reabierta.'
-            : 'Saldo pendiente enviado a Tesorería CoQ y tarea reabierta.',
+        wasAlreadyRejected
+          ? resolution === 'cash_returned'
+            ? 'Rechazo liquidado: efectivo devuelto al Saldo.'
+            : resolution === 'credit_voided'
+              ? 'Crédito de compra rechazada anulado.'
+              : 'Saldo pendiente de compra rechazada enviado a Tesorería CoQ.'
+          : resolution === 'cash_returned'
+            ? 'Compra anulada: efectivo sumado al Saldo y tarea reabierta.'
+            : resolution === 'credit_voided'
+              ? 'Compra a crédito anulada y tarea reabierta.'
+              : 'Saldo pendiente enviado a Tesorería CoQ y tarea reabierta.',
         'success'
       );
     } catch (err: any) {
@@ -2375,7 +2395,7 @@ export default function ProcurementPage() {
         }
 
         const expectedHandCash = hudReceived - hudSpent;
-        const activeCancellableCount = buyerDayPurchases.filter((p: any) => p.status !== 'rejected').length;
+        const activeCancellableCount = buyerDayPurchases.filter(isPurchaseResolvableForCancel).length;
         const nextSortMode: Record<BuyerSortMode, BuyerSortMode> = {
           route: "alerts",
           alerts: "alpha",
@@ -3749,7 +3769,7 @@ export default function ProcurementPage() {
                                   Ver Vale
                                 </a>
                               )}
-                              {!purchase.voided_at && !['rejected', 'received_ok', 'received_partial', 'received_rejected'].includes(purchase.status || '') && (
+                              {isPurchaseResolvableForCancel(purchase) && (
                                 <button
                                   type="button"
                                   onClick={() => setCancelTargetPurchase(mapPurchaseToCancellable(purchase))}
@@ -3768,7 +3788,7 @@ export default function ProcurementPage() {
                                   }}
                                 >
                                   <RotateCcw size={12} />
-                                  Devolver / Anular
+                                  {purchase.status === 'rejected' ? 'Liquidar Rechazo' : 'Devolver / Anular'}
                                 </button>
                               )}
                             </div>
@@ -5797,7 +5817,7 @@ export default function ProcurementPage() {
             sublabel: 'Anular compra cancelada por vendedor (Caso Pimentón)',
             icon: <Receipt size={18} />,
             accent: 'green',
-            badge: buyerDayPurchases.filter((p: any) => p.status !== 'rejected').length,
+            badge: buyerDayPurchases.filter(isPurchaseResolvableForCancel).length,
             onClick: () => setShowTodayPurchasesSheet(true),
           },
           ...(activeCashBudgetObj
@@ -5868,7 +5888,7 @@ export default function ProcurementPage() {
         receivedCash={receivedCash}
         spentCash={spentCash}
         purchases={buyerDayPurchases
-          .filter((p: any) => p.status !== 'rejected')
+          .filter(isPurchaseResolvableForCancel)
           .map(mapPurchaseToCancellable)}
         onClose={() => setShowTodayPurchasesSheet(false)}
         onSelectCancel={(p) => {

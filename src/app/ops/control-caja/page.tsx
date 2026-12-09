@@ -144,7 +144,7 @@ export default function OpsControlCajaPage() {
       let purchases: any[] = [];
       const purchaseSelect = `
         id, task_id, product_id, provider_id, quantity, unit_price, purchase_unit, total_cost,
-        voucher_image_url, payment_method, budget_id, created_at, notes, status,
+        voucher_image_url, payment_method, budget_id, created_at, notes, status, rejection_reason,
         products(name, unit_of_measure),
         providers(name)
       `;
@@ -154,7 +154,6 @@ export default function OpsControlCajaPage() {
           .from('purchases')
           .select(purchaseSelect)
           .is('voided_at', null)
-          .neq('status', 'rejected')
           .or(`task_id.in.(${taskIds.join(',')}),budget_id.in.(${budgetIds.join(',')})`)
           .order('created_at', { ascending: false });
         if (error) throw error;
@@ -164,7 +163,6 @@ export default function OpsControlCajaPage() {
           .from('purchases')
           .select(purchaseSelect)
           .is('voided_at', null)
-          .neq('status', 'rejected')
           .in('task_id', taskIds)
           .order('created_at', { ascending: false });
         if (error) throw error;
@@ -174,7 +172,6 @@ export default function OpsControlCajaPage() {
           .from('purchases')
           .select(purchaseSelect)
           .is('voided_at', null)
-          .neq('status', 'rejected')
           .in('budget_id', budgetIds)
           .order('created_at', { ascending: false });
         if (error) throw error;

@@ -5,10 +5,12 @@ import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/authContext';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
+import OpsMenuSheet, { type OpsMenuAction } from '@/components/ops/OpsMenuSheet';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { CATEGORY_MAP } from '@/lib/constants';
-import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
+import { canAccessRecepcionSupervisor, computeTargetMass, sanitizeDecimalInput } from '@/lib/ops/recepcionMassHelper';
 import {
   addBogotaDays,
   formatBogotaDate,
@@ -18,7 +20,6 @@ import {
 import { 
   Calendar, 
   BookOpen, 
-  ChevronUp, 
   List, 
   Apple, 
   Package, 
@@ -45,7 +46,8 @@ import {
   Wrench,
   TrendingUp,
   AlertOctagon,
-  AlertCircle
+  AlertCircle,
+  ShieldCheck
 } from 'lucide-react';
 
 // Interfaces
@@ -109,9 +111,10 @@ export default function ReceptionPage() {
     const [activeTab, setActiveTab] = useState<'transport' | 'received'>('transport');
     const [targetDateLabel, setTargetDateLabel] = useState('');
     const [activeCategory, setActiveCategory] = useState<string>('Todas');
+    const [showMenuSheet, setShowMenuSheet] = useState(false);
     const [showFilterGrid, setShowFilterGrid] = useState(false);
     const [showGuide, setShowGuide] = useState(false);
-    const [guideStep, setGuideStep] = useState(0);
+    const [previousItemStatus, setPreviousItemStatus] = useState<string>('picked_up');
     const [expandedVouchers, setExpandedVouchers] = useState<Record<string, boolean>>({});
     const [rejectionFile, setRejectionFile] = useState<File | null>(null);
     const [rejectionPreview, setRejectionPreview] = useState<string | null>(null);
@@ -127,6 +130,7 @@ export default function ReceptionPage() {
     };
 
     const { profile } = useAuth();
+    const isSupervisorAllowed = canAccessRecepcionSupervisor(profile);
 
     const customPermsNormalized = (profile?.custom_permissions || []).map((p: string) => p.toLowerCase());
     const hasCategoryRestrictions = customPermsNormalized.some(p => p.startsWith('ops.recepcion.category:'));
@@ -189,9 +193,6 @@ export default function ReceptionPage() {
         const month = formatBogotaDate(safeDate, { month: 'short' });
         return `${dayName.charAt(0).toUpperCase() + dayName.slice(1)} ${dayNum} ${month}`;
     };
-
-    const timeString = formatBogotaDate(new Date(), { hour: '2-digit', minute: '2-digit', hour12: false });
-    const isLocked = false; // Suspended for today
 
     useEffect(() => {
         fetchIncoming();
@@ -274,14 +275,17 @@ export default function ReceptionPage() {
     };
 
     const handleStartReception = async (item: Purchase) => {
-        // Al hacer click, lo pasamos a "En Recepción" y abrimos modal
+        // Al hacer click, guardamos el estado previo y lo pasamos a "En Recepción"
         try {
+            const prevStatus = item.status || 'picked_up';
+            setPreviousItemStatus(prevStatus);
             if (item.status !== 'receiving') {
-                await supabase
+                const { error: startErr } = await supabase
                     .from('purchases')
                     .update({ status: 'receiving' })
                     .eq('id', item.id);
-                item.status = 'receiving'; // Update local
+                if (startErr) throw startErr;
+                item.status = 'receiving';
             }
             setSelectedItem(item);
             setInputQty('');
@@ -327,7 +331,8 @@ export default function ReceptionPage() {
                 setValidationMessage('Diferencia detectada. Por favor, pese nuevamente.');
                 setInputQty(''); // Limpiar para obligar a re-escribir
             } else {
-                // Segundo fallo
+                // Segundo fallo: habilitar intento > 1 para confirmar parcial o rechazar
+                setAttemptCount((prev) => prev + 1);
                 setValidationMessage('Diferencia confirmada. Proceda con validación de excepción.');
             }
         }
@@ -364,8 +369,35 @@ export default function ReceptionPage() {
             };
             if (finalReason) updateData.rejection_reason = finalReason;
 
-            // Use inputQty if available (as a number), otherwise fallback to the expected quantity
-            const receivedQty = inputQty ? parseFloat(inputQty) : (selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity);
+            // Validar peso real en báscula (prohibido fallback a expected en parciales)
+            const expected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+            const parsedInput = parseFloat(inputQty);
+            const lastAttemptVal = attemptHistory.length > 0 ? attemptHistory[attemptHistory.length - 1].value : NaN;
+            let receivedQty = Number.isFinite(parsedInput) && parsedInput > 0 ? parsedInput : expected;
+            if (finalStatus === 'received_partial') {
+                const partialVal =
+                    Number.isFinite(parsedInput) && parsedInput > 0
+                        ? parsedInput
+                        : Number.isFinite(lastAttemptVal) && lastAttemptVal > 0
+                            ? lastAttemptVal
+                            : NaN;
+                if (!Number.isFinite(partialVal) || partialVal <= 0) {
+                    showRecepcionToast('Ingresa el peso real medido en báscula antes de confirmar parcial.', 'error');
+                    setProcessing(false);
+                    return;
+                }
+                receivedQty = partialVal;
+            }
+
+            // Validar existencia de bodega activa ANTES de mutar purchases o Kardex
+            const { data: warehouseData, error: whErr } = await supabase
+                .from('warehouses')
+                .select('id')
+                .limit(1)
+                .maybeSingle();
+            if (whErr || !warehouseData?.id) {
+                throw new Error(whErr?.message || 'No se encontró bodega activa para registrar el movimiento.');
+            }
 
             // 1. Update purchase status
             const { error: purchaseError } = await supabase
@@ -377,37 +409,35 @@ export default function ReceptionPage() {
 
             // Escenario 540: Cerrar despacho de recogida solo cuando Recepción finaliza todos sus ítems entregados
             if (selectedItem.pickup_dispatch_id) {
-                try {
-                    const { data: dispatchItems } = await supabase
-                        .from('purchases')
-                        .select('id, status')
-                        .eq('pickup_dispatch_id', selectedItem.pickup_dispatch_id)
-                        .neq('status', 'rejected')
-                        .is('voided_at', null);
+                const { data: dispatchItems, error: dispItemsErr } = await supabase
+                    .from('purchases')
+                    .select('id, status')
+                    .eq('pickup_dispatch_id', selectedItem.pickup_dispatch_id)
+                    .neq('status', 'rejected')
+                    .is('voided_at', null);
+                if (dispItemsErr) throw dispItemsErr;
 
-                    const allReceived =
-                        Array.isArray(dispatchItems) &&
-                        dispatchItems.length > 0 &&
-                        dispatchItems.every((di) =>
-                            ['received_ok', 'received_review', 'received_rejected'].includes(String(di.status || ''))
-                        );
+                const allReceived =
+                    Array.isArray(dispatchItems) &&
+                    dispatchItems.length > 0 &&
+                    dispatchItems.every((di) =>
+                        ['received_ok', 'received_review', 'received_rejected'].includes(String(di.status || ''))
+                    );
 
-                    if (allReceived) {
-                        await supabase
-                            .from('pickup_dispatches')
-                            .update({
-                                status: 'received_closed',
-                                received_closed_at: new Date().toISOString(),
-                            })
-                            .eq('id', selectedItem.pickup_dispatch_id);
-                    }
-                } catch (dispatchCloseErr) {
-                    console.warn('Error verificando cierre de pickup_dispatch:', dispatchCloseErr);
+                if (allReceived) {
+                    const { error: dispCloseErr } = await supabase
+                        .from('pickup_dispatches')
+                        .update({
+                            status: 'received_closed',
+                            received_closed_at: new Date().toISOString(),
+                        })
+                        .eq('id', selectedItem.pickup_dispatch_id);
+                    if (dispCloseErr) throw dispCloseErr;
                 }
             }
 
             // Resolve any active provider novelties for this purchase (e.g. quality warnings from pickup)
-            await supabase
+            const { error: resNovErr } = await supabase
                 .from('provider_novelties')
                 .update({
                     resolved: true,
@@ -416,6 +446,7 @@ export default function ReceptionPage() {
                 })
                 .eq('purchase_id', selectedItem.id)
                 .eq('resolved', false);
+            if (resNovErr) throw resNovErr;
 
             // Reopen buyer task and log provider novelty if rejected in receiving
             if (finalStatus === 'received_rejected' && selectedItem.task_id) {
@@ -427,9 +458,8 @@ export default function ReceptionPage() {
                     .eq('id', selectedItem.task_id)
                     .single();
 
-                if (taskFetchError) {
-                    console.error('Error fetching procurement task:', taskFetchError);
-                } else if (task) {
+                if (taskFetchError) throw taskFetchError;
+                if (task) {
                     let baseQtyToDeductConverted = baseQtyToDeduct;
 
                     if (selectedItem.product.unit_of_measure && task.unit && selectedItem.product.unit_of_measure !== task.unit) {
@@ -441,23 +471,15 @@ export default function ReceptionPage() {
                             .eq('to_unit', task.unit)
                             .maybeSingle();
 
-                        if (convErr) {
-                            console.error('Error fetching conversion factor:', convErr);
-                        } else if (convData && parseFloat(convData.conversion_factor) > 0) {
+                        if (convErr) throw convErr;
+                        if (convData && parseFloat(convData.conversion_factor) > 0) {
                             baseQtyToDeductConverted = baseQtyToDeduct * parseFloat(convData.conversion_factor);
                         }
                     }
 
-                    const newPurchased = Math.max(0, (task.total_purchased || 0) - baseQtyToDeductConverted);
-                    
-                    let newTaskStatus = 'pending';
-                    if (newPurchased > 0) {
-                        if (newPurchased >= task.total_requested) {
-                            newTaskStatus = 'completed';
-                        } else {
-                            newTaskStatus = 'partial';
-                        }
-                    }
+                    const newPurchased = Math.max(0, Number(((task.total_purchased || 0) - baseQtyToDeductConverted).toFixed(2)));
+                    const newTaskStatus =
+                        newPurchased <= 0 ? 'pending' : newPurchased >= task.total_requested ? 'completed' : 'partial';
 
                     const { error: taskUpdateError } = await supabase
                         .from('procurement_tasks')
@@ -467,9 +489,7 @@ export default function ReceptionPage() {
                         })
                         .eq('id', task.id);
 
-                    if (taskUpdateError) {
-                        console.error('Error updating procurement task:', taskUpdateError);
-                    }
+                    if (taskUpdateError) throw taskUpdateError;
                 }
 
                 // Log the novelty in provider_novelties table
@@ -491,103 +511,97 @@ export default function ReceptionPage() {
                     .from('provider_novelties')
                     .insert([noveltyPayload]);
 
-                if (noveltyError) {
-                    console.error('Error inserting provider novelty:', noveltyError);
-                }
+                if (noveltyError) throw noveltyError;
             }
 
             // Calculate excess (Sobrante) usando picked_up_quantity real de Recogida
-            const expected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
             let notePrefix = '';
             if (finalStatus !== 'received_rejected' && receivedQty > expected) {
                 const diff = parseFloat((receivedQty - expected).toFixed(2));
                 notePrefix = `[Sobrante: +${diff} ${selectedItem.product.unit_of_measure}] `;
             }
 
-            // 2. Inventory Integration
-            const { data: warehouseData } = await supabase.from('warehouses').select('id').limit(1).single();
-            
-            if (warehouseData) {
-                const hasParent = Boolean(selectedItem.product?.parent_id);
-                const targetProductId = selectedItem.product?.parent_id || selectedItem.product_id;
-                const toTargetMass = (qty: number) =>
-                    computeTargetMass(qty, selectedItem.product, selectedItem.variant_label);
-                const originTag = hasParent
-                    ? ` [Origen hijo ${selectedItem.product?.accounting_id ? `#${selectedItem.product.accounting_id} ` : ''}${selectedItem.product?.name || ''}]`
-                    : '';
+            // 2. Inventory Integration via handle_inventory_movement (siempre p_status_from: '' en 'entry')
+            const hasParent = Boolean(selectedItem.product?.parent_id);
+            const targetProductId = selectedItem.product?.parent_id || selectedItem.product_id;
+            const toTargetMass = (qty: number) =>
+                computeTargetMass(qty, selectedItem.product, selectedItem.variant_label);
+            const originTag = hasParent
+                ? ` [Origen hijo ${selectedItem.product?.accounting_id ? `#${selectedItem.product.accounting_id} ` : ''}${selectedItem.product?.name || ''}]`
+                : '';
 
-                if (finalStatus !== 'received_rejected') {
-                    const statusTo = (finalStatus === 'received_ok') ? 'available' : 'in_process';
-                    
-                    if (receivedQty > expected) {
-                        const excessQty = parseFloat((receivedQty - expected).toFixed(2));
-                        
-                        // 2a. Expected quantity goes to active inventory (available/in_process)
-                        const { error: movExpectedErr } = await supabase.from('inventory_movements').insert([{
-                            product_id: targetProductId,
-                            warehouse_id: warehouseData.id,
-                            quantity: toTargetMass(expected),
-                            type: 'entry',
-                            status_to: statusTo,
-                            notes: `Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- OK (Cantidad Esperada)${originTag}`,
-                            reference_type: 'purchase_reception',
-                            reference_id: selectedItem.id
-                        }]);
-                        if (movExpectedErr) throw movExpectedErr;
+            if (finalStatus !== 'received_rejected') {
+                const statusTo = (finalStatus === 'received_ok') ? 'available' : 'in_process';
 
-                        // 2b. Excess quantity goes to quarantine (in_process)
-                        const { error: movExcessErr } = await supabase.from('inventory_movements').insert([{
-                            product_id: targetProductId,
-                            warehouse_id: warehouseData.id,
-                            quantity: toTargetMass(excessQty),
-                            type: 'entry',
-                            status_to: 'in_process',
-                            notes: `[Excedente: +${excessQty} ${selectedItem.product.unit_of_measure}] Pendiente de aprobación por supervisor${originTag}`,
-                            reference_type: 'purchase_reception',
-                            reference_id: selectedItem.id
-                        }]);
-                        if (movExcessErr) throw movExcessErr;
+                if (receivedQty > expected) {
+                    const excessQty = parseFloat((receivedQty - expected).toFixed(2));
 
-                        // 2c. Log weight discrepancy for supervisor approval
-                        const { error: discrepancyError } = await supabase.from('weight_discrepancies').insert([{
-                            purchase_id: selectedItem.id,
-                            product_id: selectedItem.product_id,
-                            expected_quantity: expected,
-                            received_quantity: receivedQty,
-                            status: 'pending_approval'
-                        }]);
+                    // 2a. Expected quantity goes to active inventory (available/in_process)
+                    const { error: movExpectedErr } = await supabase.rpc('handle_inventory_movement', {
+                        p_product_id: targetProductId,
+                        p_warehouse_id: warehouseData.id,
+                        p_quantity: toTargetMass(expected),
+                        p_type: 'entry',
+                        p_status_from: '',
+                        p_status_to: statusTo,
+                        p_notes: `Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- OK (Cantidad Esperada)${originTag}`,
+                        p_reference_type: 'purchase_reception',
+                        p_reference_id: selectedItem.id
+                    });
+                    if (movExpectedErr) throw movExpectedErr;
 
-                        if (discrepancyError) {
-                            console.error('Error inserting weight discrepancy:', discrepancyError);
-                        }
-                    } else {
-                        // Normal reception without excess
-                        const { error: movNormalErr } = await supabase.from('inventory_movements').insert([{
-                            product_id: targetProductId,
-                            warehouse_id: warehouseData.id,
-                            quantity: toTargetMass(receivedQty),
-                            type: 'entry',
-                            status_to: statusTo,
-                            notes: `${notePrefix}Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'OK'}${originTag}`,
-                            reference_type: 'purchase_reception',
-                            reference_id: selectedItem.id
-                        }]);
-                        if (movNormalErr) throw movNormalErr;
-                    }
-                } else {
-                    // Record absolute rejection in inventory movements with quantity 0
-                    const { error: movRejErr } = await supabase.from('inventory_movements').insert([{
-                        product_id: targetProductId,
-                        warehouse_id: warehouseData.id,
-                        quantity: 0,
-                        type: 'entry',
-                        status_to: 'rejected',
-                        notes: `Rechazo en recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'Motivo no especificado'}${originTag}`,
-                        reference_type: 'purchase_reception',
-                        reference_id: selectedItem.id
+                    // 2b. Excess quantity goes to quarantine (in_process)
+                    const { error: movExcessErr } = await supabase.rpc('handle_inventory_movement', {
+                        p_product_id: targetProductId,
+                        p_warehouse_id: warehouseData.id,
+                        p_quantity: toTargetMass(excessQty),
+                        p_type: 'entry',
+                        p_status_from: '',
+                        p_status_to: 'in_process',
+                        p_notes: `[Excedente: +${excessQty} ${selectedItem.product.unit_of_measure}] Pendiente de aprobación por supervisor${originTag}`,
+                        p_reference_type: 'purchase_reception',
+                        p_reference_id: selectedItem.id
+                    });
+                    if (movExcessErr) throw movExcessErr;
+
+                    // 2c. Log weight discrepancy for supervisor approval
+                    const { error: discrepancyError } = await supabase.from('weight_discrepancies').insert([{
+                        purchase_id: selectedItem.id,
+                        product_id: selectedItem.product_id,
+                        expected_quantity: expected,
+                        received_quantity: receivedQty,
+                        status: 'pending_approval'
                     }]);
-                    if (movRejErr) throw movRejErr;
+                    if (discrepancyError) throw discrepancyError;
+                } else {
+                    // Normal or partial reception without excess
+                    const { error: movNormalErr } = await supabase.rpc('handle_inventory_movement', {
+                        p_product_id: targetProductId,
+                        p_warehouse_id: warehouseData.id,
+                        p_quantity: toTargetMass(receivedQty),
+                        p_type: 'entry',
+                        p_status_from: '',
+                        p_status_to: statusTo,
+                        p_notes: `${notePrefix}Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'OK'}${originTag}`,
+                        p_reference_type: 'purchase_reception',
+                        p_reference_id: selectedItem.id
+                    });
+                    if (movNormalErr) throw movNormalErr;
                 }
+            } else {
+                // Record absolute rejection in inventory movements with quantity 0
+                const { error: movRejErr } = await supabase.rpc('handle_inventory_movement', {
+                    p_product_id: targetProductId,
+                    p_warehouse_id: warehouseData.id,
+                    p_quantity: 0,
+                    p_type: 'entry',
+                    p_status_from: '',
+                    p_status_to: 'rejected',
+                    p_notes: `Rechazo en recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'Motivo no especificado'}${originTag}`,
+                    p_reference_type: 'purchase_reception',
+                    p_reference_id: selectedItem.id
+                });
+                if (movRejErr) throw movRejErr;
             }
 
             if (finalStatus !== 'received_rejected' && receivedQty > expected) {
@@ -614,16 +628,18 @@ export default function ReceptionPage() {
     const handleCloseModal = async () => {
         if (!selectedItem) return;
 
-        // Si el usuario cierra sin finalizar, devolvemos el item a "picked_up" (pendiente)
-        // para que no quede bloqueado en "En Recepción"
+        // Restaurar el estado previo exacto (ej. partial_pickup o received_partial) al cancelar sin guardar
         if (selectedItem.status === 'receiving') {
-            await supabase
+            const restoreStatus = previousItemStatus && previousItemStatus !== 'receiving' ? previousItemStatus : 'picked_up';
+            const { error: restoreErr } = await supabase
                 .from('purchases')
-                .update({ status: 'picked_up' })
+                .update({ status: restoreStatus })
                 .eq('id', selectedItem.id);
-
-            // Actualizar UI inmediatamente
-            setIncomingItems(prev => prev.map(i => i.id === selectedItem.id ? { ...i, status: 'picked_up' } : i));
+            if (restoreErr) {
+                showRecepcionToast('No se pudo restaurar el estado previo: ' + restoreErr.message, 'error');
+            } else {
+                setIncomingItems(prev => prev.map(i => i.id === selectedItem.id ? { ...i, status: restoreStatus } : i));
+            }
         }
 
         setShowRejectionOptions(false);
@@ -707,208 +723,255 @@ export default function ReceptionPage() {
     // El progreso real hacia la meta de bodega (sin contar rechazados como "avance exitoso")
     const progress = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
     
-    const successPct = totalCount > 0 ? (successCount / totalCount) * 100 : 0;
-    const partialPct = totalCount > 0 ? (partialCount / totalCount) * 100 : 0;
-    // El porcentaje restante es lo que falta (Transito + Rechazo)
+    const menuActions: OpsMenuAction[] = [
+        ...(isSupervisorAllowed
+            ? [{
+                id: 'supervisor',
+                label: 'Panel de Supervisor',
+                sublabel: 'Cuarentenas, Excedentes y Donaciones',
+                icon: <ShieldCheck size={18} />,
+                accent: 'amber' as const,
+                onClick: () => router.push('/ops/recepcion/supervisor'),
+            }]
+            : []),
+        {
+            id: 'categories',
+            label: 'Filtrar por Categoría',
+            sublabel: `Actual: ${activeCategory}`,
+            icon: <LayoutGrid size={18} />,
+            accent: 'green',
+            onClick: () => setShowFilterGrid(v => !v),
+        },
+        {
+            id: 'refresh',
+            label: 'Actualizar Entradas',
+            sublabel: formatDateFriendly(targetDateLabel) || 'Jornada actual',
+            icon: <RefreshCw size={18} />,
+            onClick: () => fetchIncoming(),
+        },
+        {
+            id: 'guide',
+            label: 'Guía Rápida (Conteo Ciego)',
+            sublabel: 'Cómo pesar y calificar calidad',
+            icon: <BookOpen size={18} />,
+            onClick: () => setShowGuide(true),
+        },
+    ];
 
     return (
-        <div style={{ fontFamily: 'Inter, sans-serif', backgroundColor: 'var(--ops-bg)', minHeight: '100vh', padding: '1rem', paddingBottom: '5rem' }}>
+        <div style={{ fontFamily: 'Inter, sans-serif', backgroundColor: 'var(--ops-bg)', minHeight: '100vh', paddingBottom: '5.5rem' }}>
+            <style>{`
+                .ops-recepcion-sticky-shell {
+                    position: sticky;
+                    top: 0;
+                    z-index: 50;
+                    background-color: var(--ops-hud-bg, #070B12);
+                    border-bottom: 1.5px solid var(--ops-border, #243247);
+                }
+                @media (min-width: 768px) {
+                    .ops-recepcion-sticky-shell {
+                        top: 63px;
+                    }
+                }
+            `}</style>
 
-            {/* Título y Botón (No pegajosos, se ocultan al hacer scroll) */}
-            <div
-                className="no-print"
-                style={{
-                    paddingTop: "0.5rem",
-                    paddingBottom: "0.5rem",
-                    backgroundColor: "var(--ops-bg)",
-                }}
-            >
-                <div
-                    style={{
-                        display: "flex",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        marginBottom: "0.5rem",
-                        padding: "0 0.5rem",
-                        flexWrap: "wrap",
-                        gap: "0.5rem"
-                    }}
-                >
-                    <div>
-                        <h1 
-                            className="header-title-container"
-                            onClick={() => router.push('/ops')}
-                            style={{ fontSize: "1.5rem", fontWeight: "900", margin: 0, cursor: "pointer", display: "flex", alignItems: "center", gap: "0.6rem", flexWrap: "nowrap" }}
-                        >
-                            <span style={{ whiteSpace: "nowrap" }}>Recepción <span style={{ color: "var(--ops-primary)" }}>Bodega</span></span>
-                            <span className="header-date-badge" style={{ fontSize: "0.8rem", color: "#F59E0B", fontWeight: "800", backgroundColor: "rgba(245, 158, 11, 0.12)", padding: "2px 8px", borderRadius: "6px", whiteSpace: "nowrap", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                                <Calendar size={14} /> {formatDateFriendly(targetDateLabel) || "Cargando..."}
-                            </span>
-                        </h1>
-                    </div>
-                    <div style={{ display: "flex", gap: "0.5rem", alignItems: "center" }}>
+            <div className="ops-recepcion-sticky-shell no-print">
+                <OpsMobileHudBar
+                    sticky={false}
+                    primaryLabel="Recepción"
+                    primaryValue={`${pendingCount + partialCount} pend.`}
+                    primaryAccent={partialCount > 0 ? 'amber' : 'green'}
+                    secondaryTelemetry={`${completedCount}/${totalCount} · ${formatDateFriendly(targetDateLabel) || 'Hoy'}`}
+                    completed={completedCount}
+                    total={totalCount}
+                    onOpenMenu={() => setShowMenuSheet(true)}
+                    desktopExtra={
+                        isSupervisorAllowed ? (
+                            <button
+                                type="button"
+                                onClick={() => router.push('/ops/recepcion/supervisor')}
+                                style={{
+                                    minHeight: '38px',
+                                    padding: '0 0.75rem',
+                                    borderRadius: '10px',
+                                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                                    backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                                    color: 'var(--ops-pill-partial-text, #FDE68A)',
+                                    fontSize: '0.76rem',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                }}
+                            >
+                                <ShieldCheck size={15} /> Supervisor
+                            </button>
+                        ) : undefined
+                    }
+                />
+
+                {/* Sub-barra compacta de 1 línea: Tránsito / Historial + Categoría activa */}
+                <div style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '0.45rem',
+                    padding: '0.45rem 0.85rem',
+                    maxWidth: '960px',
+                    margin: '0 auto',
+                }}>
+                    <div style={{
+                        flex: 1,
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: '4px',
+                        padding: '3px',
+                        borderRadius: '11px',
+                        backgroundColor: 'var(--ops-chip-bg, #111927)',
+                        border: '1px solid var(--ops-border, #243247)',
+                    }}>
                         <button
-                            onClick={() => { setShowGuide(true); setGuideStep(0); }}
-                            className="header-tutor-btn"
+                            type="button"
+                            onClick={() => setActiveTab('transport')}
                             style={{
-                                backgroundColor: 'var(--ops-surface)', color: 'var(--ops-primary)', border: '1px solid var(--ops-primary)',
-                                padding: '0.5rem 0.75rem', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '900', cursor: 'pointer',
-                                display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap'
+                                minHeight: '40px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: activeTab === 'transport' ? '#10B981' : 'transparent',
+                                color: activeTab === 'transport' ? '#031810' : 'var(--ops-text-secondary, #CBD5E1)',
+                                fontWeight: 900,
+                                fontSize: '0.82rem',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.35rem',
+                                fontVariantNumeric: 'tabular-nums',
                             }}
                         >
-                            <BookOpen size={14} /> TUTOR
+                            <Truck size={15} /> Tránsito ({pendingCount + partialCount})
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setActiveTab('received')}
+                            style={{
+                                minHeight: '40px',
+                                borderRadius: '8px',
+                                border: 'none',
+                                backgroundColor: activeTab === 'received' ? '#10B981' : 'transparent',
+                                color: activeTab === 'received' ? '#031810' : 'var(--ops-text-secondary, #CBD5E1)',
+                                fontWeight: 900,
+                                fontSize: '0.82rem',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: '0.35rem',
+                                fontVariantNumeric: 'tabular-nums',
+                            }}
+                        >
+                            <CheckCircle size={15} /> Historial ({successCount + rejectedCount})
                         </button>
                     </div>
-                </div>
-            </div>
 
-            {/* STICKY CONTAINER (Barra de progreso + Dashboard de estados) */}
-            <div
-                className="no-print"
-                style={{
-                    position: "sticky",
-                    top: "57px",
-                    zIndex: 50,
-                    backgroundColor: "var(--ops-bg)",
-                    paddingBottom: "0.8rem",
-                    marginBottom: "1rem",
-                    borderBottom: "1px solid var(--ops-border)",
-                }}
-            >
-                {/* Barra de Progreso Lineal (General) */}
-                {totalCount > 0 && (
-                    <div style={{ width: "100%", marginTop: "0.4rem", marginBottom: "1rem", padding: "0 0.5rem" }}>
-                        <div style={{
-                            width: "100%",
-                            height: "8px",
-                            backgroundColor: "var(--ops-surface)",
-                            borderRadius: "4px",
-                            overflow: "hidden",
-                            border: "1px solid var(--ops-border)",
-                        }}>
-                            <div
-                                style={{
-                                    width: `${progress}%`,
-                                    height: "100%",
-                                    backgroundImage: progress === 100
-                                        ? "linear-gradient(90deg, #059669, #10B981)"
-                                        : "linear-gradient(90deg, #3B82F6, #06B6D4)",
-                                    transition: "width 1s cubic-bezier(0.4, 0, 0.2, 1)",
-                                    borderRadius: "4px",
-                                }}
-                            />
-                        </div>
-                    </div>
-                )}
-
-                {/* Dashboard de Estados (Semáforo) */}
-                {totalCount > 0 && (
-                    <div
+                    <button
+                        type="button"
+                        onClick={() => setShowFilterGrid(v => !v)}
+                        title={showFilterGrid ? 'Ocultar categorías' : 'Filtrar categoría'}
                         style={{
-                            backgroundColor: "var(--ops-surface)",
-                            padding: "0.6rem 0.8rem",
-                            borderRadius: "16px",
-                            border: "1px solid var(--ops-border)",
-                            boxShadow: "0 4px 12px rgba(0,0,0,0.05)",
-                            display: "flex",
-                            justifyContent: "space-evenly",
-                            alignItems: "center",
+                            minHeight: '44px',
+                            minWidth: '44px',
+                            padding: '0 0.7rem',
+                            borderRadius: '11px',
+                            border: `1px solid ${showFilterGrid || activeCategory !== 'Todas' ? 'var(--ops-primary)' : 'var(--ops-border)'}`,
+                            backgroundColor: showFilterGrid || activeCategory !== 'Todas' ? 'rgba(16,185,129,0.14)' : 'var(--ops-chip-bg, #111927)',
+                            color: 'var(--ops-text)',
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '5px',
+                            cursor: 'pointer',
+                            flexShrink: 0,
                         }}
                     >
-                        {/* Pendientes */}
-                        <div style={{ textAlign: "center" }}>
-                            <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "var(--ops-text-muted)" }}>
-                                {pendingCount}
-                            </div>
-                            <div style={{ fontSize: "0.55rem", fontWeight: "bold", color: "var(--ops-text-muted)", textTransform: "uppercase" }}>
-                                PENDIENTES
-                            </div>
-                        </div>
+                        {showFilterGrid ? <X size={16} /> : <LayoutGrid size={16} />}
+                        <span className="hidden sm:inline">{activeCategory === 'Todas' ? 'Categorías' : activeCategory}</span>
+                    </button>
+                </div>
 
-                        {/* Parciales */}
-                        <div style={{ textAlign: "center" }}>
-                            <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "#F59E0B" }}>
-                                {partialCount}
-                            </div>
-                            <div style={{ fontSize: "0.55rem", fontWeight: "bold", color: "#F59E0B", textTransform: "uppercase" }}>
-                                PARCIALES
-                            </div>
-                        </div>
-
-                        {/* Recibidos */}
-                        <div style={{ textAlign: "center" }}>
-                            <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "var(--ops-primary)" }}>
-                                {successCount}
-                            </div>
-                            <div style={{ fontSize: "0.55rem", fontWeight: "bold", color: "var(--ops-primary)", textTransform: "uppercase" }}>
-                                RECIBIDOS
-                            </div>
-                        </div>
-
-                        {/* Rechazados */}
-                        <div style={{ textAlign: "center" }}>
-                            <div style={{ fontSize: "1.1rem", fontWeight: "900", color: "#EF4444" }}>
-                                {rejectedCount}
-                            </div>
-                            <div style={{ fontSize: "0.55rem", fontWeight: "bold", color: "#EF4444", textTransform: "uppercase" }}>
-                                RECHAZADOS
-                            </div>
-                        </div>
-
-                        {/* Avance Badge */}
-                        <div
-                            style={{
-                                textAlign: "center",
-                                borderLeft: "1px solid var(--ops-border)",
-                                paddingLeft: "0.8rem",
-                                marginLeft: "0.2rem",
-                                display: "flex",
-                                alignItems: "center",
-                                gap: "0.4rem"
-                            }}
-                        >
-                            <div
-                                style={{
-                                    backgroundColor: progress === 100 ? "var(--ops-primary)" : "rgba(59, 130, 246, 0.15)",
-                                    padding: "0.4rem 0.6rem",
-                                    borderRadius: "10px",
-                                    border: `1px solid ${progress === 100 ? "var(--ops-primary)" : "rgba(59, 130, 246, 0.3)"}`,
-                                    boxShadow: progress > 0 ? "0 0 15px rgba(59, 130, 246, 0.2)" : "none",
-                                    transition: "all 0.4s ease",
-                                }}
-                            >
-                                <div style={{ fontSize: "1.2rem", fontWeight: "900", color: progress === 100 ? "white" : "var(--ops-text)", lineHeight: "1" }}>
-                                    {Math.round(progress)}%
-                                </div>
-                                <div style={{ fontSize: "0.5rem", fontWeight: "900", color: progress === 100 ? "white" : "var(--ops-text)", opacity: 0.8, marginTop: "2px", textTransform: "uppercase", letterSpacing: "0.05em" }}>
-                                    AVANCE
-                                </div>
-                            </div>
-                            <button
-                                onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-                                style={{
-                                    background: 'rgba(255, 255, 255, 0.05)',
-                                    border: '1px solid var(--ops-border)',
-                                    color: 'var(--ops-text)',
-                                    borderRadius: '8px',
-                                    width: '28px',
-                                    height: '28px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    cursor: 'pointer',
-                                    fontSize: '0.8rem',
-                                    transition: 'all 0.2s',
-                                    flexShrink: 0
-                                }}
-                                title="Subir al inicio"
-                            >
-                                <ChevronUp size={16} />
-                            </button>
-                        </div>
+                {showFilterGrid && (
+                    <div
+                        style={{
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))',
+                            gap: '0.4rem',
+                            padding: '0 0.85rem 0.65rem',
+                            maxWidth: '960px',
+                            margin: '0 auto',
+                        }}
+                    >
+                        {["Todas", ...categoryStats.map(s => s.name), "Rechazados"].filter(cat => {
+                            if (cat === "Todas") {
+                                const categories = RECEPTION_CATEGORIES.map(c => c.name);
+                                return categories.every(c => isCategoryAllowed(c));
+                            }
+                            if (cat === "Rechazados") return true;
+                            return isCategoryAllowed(cat);
+                        }).map((cat) => {
+                            const stat = categoryStats.find(s => s.name === cat);
+                            const isActive = activeCategory === cat;
+                            const pct = cat === "Todas" ? progress : (stat?.percentage ?? null);
+                            return (
+                                <button
+                                    key={cat}
+                                    type="button"
+                                    onClick={() => {
+                                        setActiveCategory(cat);
+                                        setShowFilterGrid(false);
+                                    }}
+                                    style={{
+                                        minHeight: '44px',
+                                        padding: '0.45rem 0.7rem',
+                                        borderRadius: '10px',
+                                        border: isActive
+                                            ? `1.5px solid ${cat === 'Rechazados' ? '#EF4444' : 'var(--ops-primary)'}`
+                                            : '1px solid var(--ops-border)',
+                                        backgroundColor: isActive
+                                            ? (cat === 'Rechazados' ? 'rgba(239, 68, 68, 0.14)' : 'rgba(16, 185, 129, 0.14)')
+                                            : 'var(--ops-surface)',
+                                        color: cat === 'Rechazados' ? 'var(--ops-badge-danger-text, #EF4444)' : 'var(--ops-text)',
+                                        fontSize: '0.72rem',
+                                        fontWeight: 800,
+                                        textAlign: 'left',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.35rem',
+                                        fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                >
+                                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {cat === 'Todas' ? 'Ver Todo' : cat}
+                                    </span>
+                                    <span style={{ fontSize: '0.68rem', opacity: 0.85 }}>
+                                        {cat === 'Rechazados' ? rejectedCount : `${pct ?? 0}%`}
+                                    </span>
+                                </button>
+                            );
+                        })}
                     </div>
                 )}
             </div>
+
+            <OpsMenuSheet
+                isOpen={showMenuSheet}
+                title="Menú de Recepción"
+                onClose={() => setShowMenuSheet(false)}
+                actions={menuActions}
+            />
 
             {/* Category Filter — Colapsable (Mismo lenguaje de compras) */}
             <div style={{ marginBottom: "0.6rem" }}>
@@ -1159,14 +1222,14 @@ export default function ReceptionPage() {
             </div>
 
             {/* MAIN GRID */}
-            <div style={{ padding: '1rem 0.5rem' }}>
+            <div style={{ padding: '0.9rem 0.85rem', maxWidth: '960px', margin: '0 auto' }}>
                 {loading ? (
-                    <div style={{ textAlign: 'center', padding: '3rem', color: '#9CA3AF' }}>Cargando entradas...</div>
+                    <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--ops-text-muted)' }}>Cargando entradas...</div>
                 ) : (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                         {visibleItems.length === 0 && (
-                            <div style={{ textAlign: 'center', padding: '4rem', backgroundColor: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: '16px', color: 'var(--ops-text-muted)', boxShadow: '0 4px 6px -1px rgba(0, 0, 0, 0.05)' }}>
-                                <p style={{ fontSize: '1.2rem', fontWeight: '500' }}>No hay mercancía en esta sección.</p>
+                            <div style={{ textAlign: 'center', padding: '3rem 1.5rem', backgroundColor: 'var(--ops-surface)', border: '1px solid var(--ops-border)', borderRadius: '16px', color: 'var(--ops-text-muted)' }}>
+                                <p style={{ fontSize: '1rem', fontWeight: 700, margin: 0 }}>No hay mercancía en esta sección.</p>
                             </div>
                         )}
 
@@ -1177,21 +1240,25 @@ export default function ReceptionPage() {
                             const isReceiving = item.status === 'receiving';
 
                             let statusText = 'PENDIENTE';
-                            let statusColor = 'var(--ops-text-muted)';
-                            let leftBorderColor = 'var(--ops-border)';
+                            let statusColor = 'var(--ops-text-secondary)';
+                            let leftBorderColor = 'var(--ops-card-pending-border, var(--ops-border))';
+                            let cardBg = 'var(--ops-card-pending-bg, var(--ops-surface))';
 
                             if (isDone) {
                                 statusText = 'RECIBIDO';
-                                statusColor = 'var(--ops-primary)';
-                                leftBorderColor = 'var(--ops-primary)';
+                                statusColor = 'var(--ops-card-done-border, #10B981)';
+                                leftBorderColor = 'var(--ops-card-done-border, #10B981)';
+                                cardBg = 'var(--ops-card-done-bg, var(--ops-surface))';
                             } else if (isPartial) {
                                 statusText = 'PARCIAL';
                                 statusColor = '#F59E0B';
-                                leftBorderColor = '#F59E0B';
+                                leftBorderColor = 'var(--ops-card-partial-border, #F59E0B)';
+                                cardBg = 'var(--ops-card-partial-bg, var(--ops-surface))';
                             } else if (isRejected) {
                                 statusText = 'RECHAZADO';
                                 statusColor = '#EF4444';
-                                leftBorderColor = '#EF4444';
+                                leftBorderColor = 'var(--ops-card-danger-border, #EF4444)';
+                                cardBg = 'var(--ops-card-danger-bg, var(--ops-surface))';
                             } else if (isReceiving) {
                                 statusText = 'EN PROCESO';
                                 statusColor = '#3B82F6';
@@ -1203,19 +1270,18 @@ export default function ReceptionPage() {
                                     key={item.id}
                                     onClick={() => activeTab === 'transport' ? handleStartReception(item) : null}
                                     style={{
-                                        backgroundColor: 'var(--ops-surface)',
-                                        borderRadius: '16px',
-                                        padding: '1rem',
-                                        boxShadow: '0 4px 12px rgba(0, 0, 0, 0.03)',
+                                        backgroundColor: cardBg,
+                                        borderRadius: '14px',
+                                        padding: '0.9rem 1rem',
                                         border: '1px solid var(--ops-border)',
-                                        borderLeft: `5px solid ${leftBorderColor}`,
+                                        borderLeft: `6px solid ${leftBorderColor}`,
                                         cursor: activeTab === 'transport' ? 'pointer' : 'default',
                                         transition: 'all 0.2s ease',
                                         display: 'grid',
-                                        gridTemplateColumns: '70px 1fr',
+                                        gridTemplateColumns: '64px 1fr',
                                         gap: '0.8rem',
                                         alignItems: 'center',
-                                        opacity: (isDone || isRejected) ? 0.8 : 1,
+                                        opacity: (isDone || isRejected) ? 0.55 : 1,
                                     }}
                                 >
                                     {/* Product image */}
@@ -1282,10 +1348,15 @@ export default function ReceptionPage() {
                                             <span style={{ fontSize: '0.65rem', fontWeight: '900', color: statusColor }}>{statusText}</span>
                                         </div>
 
-                                        <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: isDone ? 'var(--ops-text-muted)' : 'var(--ops-text)', lineHeight: '1.3' }}>
-                                            {item.product.name}
+                                        <h3 style={{ margin: 0, fontSize: '1.02rem', fontWeight: 800, color: isDone ? 'var(--ops-text-muted)' : 'var(--ops-text)', lineHeight: '1.3', textDecoration: isDone ? 'line-through' : 'none', display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                                            {item.product?.accounting_id && (
+                                                <span style={{ fontSize: '0.78rem', fontWeight: 900, fontFamily: 'monospace', color: 'var(--ops-text-secondary)', textDecoration: 'none' }}>
+                                                    #{item.product.accounting_id}
+                                                </span>
+                                            )}
+                                            <span>{item.product.name}</span>
                                             {item.variant_label && (
-                                                <span style={{ color: 'var(--ops-primary)', fontWeight: 'bold', marginLeft: '0.3rem', fontSize: '0.8rem' }}>
+                                                <span style={{ color: 'var(--ops-primary)', fontWeight: 'bold', fontSize: '0.8rem' }}>
                                                     ({item.variant_label})
                                                 </span>
                                             )}
@@ -1384,6 +1455,7 @@ export default function ReceptionPage() {
                                 <div style={{ backgroundColor: 'var(--ops-bg)', border: '1px solid var(--ops-border)', padding: '0.5rem 1rem', borderRadius: '8px' }}>
                                     <span style={{ fontSize: '0.85rem', color: 'var(--ops-text-muted)', display: 'block' }}>Producto</span>
                                     <strong style={{ color: 'var(--ops-text)' }}>
+                                        {selectedItem.product?.accounting_id ? `#${selectedItem.product.accounting_id} ` : ''}
                                         {selectedItem.product.name}
                                         {selectedItem.variant_label && ` (${selectedItem.variant_label})`}
                                     </strong>
@@ -1597,13 +1669,15 @@ export default function ReceptionPage() {
                                         </label>
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                             <input
-                                                type="number"
+                                                type="text"
+                                                inputMode="decimal"
                                                 value={inputQty || ''}
-                                                onChange={e => setInputQty(e.target.value || '')}
+                                                onChange={e => setInputQty(sanitizeDecimalInput(e.target.value))}
                                                 placeholder="0.00"
                                                 autoFocus
                                                 style={{
-                                                    width: '100%', padding: '1rem', fontSize: '1.5rem', fontWeight: 'bold',
+                                                    width: '100%', padding: '1rem', fontSize: '1.6rem', fontWeight: 900,
+                                                    fontVariantNumeric: 'tabular-nums',
                                                     borderRadius: '12px', border: '2px solid var(--ops-border)', outline: 'none',
                                                     color: 'var(--ops-text)', backgroundColor: 'var(--ops-bg)',
                                                     textAlign: 'center'
@@ -1716,37 +1790,17 @@ export default function ReceptionPage() {
                                             {qualityStatus === 'green' ? 'Conforme' : qualityStatus === 'yellow' ? 'Para Revisión' : qualityStatus === 'red' ? 'No Conforme' : ''}
                                         </div>
 
-                                        {/* Intermediate Reject Prompt */}
-                                        {qualityStatus === 'red' && (
-                                            <div style={{ textAlign: 'center', marginBottom: '1.5rem', animation: 'fadeIn 0.3s' }}>
-                                                <button
-                                                    onClick={(e) => {
-                                                        e.stopPropagation();
-                                                        setShowRejectionOptions(true);
-                                                    }}
-                                                    style={{
-                                                        background: 'rgba(239, 68, 68, 0.15)', border: '1px solid rgba(239, 68, 68, 0.3)', color: '#EF4444',
-                                                        padding: '0.5rem 1rem', borderRadius: '8px', fontWeight: 'bold', cursor: 'pointer',
-                                                        fontSize: '0.9rem', display: 'inline-flex', alignItems: 'center', gap: '0.5rem'
-                                                    }}
-                                                >
-                                                    <AlertTriangle size={14} /> ¿Quieres rechazar el pedido?
-                                                </button>
-                                            </div>
-                                        )}
-
                                         {/* Actions */}
                                         <button
                                             disabled={!qualityStatus || processing}
                                             onClick={() => {
-                                                let finalStatus = 'received_ok';
-                                                if (qualityStatus === 'yellow' || qualityStatus === 'red') finalStatus = 'received_review';
+                                                const finalStatus = qualityStatus === 'yellow' ? 'received_review' : 'received_ok';
                                                 handleSubmitResult(finalStatus);
                                             }}
                                             style={{
-                                                width: '100%', padding: '1.2rem', borderRadius: '14px',
+                                                width: '100%', minHeight: '48px', padding: '1rem', borderRadius: '14px',
                                                 backgroundColor: 'var(--ops-primary)', color: 'white', border: 'none',
-                                                fontWeight: '900', fontSize: '1.1rem', cursor: 'pointer',
+                                                fontWeight: '900', fontSize: '1.05rem', cursor: 'pointer',
                                                 opacity: (!qualityStatus || processing) ? 0.5 : 1
                                             }}
                                         >
@@ -1774,187 +1828,54 @@ export default function ReceptionPage() {
                 )
             }
 
-            {/* Onboarding Guide Modal (Carrusel del Profesor) */}
+            {/* Guía Rápida Compacta (Tokens OPS Día/Noche) */}
             {showGuide && (
-                <div style={{
-                    position: 'fixed', top: 0, left: 0, right: 0, bottom: 0,
-                    backgroundColor: 'rgba(15, 23, 42, 0.8)',
-                    backdropFilter: 'blur(12px)',
-                    WebkitBackdropFilter: 'blur(12px)',
-                    zIndex: 9000,
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                    padding: '1.5rem',
-                    animation: 'fadeIn 0.25s cubic-bezier(0.16, 1, 0.3, 1)'
-                }}>
-                    <style dangerouslySetInnerHTML={{__html: `
-                        @keyframes float {
-                            0%, 100% { transform: translateY(0px); }
-                            50% { transform: translateY(-6px); }
-                        }
-                        @keyframes pulse-glow {
-                            0%, 100% { transform: scale(1); opacity: 0.6; }
-                            50% { transform: scale(1.05); opacity: 1; }
-                        }
-                        @keyframes modalEntrance {
-                            from { transform: scale(0.95); opacity: 0; }
-                            to { transform: scale(1); opacity: 1; }
-                        }
-                        .animate-float { animation: float 3s ease-in-out infinite; }
-                        .animate-pulse-glow { animation: pulse-glow 2s ease-in-out infinite; }
-                        .modal-content-card {
-                            animation: modalEntrance 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-                        }
-                    `}} />
-
-                    <div 
-                        className="modal-content-card"
+                <div
+                    onClick={() => setShowGuide(false)}
+                    style={{
+                        position: 'fixed', inset: 0, zIndex: 1150,
+                        backgroundColor: 'rgba(2, 6, 23, 0.82)', backdropFilter: 'blur(4px)',
+                        display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem',
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
                         style={{
-                            backgroundColor: 'rgba(30, 41, 59, 0.9)',
-                            backdropFilter: 'blur(20px)',
-                            WebkitBackdropFilter: 'blur(20px)',
-                            borderRadius: '28px',
-                            width: '100%',
-                            maxWidth: '440px',
-                            padding: '2.2rem',
-                            border: '1px solid rgba(255, 255, 255, 0.1)',
-                            boxShadow: '0 20px 40px rgba(0,0,0,0.5), inset 0 0 0 1px rgba(255,255,255,0.05)',
-                            color: '#F8FAFC',
-                            position: 'relative'
+                            width: '100%', maxWidth: '440px', borderRadius: '18px',
+                            backgroundColor: 'var(--ops-surface)', border: '1.5px solid var(--ops-border)',
+                            padding: '1.25rem', color: 'var(--ops-text)',
+                            display: 'flex', flexDirection: 'column', gap: '0.85rem',
                         }}
                     >
-                        {/* Close Button */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900 }}>Guía Rápida · Conteo Ciego</h3>
+                            <button
+                                type="button"
+                                onClick={() => setShowGuide(false)}
+                                style={{
+                                    width: '44px', height: '44px', borderRadius: '10px',
+                                    border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)',
+                                    color: 'var(--ops-text)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer',
+                                }}
+                            >
+                                <X size={18} />
+                            </button>
+                        </div>
+                        <div style={{ fontSize: '0.86rem', color: 'var(--ops-text-secondary)', lineHeight: 1.5, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            <div><strong style={{ color: 'var(--ops-text)' }}>1. Pesa a ciegas:</strong> digita el peso real en báscula. Si hay déficit, el sistema pide un 2do pesaje de confirmación.</div>
+                            <div><strong style={{ color: 'var(--ops-text)' }}>2. Califica calidad:</strong> Verde ingresa directo a disponible; Amarillo pasa a Cuarentena para Supervisor; Rojo exige foto de rechazo.</div>
+                            <div><strong style={{ color: 'var(--ops-text)' }}>3. Excedentes:</strong> lo esperado entra normal y el sobrante queda pendiente de aprobación por Supervisor.</div>
+                        </div>
                         <button
+                            type="button"
                             onClick={() => setShowGuide(false)}
                             style={{
-                                position: 'absolute', top: '1.25rem', right: '1.25rem',
-                                width: '32px', height: '32px', borderRadius: '50%',
-                                backgroundColor: 'rgba(255,255,255,0.08)',
-                                border: 'none', color: '#94A3B8',
-                                display: 'flex', alignItems: 'center', justifyContent: 'center',
-                                cursor: 'pointer', transition: 'all 0.2s ease',
-                                fontWeight: 'bold'
-                            }}
-                            onMouseEnter={(e) => {
-                                e.currentTarget.style.backgroundColor = 'rgba(239, 68, 68, 0.2)';
-                                e.currentTarget.style.color = '#EF4444';
-                            }}
-                            onMouseLeave={(e) => {
-                                e.currentTarget.style.backgroundColor = 'rgba(255,255,255,0.08)';
-                                e.currentTarget.style.color = '#94A3B8';
+                                width: '100%', minHeight: '48px', borderRadius: '12px', border: 'none',
+                                backgroundColor: '#10B981', color: '#031810', fontWeight: 900, fontSize: '0.95rem', cursor: 'pointer',
                             }}
                         >
-                            <X size={20} />
+                            Entendido
                         </button>
-
-                        {/* Step Content */}
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', textAlign: 'center' }}>
-                            
-                            {/* Animated Illustration Area */}
-                            <div style={{ height: '130px', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1.5rem', width: '100%' }}>
-                                {guideStep === 0 && (
-                                    <svg width="120" height="120" viewBox="0 0 120 120" className="animate-float">
-                                        <circle cx="60" cy="60" r="45" fill="rgba(16, 185, 129, 0.15)" className="animate-pulse-glow" />
-                                        {/* Scale SVG */}
-                                        <path d="M 30 90 L 90 90 M 60 90 L 60 40 M 45 40 L 75 40" stroke="#10B981" strokeWidth="4" strokeLinecap="round" />
-                                        <path d="M 40 40 L 30 70 M 80 40 L 90 70" stroke="#10B981" strokeWidth="2" />
-                                        <path d="M 20 70 C 20 80, 40 80, 40 70 Z M 70 70 C 70 80, 90 80, 90 70 Z" fill="none" stroke="#10B981" strokeWidth="3" />
-                                    </svg>
-                                )}
-                                {guideStep === 1 && (
-                                    <svg width="120" height="120" viewBox="0 0 120 120" className="animate-float">
-                                        <circle cx="60" cy="60" r="45" fill="rgba(59, 130, 246, 0.15)" className="animate-pulse-glow" />
-                                        {/* Blind Validation magnifying glass + weight box */}
-                                        <rect x="40" y="55" width="40" height="30" rx="4" fill="none" stroke="#3B82F6" strokeWidth="3" />
-                                        <text x="60" y="77" fill="#3B82F6" fontSize="18" fontWeight="bold" textAnchor="middle">?</text>
-                                        <circle cx="80" cy="45" r="15" fill="none" stroke="#F59E0B" strokeWidth="3" />
-                                        <line x1="91" y1="56" x2="102" y2="67" stroke="#F59E0B" strokeWidth="4" strokeLinecap="round" />
-                                    </svg>
-                                )}
-                                {guideStep === 2 && (
-                                    <svg width="120" height="120" viewBox="0 0 120 120" className="animate-float">
-                                        <circle cx="60" cy="60" r="45" fill="rgba(245, 158, 11, 0.15)" className="animate-pulse-glow" />
-                                        {/* Traffic lights / quality status */}
-                                        <circle cx="35" cy="60" r="12" fill="#10B981" />
-                                        <circle cx="60" cy="60" r="12" fill="#F59E0B" />
-                                        <circle cx="85" cy="60" r="12" fill="#EF4444" />
-                                        <path d="M 30 60 L 33 63 L 40 57" stroke="white" strokeWidth="2.5" fill="none" strokeLinecap="round" />
-                                        <text x="60" y="65" fill="white" fontSize="16" fontWeight="bold" textAnchor="middle">!</text>
-                                        <text x="85" y="65" fill="white" fontSize="16" fontWeight="bold" textAnchor="middle">×</text>
-                                    </svg>
-                                )}
-                            </div>
-
-                            {/* Header */}
-                            <h3 style={{ fontSize: '1.4rem', fontWeight: '900', color: '#FFFFFF', marginBottom: '0.8rem' }}>
-                                {guideStep === 0 && "Recepción Bodega"}
-                                {guideStep === 1 && "Validación Ciega"}
-                                {guideStep === 2 && "Calidad y Excepciones"}
-                            </h3>
-
-                            {/* Description */}
-                            <p style={{ fontSize: '0.92rem', color: '#94A3B8', lineHeight: '1.6', margin: '0 0 2rem 0' }}>
-                                {guideStep === 0 && "¡Bienvenido al panel de Recepción! Aquí controlamos la entrada de mercancía de los proveedores, verificamos los pesos registrados por transporte y calificamos la calidad física del producto."}
-                                {guideStep === 1 && "Al seleccionar un producto en tránsito, debes digitar el peso medido. Si no coincide con la cantidad esperada, se te pedirá realizar una segunda pesada para confirmar y autorizar diferencias."}
-                                {guideStep === 2 && "Finalmente, debes calificar el lote como Conforme, Revisión o Rechazado. Un veredicto favorable ingresa automáticamente la mercancía al inventario y notifica la finalización."}
-                            </p>
-
-                            {/* Action Buttons */}
-                            <div style={{ display: 'flex', width: '100%', gap: '0.8rem' }}>
-                                {guideStep > 0 && (
-                                    <button
-                                        onClick={() => setGuideStep(prev => prev - 1)}
-                                        style={{
-                                            flex: 1, padding: '0.85rem 1rem', borderRadius: '12px',
-                                            backgroundColor: 'rgba(255, 255, 255, 0.08)', color: '#F8FAFC',
-                                            border: 'none', fontWeight: 'bold', cursor: 'pointer',
-                                            transition: 'background-color 0.2s'
-                                        }}
-                                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.15)'}
-                                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'rgba(255, 255, 255, 0.08)'}
-                                    >
-                                        Atrás
-                                    </button>
-                                )}
-                                
-                                <button
-                                    onClick={() => {
-                                        if (guideStep < 2) {
-                                            setGuideStep(prev => prev + 1);
-                                        } else {
-                                            setShowGuide(false);
-                                        }
-                                    }}
-                                    style={{
-                                        flex: 2, padding: '0.85rem 1rem', borderRadius: '12px',
-                                        backgroundColor: '#10B981', color: '#FFFFFF',
-                                        border: 'none', fontWeight: 'bold', cursor: 'pointer',
-                                        boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
-                                        transition: 'background-color 0.2s'
-                                    }}
-                                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#059669'}
-                                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = '#10B981'}
-                                >
-                                    {guideStep < 2 ? "Siguiente" : "Comenzar"}
-                                </button>
-                            </div>
-
-                            {/* Dots Indicator */}
-                            <div style={{ display: 'flex', gap: '0.4rem', marginTop: '1.5rem' }}>
-                                {[0, 1, 2].map(idx => (
-                                    <div 
-                                        key={idx}
-                                        style={{
-                                            width: idx === guideStep ? '20px' : '6px',
-                                            height: '6px',
-                                            borderRadius: '999px',
-                                            backgroundColor: idx === guideStep ? '#10B981' : 'rgba(255, 255, 255, 0.2)',
-                                            transition: 'all 0.3s ease'
-                                        }}
-                                    />
-                                ))}
-                            </div>
-
-                        </div>
                     </div>
                 </div>
             )}

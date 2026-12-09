@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
 import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { canAccessRecepcionSupervisor, computeTargetMass, sanitizeDecimalInput } from '@/lib/ops/recepcionMassHelper';
 import {
     HeartHandshake,
     Camera,
@@ -23,14 +24,20 @@ interface CatalogProduct {
     accounting_id: number | null;
     unit_of_measure: string;
     category: string;
+    parent_id?: string | null;
+    parent_unit_of_measure?: string | null;
+    weight_kg?: number | null;
 }
 
 interface DonationDraftLine {
     productId: string;
+    targetProductId: string;
     productName: string;
     accountingId: number | null;
     uom: string;
+    targetUom: string;
     quantity: number;
+    targetMass: number;
     productPhotoUrl: string | null;
 }
 
@@ -53,24 +60,13 @@ interface SupervisorDonationsSubmoduleProps {
     onSuccess?: (msg: string) => void;
 }
 
-const AUTHORIZED_DONATION_ROLES = new Set([
-    'supervisor',
-    'plant_supervisor',
-    'ops_supervisor',
-    'inventory_manager',
-    'admin',
-    'sys_admin',
-    'super_admin',
-    'director'
-]);
-
 export default function SupervisorDonationsSubmodule({
     supervisorName = 'Supervisor de Planta',
     onSuccess
 }: SupervisorDonationsSubmoduleProps) {
     const { user, profile } = useAuth();
     const effectiveRole = String(profile?.role || '').toLowerCase().trim();
-    const isAuthorizedSupervisor = Boolean(user && AUTHORIZED_DONATION_ROLES.has(effectiveRole));
+    const isAuthorizedSupervisor = Boolean(user && canAccessRecepcionSupervisor(profile));
     const resolvedSupervisorName = profile?.contact_name || user?.email || supervisorName;
 
     const [catalog, setCatalog] = useState<CatalogProduct[]>([]);
@@ -100,7 +96,7 @@ export default function SupervisorDonationsSubmodule({
         const [prodRes, movRes] = await Promise.all([
             supabase
                 .from('products')
-                .select('id, name, accounting_id, unit_of_measure, category')
+                .select('id, name, accounting_id, unit_of_measure, category, parent_id, weight_kg')
                 .eq('is_active', true)
                 .order('name', { ascending: true })
                 .limit(2000),
@@ -113,8 +109,24 @@ export default function SupervisorDonationsSubmodule({
                 .order('created_at', { ascending: false })
         ]);
 
-        if (prodRes.data) setCatalog(prodRes.data as CatalogProduct[]);
-        if (movRes.data) setTodayDonations(movRes.data as unknown as TodayDonationMovement[]);
+        if (prodRes.error) {
+            setErrorBanner('Error cargando catálogo: ' + prodRes.error.message);
+        } else if (prodRes.data) {
+            const rawProds = prodRes.data as CatalogProduct[];
+            const uomById: Record<string, string | null> = {};
+            rawProds.forEach((p) => { uomById[p.id] = p.unit_of_measure ?? null; });
+            const enriched = rawProds.map((p) => ({
+                ...p,
+                parent_unit_of_measure: p.parent_id ? (uomById[p.parent_id] ?? null) : null,
+            }));
+            setCatalog(enriched);
+        }
+
+        if (movRes.error) {
+            setErrorBanner('Error cargando donaciones del día: ' + movRes.error.message);
+        } else if (movRes.data) {
+            setTodayDonations(movRes.data as unknown as TodayDonationMovement[]);
+        }
     }, []);
 
     useEffect(() => {
@@ -128,18 +140,15 @@ export default function SupervisorDonationsSubmodule({
             .from('vouchers')
             .upload(fileName, file);
 
-        if (!upErr) {
-            const { data } = supabase.storage.from('vouchers').getPublicUrl(fileName);
-            if (data?.publicUrl) return data.publicUrl;
+        if (upErr) {
+            throw new Error(upErr.message || 'No se pudo subir la foto al bucket vouchers. Reintenta.');
         }
 
-        // Fallback to DataURL if bucket policy blocks direct upload
-        return await new Promise<string>((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(reader.result as string);
-            reader.onerror = reject;
-            reader.readAsDataURL(file);
-        });
+        const { data } = supabase.storage.from('vouchers').getPublicUrl(fileName);
+        if (!data?.publicUrl) {
+            throw new Error('No se obtuvo URL pública de la foto en vouchers. Reintenta.');
+        }
+        return data.publicUrl;
     };
 
     const handleProductPhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -198,14 +207,23 @@ export default function SupervisorDonationsSubmodule({
             return;
         }
 
+        const targetProductId = prod.parent_id || prod.id;
+        const targetMass = computeTargetMass(qty, prod);
+        const targetUom = prod.parent_id
+            ? (prod.parent_unit_of_measure || prod.unit_of_measure || 'Kg')
+            : (prod.unit_of_measure || 'Kg');
+
         setLines(prev => [
             ...prev,
             {
                 productId: prod.id,
+                targetProductId,
                 productName: prod.name,
                 accountingId: prod.accounting_id ?? null,
                 uom: prod.unit_of_measure || 'Kg',
+                targetUom,
                 quantity: Number(qty.toFixed(2)),
+                targetMass: Number(targetMass.toFixed(2)),
                 productPhotoUrl: currentLinePhotoUrl
             }
         ]);
@@ -235,19 +253,27 @@ export default function SupervisorDonationsSubmodule({
 
         setSubmitting(true);
         try {
-            const { data: whData } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
+            const { data: whData, error: whErr } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
             const warehouseId = whData?.id;
+            if (whErr || !warehouseId) {
+                throw new Error(whErr?.message || 'No se encontró bodega activa para registrar donaciones.');
+            }
 
-            const payload = lines.map(line => ({
-                product_id: line.productId,
-                warehouse_id: warehouseId,
-                quantity: -Math.abs(line.quantity),
-                type: 'exit',
-                status_to: 'available',
-                reference_type: 'food_bank',
-                evidence_url: supportDocUrl,
-                notes: `[DONACIÓN AUTORIZADA POR SUPERVISOR DE PLANTA: ${resolvedSupervisorName} (${effectiveRole})] Entidad: ${recipientEntity} | Cant: ${line.quantity} ${line.uom} | Foto Producto: ${line.productPhotoUrl || 'Adjunta'} | Doc Soporte: ${supportDocUrl}` + (notes ? ` | Obs: ${notes}` : '')
-            }));
+            const payload = lines.map(line => {
+                const originTag = line.targetProductId !== line.productId
+                    ? ` [Origen hijo ${line.accountingId ? `#${line.accountingId} ` : ''}${line.productName}]`
+                    : '';
+                return {
+                    product_id: line.targetProductId,
+                    warehouse_id: warehouseId,
+                    quantity: -Math.abs(line.targetMass),
+                    type: 'exit',
+                    status_to: 'available',
+                    reference_type: 'food_bank',
+                    evidence_url: supportDocUrl,
+                    notes: `[DONACIÓN AUTORIZADA POR SUPERVISOR DE PLANTA: ${resolvedSupervisorName} (${effectiveRole})] Entidad: ${recipientEntity} | Cant: ${line.quantity} ${line.uom} (Kardex: ${line.targetMass} ${line.targetUom})${originTag} | Foto Producto: ${line.productPhotoUrl || 'Adjunta'} | Doc Soporte: ${supportDocUrl}` + (notes ? ` | Obs: ${notes}` : '')
+                };
+            });
 
             const { error } = await supabase.from('inventory_movements').insert(payload);
             if (error) throw error;
@@ -295,10 +321,10 @@ export default function SupervisorDonationsSubmodule({
                         <HeartHandshake size={22} />
                     </div>
                     <div>
-                        <div style={{ fontSize: '0.98rem', fontWeight: 900, color: '#F8FAFC' }}>
+                        <div style={{ fontSize: '0.98rem', fontWeight: 900, color: 'var(--ops-text)' }}>
                             Autorización Digital de Donaciones — Banco de Alimentos (Columna X)
                         </div>
-                        <div style={{ fontSize: '0.78rem', color: '#CBD5E1' }}>
+                        <div style={{ fontSize: '0.78rem', color: 'var(--ops-text-secondary)' }}>
                             Autoridad exclusiva: <strong>Supervisor de Planta</strong>. Requiere foto de los productos y foto obligatoria del <strong>Documento Soporte de Donación</strong>.
                         </div>
                     </div>
@@ -323,7 +349,7 @@ export default function SupervisorDonationsSubmodule({
                         borderRadius: '12px',
                         border: '1px solid rgba(239, 68, 68, 0.45)',
                         backgroundColor: 'rgba(239, 68, 68, 0.14)',
-                        color: '#FCA5A5',
+                        color: 'var(--ops-badge-danger-text, #EF4444)',
                         fontSize: '0.84rem',
                         fontWeight: 700,
                     }}
@@ -358,10 +384,11 @@ export default function SupervisorDonationsSubmodule({
                             placeholder="Ej: Banano, Tomate, #105..."
                             style={{
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '0.65rem 0.75rem',
                                 borderRadius: '10px',
                                 border: '1px solid var(--ops-border)',
-                                backgroundColor: 'rgba(255,255,255,0.03)',
+                                backgroundColor: 'var(--ops-bg)',
                                 color: 'var(--ops-text)',
                                 fontSize: '0.85rem',
                                 boxSizing: 'border-box'
@@ -378,11 +405,12 @@ export default function SupervisorDonationsSubmodule({
                             onChange={e => setSelectedProductId(e.target.value)}
                             style={{
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '0.65rem 0.75rem',
                                 borderRadius: '10px',
                                 border: '1px solid var(--ops-border)',
-                                backgroundColor: '#0F172A',
-                                color: '#F8FAFC',
+                                backgroundColor: 'var(--ops-bg)',
+                                color: 'var(--ops-text)',
                                 fontSize: '0.85rem',
                                 boxSizing: 'border-box'
                             }}
@@ -401,19 +429,21 @@ export default function SupervisorDonationsSubmodule({
                             Cantidad a Donar
                         </label>
                         <input
-                            type="number"
-                            step="0.01"
+                            type="text"
+                            inputMode="decimal"
                             value={qtyInput}
-                            onChange={e => setQtyInput(e.target.value)}
+                            onChange={e => setQtyInput(sanitizeDecimalInput(e.target.value))}
                             placeholder="0.00"
                             style={{
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '0.65rem 0.75rem',
                                 borderRadius: '10px',
                                 border: '1px solid var(--ops-border)',
-                                backgroundColor: 'rgba(255,255,255,0.03)',
+                                backgroundColor: 'var(--ops-bg)',
                                 color: 'var(--ops-text)',
                                 fontSize: '0.85rem',
+                                fontVariantNumeric: 'tabular-nums',
                                 boxSizing: 'border-box'
                             }}
                         />
@@ -428,11 +458,12 @@ export default function SupervisorDonationsSubmodule({
                             alignItems: 'center',
                             justifyContent: 'center',
                             gap: '6px',
+                            minHeight: '44px',
                             padding: '0.62rem 0.75rem',
                             borderRadius: '10px',
-                            border: currentLinePhotoUrl ? '1.5px solid #10B981' : '1px dashed #64748B',
-                            backgroundColor: currentLinePhotoUrl ? 'rgba(16, 185, 129, 0.12)' : 'rgba(255,255,255,0.03)',
-                            color: currentLinePhotoUrl ? '#34D399' : '#CBD5E1',
+                            border: currentLinePhotoUrl ? '1.5px solid #10B981' : '1px dashed var(--ops-border)',
+                            backgroundColor: currentLinePhotoUrl ? 'rgba(16, 185, 129, 0.12)' : 'var(--ops-chip-bg, var(--ops-bg))',
+                            color: currentLinePhotoUrl ? '#10B981' : 'var(--ops-text-secondary)',
                             fontSize: '0.8rem',
                             fontWeight: 800,
                             cursor: 'pointer'
@@ -476,7 +507,7 @@ export default function SupervisorDonationsSubmodule({
                     }}>
                         <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
                             <thead>
-                                <tr style={{ backgroundColor: 'rgba(255,255,255,0.04)', color: 'var(--ops-text-muted)', textAlign: 'left' }}>
+                                <tr style={{ backgroundColor: 'var(--ops-chip-bg, var(--ops-bg))', color: 'var(--ops-text-muted)', textAlign: 'left' }}>
                                     <th style={{ padding: '0.6rem 0.75rem' }}>Producto</th>
                                     <th style={{ padding: '0.6rem 0.75rem', textAlign: 'right' }}>Cantidad Donada</th>
                                     <th style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>Evidencia Producto</th>
@@ -489,21 +520,21 @@ export default function SupervisorDonationsSubmodule({
                                         <td style={{ padding: '0.6rem 0.75rem', fontWeight: 800 }}>
                                             {l.accountingId ? `#${l.accountingId} ` : ''}{l.productName}
                                         </td>
-                                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', fontWeight: 900, color: '#F472B6' }}>
-                                            -{l.quantity.toFixed(2)} {l.uom}
+                                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'right', fontWeight: 900, color: '#EC4899', fontVariantNumeric: 'tabular-nums' }}>
+                                            -{l.targetMass.toFixed(2)} {l.targetUom}
                                         </td>
-                                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: '#34D399', fontWeight: 700 }}>
+                                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center', color: '#10B981', fontWeight: 700 }}>
                                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', justifyContent: 'center' }}>
                                                 <Check size={14} /> Foto Adjunta
                                             </span>
                                         </td>
-                                        <td style={{ padding: '0.6rem 0.75rem', textAlign: 'center' }}>
+                                        <td style={{ padding: '0.3rem 0.5rem', textAlign: 'center' }}>
                                             <button
                                                 type="button"
                                                 onClick={() => handleRemoveLine(idx)}
-                                                style={{ background: 'none', border: 'none', color: '#EF4444', cursor: 'pointer' }}
+                                                style={{ minWidth: '44px', minHeight: '44px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: 'none', border: 'none', color: '#EF4444', cursor: 'pointer' }}
                                             >
-                                                <Trash2 size={15} />
+                                                <Trash2 size={16} />
                                             </button>
                                         </td>
                                     </tr>
@@ -539,10 +570,11 @@ export default function SupervisorDonationsSubmodule({
                             onChange={e => setRecipientEntity(e.target.value)}
                             style={{
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '0.65rem 0.75rem',
                                 borderRadius: '10px',
                                 border: '1px solid var(--ops-border)',
-                                backgroundColor: 'rgba(255,255,255,0.03)',
+                                backgroundColor: 'var(--ops-bg)',
                                 color: 'var(--ops-text)',
                                 fontSize: '0.85rem',
                                 boxSizing: 'border-box'
@@ -595,10 +627,11 @@ export default function SupervisorDonationsSubmodule({
                             placeholder="Ej: Acta firmada por conductor del Banco de Alimentos..."
                             style={{
                                 width: '100%',
+                                minHeight: '44px',
                                 padding: '0.65rem 0.75rem',
                                 borderRadius: '10px',
                                 border: '1px solid var(--ops-border)',
-                                backgroundColor: 'rgba(255,255,255,0.03)',
+                                backgroundColor: 'var(--ops-bg)',
                                 color: 'var(--ops-text)',
                                 fontSize: '0.85rem',
                                 boxSizing: 'border-box'
@@ -654,16 +687,18 @@ export default function SupervisorDonationsSubmodule({
                                     justifyContent: 'space-between',
                                     padding: '0.6rem 0.85rem',
                                     borderRadius: '10px',
-                                    backgroundColor: 'rgba(255,255,255,0.02)',
+                                    backgroundColor: 'var(--ops-chip-bg, var(--ops-bg))',
                                     border: '1px solid var(--ops-border)',
                                     fontSize: '0.8rem'
                                 }}
                             >
                                 <div>
-                                    <strong style={{ color: '#F8FAFC' }}>{d.products?.name || 'Producto'}</strong>
+                                    <strong style={{ color: 'var(--ops-text)' }}>
+                                        {d.products?.accounting_id ? `#${d.products.accounting_id} ` : ''}{d.products?.name || 'Producto'}
+                                    </strong>
                                     <span style={{ color: 'var(--ops-text-muted)', marginLeft: '8px' }}>{d.notes}</span>
                                 </div>
-                                <strong style={{ color: '#F472B6' }}>
+                                <strong style={{ color: '#EC4899', fontVariantNumeric: 'tabular-nums' }}>
                                     {Math.abs(Number(d.quantity) || 0).toFixed(2)} {d.products?.unit_of_measure || 'Kg'}
                                 </strong>
                             </div>

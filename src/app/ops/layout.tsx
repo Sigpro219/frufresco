@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter, usePathname } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
+import { canAccessRecepcionSupervisor } from '@/lib/ops/recepcionMassHelper';
 import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
 import { 
   ShoppingBag, 
@@ -221,8 +222,11 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         if (pathname.startsWith('/ops/recogida')) {
             return hasPermission('ops.recogida') || hasPermission('admin.orders');
         }
+        if (pathname.startsWith('/ops/recepcion/supervisor')) {
+            return canAccessRecepcionSupervisor(profile, roles);
+        }
         if (pathname.startsWith('/ops/recepcion')) {
-            return hasPermission('ops.recepcion') || hasPermission('admin.orders');
+            return hasPermission('ops.recepcion') || canAccessRecepcionSupervisor(profile, roles);
         }
         if (pathname.startsWith('/ops/picking/dashboard')) {
             return hasPermission('ops.picking.dashboard') || hasPermission('ops.picking') || hasPermission('admin.orders');

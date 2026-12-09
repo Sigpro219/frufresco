@@ -6,10 +6,13 @@ import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { useAuth } from '@/lib/authContext';
-import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
+import { canAccessRecepcionSupervisor, computeTargetMass } from '@/lib/ops/recepcionMassHelper';
 import SupervisorDonationsSubmodule from '@/components/ops/SupervisorDonationsSubmodule';
+import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
+import OpsMenuSheet, { type OpsMenuAction } from '@/components/ops/OpsMenuSheet';
 import { 
   ShieldAlert, 
+  ShieldCheck,
   Scale, 
   CheckCircle, 
   XCircle, 
@@ -28,8 +31,7 @@ import {
   Camera,
   ArrowRight,
   QrCode,
-  Users,
-  Check
+  Users
 } from 'lucide-react';
 
 // Types and Interfaces
@@ -123,14 +125,15 @@ function formatNumber(num: number | string | null | undefined, maxDecimals = 2):
 
 export default function SupervisorDashboard() {
   const router = useRouter();
-  const { user, profile } = useAuth();
-  const [activeTab, setActiveTab] = useState<'quarantine' | 'discrepancy' | 'staff' | 'donations'>('quarantine');
+  const { user, profile, loading: authLoading } = useAuth();
+  const isSupervisorAllowed = canAccessRecepcionSupervisor(profile);
+  const [activeTab, setActiveTab] = useState<'quarantine' | 'discrepancy' | 'donations'>('quarantine');
   const [loading, setLoading] = useState(true);
+  const [showMenuSheet, setShowMenuSheet] = useState(false);
   
   // Data lists
   const [quarantines, setQuarantines] = useState<PurchaseQuarantine[]>([]);
   const [discrepancies, setDiscrepancies] = useState<DiscrepancyItem[]>([]);
-  const [collaborators, setCollaborators] = useState<CollaboratorProfile[]>([]);
   
   // Filter search
   const [searchQuery, setSearchQuery] = useState('');
@@ -220,15 +223,6 @@ export default function SupervisorDashboard() {
         }
       }
       
-      const formattedQuarantines = purchaseList.map((p: any) => ({
-        ...p,
-        hasMovementQuantity: Boolean(movementsMap[p.id] && movementsMap[p.id] > 0),
-        received_quantity:
-          movementsMap[p.id] && movementsMap[p.id] > 0
-            ? movementsMap[p.id]
-            : (p.picked_up_quantity || p.quantity)
-      }));
-
       // 2. Fetch weight discrepancies (pending_approval) excluding voided purchases
       const { data: discData, error: discError } = await supabase
         .from('weight_discrepancies')
@@ -267,10 +261,10 @@ export default function SupervisorDashboard() {
       if (discError) throw discError;
       const activeDiscrepancies = (discData || []).filter((d: any) => !d.purchase?.voided_at);
 
-      // Resolver parent_unit_of_measure para productos hijos en cuarentenas y discrepancias
+      // Resolver parent_unit_of_measure para productos hijos en compras y discrepancias
       const parentIds = Array.from(
         new Set([
-          ...formattedQuarantines.map((q: any) => q.product?.parent_id).filter(Boolean),
+          ...purchaseList.map((q: any) => q.product?.parent_id).filter(Boolean),
           ...activeDiscrepancies.map((d: any) => d.product?.parent_id).filter(Boolean),
         ])
       );
@@ -284,7 +278,7 @@ export default function SupervisorDashboard() {
         (parentRows || []).forEach((pr: any) => {
           parentUomMap[pr.id] = pr.unit_of_measure ?? null;
         });
-        formattedQuarantines.forEach((q: any) => {
+        purchaseList.forEach((q: any) => {
           if (q.product?.parent_id) {
             q.product.parent_unit_of_measure = parentUomMap[q.product.parent_id] ?? null;
           }
@@ -296,49 +290,33 @@ export default function SupervisorDashboard() {
         });
       }
 
+      // Restar excedentes pending_approval (convertidos a masa padre) para evitar doble liberación en cuarentena amarilla (RED-REC-04)
+      const pendingExcessByPurchase: Record<string, number> = {};
+      activeDiscrepancies.forEach((d: any) => {
+        if (!d.purchase_id) return;
+        const excessMass = computeTargetMass(
+          Number(d.excess_quantity || 0),
+          d.product,
+          d.purchase?.variant_label
+        );
+        pendingExcessByPurchase[d.purchase_id] = (pendingExcessByPurchase[d.purchase_id] || 0) + excessMass;
+      });
+
+      const formattedQuarantines = purchaseList.map((p: any) => {
+        const rawMvQty = movementsMap[p.id] || 0;
+        const hasMv = rawMvQty > 0;
+        const netQuarantineQty = hasMv
+          ? Math.max(0, Number((rawMvQty - (pendingExcessByPurchase[p.id] || 0)).toFixed(2)))
+          : (p.picked_up_quantity || p.quantity);
+        return {
+          ...p,
+          hasMovementQuantity: hasMv,
+          received_quantity: netQuarantineQty,
+        };
+      });
+
       setQuarantines(formattedQuarantines);
       setDiscrepancies(activeDiscrepancies);
-
-      // 3. Fetch active floor collaborators and their current shifts
-      const { data: collabData, error: collabError } = await supabase
-        .from('collaborators')
-        .select(`
-          id,
-          contact_name,
-          role,
-          specialty,
-          allowed_modules,
-          document_id,
-          is_active
-        `)
-        .eq('is_active', true)
-        .order('contact_name', { ascending: true });
-
-      if (collabError) throw collabError;
-
-      // Fetch active shifts in parallel
-      const { data: activeShifts } = await supabase
-        .from('collaborator_shifts')
-        .select('id, collaborator_id, started_at')
-        .eq('status', 'active');
-
-      const shiftsMap: Record<string, { id: string; started_at: string }> = {};
-      if (activeShifts) {
-        activeShifts.forEach(shift => {
-          shiftsMap[shift.collaborator_id] = {
-            id: shift.id,
-            started_at: shift.started_at
-          };
-        });
-      }
-
-      const formattedCollabs = (collabData || []).map((c: any) => ({
-        ...c,
-        allowed_modules: c.allowed_modules || [],
-        active_shift: shiftsMap[c.id] || null
-      }));
-
-      setCollaborators(formattedCollabs);
 
     } catch (err: any) {
       if (!isAbortError(err)) {
@@ -676,10 +654,6 @@ export default function SupervisorDashboard() {
     }
   };
 
-  const toggleModuleAccess = async () => {
-    showToastMsg('Los permisos RBAC por módulo se gestionan centralmente en /admin/team (system_roles y custom_permissions).', 'error');
-  };
-
   // Filter items based on search input
   const filteredQuarantines = quarantines.filter(item => 
     item.product.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
@@ -693,248 +667,214 @@ export default function SupervisorDashboard() {
     item.purchase?.provider?.name?.toLowerCase().includes(searchQuery.toLowerCase())
   );
 
+  const totalAlerts = quarantines.length + discrepancies.length;
+  const supervisorMenuActions: OpsMenuAction[] = [
+    {
+      id: 'refresh',
+      label: 'Actualizar Panel',
+      sublabel: `${quarantines.length} cuarentenas · ${discrepancies.length} excedentes`,
+      icon: <RefreshCw size={18} />,
+      accent: 'green',
+      onClick: () => fetchData(),
+    },
+    {
+      id: 'back_recepcion',
+      label: 'Volver a Recepción',
+      sublabel: 'Conteo a ciegas en báscula',
+      icon: <ChevronLeft size={18} />,
+      onClick: () => router.push('/ops/recepcion'),
+    },
+    {
+      id: 'team_admin',
+      label: 'Gestionar Equipo y Roles',
+      sublabel: 'Abrir /admin/team (RBAC centralizado)',
+      icon: <Users size={18} />,
+      onClick: () => router.push('/admin/team'),
+    },
+  ];
+
+  if (!authLoading && !isSupervisorAllowed) {
+    return (
+      <div style={{ fontFamily: 'Inter, sans-serif', minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}>
+        <div style={{ maxWidth: '420px', width: '100%', backgroundColor: 'var(--ops-surface)', border: '1.5px solid var(--ops-border)', borderRadius: '18px', padding: '1.5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+          <div style={{ margin: '0 auto', color: '#EF4444' }}><ShieldAlert size={40} /></div>
+          <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 900 }}>Acceso Restringido · Supervisor</h2>
+          <p style={{ margin: 0, fontSize: '0.88rem', color: 'var(--ops-text-secondary)', lineHeight: 1.5 }}>
+            No tienes permisos de supervisión (`ops.recepcion.supervisor`) para aprobar cuarentenas, excedentes o donaciones.
+          </p>
+          <button
+            type="button"
+            onClick={() => router.push('/ops/recepcion')}
+            style={{ minHeight: '48px', borderRadius: '12px', border: 'none', backgroundColor: '#10B981', color: '#031810', fontWeight: 900, fontSize: '0.95rem', cursor: 'pointer' }}
+          >
+            Volver a Recepción
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div style={{ 
       fontFamily: 'Inter, sans-serif',
-      padding: '1.25rem',
-      maxWidth: '1200px',
-      margin: '0 auto',
+      backgroundColor: 'var(--ops-bg)',
+      color: 'var(--ops-text)',
       minHeight: '100vh',
       paddingBottom: '6rem'
     }}>
+      <style>{`
+        .ops-supervisor-sticky-shell {
+          position: sticky;
+          top: 0;
+          z-index: 50;
+          background-color: var(--ops-hud-bg, #070B12);
+          border-bottom: 1.5px solid var(--ops-border, #243247);
+        }
+        @media (min-width: 768px) {
+          .ops-supervisor-sticky-shell {
+            top: 63px;
+          }
+        }
+      `}</style>
       
       {/* Toast Alert */}
       {toast && (
         <div style={{
           position: 'fixed',
-          top: '20px',
-          right: '20px',
+          bottom: '5.5rem',
+          left: '50%',
+          transform: 'translateX(-50%)',
           backgroundColor: toast.type === 'success' ? '#10B981' : '#EF4444',
-          color: 'white',
-          padding: '1rem 1.5rem',
-          borderRadius: '12px',
-          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.2)',
-          zIndex: 1000,
+          color: toast.type === 'success' ? '#031810' : '#FFFFFF',
+          padding: '0.75rem 1.25rem',
+          borderRadius: '999px',
+          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.35)',
+          zIndex: 1200,
           display: 'flex',
           alignItems: 'center',
           gap: '8px',
-          fontWeight: 'bold',
-          animation: 'fadeSlideIn 0.3s ease-out'
+          fontWeight: 800,
+          fontSize: '0.88rem',
         }}>
-          {toast.type === 'success' ? <CheckCircle size={20} /> : <AlertTriangle size={20} />}
+          {toast.type === 'success' ? <CheckCircle size={18} /> : <AlertTriangle size={18} />}
           <span>{toast.message}</span>
         </div>
       )}
 
-      {/* Breadcrumb Navigation & Refresh */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
-        <button 
-          onClick={() => router.push('/ops/recepcion')}
-          className="hover-bright"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: 'none',
-            border: 'none',
-            color: 'var(--ops-text-muted)',
-            fontSize: '0.85rem',
-            fontWeight: '600',
-            cursor: 'pointer'
-          }}
-        >
-          <ChevronLeft size={16} /> Volver a Recibo
-        </button>
+      <div className="ops-supervisor-sticky-shell">
+        <OpsMobileHudBar
+          sticky={false}
+          primaryLabel="Supervisor"
+          primaryValue={`${totalAlerts} alertas`}
+          primaryAccent={totalAlerts > 0 ? 'amber' : 'green'}
+          secondaryTelemetry={`${quarantines.length} cuar. · ${discrepancies.length} exc.`}
+          completed={totalAlerts === 0 ? 1 : 0}
+          total={1}
+          onOpenMenu={() => setShowMenuSheet(true)}
+          desktopExtra={
+            <button
+              type="button"
+              onClick={() => router.push('/ops/recepcion')}
+              style={{
+                minHeight: '38px',
+                padding: '0 0.75rem',
+                borderRadius: '10px',
+                border: '1px solid var(--ops-border)',
+                backgroundColor: 'var(--ops-chip-bg)',
+                color: 'var(--ops-text)',
+                fontSize: '0.76rem',
+                fontWeight: 800,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+              }}
+            >
+              <ChevronLeft size={15} /> Recepción
+            </button>
+          }
+        />
 
-        <button 
-          onClick={fetchData}
-          disabled={loading}
-          style={{
-            background: 'var(--ops-surface)',
+        {/* 3 Tabs Táctiles Segmented Bar (>= 44px, limpio en 390px) */}
+        <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '0.45rem 0.85rem' }}>
+          <div style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(3, 1fr)',
+            gap: '4px',
+            padding: '4px',
+            backgroundColor: 'var(--ops-chip-bg, #111927)',
             border: '1px solid var(--ops-border)',
-            color: 'var(--ops-text)',
-            padding: '8px 12px',
-            borderRadius: '10px',
-            cursor: 'pointer',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            fontSize: '0.8rem',
-            fontWeight: '600'
-          }}
-        >
-          <RefreshCw size={14} className={loading ? 'animate-spin' : ''} /> Actualizar
-        </button>
-      </div>
-
-      {/* Header Info */}
-      <div style={{ marginBottom: '2rem' }}>
-        <h1 style={{ 
-          fontSize: '2rem', 
-          fontWeight: '900', 
-          fontFamily: 'Outfit, sans-serif', 
-          margin: '0 0 0.5rem 0',
-          letterSpacing: '-0.02em',
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px'
-        }}>
-          Portal del <span style={{ color: 'var(--ops-primary)' }}>Supervisor</span>
-        </h1>
-        <p style={{ color: 'var(--ops-text-muted)', margin: 0, fontSize: '0.9rem' }}>
-          Autorización y resolución de mercancías en cuarentena y discrepancias de peso en báscula.
-        </p>
-      </div>
-
-      {/* Dashboard KPI Mini Cards */}
-      <div style={{ 
-        display: 'grid', 
-        gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', 
-        gap: '1rem',
-        marginBottom: '2rem' 
-      }}>
-        <div style={{
-          backgroundColor: 'var(--ops-surface)',
-          border: '1px solid var(--ops-border)',
-          borderRadius: '16px',
-          padding: '1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.02)'
-        }}>
-          <div>
-            <div style={{ fontSize: '0.75rem', fontWeight: '800', color: 'var(--ops-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Cuarentenas Activas</div>
-            <div style={{ fontSize: '2rem', fontWeight: '900', fontFamily: 'Outfit, sans-serif', margin: '4px 0', color: '#F59E0B' }}>
-              {quarantines.length}
-            </div>
-            <div style={{ fontSize: '0.7rem', color: 'var(--ops-text-muted)' }}>Productos en revisión de calidad</div>
-          </div>
-          <div style={{ 
-            backgroundColor: 'rgba(245, 158, 11, 0.1)', 
-            color: '#F59E0B',
-            padding: '12px', 
-            borderRadius: '14px' 
+            borderRadius: '12px',
           }}>
-            <ShieldAlert size={24} />
-          </div>
-        </div>
-
-        <div style={{
-          backgroundColor: 'var(--ops-surface)',
-          border: '1px solid var(--ops-border)',
-          borderRadius: '16px',
-          padding: '1.25rem',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          boxShadow: '0 8px 30px rgba(0, 0, 0, 0.02)'
-        }}>
-          <div>
-            <div style={{ fontSize: '0.75rem', fontWeight: '800', color: 'var(--ops-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>Excedentes Pendientes</div>
-            <div style={{ fontSize: '2rem', fontWeight: '900', fontFamily: 'Outfit, sans-serif', margin: '4px 0', color: '#10B981' }}>
-              {discrepancies.length}
-            </div>
-            <div style={{ fontSize: '0.7rem', color: 'var(--ops-text-muted)' }}>Autorizaciones de peso en báscula</div>
-          </div>
-          <div style={{ 
-            backgroundColor: 'rgba(16, 185, 129, 0.1)', 
-            color: '#10B981',
-            padding: '12px', 
-            borderRadius: '14px' 
-          }}>
-            <Scale size={24} />
+            <button
+              type="button"
+              onClick={() => { setActiveTab('quarantine'); setSearchQuery(''); }}
+              style={{
+                minHeight: '44px',
+                padding: '0.4rem 0.35rem',
+                borderRadius: '9px',
+                border: 'none',
+                fontSize: '0.76rem',
+                fontWeight: 900,
+                cursor: 'pointer',
+                backgroundColor: activeTab === 'quarantine' ? '#10B981' : 'transparent',
+                color: activeTab === 'quarantine' ? '#031810' : 'var(--ops-text-secondary)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              Cuarentenas ({quarantines.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setActiveTab('discrepancy'); setSearchQuery(''); }}
+              style={{
+                minHeight: '44px',
+                padding: '0.4rem 0.35rem',
+                borderRadius: '9px',
+                border: 'none',
+                fontSize: '0.76rem',
+                fontWeight: 900,
+                cursor: 'pointer',
+                backgroundColor: activeTab === 'discrepancy' ? '#F59E0B' : 'transparent',
+                color: activeTab === 'discrepancy' ? '#031810' : 'var(--ops-text-secondary)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              Excedentes ({discrepancies.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => { setActiveTab('donations'); setSearchQuery(''); }}
+              style={{
+                minHeight: '44px',
+                padding: '0.4rem 0.35rem',
+                borderRadius: '9px',
+                border: 'none',
+                fontSize: '0.76rem',
+                fontWeight: 900,
+                cursor: 'pointer',
+                backgroundColor: activeTab === 'donations' ? '#EC4899' : 'transparent',
+                color: activeTab === 'donations' ? '#FFFFFF' : 'var(--ops-text-secondary)',
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              Donaciones
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Tabs Selector style Glassmorphism */}
-      <div style={{ 
-        display: 'flex', 
-        gap: '0.5rem', 
-        padding: '6px', 
-        backgroundColor: 'rgba(255, 255, 255, 0.03)', 
-        backdropFilter: 'blur(12px)',
-        border: '1px solid var(--ops-border)',
-        borderRadius: '18px',
-        marginBottom: '1.5rem'
-      }}>
-        <button 
-          onClick={() => { setActiveTab('quarantine'); setSearchQuery(''); }}
-          style={{
-            flex: 1,
-            padding: '12px 16px',
-            borderRadius: '14px',
-            border: 'none',
-            fontSize: '0.9rem',
-            fontWeight: '700',
-            fontFamily: 'Outfit, sans-serif',
-            cursor: 'pointer',
-            transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-            backgroundColor: activeTab === 'quarantine' ? '#10B981' : 'transparent',
-            color: activeTab === 'quarantine' ? 'white' : 'var(--ops-text-muted)'
-          }}
-        >
-          Cuarentenas ({quarantines.length})
-        </button>
-        <button 
-          onClick={() => { setActiveTab('discrepancy'); setSearchQuery(''); }}
-          style={{
-            flex: 1,
-            padding: '12px 16px',
-            borderRadius: '14px',
-            border: 'none',
-            fontSize: '0.9rem',
-            fontWeight: '700',
-            fontFamily: 'Outfit, sans-serif',
-            cursor: 'pointer',
-            transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-            backgroundColor: activeTab === 'discrepancy' ? '#F59E0B' : 'transparent',
-            color: activeTab === 'discrepancy' ? 'white' : 'var(--ops-text-muted)'
-          }}
-        >
-          Excedentes ({discrepancies.length})
-        </button>
-        <button 
-          onClick={() => { setActiveTab('staff'); setSearchQuery(''); }}
-          style={{
-            flex: 1,
-            padding: '12px 16px',
-            borderRadius: '14px',
-            border: 'none',
-            fontSize: '0.9rem',
-            fontWeight: '700',
-            fontFamily: 'Outfit, sans-serif',
-            cursor: 'pointer',
-            transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-            backgroundColor: activeTab === 'staff' ? 'var(--ops-primary)' : 'transparent',
-            color: activeTab === 'staff' ? 'white' : 'var(--ops-text-muted)'
-          }}
-        >
-          Colaboradores ({collaborators.length})
-        </button>
-        <button 
-          onClick={() => { setActiveTab('donations'); setSearchQuery(''); }}
-          style={{
-            flex: 1,
-            padding: '12px 16px',
-            borderRadius: '14px',
-            border: 'none',
-            fontSize: '0.9rem',
-            fontWeight: '700',
-            fontFamily: 'Outfit, sans-serif',
-            cursor: 'pointer',
-            transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
-            backgroundColor: activeTab === 'donations' ? '#EC4899' : 'transparent',
-            color: activeTab === 'donations' ? 'white' : 'var(--ops-text-muted)'
-          }}
-        >
-          Donaciones (Col X)
-        </button>
-      </div>
+      <OpsMenuSheet
+        isOpen={showMenuSheet}
+        title="Menú de Supervisor"
+        onClose={() => setShowMenuSheet(false)}
+        actions={supervisorMenuActions}
+      />
 
+      <div style={{ maxWidth: '1100px', margin: '0 auto', padding: '1rem 0.85rem' }}>
       {/* Search Input Bar */}
-      <div style={{ position: 'relative', marginBottom: '1.5rem' }}>
+      {activeTab !== 'donations' && (
+      <div style={{ position: 'relative', marginBottom: '1rem' }}>
         <input 
           type="text" 
           placeholder="Buscar por #ID Contable, producto o proveedor..."
@@ -961,6 +901,7 @@ export default function SupervisorDashboard() {
           color: 'var(--ops-text-muted)' 
         }} />
       </div>
+      )}
 
       {/* Active module content rendering */}
       {loading ? (
@@ -1059,20 +1000,20 @@ export default function SupervisorDashboard() {
                   gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', 
                   gap: '0.75rem',
                   padding: '10px 12px',
-                  backgroundColor: 'rgba(255,255,255,0.02)',
+                  backgroundColor: 'var(--ops-chip-bg, var(--ops-bg))',
                   borderRadius: '12px',
-                  border: '1px solid rgba(255,255,255,0.03)'
+                  border: '1px solid var(--ops-border)'
                 }}>
                   <div style={{ fontSize: '0.8rem' }}>
                     <div style={{ color: 'var(--ops-text-muted)', fontSize: '0.7rem', fontWeight: 'bold', textTransform: 'uppercase' }}>CANTIDAD COMPRADA:</div>
-                    <div style={{ fontWeight: 'bold', marginTop: '2px' }}>
+                    <div style={{ fontWeight: 'bold', marginTop: '2px', fontVariantNumeric: 'tabular-nums' }}>
                       {formatNumber(item.quantity)} {item.product.unit_of_measure}
                     </div>
                   </div>
                   <div style={{ fontSize: '0.8rem' }}>
-                    <div style={{ color: 'var(--ops-text-muted)', fontSize: '0.7rem', fontWeight: 'bold', textTransform: 'uppercase' }}>CANTIDAD RECIBIDA:</div>
-                    <div style={{ fontWeight: 'bold', marginTop: '2px', color: 'var(--ops-primary)' }}>
-                      {formatNumber(item.received_quantity)} {item.product.unit_of_measure}
+                    <div style={{ color: 'var(--ops-text-muted)', fontSize: '0.7rem', fontWeight: 'bold', textTransform: 'uppercase' }}>CANTIDAD EN CUARENTENA:</div>
+                    <div style={{ fontWeight: 'bold', marginTop: '2px', color: 'var(--ops-primary)', fontVariantNumeric: 'tabular-nums' }}>
+                      {formatNumber(item.received_quantity)} {item.hasMovementQuantity ? (item.product.parent_unit_of_measure || item.product.unit_of_measure) : item.product.unit_of_measure}
                     </div>
                   </div>
                   <div style={{ fontSize: '0.8rem' }}>
@@ -1221,9 +1162,9 @@ export default function SupervisorDashboard() {
                   gridTemplateColumns: 'repeat(3, 1fr)', 
                   gap: '0.5rem',
                   padding: '10px 12px',
-                  backgroundColor: 'rgba(255,255,255,0.02)',
+                  backgroundColor: 'var(--ops-chip-bg, var(--ops-bg))',
                   borderRadius: '12px',
-                  border: '1px solid rgba(255,255,255,0.03)',
+                  border: '1px solid var(--ops-border)',
                   textAlign: 'center'
                 }}>
                   <div>
@@ -1291,138 +1232,10 @@ export default function SupervisorDashboard() {
           </div>
         )
       ) : (
-        activeTab === 'donations' ? <SupervisorDonationsSubmodule supervisorName={profile?.contact_name || user?.email || 'Supervisor de Planta'} onSuccess={(msg) => showToastMsg(msg, 'success')} /> :
-        // STAFF TAB VIEW
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
-          {collaborators.filter(c => c.contact_name.toLowerCase().includes(searchQuery.toLowerCase())).length === 0 ? (
-            <div style={{ 
-              backgroundColor: 'var(--ops-surface)', 
-              border: '1px dashed var(--ops-border)', 
-              borderRadius: '16px', 
-              padding: '4rem 2rem', 
-              textAlign: 'center',
-              color: 'var(--ops-text-muted)' 
-            }}>
-              <Users size={48} style={{ margin: '0 auto 1rem auto', opacity: 0.6 }} />
-              <h3 style={{ margin: '0 0 6px 0', fontSize: '1.1rem', fontWeight: '800' }}>Sin Resultados</h3>
-              <p style={{ margin: 0, fontSize: '0.85rem' }}>No se encontraron colaboradores activos que coincidan con la búsqueda.</p>
-            </div>
-          ) : (
-            collaborators.filter(c => c.contact_name.toLowerCase().includes(searchQuery.toLowerCase())).map(collab => {
-              const modules = [
-                { value: 'Compras', label: 'Compras' },
-                { value: 'Recogida', label: 'Recogida' },
-                { value: 'Recepción', label: 'Recepción' },
-                { value: 'Alistamiento', label: 'Picking' },
-                { value: 'Despacho', label: 'Despacho' },
-                { value: 'Inventarios', label: 'Inventario' }
-              ];
-              
-              return (
-                <div 
-                  key={collab.id}
-                  style={{
-                    backgroundColor: 'var(--ops-surface)',
-                    border: '1px solid var(--ops-border)',
-                    borderRadius: '16px',
-                    padding: '1.25rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '1rem',
-                    boxShadow: '0 4px 15px rgba(0,0,0,0.02)',
-                    transition: 'all 0.2s ease'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
-                    <div>
-                      <h3 style={{ margin: '0 0 4px 0', fontSize: '1.1rem', fontWeight: '800', fontFamily: 'Outfit, sans-serif', color: 'var(--ops-text)' }}>
-                        {collab.contact_name}
-                      </h3>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                        <span style={{ fontSize: '0.65rem', fontWeight: '900', color: 'var(--ops-primary)', backgroundColor: 'rgba(16, 185, 129, 0.1)', padding: '2px 6px', borderRadius: '4px', textTransform: 'uppercase' }}>
-                          {collab.role}
-                        </span>
-                        {collab.specialty && (
-                          <span style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--ops-text-muted)' }}>
-                            {collab.specialty}
-                          </span>
-                        )}
-                        {collab.document_id && (
-                          <span style={{ fontSize: '0.65rem', fontWeight: '600', color: 'var(--ops-text-muted)' }}>
-                            ID: {collab.document_id}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      {collab.active_shift ? (
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.7rem', fontWeight: '800', backgroundColor: 'rgba(16, 185, 129, 0.1)', color: '#10B981', padding: '4px 10px', borderRadius: '8px', border: '1px solid rgba(16, 185, 129, 0.2)' }}>
-                          <span style={{ width: '6px', height: '6px', backgroundColor: '#10B981', borderRadius: '50%' }}></span>
-                          TURNO ACTIVO (Inició {new Date(collab.active_shift.started_at).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })})
-                        </span>
-                      ) : (
-                        <span style={{ fontSize: '0.7rem', fontWeight: '800', backgroundColor: 'rgba(0,0,0,0.04)', color: 'var(--ops-text-muted)', padding: '4px 10px', borderRadius: '8px' }}>
-                          SIN TURNO ACTIVO
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Modules Selector Switches Grid */}
-                  <div style={{ 
-                    borderTop: '1px solid var(--ops-border)', 
-                    paddingTop: '0.85rem',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '0.5rem'
-                  }}>
-                    <div style={{ fontSize: '0.75rem', fontWeight: '800', color: 'var(--ops-text-muted)', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '4px' }}>
-                      Módulos Operativos Autorizados
-                    </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(130px, 1fr))', gap: '0.75rem' }}>
-                      {modules.map(mod => {
-                        const isAllowed = collab.allowed_modules.includes(mod.value);
-                        return (
-                          <label 
-                            key={mod.value}
-                            style={{ 
-                              display: 'flex', 
-                              alignItems: 'center', 
-                              gap: '8px', 
-                              padding: '8px 12px', 
-                              borderRadius: '10px', 
-                              backgroundColor: isAllowed ? 'rgba(16, 185, 129, 0.04)' : 'var(--ops-bg)', 
-                              border: `1px solid ${isAllowed ? 'rgba(16, 185, 129, 0.2)' : 'var(--ops-border)'}`,
-                              cursor: 'pointer',
-                              fontSize: '0.85rem',
-                              fontWeight: '700',
-                              color: isAllowed ? 'var(--ops-text)' : 'var(--ops-text-muted)',
-                              transition: 'all 0.15s ease'
-                            }}
-                          >
-                            <input 
-                              type="checkbox"
-                              checked={isAllowed}
-                              onChange={() => toggleModuleAccess()}
-                              style={{ 
-                                width: '16px', 
-                                height: '16px', 
-                                accentColor: 'var(--ops-primary)',
-                                cursor: 'pointer'
-                              }}
-                            />
-                            {mod.label}
-                          </label>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              );
-            })
-          )}
-        </div>
+        <SupervisorDonationsSubmodule
+          supervisorName={profile?.contact_name || user?.email || 'Supervisor de Planta'}
+          onSuccess={(msg) => showToastMsg(msg, 'success')}
+        />
       )}
 
       {/* ====================================================
@@ -1465,7 +1278,7 @@ export default function SupervisorDashboard() {
             
             <p style={{ fontSize: '0.85rem', color: 'var(--ops-text-muted)', margin: '0 0 1rem 0', lineHeight: '1.4' }}>
               {actionType === 'approve' 
-                ? `Está a punto de liberar ${selectedQuarantine.received_quantity} ${selectedQuarantine.product.unit_of_measure} de "${selectedQuarantine.product.name}" al inventario DISPONIBLE para venta.` 
+                ? `Está a punto de liberar ${formatNumber(selectedQuarantine.received_quantity)} ${selectedQuarantine.hasMovementQuantity ? (selectedQuarantine.product.parent_unit_of_measure || selectedQuarantine.product.unit_of_measure) : selectedQuarantine.product.unit_of_measure} de "${selectedQuarantine.product.name}" al inventario DISPONIBLE para venta.` 
                 : `Se rechazará esta mercancía definitivamente. Esto reabrirá la tarea de compra del proveedor en el módulo correspondiente.`
               }
             </p>
@@ -1755,6 +1568,7 @@ export default function SupervisorDashboard() {
           </div>
         </div>
       )}
+      </div>
 
       {/* Global CSS styles for animations */}
       <style jsx global>{`

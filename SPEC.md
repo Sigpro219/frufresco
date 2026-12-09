@@ -21117,3 +21117,50 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Una entrega parcial (`partial_pickup`) cierra el despacho en `pickup_dispatches` (`delivered_awaiting_reception`) sin dejar huérfanos `'accepted'` ni desaparecer de `Mi Viaje` antes del cierre.
   - **GC-3:** `/display/recogida` renderiza sin `<StorefrontHeader />` ni `<CartDrawer />`, y detiene el polling de `5s` si recibe `401`/`403`.
   - **GC-4:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` pasan con `0` errores, y las 4/4 recogidas E2E en Sandbox cierran en `delivered_awaiting_reception`.
+
+---
+
+### Escenario 577: Blindaje Integral del Pipeline de Caja Roja (Jidoka Inverso)
+- **Estado:** ⏳ PENDIENTE (Parking Lot Post-E2E — Auditoría Forense `ca0e1b32` 2026-12-08)
+- **Brechas registradas para ejecutar al finalizar el recorrido E2E (Recepción → Picking):**
+  - `P0`: Mapear `quarantine_red_box` / `red_box_cleared` en `InventoryDailyBalanceTab.tsx` (evitar faltante fantasma en `Col V`).
+  - `P0`: Registrar `waste_damage` (`Col Q`) en `inventory_movements` y ajuste de stock al cerrar `scrapped_merma` en `api/ops/red-box/[id]/transition/route.ts`.
+  - `P0`: Bloqueo optimista (`.eq('current_stage', currentStage).eq('status', 'open_quarantine')` + `409 Conflict`) en `transition/route.ts` contra doble `cleared_ok` / doble `provider_novelties`.
+  - `P1`: Propagar `purchase_id` / `provider_id` / `order_id` a `SendToRedBoxModal` y validar `{ error }` en `returned_provider`.
+  - `P1`: Conectar `replacement_triggered` para reabrir/crear `procurement_tasks` reales.
+  - `P2/P3`: Header `Authorization: Bearer` + errores visibles en `RedBoxDrawerButton`, foto de evidencia en `SendToRedBoxModal`, alerta sonora/toast Realtime, montar en `driver/route/[id]`, evitar choque con barra fija de `inventory`, quitar `.limit(400)` y normalizar unidades.
+
+---
+
+### Escenario 578: Puente de Efectivo en Rechazos de Calidad (Recogida → Compras → Control de Caja)
+- **Estado:** 🟢 IMPLEMENTADO (Brecha #1 P0 — 2026-12-08)
+- **Contrato Técnico:**
+  - En `src/app/ops/compras/page.tsx`: habilitar la resolución (`Liquidar Rechazo` / `Devolver / Anular`) en Desglose de Compras y `TodayPurchasesSheet` para compras con `voided_at == null` incluyendo `status === 'rejected'` siempre que `rejection_reason` no contenga `'[COQ_ESCALADO]'` (excluyendo `received_ok`, `received_partial`, `received_rejected`).
+  - En `handleCancelPurchase`: leer el `status` previo de la compra; si `wasAlreadyRejected === true`, **NO** volver a descontar `procurement_tasks.total_purchased` (porque `reopenTaskAndLogNovelty` en Recogida ya reabrió la tarea).
+  - En `src/app/ops/control-caja/page.tsx`: alinear la consulta de `purchases` con Partida Doble estricta (`.is('voided_at', null)` sin `.neq('status', 'rejected')`), garantizando paridad exacta con `spentCash` de `/ops/compras`.
+
+---
+
+### Escenario 579: Saneamiento Forense de Conteo Ciego/Masa (`RED-REC-01..10`) & Rediseño Estético Táctico OPS Día/Noche en Recepción, Supervisor y Donaciones
+- **Estado:** 🟢 IMPLEMENTADO (Con los 4 Guardrails de `/goldfish` `c7197625` — 2026-12-08)
+- **Contrato Técnico:**
+  1. **Conteo Ciego, Conservación de Masa & Errores (`src/app/ops/recepcion/page.tsx` + `src/lib/ops/recepcionMassHelper.ts`):**
+     - `RED-REC-01`: incrementar `attemptCount` en la rama de déficit para habilitar el 2do intento real (`attemptCount > 1`).
+     - `RED-REC-02`: en `received_partial`, tomar el último valor real medido (`attemptHistory.at(-1)?.value` o `inputQty` parseado > 0) y prohibir caer al fallback `expected` (evitando registrar 100% en Kardex ante un parcial).
+     - `RED-REC-03`: guardar `previousStatus` al abrir un ítem hacia `'receiving'` y restaurar ese estado exacto al cancelar sin guardar, validando `{ error }`.
+     - `RED-REC-06/07`: validar existencia de `warehouseData?.id` y `{ error }` en todas las escrituras antes de mutar `purchases`; alinear escritura de `inventory_movements` con `supabase.rpc('handle_inventory_movement', ...)` pasando **siempre `p_status_from: ''`** en `'entry'` (incluido rechazo con `p_quantity: 0, p_status_to: 'rejected'`), evitando que el default `'available'` reste stock.
+     - `RED-REC-08/10`: mostrar `#accounting_id` en tarjetas y modal de `/ops/recepcion` (cero `SKU`, cero emojis), podar variables/ramas muertas (`timeString`, `isLocked`, rama inalcanzable de rojo).
+  2. **Supervisor & Donaciones (`src/app/ops/recepcion/supervisor/page.tsx` + `src/components/ops/SupervisorDonationsSubmodule.tsx`):**
+     - `RED-REC-04`: mostrar `parent_unit_of_measure` cuando `hasMovementQuantity === true`; evitar doble liberación de excedente en cuarentena amarilla convirtiendo `disc.excess_quantity` con `computeTargetMass(disc.excess_quantity, disc.product, disc.purchase?.variant_label)` antes de restarlo de `movementsMap`; en `SupervisorDonationsSubmodule.tsx`, traer `parent_id`, `weight_kg`, `unit_of_measure` + `parent_unit_of_measure`, validar `warehouseId` obligatorio y aplicar `computeTargetMass` + `parent_id` al registrar `food_bank`.
+     - `RED-REC-05`: podar la consulta de `collaborators.allowed_modules` y el tab de checkboxes falsos `Colaboradores`, dejando acceso limpio a `/admin/team` desde `OpsMenuSheet`.
+     - `RED-REC-06`: helper compartido `canAccessRecepcionSupervisor(profile, roles)` en `src/lib/ops/recepcionMassHelper.ts` usado en `src/app/ops/layout.tsx`, `src/app/ops/recepcion/supervisor/page.tsx` y `src/components/ops/SupervisorDonationsSubmodule.tsx`, evaluando `checkUserPermission(profile, 'ops.recepcion.supervisor', roles) || checkUserPermission(profile, 'admin.orders', roles)` + roles normalizados (`admin`, `sys_admin`, `super_admin`, `web_admin`, `director`, `operations`, `supervisor`, `plant_supervisor`, `ops_supervisor`, `inventory_manager`, `coordinador de operaciones`, `lider de inventario`), respetando denegaciones explícitas `-ops.recepcion.supervisor`.
+     - `RED-REC-09`: eliminar fallback Base64 DataURL en `SupervisorDonationsSubmodule.tsx` (bloquear con error claro y reintento si falla la subida a `vouchers`); centralizar formateo de hora en `formatBogotaDate` (`@/lib/dateUtils`).
+  3. **Rediseño Estético Táctico Corabastos 3 AM (Día/Noche WCAG AAA — Paridad con `/ops/compras` y `/ops/recogida`):**
+     - `src/components/ops/OpsMenuSheet.tsx`: migrar hexadecimales oscuros quemados (`#070B12`, `#111927`, `#243247`, `#334155`, `#FFFFFF`, `#CBD5E1`) a tokens `--ops-*` Día/Noche.
+     - `/ops/recepcion`: `.ops-recepcion-sticky-shell` (`top: 0` móvil / `63px` desktop) con `OpsMobileHudBar` (`sticky={false}`) + `OpsMenuSheet` (categorías, acceso directo a Supervisor, guía compacta), podando header duplicado, caja de 4 contadores redundantes y carrusel Tutor de 185 L; tarjetas con Semáforo 3AM (`--ops-card-*`, barra izquierda `6px`, `opacity: 0.55` + `line-through` en recibidos, `#accounting_id`, `tabular-nums`, targets `>= 44px`); input de báscula estándar `5B` (`type="text" inputMode="decimal"` con sanitización `,` → `.`).
+     - `/ops/recepcion/supervisor` + `SupervisorDonationsSubmodule`: `.ops-supervisor-sticky-shell` con `OpsMobileHudBar` (alertas activas = Cuarentenas + Excedentes) + `OpsMenuSheet`; 3 tabs táctiles (`Cuarentenas`, `Excedentes`, `Donaciones`) en segmented bar `>= 44px` que quepa en `390px`; reemplazo total de hexadecimales y `rgba(255,255,255,...)` quemados por tokens `--ops-*` Día/Noche WCAG AAA; estándar `5B` en Donaciones; modales responsivos tipo bottom-sheet en móvil con botones `>= 48px`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** En déficit de conteo a ciegas, el 1er intento solicita re-conteo (`attemptCount` avanza a `2`), y al confirmar `PARCIAL` persiste el peso real pesado en báscula (nunca `expected`).
+  - **GC-2:** Cancelar modal de un ítem `partial_pickup` restaura `partial_pickup` (nunca sobreescribe a `picked_up`).
+  - **GC-3:** En Supervisor, una compra con excedente + calidad amarilla no libera doblemente el excedente, la pestaña `Colaboradores` / `allowed_modules` queda podada, y Donaciones convierte masa padre/hijo sin guardar Base64 en PostgreSQL.
+  - **GC-4:** En móvil (`390px`) y Modo Día/Noche, `/ops/recepcion` y `/ops/recepcion/supervisor` renderizan con `OpsMobileHudBar` + `OpsMenuSheet`, cero texto blanco sobre fondo claro, inputs `5B`, `#accounting_id` visible, `0` emojis, `npx.cmd tsc --noEmit` en `0` y `audit-bogota-dates.mjs` en `0`.

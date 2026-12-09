@@ -780,6 +780,21 @@ export default function TransportControlTower() {
                             top: 64px !important;
                         }
                     }
+                    .transport-monitor-grid {
+                        grid-template-columns: minmax(0, 1fr);
+                    }
+                    @media (min-width: 960px) {
+                        .transport-monitor-grid.with-sidebar {
+                            grid-template-columns: 325px minmax(0, 1fr);
+                            height: calc(100vh - 154px);
+                            min-height: 580px;
+                        }
+                        .transport-monitor-grid.map-only {
+                            grid-template-columns: minmax(0, 1fr);
+                            height: calc(100vh - 154px);
+                            min-height: 580px;
+                        }
+                    }
                 `}</style>
                 <div className="transport-sticky-tabs" style={{ 
                     position: 'sticky',
@@ -919,23 +934,6 @@ export default function TransportControlTower() {
                                 gap: '0.85rem',
                             }}
                         >
-                            <style jsx>{`
-                                .transport-monitor-grid {
-                                    grid-template-columns: minmax(0, 1fr);
-                                }
-                                @media (min-width: 960px) {
-                                    .transport-monitor-grid.with-sidebar {
-                                        grid-template-columns: 325px minmax(0, 1fr);
-                                        height: calc(100vh - 154px);
-                                        min-height: 580px;
-                                    }
-                                    .transport-monitor-grid.map-only {
-                                        grid-template-columns: minmax(0, 1fr);
-                                        height: calc(100vh - 154px);
-                                        min-height: 580px;
-                                    }
-                                }
-                            `}</style>
                             {/* Collapsible Route & Live Fleet Sidebar */}
                             {sidebarOpen && (
                             <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.xl, border: `1px solid ${THEME.colors.border}`, padding: '0.85rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.7rem', minHeight: '320px' }}>
