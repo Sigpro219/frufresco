@@ -54,6 +54,7 @@ export default function ActivityLog({ plate, onOdometerUpdate }: ActivityLogProp
     const [loading, setLoading] = useState(false);
     const [gpsActive, setGpsActive] = useState(false);
     const [theoreticalOdo, setTheoreticalOdo] = useState(0);
+    const [gpsNotice, setGpsNotice] = useState<string | null>(null);
 
     const getCurrentPosition = (): Promise<GeolocationPosition> => {
         return new Promise((resolve, reject) => {
@@ -169,8 +170,6 @@ export default function ActivityLog({ plate, onOdometerUpdate }: ActivityLogProp
                 setActiveActivity(nextActivity);
                 localStorage.setItem(`active_activity_${plate}`, JSON.stringify(nextActivity));
                 setGpsActive(true);
-                
-                if (window.showToast) window.showToast(`Estado: ${newType.toUpperCase()}`, 'success');
         } catch (err: unknown) {
             const geoErr = err as GeolocationPositionError;
             console.error(`GPS Error Audit - Code: ${geoErr?.code || 'unknown'}, Message: ${geoErr?.message || 'No msg'}`);
@@ -202,7 +201,7 @@ export default function ActivityLog({ plate, onOdometerUpdate }: ActivityLogProp
             setActiveActivity(nextActivity);
             localStorage.setItem(`active_activity_${plate}`, JSON.stringify(nextActivity));
 
-            alert(`GPS NO DISPONIBLE: Se cambió el estado a ${newType.toUpperCase()} pero no se pudo auditar la distancia. Por favor, activa el GPS si es posible.`);
+            setGpsNotice(`GPS NO DISPONIBLE: Se cambió el estado a ${newType.toUpperCase()} sin auditoría de distancia. Activa el GPS si es posible.`);
         } finally {
             setLoading(false);
         }
@@ -210,6 +209,12 @@ export default function ActivityLog({ plate, onOdometerUpdate }: ActivityLogProp
 
     return (
         <div style={{ backgroundColor: '#1E2937', borderRadius: '24px', padding: '1.5rem', border: '1px solid #374151', marginBottom: '2rem' }}>
+            {gpsNotice && (
+                <div style={{ marginBottom: '0.85rem', padding: '0.65rem 0.85rem', borderRadius: '10px', backgroundColor: 'rgba(245, 158, 11, 0.15)', border: '1px solid rgba(245, 158, 11, 0.45)', color: '#FCD34D', fontSize: '0.78rem', fontWeight: 700, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                    <span>{gpsNotice}</span>
+                    <button type="button" onClick={() => setGpsNotice(null)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 900 }}>×</button>
+                </div>
+            )}
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <h3 style={{ margin: 0, fontSize: '0.9rem', color: 'white', fontWeight: '900', letterSpacing: '0.05em' }}>BITÁCORA DE ACTIVIDAD (TIEMPO + KM)</h3>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>

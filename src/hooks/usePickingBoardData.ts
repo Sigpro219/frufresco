@@ -4,20 +4,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { isAbortError } from '@/lib/errorUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
+import { getFamilyRootId, type FamilyCatalogProduct } from '@/lib/inventory/familyStockResolver';
 import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import {
+    buildOrderToTruckMap,
     computePickingBoardSnapshot,
     DEFAULT_PICKING_TEAM_CONFIG,
+    OrderTruckAssignment,
     parsePickingCellTeamConfig,
     PickingBoardSnapshot,
     PickingCellTeamConfig,
     RawPickingOrder,
     RawPickingProduct,
+    TEAM_CONFIG_KEY,
     TeamColorKey,
 } from '@/lib/ops/pickingBoardEngine';
 
 const supabase = createClient();
-const TEAM_CONFIG_KEY = 'picking_cell_teams_config';
 
 export function usePickingBoardData(explicitDate?: string | null) {
     const isMounted = useRef(true);
@@ -32,11 +36,15 @@ export function usePickingBoardData(explicitDate?: string | null) {
     );
     const [orders, setOrders] = useState<RawPickingOrder[]>([]);
     const [products, setProducts] = useState<RawPickingProduct[]>([]);
-    const [orderToTruck, setOrderToTruck] = useState<Map<string, { truckKey: string; departureTime: string }>>(
+    const [orderToTruck, setOrderToTruck] = useState<Map<string, OrderTruckAssignment>>(
         () => new Map()
     );
     const [teamConfig, setTeamConfig] = useState<PickingCellTeamConfig>(DEFAULT_PICKING_TEAM_CONFIG);
     const [systemRoles, setSystemRoles] = useState<any[]>([]);
+    const [shortagesByProduct, setShortagesByProduct] = useState<Record<string, ActiveShortageInfo>>({});
+    const [familyCatalog, setFamilyCatalog] = useState<FamilyCatalogProduct[]>([]);
+    const [stockMap, setStockMap] = useState<Record<string, number>>({});
+    const [lastBroadcastLatencyMs, setLastBroadcastLatencyMs] = useState<number | null>(null);
 
     useEffect(() => {
         isMounted.current = true;
@@ -63,7 +71,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
                             id, company_name, contact_name, role, id_zr
                         ),
                         order_items (
-                            id, product_id, quantity, picked_quantity, quality_status
+                            id, product_id, quantity, picked_quantity, unit, quality_status
                         )
                     `
                     )
@@ -88,7 +96,9 @@ export function usePickingBoardData(explicitDate?: string | null) {
                               .select(
                                   `
                                   order_id,
+                                  sequence_number,
                                   routes (
+                                      id,
                                       vehicle_plate,
                                       logic_parameters_snapshot
                                   )
@@ -112,7 +122,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
                               .from('products')
                               .select(
                                   `
-                                  id, name, category, buying_team, unit_of_measure, min_inventory_level,
+                                  id, name, category, buying_team, unit_of_measure, accounting_id, parent_id, min_inventory_level,
                                   inventory_stocks (quantity, status)
                               `
                               )
@@ -128,51 +138,73 @@ export function usePickingBoardData(explicitDate?: string | null) {
                     .in('key', [TEAM_CONFIG_KEY, 'system_roles'])
                     .abortSignal(signal as AbortSignal);
 
-                const [routeStopsRes, fleetRes, productsRes, teamConfigRes] = await Promise.all([
+                const shortagesPromise = fetchActiveShortagesByDate(supabase, resolvedDate);
+
+                const [routeStopsRes, fleetRes, productsRes, teamConfigRes, activeShortages] = await Promise.all([
                     routeStopsPromise,
                     fleetPromise,
                     productsPromise,
                     teamConfigPromise,
+                    shortagesPromise,
                 ]);
 
                 if (!isMounted.current) return;
 
-                const plateToDriver = new Map<string, string>();
-                ((fleetRes as any)?.data || []).forEach((f: any) => {
-                    if (f.plate && f.collaborators?.contact_name) {
-                        const parts = String(f.collaborators.contact_name).split(' ').filter(Boolean);
-                        const shortName = parts.length >= 3 ? `${parts[0]} ${parts[2]}` : parts[0];
-                        plateToDriver.set(f.plate, shortName);
-                    }
-                });
+                const nextOrderToTruck = buildOrderToTruckMap(
+                    (routeStopsRes as any)?.data || [],
+                    (fleetRes as any)?.data || [],
+                    resolvedDate
+                );
 
-                const nextOrderToTruck = new Map<string, { truckKey: string; departureTime: string }>();
-                ((routeStopsRes as any)?.data || []).forEach((stop: any) => {
-                    if (stop.routes?.vehicle_plate) {
-                        const plate = String(stop.routes.vehicle_plate);
-                        const driverName = plateToDriver.get(plate);
-                        const truckKey = driverName ? `${plate} (${driverName})` : plate;
-                        const snap = stop.routes.logic_parameters_snapshot;
-                        const depTime = String(snap?.fleet_start_time || snap?.routeStartTimes?.[plate] || '');
-                        nextOrderToTruck.set(stop.order_id, { truckKey, departureTime: depTime });
-                    }
-                });
-
+                const nextStockMap: Record<string, number> = {};
                 const processedProducts: RawPickingProduct[] = ((productsRes as any)?.data || []).map((p: any) => {
                     const currentStock =
                         (p.inventory_stocks as any[])
                             ?.filter((s) => s.status === 'available')
                             .reduce((sum, s) => sum + (Number(s.quantity) || 0), 0) || 0;
+                    nextStockMap[p.id] = currentStock;
                     return {
                         id: p.id,
                         name: p.name,
                         category: p.category,
                         buying_team: p.buying_team,
                         unit_of_measure: p.unit_of_measure,
+                        accounting_id: p.accounting_id,
+                        parent_id: p.parent_id,
                         min_inventory_level: p.min_inventory_level,
                         current_stock: currentStock,
                     };
                 });
+
+                const familyRootIds = Array.from(
+                    new Set(
+                        processedProducts.map((p) =>
+                            getFamilyRootId({ id: p.id, parent_id: p.parent_id })
+                        )
+                    )
+                );
+                let nextFamilyCatalog: FamilyCatalogProduct[] = [];
+                if (familyRootIds.length > 0) {
+                    const { data: famRows } = await supabase
+                        .from('products')
+                        .select('id, name, accounting_id, parent_id, unit_of_measure, inventory_stocks(quantity, status)')
+                        .eq('is_active', true)
+                        .or(`id.in.(${familyRootIds.join(',')}),parent_id.in.(${familyRootIds.join(',')})`);
+                    nextFamilyCatalog = ((famRows || []) as any[]).map((fr) => {
+                        const st =
+                            (fr.inventory_stocks as any[])
+                                ?.filter((s) => s.status === 'available')
+                                .reduce((sum, s) => sum + (Number(s.quantity) || 0), 0) || 0;
+                        nextStockMap[fr.id] = st;
+                        return {
+                            id: fr.id,
+                            name: fr.name,
+                            accounting_id: fr.accounting_id,
+                            parent_id: fr.parent_id,
+                            unit_of_measure: fr.unit_of_measure || 'Kg',
+                        };
+                    });
+                }
 
                 const settingsRows = ((teamConfigRes as any)?.data || []) as { key: string; value: string }[];
                 const rawTeamVal = settingsRows.find((r) => r.key === TEAM_CONFIG_KEY)?.value ?? null;
@@ -195,6 +227,9 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 setProducts(processedProducts);
                 setTeamConfig(parsedConfig);
                 setSystemRoles(parsedRoles);
+                setShortagesByProduct(activeShortages || {});
+                setFamilyCatalog(nextFamilyCatalog);
+                setStockMap(nextStockMap);
             } catch (err: unknown) {
                 if (!isMounted.current || isAbortError(err)) return;
                 console.error('Error loading picking board data:', err);
@@ -241,6 +276,28 @@ export function usePickingBoardData(explicitDate?: string | null) {
                     }
                 }
             )
+            .on('broadcast', { event: 'item-picked' }, (msg: any) => {
+                const p = msg?.payload;
+                if (typeof p?.sentAt === 'number') {
+                    setLastBroadcastLatencyMs(Math.max(0, Date.now() - p.sentAt));
+                }
+                if (p?.order_item_id) {
+                    setOrders((prev) =>
+                        prev.map((ord) => ({
+                            ...ord,
+                            order_items: (ord.order_items || []).map((it) =>
+                                it.id === p.order_item_id
+                                    ? {
+                                          ...it,
+                                          picked_quantity: Number(p.picked_quantity ?? it.picked_quantity),
+                                          quality_status: p.quality_status ?? it.quality_status,
+                                      }
+                                    : it
+                            ),
+                        }))
+                    );
+                }
+            })
             .on('broadcast', { event: 'refresh' }, () => {
                 debouncedLoadData();
             })
@@ -322,8 +379,11 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 products,
                 orderToTruck,
                 teamConfig,
+                shortagesByProduct,
+                familyCatalog,
+                stockMap,
             }),
-        [targetOpDate, orders, products, orderToTruck, teamConfig]
+        [targetOpDate, orders, products, orderToTruck, teamConfig, shortagesByProduct, familyCatalog, stockMap]
     );
 
     return {
@@ -333,6 +393,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
         teamConfig,
         systemRoles,
         snapshot,
+        lastBroadcastLatencyMs,
         refreshNow: () => loadData(undefined, true),
         saveTeamConfig,
         confirmRelaySupport,

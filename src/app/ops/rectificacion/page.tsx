@@ -2,7 +2,10 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
+import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { 
   ClipboardCheck, 
@@ -19,7 +22,7 @@ interface RouteItem {
     driver_name?: string;
     status: 'ready_for_rectification' | 'rectifying' | 'rectified' | 'in_transit' | 'completed' | 'in_picking' | string;
     total_orders: number;
-    validated_orders?: number;
+    ready_orders: number;
     total_kilos: number;
     created_at: string;
     check_mode?: 'digital' | 'paper';
@@ -28,10 +31,12 @@ interface RouteItem {
 }
 
 export default function RectificacionListPage() {
+    const router = useRouter();
     const [routes, setRoutes] = useState<RouteItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
     const [activeFilter, setActiveFilter] = useState<'all' | 'pending' | 'completed'>('all');
+    const [pendingIncompleteRoute, setPendingIncompleteRoute] = useState<RouteItem | null>(null);
 
     useEffect(() => {
         fetchRoutes();
@@ -41,9 +46,10 @@ export default function RectificacionListPage() {
         setLoading(true);
         try {
             // 1. Obtener vehículos de la flota para mapear placa -> conductor
-            const { data: fleet } = await supabase
+            const { data: fleet, error: fleetErr } = await supabase
                 .from('fleet_vehicles')
                 .select('plate, collaborators:driver_id(contact_name)');
+            if (fleetErr) throw fleetErr;
             
             const plateToDriver = new Map<string, string>();
             (fleet || []).forEach((f: any) => {
@@ -52,7 +58,8 @@ export default function RectificacionListPage() {
                 }
             });
 
-            // 2. Obtener rutas con paradas y pedidos
+            // 2. Obtener rutas dentro de la ventana operativa (últimos 2 días + activas pendientes)
+            const cutoffIso = `${addBogotaDays(getBogotaDateString(), -2)}T00:00:00-05:00`;
             const { data: routeData, error } = await supabase
                 .from('routes')
                 .select(`
@@ -67,25 +74,35 @@ export default function RectificacionListPage() {
                         )
                     )
                 `)
-                .order('created_at', { ascending: false });
+                .or(`created_at.gte.${cutoffIso},status.in.(in_picking,ready_for_rectification,rectifying)`)
+                .order('created_at', { ascending: false })
+                .limit(80);
+            if (error) throw error;
 
-            if (!error && routeData && routeData.length > 0) {
+            if (routeData && routeData.length > 0) {
                 const formatted = routeData.map((r: any) => {
                     const plate = (r.vehicle_plate || '').toUpperCase().trim();
                     const driverName = r.driver_name || plateToDriver.get(plate) || 'Conductor Asignado';
                     
-                    // Calcular avance real de alistamiento (picking_pct)
+                    // Calcular avance real de alistamiento (picking_pct) y pedidos listos
                     let totalQty = 0;
                     let totalPicked = 0;
                     let totalOrdersCount = 0;
+                    let readyOrdersCount = 0;
                     
                     (r.route_stops || []).forEach((stop: any) => {
                         if (stop.orders) {
                             totalOrdersCount++;
-                            (stop.orders.order_items || []).forEach((item: any) => {
-                                totalQty += item.quantity || 0;
-                                totalPicked += Math.min(item.quantity || 0, item.picked_quantity || 0);
+                            const items = stop.orders.order_items || [];
+                            let orderAllPicked = items.length > 0;
+                            items.forEach((item: any) => {
+                                const q = Number(item.quantity || 0);
+                                const p = Number(item.picked_quantity || 0);
+                                totalQty += q;
+                                totalPicked += Math.min(q, p);
+                                if (p < q) orderAllPicked = false;
                             });
+                            if (orderAllPicked) readyOrdersCount++;
                         }
                     });
 
@@ -98,13 +115,19 @@ export default function RectificacionListPage() {
                         computedStatus = 'ready_for_rectification';
                     }
 
+                    const effectiveTotalOrders = totalOrdersCount || r.total_orders || 0;
+                    const effectiveReadyOrders =
+                        computedStatus === 'rectified' || computedStatus === 'completed'
+                            ? effectiveTotalOrders
+                            : readyOrdersCount;
+
                     return {
                         id: r.id,
                         vehicle_plate: plate || 'SIN PLACA',
                         driver_name: driverName,
                         status: computedStatus,
-                        total_orders: totalOrdersCount || r.total_orders || 0,
-                        validated_orders: r.validated_orders || 0,
+                        total_orders: effectiveTotalOrders,
+                        ready_orders: effectiveReadyOrders,
                         total_kilos: r.total_kilos || Math.round(totalQty) || 0,
                         created_at: r.created_at,
                         evidence_url: r.check_evidence_url,
@@ -117,6 +140,12 @@ export default function RectificacionListPage() {
             }
         } catch (e) {
             console.error('Error fetching rectification routes:', e);
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_rectificacion',
+                route: '/ops/rectificacion',
+                error: e,
+            });
         } finally {
             setLoading(false);
         }
@@ -280,7 +309,7 @@ export default function RectificacionListPage() {
                         const isRectifying = route.status === 'rectifying';
                         const isPickingIncomplete = route.picking_pct < 100 && !isCompleted;
                         const isReadyForRectify = (route.status === 'ready_for_rectification' || route.picking_pct === 100) && !isCompleted && !isRectifying;
-                        const pct = route.total_orders > 0 ? Math.round(((route.validated_orders || 0) / route.total_orders) * 100) : 0;
+                        const pct = route.total_orders > 0 ? Math.round((route.ready_orders / route.total_orders) * 100) : 0;
 
                         // Determinar texto y estilos de badge de estado
                         let badgeLabel = 'LISTO PARA RECTIFICAR';
@@ -364,9 +393,9 @@ export default function RectificacionListPage() {
                                     {/* Barra de Progreso LIFO */}
                                     <div style={{ marginBottom: '1.25rem' }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', fontWeight: '800', marginBottom: '4px' }}>
-                                            <span style={{ color: 'var(--ops-text-muted)' }}>Progreso de Cargue:</span>
+                                            <span style={{ color: 'var(--ops-text-muted)' }}>Progreso de Alistamiento:</span>
                                             <span style={{ color: isCompleted ? '#10B981' : isPickingIncomplete ? '#60A5FA' : 'var(--ops-primary)' }}>
-                                                {route.validated_orders || 0} / {route.total_orders} ({pct}%)
+                                                {route.ready_orders} / {route.total_orders} ({pct}%)
                                             </span>
                                         </div>
                                         <div style={{ height: '8px', width: '100%', backgroundColor: 'var(--ops-border)', borderRadius: '4px', overflow: 'hidden' }}>
@@ -382,9 +411,8 @@ export default function RectificacionListPage() {
                                         style={{ textDecoration: 'none' }}
                                         onClick={(e) => {
                                             if (isPickingIncomplete) {
-                                                if (!confirm(`ALISTAMIENTO AL ${route.picking_pct}%: Este camión aún no ha completado el 100% de alistamiento en el Tablero. ¿Deseas ingresar a la lista de rectificación de todas formas?`)) {
-                                                    e.preventDefault();
-                                                }
+                                                e.preventDefault();
+                                                setPendingIncompleteRoute(route);
                                             }
                                         }}
                                     >
@@ -426,6 +454,79 @@ export default function RectificacionListPage() {
                             </div>
                         );
                     })}
+                </div>
+            )}
+            {pendingIncompleteRoute && (
+                <div
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(0, 0, 0, 0.65)',
+                        zIndex: 120,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '1rem',
+                    }}
+                >
+                    <div
+                        style={{
+                            width: '100%',
+                            maxWidth: '440px',
+                            backgroundColor: 'var(--ops-surface)',
+                            border: '1.5px solid var(--ops-border)',
+                            borderRadius: '18px',
+                            padding: '1.25rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.85rem',
+                        }}
+                    >
+                        <div style={{ fontWeight: 900, fontSize: '1.05rem', color: 'var(--ops-text)' }}>
+                            Alistamiento al {pendingIncompleteRoute.picking_pct}% ({pendingIncompleteRoute.vehicle_plate})
+                        </div>
+                        <p style={{ margin: 0, fontSize: '0.86rem', color: 'var(--ops-text-secondary)', lineHeight: 1.45 }}>
+                            Este camión aún no ha completado el 100 % de alistamiento en el Tablero. ¿Deseas ingresar a la lista de rectificación de todas formas?
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
+                            <button
+                                type="button"
+                                onClick={() => setPendingIncompleteRoute(null)}
+                                style={{
+                                    minHeight: '44px',
+                                    padding: '0 1rem',
+                                    borderRadius: '10px',
+                                    border: '1px solid var(--ops-border)',
+                                    backgroundColor: 'var(--ops-chip-bg)',
+                                    color: 'var(--ops-text)',
+                                    fontWeight: 800,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const targetId = pendingIncompleteRoute.id;
+                                    setPendingIncompleteRoute(null);
+                                    router.push(`/ops/rectificacion/${targetId}`);
+                                }}
+                                style={{
+                                    minHeight: '44px',
+                                    padding: '0 1rem',
+                                    borderRadius: '10px',
+                                    border: 'none',
+                                    backgroundColor: 'var(--ops-primary)',
+                                    color: '#FFFFFF',
+                                    fontWeight: 900,
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Ingresar igual
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
             <RedBoxDrawerButton stage="rectificar" floating />

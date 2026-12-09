@@ -641,6 +641,27 @@ export function PickingFidsView({
                                                 >
                                                     {row.currentStock.toLocaleString('es-CO')} {row.product.unit_of_measure || 'Kg'}
                                                 </span>
+                                                {row.isPlazaShortage && (
+                                                    <span
+                                                        title={row.plazaShortageReason || 'Declarado escaso en plaza'}
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '4px',
+                                                            fontSize: '0.7rem',
+                                                            fontWeight: 900,
+                                                            padding: '2px 7px',
+                                                            borderRadius: '6px',
+                                                            backgroundColor: 'rgba(239, 68, 68, 0.22)',
+                                                            color: '#FCA5A5',
+                                                            border: '1px solid rgba(239, 68, 68, 0.65)',
+                                                            whiteSpace: 'nowrap',
+                                                            letterSpacing: '0.03em',
+                                                        }}
+                                                    >
+                                                        ESCASO EN PLAZA
+                                                    </span>
+                                                )}
                                                 {row.isShortage && (
                                                     <span
                                                         style={{

@@ -1,4 +1,4 @@
-// Service Worker PWA para notificaciones de despacho en /ops/recogida (Escenario 540)
+// Service Worker PWA para notificaciones operativas (Recogida + Torre Andon 583)
 self.addEventListener('install', (event) => {
   self.skipWaiting();
 });
@@ -9,10 +9,11 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('push', (event) => {
   let payload = {
-    title: 'Nuevo paquete asignado',
-    body: 'Tienes una recogida pendiente por aceptar en Corabastos.',
+    title: 'Alerta operativa FruFresco',
+    body: 'Revisa el tablero de operaciones.',
     dispatchId: '',
-    url: '/ops/recogida',
+    url: '/ops',
+    tag: '',
   };
 
   if (event.data) {
@@ -26,14 +27,18 @@ self.addEventListener('push', (event) => {
 
   const targetUrl = payload.dispatchId
     ? `/ops/recogida?dispatch=${encodeURIComponent(payload.dispatchId)}`
-    : payload.url || '/ops/recogida';
+    : payload.url || '/ops';
+
+  const notifTag =
+    payload.tag ||
+    (payload.dispatchId ? `pickup-dispatch-${payload.dispatchId}` : 'ops-andon-alert');
 
   event.waitUntil(
     self.registration.showNotification(payload.title, {
       body: payload.body,
       icon: '/logosimbolo.png',
       badge: '/logosimbolo.png',
-      tag: payload.dispatchId ? `pickup-dispatch-${payload.dispatchId}` : 'pickup-dispatch',
+      tag: notifTag,
       renotify: true,
       requireInteraction: true,
       vibrate: [300, 150, 300, 150, 300],
@@ -44,7 +49,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = (event.notification.data && event.notification.data.url) || '/ops/recogida';
+  const targetUrl = (event.notification.data && event.notification.data.url) || '/ops';
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {

@@ -7,6 +7,8 @@ import { useAuth } from '@/lib/authContext';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
 import OpsMenuSheet, { type OpsMenuAction } from '@/components/ops/OpsMenuSheet';
+import OpsAndonStrip from '@/components/ops/OpsAndonStrip';
+import { useOpsAndonAlerts } from '@/hooks/useOpsAndonAlerts';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { CATEGORY_MAP } from '@/lib/constants';
@@ -110,11 +112,17 @@ export default function ReceptionPage() {
     // Filter/Tab State
     const [activeTab, setActiveTab] = useState<'transport' | 'received'>('transport');
     const [targetDateLabel, setTargetDateLabel] = useState('');
+    const {
+        alerts: andonAlerts,
+        urgentSeverityByProduct,
+        resolveOrSnooze: resolveOrSnoozeAndon,
+    } = useOpsAndonAlerts('recepcion', targetDateLabel || undefined);
     const [activeCategory, setActiveCategory] = useState<string>('Todas');
     const [showMenuSheet, setShowMenuSheet] = useState(false);
     const [showFilterGrid, setShowFilterGrid] = useState(false);
     const [showGuide, setShowGuide] = useState(false);
     const [previousItemStatus, setPreviousItemStatus] = useState<string>('picked_up');
+    const [alreadyEnteredQty, setAlreadyEnteredQty] = useState<number>(0);
     const [expandedVouchers, setExpandedVouchers] = useState<Record<string, boolean>>({});
     const [rejectionFile, setRejectionFile] = useState<File | null>(null);
     const [rejectionPreview, setRejectionPreview] = useState<string | null>(null);
@@ -280,6 +288,21 @@ export default function ReceptionPage() {
         try {
             const prevStatus = item.status || 'picked_up';
             setPreviousItemStatus(prevStatus);
+            let priorPurchaseUnits = 0;
+            const { data: prevEntries, error: prevEntriesErr } = await supabase
+                .from('inventory_movements')
+                .select('quantity')
+                .eq('reference_type', 'purchase_reception')
+                .eq('reference_id', item.id)
+                .eq('type', 'entry')
+                .gt('quantity', 0);
+            if (prevEntriesErr) throw prevEntriesErr;
+            if (prevEntries && prevEntries.length > 0) {
+                const priorTargetMass = prevEntries.reduce((acc: number, row: any) => acc + Number(row.quantity || 0), 0);
+                const unitFactor = computeTargetMass(1, item.product, item.variant_label) || 1;
+                priorPurchaseUnits = parseFloat((priorTargetMass / unitFactor).toFixed(4));
+            }
+            setAlreadyEnteredQty(priorPurchaseUnits);
             if (item.status !== 'receiving') {
                 const { error: startErr } = await supabase
                     .from('purchases')
@@ -308,8 +331,9 @@ export default function ReceptionPage() {
         if (!selectedItem || !inputQty) return;
 
         const measured = parseFloat(inputQty);
-        // La "Verdad" es lo que recogió el transportador (si existe) o lo comprado
-        const expected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+        // La "Verdad" es lo que recogió el transportador (si existe) o lo comprado, menos lo ya ingresado en parciales previos
+        const totalExpected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+        const expected = Math.max(0, parseFloat((totalExpected - alreadyEnteredQty).toFixed(4)));
 
         // Tolerancia pequeña por decimales
         const isValid = Math.abs(measured - expected) < 0.05 || measured > expected;
@@ -370,10 +394,19 @@ export default function ReceptionPage() {
             };
             if (finalReason) updateData.rejection_reason = finalReason;
 
-            // Validar peso real en báscula (prohibido fallback a expected en parciales)
-            const expected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+            // Validar peso real en báscula (prohibido fallback a expected en parciales; descontar parciales previos)
+            const totalExpected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+            const expected = Math.max(0, parseFloat((totalExpected - alreadyEnteredQty).toFixed(4)));
             const parsedInput = parseFloat(inputQty);
             const lastAttemptVal = attemptHistory.length > 0 ? attemptHistory[attemptHistory.length - 1].value : NaN;
+            if (finalStatus === 'received_rejected' && alreadyEnteredQty > 0) {
+                showRecepcionToast(
+                    `Ya ingresaron ${alreadyEnteredQty.toFixed(2)} a inventario; no puedes rechazar el 100% de esta compra.`,
+                    'error'
+                );
+                setProcessing(false);
+                return;
+            }
             let receivedQty = Number.isFinite(parsedInput) && parsedInput > 0 ? parsedInput : expected;
             if (finalStatus === 'received_partial') {
                 const partialVal =
@@ -532,7 +565,10 @@ export default function ReceptionPage() {
                 : '';
 
             if (finalStatus !== 'received_rejected') {
-                const statusTo = (finalStatus === 'received_ok') ? 'available' : 'in_process';
+                const statusTo =
+                    finalStatus === 'received_ok' || finalStatus === 'received_partial'
+                        ? 'available'
+                        : 'in_process';
 
                 if (receivedQty > expected) {
                     const excessQty = parseFloat((receivedQty - expected).toFixed(2));
@@ -701,6 +737,11 @@ export default function ReceptionPage() {
         // 'received' tab
         return ['received_ok', 'received_review', 'received_rejected'].some(s => item.status.includes(s));
     }).sort((a, b) => {
+        const sevA = urgentSeverityByProduct.get(a.product_id);
+        const sevB = urgentSeverityByProduct.get(b.product_id);
+        const scoreA = sevA === 'red' ? 0 : sevA === 'amber' ? 1 : 2;
+        const scoreB = sevB === 'red' ? 0 : sevB === 'amber' ? 1 : 2;
+        if (scoreA !== scoreB) return scoreA - scoreB;
         if (a.status === 'received_partial' && b.status !== 'received_partial') return -1;
         if (a.status !== 'received_partial' && b.status === 'received_partial') return 1;
         return 0;
@@ -972,6 +1013,12 @@ export default function ReceptionPage() {
                 title="Menú de Recepción"
                 onClose={() => setShowMenuSheet(false)}
                 actions={menuActions}
+            />
+
+            <OpsAndonStrip
+                alerts={andonAlerts}
+                onResolveOrSnooze={resolveOrSnoozeAndon}
+                compact
             />
 
             {/* Category Filter — Colapsable (Mismo lenguaje de compras) */}
@@ -1318,6 +1365,30 @@ export default function ReceptionPage() {
                                                 }}>
                                                     {CATEGORY_MAP[item.product.category] || item.product.category}
                                                 </span>
+                                                {urgentSeverityByProduct.has(item.product_id) && (
+                                                    <span
+                                                        style={{
+                                                            padding: '0.15rem 0.45rem',
+                                                            borderRadius: '999px',
+                                                            backgroundColor:
+                                                                urgentSeverityByProduct.get(item.product_id) === 'red'
+                                                                    ? 'var(--ops-card-danger-bg)'
+                                                                    : 'var(--ops-card-partial-bg)',
+                                                            color:
+                                                                urgentSeverityByProduct.get(item.product_id) === 'red'
+                                                                    ? 'var(--ops-badge-danger-text)'
+                                                                    : 'var(--ops-badge-warn-text)',
+                                                            border:
+                                                                urgentSeverityByProduct.get(item.product_id) === 'red'
+                                                                    ? '1px solid var(--ops-badge-danger-text)'
+                                                                    : '1px solid var(--ops-badge-warn-text)',
+                                                            fontSize: '0.65rem',
+                                                            fontWeight: '900',
+                                                        }}
+                                                    >
+                                                        CAMIÓN EN RIESGO
+                                                    </span>
+                                                )}
                                                 {item.voucher_image_url && activeTab === 'received' && (
                                                     <button
                                                         onClick={(e) => {
@@ -1665,8 +1736,24 @@ export default function ReceptionPage() {
                                 !validationMessage || validationMessage.includes('Diferencia') ? (
                                     // FASE 1: INGRESO CIEGO
                                     <div style={{ marginBottom: '2rem' }}>
+                                        {alreadyEnteredQty > 0 && (
+                                            <div
+                                                style={{
+                                                    marginBottom: '0.75rem',
+                                                    padding: '0.6rem 0.75rem',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid var(--ops-card-partial-border)',
+                                                    backgroundColor: 'var(--ops-card-partial-bg)',
+                                                    color: 'var(--ops-pill-partial-text)',
+                                                    fontSize: '0.82rem',
+                                                    fontWeight: 800,
+                                                }}
+                                            >
+                                                Ya ingresaron {alreadyEnteredQty.toFixed(2)} {selectedItem.product.unit_of_measure} previamente. Pesa solo el adicional (pendiente: {Math.max(0, (selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity) - alreadyEnteredQty).toFixed(2)}).
+                                            </div>
+                                        )}
                                         <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.5rem', color: 'var(--ops-text-muted)' }}>
-                                            Ingrese Cantidad Recibida
+                                            {alreadyEnteredQty > 0 ? 'Ingrese Cantidad Adicional Recibida' : 'Ingrese Cantidad Recibida'}
                                         </label>
                                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                             <input

@@ -19,6 +19,7 @@
     "start": "next start",
     "lint": "eslint",
     "test": "npx tsx --test tests/**/*.test.ts",
+    "test:ops:e2e": "node tests/e2e/ops-full-chain.e2e.mjs",
     "test:commercial": "npx tsx --test tests/commercial/*.test.ts",
     "test:commercial:e2e": "node scripts/test_commercial_agreements_e2e.js",
     "backup:imap": "node scripts/daily_imap_backup.js",

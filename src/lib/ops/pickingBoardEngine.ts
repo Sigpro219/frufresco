@@ -1,5 +1,22 @@
 import { FALLBACK_CELL, OPERATIONAL_CELLS, normalizeOperationalCell } from './operationalCells';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
+import type { ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
+import { resolveCanonicalConversion } from '@/lib/orders/unitConversionEngine';
+import {
+    resolveFamilyStockSummary,
+    type FamilyCatalogProduct,
+} from '@/lib/inventory/familyStockResolver';
+
+export const UNASSIGNED_TRUCK_KEY = 'SIN ASIGNAR';
+export const TEAM_CONFIG_KEY = 'picking_cell_teams_config';
+
+export interface OrderTruckAssignment {
+    routeId?: string | null;
+    truckKey: string;
+    departureTime: string;
+    sequenceNumber?: number;
+    departureMs?: number | null;
+}
 
 export type TeamColorKey = 'azul' | 'verde' | 'naranja' | 'morado' | 'cian' | 'rosa';
 
@@ -36,6 +53,7 @@ export interface RawPickingOrder {
         product_id: string;
         quantity: number;
         picked_quantity: number;
+        unit?: string | null;
         quality_status?: string | null;
     }[] | null;
 }
@@ -46,6 +64,8 @@ export interface RawPickingProduct {
     category: string;
     buying_team?: string | null;
     unit_of_measure: string;
+    accounting_id?: number | string | null;
+    parent_id?: string | null;
     min_inventory_level?: number | null;
     current_stock?: number;
 }
@@ -102,6 +122,8 @@ export interface CellProductRow {
     currentStock: number;
     isOutOfStock: boolean;
     isShortage: boolean;
+    isPlazaShortage?: boolean;
+    plazaShortageReason?: string;
     isComplete: boolean;
     hasRejection: boolean;
     hasWarning: boolean;
@@ -322,15 +344,78 @@ export function parsePickingCellTeamConfig(raw?: string | null): PickingCellTeam
 }
 
 /**
- * Parsea hora de salida 'HH:mm' en zona America/Bogota (-05:00) contra targetOpDate 'YYYY-MM-DD'.
+ * Normaliza 'HH:mm:ss' o 'H:mm' a 'HH:mm' estricto para parseBogotaDepartureMs.
+ */
+export function normalizeTimeHHMM(raw?: string | null): string {
+    const clean = (raw || '').trim();
+    const match = clean.match(/^(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (!match) return '';
+    const hh = match[1].padStart(2, '0');
+    const mm = match[2];
+    return `${hh}:${mm}`;
+}
+
+/**
+ * Parsea hora de salida 'HH:mm' (o 'HH:mm:ss') en zona America/Bogota (-05:00) contra targetOpDate 'YYYY-MM-DD'.
  */
 export function parseBogotaDepartureMs(targetOpDate: string, hhmm?: string | null): number | null {
     const cleanDate = (targetOpDate || '').trim();
-    const cleanTime = (hhmm || '').trim();
+    const cleanTime = normalizeTimeHHMM(hhmm);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) return null;
     if (!/^\d{2}:\d{2}$/.test(cleanTime)) return null;
     const ms = new Date(`${cleanDate}T${cleanTime}:00-05:00`).getTime();
     return Number.isNaN(ms) ? null : ms;
+}
+
+/**
+ * Construye el mapa compartido `order_id -> camión` usado tanto por Cockpit Tablet como por Tableros TV.
+ * Si un pedido tiene múltiples paradas, gana la ruta con `fleet_start_time` más temprano (y luego menor `sequence_number`).
+ */
+export function buildOrderToTruckMap(
+    routeStops: any[],
+    fleet: any[],
+    targetOpDate?: string
+): Map<string, OrderTruckAssignment> {
+    const plateToDriver = new Map<string, string>();
+    (fleet || []).forEach((f: any) => {
+        if (f?.plate && f?.collaborators?.contact_name) {
+            const parts = String(f.collaborators.contact_name).split(' ').filter(Boolean);
+            const shortName = parts.length >= 3 ? `${parts[0]} ${parts[2]}` : parts[0];
+            if (shortName) plateToDriver.set(String(f.plate), shortName);
+        }
+    });
+
+    const nextOrderToTruck = new Map<string, OrderTruckAssignment>();
+    (routeStops || []).forEach((stop: any) => {
+        const orderId = stop?.order_id;
+        const routeObj = Array.isArray(stop?.routes) ? stop.routes[0] : stop?.routes;
+        if (!orderId || !routeObj?.vehicle_plate) return;
+
+        const routeId = routeObj?.id ? String(routeObj.id) : null;
+        const plate = String(routeObj.vehicle_plate);
+        const driverName = plateToDriver.get(plate);
+        const truckKey = driverName ? `${plate} (${driverName})` : plate;
+        const snap = routeObj.logic_parameters_snapshot;
+        const rawTime = String(snap?.fleet_start_time || snap?.routeStartTimes?.[plate] || '');
+        const departureTime = normalizeTimeHHMM(rawTime) || rawTime;
+        const departureMs = targetOpDate ? parseBogotaDepartureMs(targetOpDate, departureTime) : null;
+        const seqNum = typeof stop.sequence_number === 'number' ? stop.sequence_number : Number(stop.sequence_number ?? 9999);
+        const sequenceNumber = Number.isFinite(seqNum) ? seqNum : 9999;
+
+        const prev = nextOrderToTruck.get(orderId);
+        if (!prev) {
+            nextOrderToTruck.set(orderId, { routeId, truckKey, departureTime, sequenceNumber, departureMs });
+            return;
+        }
+
+        const prevMs = prev.departureMs ?? Number.MAX_SAFE_INTEGER;
+        const candMs = departureMs ?? Number.MAX_SAFE_INTEGER;
+        if (candMs < prevMs || (candMs === prevMs && sequenceNumber < (prev.sequenceNumber ?? 9999))) {
+            nextOrderToTruck.set(orderId, { routeId, truckKey, departureTime, sequenceNumber, departureMs });
+        }
+    });
+
+    return nextOrderToTruck;
 }
 
 /**
@@ -357,11 +442,25 @@ export function computePickingBoardSnapshot(params: {
     targetOpDate: string;
     orders: RawPickingOrder[];
     products: RawPickingProduct[];
-    orderToTruck: Map<string, { truckKey: string; departureTime: string }>;
+    orderToTruck: Map<string, OrderTruckAssignment>;
     teamConfig: PickingCellTeamConfig;
+    shortagesByProduct?: Record<string, ActiveShortageInfo>;
+    familyCatalog?: FamilyCatalogProduct[];
+    stockMap?: Record<string, number>;
 }): PickingBoardSnapshot {
-    const { targetOpDate, orders, products, orderToTruck, teamConfig } = params;
+    const {
+        targetOpDate,
+        orders,
+        products,
+        orderToTruck,
+        teamConfig,
+        shortagesByProduct = {},
+        familyCatalog = [],
+        stockMap = {},
+    } = params;
     const activeOrders = orders.filter((o) => o.order_items && o.order_items.length > 0);
+    const productByIdEarly = new Map<string, RawPickingProduct>();
+    for (const prod of products) productByIdEarly.set(prod.id, prod);
 
     // 1. Matriz O(N) + acumulados por orden y por producto en una sola pasada
     const matrix: Record<string, Record<string, CellData>> = {};
@@ -385,8 +484,28 @@ export function computePickingBoardSnapshot(params: {
 
         for (let j = 0; j < items.length; j++) {
             const item = items[j];
-            const qty = Number(item.quantity) || 0;
-            const picked = Number(item.picked_quantity) || 0;
+            const rawQty = Number(item.quantity) || 0;
+            const rawPicked = Number(item.picked_quantity) || 0;
+            const prodMeta = productByIdEarly.get(item.product_id);
+            let qty = rawQty;
+            let picked = rawPicked;
+            if (prodMeta?.unit_of_measure && item.unit && item.unit !== prodMeta.unit_of_measure) {
+                const conv = resolveCanonicalConversion({
+                    rawName: prodMeta.name,
+                    rawDocumentUnit: item.unit,
+                    currentUnit: item.unit,
+                    quantity: rawQty,
+                    product: {
+                        id: prodMeta.id,
+                        name: prodMeta.name,
+                        unit_of_measure: prodMeta.unit_of_measure,
+                    },
+                });
+                if (conv.factor && conv.factor > 0 && conv.factor !== 1) {
+                    qty = conv.billingQty;
+                    picked = Number((rawPicked * conv.factor).toFixed(3));
+                }
+            }
             const rejected = item.quality_status === 'red';
             const warning = item.quality_status === 'yellow';
 
@@ -463,7 +582,7 @@ export function computePickingBoardSnapshot(params: {
     // 2. Construir columnas de clientes y agrupar camiones por hora de salida
     const clients: PickingClientColumn[] = activeOrders.map((order) => {
         const routeInfo = orderToTruck.get(order.id);
-        const truckKey = routeInfo?.truckKey || 'SIN ASIGNAR';
+        const truckKey = routeInfo?.truckKey || UNASSIGNED_TRUCK_KEY;
         const departureTime = routeInfo?.departureTime || '';
         const departureMs = parseBogotaDepartureMs(targetOpDate, departureTime);
         const { companyName, shortName } = getOrderShortClientName(order);
@@ -564,8 +683,8 @@ export function computePickingBoardSnapshot(params: {
         })
         .sort((a, b) => {
             if (a.isComplete !== b.isComplete) return a.isComplete ? 1 : -1;
-            const aUnassigned = a.truckKey === 'SIN ASIGNAR';
-            const bUnassigned = b.truckKey === 'SIN ASIGNAR';
+            const aUnassigned = a.truckKey === UNASSIGNED_TRUCK_KEY;
+            const bUnassigned = b.truckKey === UNASSIGNED_TRUCK_KEY;
             if (aUnassigned !== bUnassigned) return aUnassigned ? 1 : -1;
             const tA = a.departureMs ?? Number.MAX_SAFE_INTEGER;
             const tB = b.departureMs ?? Number.MAX_SAFE_INTEGER;
@@ -602,9 +721,26 @@ export function computePickingBoardSnapshot(params: {
         const cellName = normalizeOperationalCell(prod.buying_team, prod.category);
         const pendingQty = Math.max(0, pa.ordered - pa.cappedPicked);
         const currentStock = Number(prod.current_stock) || 0;
+        const famSummary =
+            familyCatalog.length > 0
+                ? resolveFamilyStockSummary({
+                      product: {
+                          id: prod.id,
+                          name: prod.name,
+                          accounting_id: prod.accounting_id,
+                          parent_id: prod.parent_id,
+                          unit_of_measure: prod.unit_of_measure,
+                      },
+                      allFamilyProducts: familyCatalog,
+                      stockMap,
+                  })
+                : null;
+        const effectiveStock = currentStock > 0 ? currentStock : Number(famSummary?.familyStock || 0);
         const isComplete = pa.cappedPicked >= pa.ordered;
-        const isOutOfStock = currentStock <= 0;
-        const isShortage = !isComplete && (isOutOfStock || currentStock < pendingQty);
+        const isOutOfStock = effectiveStock <= 0;
+        const isShortage = !isComplete && (isOutOfStock || effectiveStock < pendingQty);
+        const plazaInfo = shortagesByProduct[prod.id];
+        const isPlazaShortage = Boolean(plazaInfo);
 
         if (isShortage) {
             stockShortages.push({
@@ -628,6 +764,8 @@ export function computePickingBoardSnapshot(params: {
             currentStock,
             isOutOfStock,
             isShortage,
+            isPlazaShortage,
+            plazaShortageReason: plazaInfo?.reason,
             isComplete,
             hasRejection: pa.hasRejection,
             hasWarning: pa.hasWarning,

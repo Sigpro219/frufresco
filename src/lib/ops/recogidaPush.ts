@@ -1,16 +1,10 @@
-import * as webpush from 'web-push';
 import { verifySessionAndPermission, verifySessionAndRole } from '@/lib/auth';
 import { createAdminClient } from '@/lib/supabase';
+import { OPS_DISPATCHER_ROLES, sendPickupDispatchPush } from '@/lib/ops/opsPush';
 
-const DISPATCHER_ROLES = new Set([
-  'admin',
-  'ceo',
-  'gerencia',
-  'supervisor',
-  'sys_admin',
-  'operations',
-  'coordinador de operaciones',
-]);
+export { sendPickupDispatchPush };
+
+const DISPATCHER_ROLES = OPS_DISPATCHER_ROLES;
 
 /**
  * Valida que el solicitante tenga sesión activa y rol/permiso exclusivo de despacho para asignar o reasignar paquetes de recogida.
@@ -63,82 +57,4 @@ export async function verifyRecogidaDispatcher(request: Request): Promise<{
   }
 
   return { authorized: true, userId: sessionAuth.user.id };
-}
-
-/**
- * Envía Web Push (VAPID) best-effort a todas las suscripciones activas del operador destino.
- * Si faltan llaves VAPID en el entorno, omite el envío sin fallar la operación principal.
- */
-export async function sendPickupDispatchPush(params: {
-  targetUserId: string;
-  dispatchId: string;
-  dispatchCode: string;
-  totalKg: number;
-  itemCount: number;
-}): Promise<{ sent: number; skippedReason?: string }> {
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-  const privateKey = process.env.VAPID_PRIVATE_KEY;
-  if (!publicKey || !privateKey) {
-    return { sent: 0, skippedReason: 'vapid_keys_not_configured' };
-  }
-
-  try {
-    webpush.setVapidDetails(
-      process.env.VAPID_SUBJECT || 'mailto:operaciones@frufresco.co',
-      publicKey,
-      privateKey
-    );
-
-    const admin = createAdminClient();
-    const { data: subs } = await admin
-      .from('push_subscriptions')
-      .select('id, endpoint, p256dh, auth')
-      .eq('user_id', params.targetUserId);
-
-    if (!subs || subs.length === 0) {
-      return { sent: 0, skippedReason: 'no_subscriptions' };
-    }
-
-    const payload = JSON.stringify({
-      title: `Nuevo paquete ${params.dispatchCode}`,
-      body: `${params.itemCount} ítem(s) · ${params.totalKg} kg listos para recoger. Toca para aceptar.`,
-      dispatchId: params.dispatchId,
-      url: `/ops/recogida?dispatch=${encodeURIComponent(params.dispatchId)}`,
-    });
-
-    let sent = 0;
-    const expiredIds: string[] = [];
-
-    await Promise.all(
-      subs.map(async (sub) => {
-        try {
-          await webpush.sendNotification(
-            {
-              endpoint: sub.endpoint,
-              keys: { p256dh: sub.p256dh, auth: sub.auth },
-            },
-            payload,
-            { urgency: 'high', TTL: 120 }
-          );
-          sent += 1;
-        } catch (err: unknown) {
-          const statusCode = (err as { statusCode?: number })?.statusCode;
-          if (statusCode === 404 || statusCode === 410) {
-            expiredIds.push(sub.id);
-          } else {
-            console.warn('[WebPush] Error enviando notificación:', err);
-          }
-        }
-      })
-    );
-
-    if (expiredIds.length > 0) {
-      await admin.from('push_subscriptions').delete().in('id', expiredIds);
-    }
-
-    return { sent };
-  } catch (err) {
-    console.warn('[WebPush] Fallo general no bloqueante:', err);
-    return { sent: 0, skippedReason: 'push_exception' };
-  }
 }

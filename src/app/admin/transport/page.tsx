@@ -10,6 +10,7 @@ import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { GOOGLE_MAPS_MAP_ID } from '@/lib/constants';
 import { normalizeFleetOwnership } from '@/lib/transport/fleetOwnership';
 import { formatBogotaDate, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import { 
     Truck, 
     CheckCircle2, 
@@ -308,6 +309,8 @@ export default function TransportControlTower() {
     const [patioModalType, setPatioModalType] = useState<'initial' | 'purchase' | 'damage'>('initial');
     const [patioModalQty, setPatioModalQty] = useState<number>(0);
     const [patioModalReason, setPatioModalReason] = useState<string>('');
+    const [patioModalError, setPatioModalError] = useState<string | null>(null);
+    const [adminNotice, setAdminNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [selectedClientForKardex, setSelectedClientForKardex] = useState<any | null>(null);
     const [clientKardexMovements, setClientKardexMovements] = useState<any[]>([]);
     const [isLoadingClientKardex, setIsLoadingClientKardex] = useState(false);
@@ -347,7 +350,8 @@ export default function TransportControlTower() {
                 driverPhone: route.driver?.phone
             });
         } catch (err: any) {
-            (window as any).showToast?.(err?.message || 'Error generando QR', 'error');
+            reportErrorToBlackBox({ source: 'client', module: 'admin_transport', route: '/admin/transport', error: err });
+            setAdminNotice({ type: 'error', text: err?.message || 'Error generando QR' });
         } finally {
             setQrLoadingRouteId(null);
         }
@@ -2083,9 +2087,18 @@ export default function TransportControlTower() {
                                 />
                             </div>
 
+                            {patioModalError && (
+                                <div style={{ padding: '0.6rem 0.75rem', borderRadius: '8px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '0.78rem', fontWeight: 700 }}>
+                                    {patioModalError}
+                                </div>
+                            )}
+
                             <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '0.3rem', paddingTop: '0.85rem', borderTop: `1px solid ${THEME.colors.border}` }}>
                                 <button
-                                    onClick={() => setIsPatioModalOpen(false)}
+                                    onClick={() => {
+                                        setPatioModalError(null);
+                                        setIsPatioModalOpen(false);
+                                    }}
                                     style={{ padding: '0.55rem 1.1rem', borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.border}`, backgroundColor: 'white', color: THEME.colors.textSecondary, fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer' }}
                                 >
                                     Cancelar
@@ -2093,9 +2106,10 @@ export default function TransportControlTower() {
                                 <button
                                     onClick={async () => {
                                         if (!patioModalReason.trim()) {
-                                            alert('Por favor ingrese el motivo del ajuste para garantizar la trazabilidad Kardex.');
+                                            setPatioModalError('Por favor ingrese el motivo del ajuste para garantizar la trazabilidad Kardex.');
                                             return;
                                         }
+                                        setPatioModalError(null);
                                         try {
                                             const newStock = patioModalType === 'initial' 
                                                 ? patioModalQty 
@@ -2103,25 +2117,27 @@ export default function TransportControlTower() {
                                                 ? patioStock + patioModalQty 
                                                 : Math.max(0, patioStock - patioModalQty);
 
-                                            await supabase
+                                            const { error: setErr } = await supabase
                                                 .from('app_settings')
                                                 .upsert({ key: 'warehouse_crate_stock', value: String(newStock) }, { onConflict: 'key' });
+                                            if (setErr) throw setErr;
 
-                                            await supabase
+                                            const { error: ledErr } = await supabase
                                                 .from('crates_ledger')
                                                 .insert([{
                                                     movement_type: patioModalType === 'initial' ? 'initial_count' : patioModalType === 'purchase' ? 'new_purchase' : 'damage_writeoff',
                                                     quantity: patioModalQty,
                                                     notes: patioModalReason
                                                 }]);
+                                            if (ledErr) throw ledErr;
 
                                             setPatioStock(newStock);
                                             setIsPatioModalOpen(false);
-                                            alert('Inventario de patio actualizado correctamente a ' + newStock + ' und.');
+                                            setAdminNotice({ type: 'success', text: `Inventario de patio actualizado correctamente a ${newStock} und.` });
                                         } catch (e: any) {
                                             console.error('Error guardando ajuste:', e);
-                                            setPatioStock(patioModalQty);
-                                            setIsPatioModalOpen(false);
+                                            reportErrorToBlackBox({ source: 'client', module: 'admin_transport_patio', route: '/admin/transport', error: e });
+                                            setPatioModalError(`Error guardando ajuste Kardex: ${e?.message || 'Error desconocido'}`);
                                         }
                                     }}
                                     style={{ padding: '0.55rem 1.25rem', borderRadius: THEME.radius.md, border: 'none', backgroundColor: THEME.colors.primary, color: 'white', fontWeight: '900', fontSize: '0.82rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px', boxShadow: '0 2px 6px rgba(13, 122, 87, 0.2)' }}
@@ -2295,6 +2311,38 @@ export default function TransportControlTower() {
                             </a>
                         </div>
                     </div>
+                </div>
+            )}
+
+            {adminNotice && (
+                <div
+                    style={{
+                        position: 'fixed',
+                        bottom: '1.25rem',
+                        right: '1.25rem',
+                        zIndex: 200,
+                        maxWidth: '420px',
+                        padding: '0.75rem 1rem',
+                        borderRadius: '12px',
+                        border: `1.5px solid ${adminNotice.type === 'error' ? '#EF4444' : '#10B981'}`,
+                        backgroundColor: adminNotice.type === 'error' ? '#FEF2F2' : '#ECFDF5',
+                        color: adminNotice.type === 'error' ? '#991B1B' : '#065F46',
+                        fontWeight: 800,
+                        fontSize: '0.82rem',
+                        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.6rem',
+                    }}
+                >
+                    <span>{adminNotice.text}</span>
+                    <button
+                        type="button"
+                        onClick={() => setAdminNotice(null)}
+                        style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', fontWeight: 900 }}
+                    >
+                        ×
+                    </button>
                 </div>
             )}
         </main>

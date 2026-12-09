@@ -7,8 +7,9 @@ import Link from 'next/link';
 import ActivityLog from '@/components/ActivityLog';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
-import { addBogotaDays } from '@/lib/dateUtils';
-import { Gauge, AlertTriangle, AlertOctagon, MapPin, Key, ChevronRight } from 'lucide-react';
+import { addBogotaDays, getBogotaDateString, diffBogotaDays } from '@/lib/dateUtils';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
+import { Gauge, AlertTriangle, AlertOctagon, MapPin, Key, ChevronRight, X } from 'lucide-react';
 
 interface Route {
     id: string;
@@ -33,6 +34,7 @@ export default function DriverDashboard() {
     const [maintenanceAlert, setMaintenanceAlert] = useState<MaintenanceAlert | null>(null);
     const [odometer, setOdometer] = useState<number>(0);
     const [inputOdometer, setInputOdometer] = useState<string>('');
+    const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [odometerConfirmed, setOdometerConfirmed] = useState(false);
     const [isUpdatingOdo, setIsUpdatingOdo] = useState(false);
     const isMounted = useRef(true);
@@ -73,9 +75,7 @@ export default function DriverDashboard() {
                     let est = '';
 
                     if (t.task_type === 'date' && t.next_due_date) {
-                        const now = new Date();
-                        const due = new Date(t.next_due_date);
-                        const diffDays = Math.ceil((due.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+                        const diffDays = diffBogotaDays(getBogotaDateString(), t.next_due_date);
                         if (diffDays < 0) {
                             taskStatus = 'urgent';
                             est = `Vencido hace ${Math.abs(diffDays)} días`;
@@ -190,12 +190,15 @@ export default function DriverDashboard() {
     const handleConfirmOdometer = async () => {
         const val = parseInt(inputOdometer);
         if (isNaN(val) || val <= 0) {
-            alert('Por favor ingresa un kilometraje válido.');
+            setFeedbackBanner({ type: 'error', text: 'Por favor ingresa un kilometraje válido.' });
             return;
         }
 
         if (val < odometer) {
-            alert('ERROR DE VALIDACIÓN: El kilometraje ingresado es inferior al último registro del sistema. Por favor, verifica el tablero del vehículo e ingresa el valor correcto.');
+            setFeedbackBanner({
+                type: 'error',
+                text: 'ERROR DE VALIDACIÓN: El kilometraje ingresado es inferior al último registro del sistema. Verifica el tablero del vehículo.',
+            });
             return;
         }
 
@@ -219,7 +222,8 @@ export default function DriverDashboard() {
             }
         } catch (err) {
             console.error('Error updating odometer:', err);
-            alert('Error al actualizar el kilometraje.');
+            reportErrorToBlackBox({ source: 'ops', module: 'ops_driver', route: '/ops/driver', error: err });
+            setFeedbackBanner({ type: 'error', text: 'Error al actualizar el kilometraje.' });
         } finally {
             setIsUpdatingOdo(false);
         }
@@ -227,6 +231,29 @@ export default function DriverDashboard() {
 
     return (
         <div style={{ padding: '1.5rem', paddingBottom: '6rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: 'var(--ops-bg)' }}>
+            {feedbackBanner && (
+                <div
+                    style={{
+                        marginBottom: '1rem',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '12px',
+                        border: `1.5px solid ${feedbackBanner.type === 'error' ? '#EF4444' : '#10B981'}`,
+                        backgroundColor: feedbackBanner.type === 'error' ? 'var(--ops-card-danger-bg)' : 'var(--ops-pill-done-bg)',
+                        color: feedbackBanner.type === 'error' ? '#EF4444' : 'var(--ops-pill-done-text)',
+                        fontWeight: 800,
+                        fontSize: '0.84rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                    }}
+                >
+                    <span>{feedbackBanner.text}</span>
+                    <button type="button" onClick={() => setFeedbackBanner(null)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>
+                        <X size={15} />
+                    </button>
+                </div>
+            )}
             <header style={{ marginBottom: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div>
                     <h1 style={{ fontSize: '1.8rem', fontWeight: '900', margin: 0, color: 'var(--ops-text)', letterSpacing: '-0.5px' }}>

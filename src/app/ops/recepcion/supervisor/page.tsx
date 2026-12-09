@@ -210,7 +210,7 @@ export default function SupervisorDashboard() {
       if (purchaseIds.length > 0) {
         const { data: movementsData, error: movementsError } = await supabase
           .from('inventory_movements')
-          .select('reference_id, quantity')
+          .select('reference_id, quantity, status_from, status_to')
           .in('reference_id', purchaseIds)
           .eq('reference_type', 'purchase_reception');
           
@@ -218,7 +218,14 @@ export default function SupervisorDashboard() {
 
         if (movementsData) {
           movementsData.forEach((mv: any) => {
-            movementsMap[mv.reference_id] = (movementsMap[mv.reference_id] || 0) + Number(mv.quantity || 0);
+            const qty = Number(mv.quantity || 0);
+            let delta = 0;
+            if (mv.status_to === 'in_process') delta += qty;
+            if (mv.status_from === 'in_process') delta -= qty;
+            movementsMap[mv.reference_id] = (movementsMap[mv.reference_id] || 0) + delta;
+          });
+          Object.keys(movementsMap).forEach((k) => {
+            movementsMap[k] = Math.max(0, movementsMap[k]);
           });
         }
       }

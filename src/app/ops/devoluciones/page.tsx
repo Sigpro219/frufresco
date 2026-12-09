@@ -18,10 +18,13 @@ import {
     RefreshCw,
     Plus,
     FileCheck,
-    Layers
+    Layers,
+    Banknote
 } from 'lucide-react';
 import { CATEGORY_MAP } from '@/lib/constants';
-import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
+import { getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 
 const INVENTORY_MOVEMENT_SUBTYPES = {
     ROUTE_RETURN: 'route_return',
@@ -69,14 +72,26 @@ interface ReconciledReturnLog {
     created_at: string;
 }
 
+interface PendingCashStop {
+    id: string;
+    route_id: string;
+    vehicle_plate: string;
+    driver_name: string;
+    customer_name: string;
+    sequence_id: number | null;
+    collected_amount: number;
+    collected_method: string;
+    completion_time: string | null;
+}
+
 export default function OpsDevolucionesPage() {
     const supabase = createClient();
 
-    const getBogotaDate = () => {
-        return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
-    };
-
-    const [balanceDate, setBalanceDate] = useState<string>(getBogotaDate());
+    const [balanceDate, setBalanceDate] = useState<string>(() => getOperationalTargetDate(19));
+    const [activeView, setActiveView] = useState<'returns' | 'cash'>('returns');
+    const [pendingCashStops, setPendingCashStops] = useState<PendingCashStop[]>([]);
+    const [cashNotesByStop, setCashNotesByStop] = useState<Record<string, string>>({});
+    const [reconcilingCashStopId, setReconcilingCashStopId] = useState<string | null>(null);
     const [loading, setLoading] = useState<boolean>(true);
     const [saving, setSaving] = useState<boolean>(false);
     const [searchQuery, setSearchQuery] = useState<string>('');
@@ -130,13 +145,13 @@ export default function OpsDevolucionesPage() {
                 `)
                 .in('status', ['pending_review', 'approved'])
                 .order('created_at', { ascending: false })
-                .limit(60);
+                .limit(300);
             if (returnsErr) throw returnsErr;
 
             const formattedPending: PendingRouteReturn[] = [];
             (returnsData || []).forEach((r: Record<string, unknown>) => {
                 const notesStr = String(r.notes || '');
-                if (notesStr.includes('[CONCILIADO_D1_MUELLE]')) return;
+                if (notesStr.includes('[CONCILIADO_D1_MUELLE')) return;
                 const prod = prodMap.get(String(r.product_id || ''));
                 if (!prod) return;
                 const ordRaw = r.orders as { sequence_id?: number; profiles?: { company_name?: string; razon_social?: string; contact_name?: string } } | null;
@@ -161,8 +176,7 @@ export default function OpsDevolucionesPage() {
             setPendingReturns(formattedPending);
 
             // 2. Fetch reconciled return movements for the selected balanceDate (Bogotá UTC-5)
-            const startIso = `${balanceDate}T00:00:00-05:00`;
-            const endIso = `${balanceDate}T23:59:59-05:00`;
+            const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(balanceDate);
             const { data: movsData, error: movsErr } = await supabase
                 .from('inventory_movements')
                 .select('id, product_id, quantity, reference_type, notes, created_at')
@@ -212,8 +226,52 @@ export default function OpsDevolucionesPage() {
                 });
             });
             setReconciledLogs(logs);
+
+            // 3. Fetch route_stops with collected_amount > 0 awaiting cash reconciliation
+            try {
+                const { data: cashRows, error: cashErr } = await supabase
+                    .from('route_stops')
+                    .select(`
+                        id, route_id, collected_amount, collected_method, completion_time,
+                        routes:route_id ( vehicle_plate, driver_name ),
+                        orders:order_id ( sequence_id, profiles:profile_id ( company_name, razon_social, contact_name ) )
+                    `)
+                    .gt('collected_amount', 0)
+                    .is('cash_reconciled_at', null)
+                    .order('completion_time', { ascending: false })
+                    .limit(100);
+                if (!cashErr && cashRows) {
+                    const mappedCash: PendingCashStop[] = (cashRows as Array<Record<string, unknown>>).map((row) => {
+                        const rObj = (Array.isArray(row.routes) ? row.routes[0] : row.routes) as { vehicle_plate?: string; driver_name?: string } | null;
+                        const oObj = (Array.isArray(row.orders) ? row.orders[0] : row.orders) as { sequence_id?: number; profiles?: { company_name?: string; razon_social?: string; contact_name?: string } } | null;
+                        const prof = oObj?.profiles;
+                        return {
+                            id: String(row.id),
+                            route_id: String(row.route_id || ''),
+                            vehicle_plate: String(rObj?.vehicle_plate || 'SIN PLACA'),
+                            driver_name: String(rObj?.driver_name || 'Conductor'),
+                            customer_name: prof?.company_name || prof?.razon_social || prof?.contact_name || 'Cliente',
+                            sequence_id: oObj?.sequence_id ? Number(oObj.sequence_id) : null,
+                            collected_amount: Number(row.collected_amount || 0),
+                            collected_method: String(row.collected_method || 'efectivo'),
+                            completion_time: row.completion_time ? String(row.completion_time) : null,
+                        };
+                    });
+                    setPendingCashStops(mappedCash);
+                } else {
+                    setPendingCashStops([]);
+                }
+            } catch {
+                setPendingCashStops([]);
+            }
         } catch (err) {
             console.error('Error loading devoluciones data:', err);
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_devoluciones',
+                route: '/ops/devoluciones',
+                error: err,
+            });
         } finally {
             setLoading(false);
         }
@@ -237,7 +295,7 @@ export default function OpsDevolucionesPage() {
         setSelectedOrderId(item.order_id || '');
         setOrderReferenceText(item.order_sequence_id ? `Pedido #${item.order_sequence_id} - ${item.client_name}` : item.client_name);
         setSelectedProductId(item.product_id);
-        setProductFilterText(`#${item.accounting_id ?? 'S/N'} - ${item.product_name}`);
+        setProductFilterText(item.product_name);
         setReportedReturnQty(String(item.reported_qty));
         setReceivedInWarehouseQty(String(item.reported_qty));
         setWasteDamageQty('0');
@@ -267,103 +325,34 @@ export default function OpsDevolucionesPage() {
 
         setSaving(true);
         try {
-            const activeShift = await fetchActiveShiftClient();
-            if (activeShift?.mode === 'manual_mirror') {
-                setFeedbackBanner({
-                    type: 'error',
-                    message: 'Turno en Modo Espejo Manual (manual_mirror): Col O y retornos se concilian en Planilla de Contingencia para evitar doble asiento.'
-                });
-                return;
-            }
-
-            const timestampIso = `${balanceDate}T12:00:00-05:00`;
+            const { data: { session } } = await supabase.auth.getSession();
             const selectedProd = products.find(p => p.id === selectedProductId);
             const cratesNum = parseInt(cratesReturned, 10) || 0;
-            const metaPayload = {
-                reported_return_qty: numReported,
-                received_in_warehouse_qty: numReceived,
-                missing_return_qty: numShortageColO2,
-                approved_reentry_qty: numApprovedNetReentry,
-                waste_damage_qty: numWaste,
-                crates_returned: cratesNum,
-                order_ref: orderReferenceText || 'Retorno de Ruta'
-            };
 
-            const movementsToInsert: Array<Record<string, unknown>> = [
-                // 1. Columna O: DEVOLUCIONES (+) -> Total reportado en ruta
-                {
-                    product_id: selectedProductId,
-                    warehouse_id: warehouseId,
-                    quantity: numReported,
-                    type: 'entry',
-                    status_to: 'available',
-                    reference_type: INVENTORY_MOVEMENT_SUBTYPES.ROUTE_RETURN,
-                    reference_id: selectedOrderId || null,
-                    notes: `[DEVOLUCIÓN RUTA D+1 -> COL O (+${numReported})] ${orderReferenceText || 'Camión'} | Recibido físico: ${numReceived} | Apto neto: +${numApprovedNetReentry} ${inspectorNotes ? `| Nota: ${inspectorNotes}` : ''} [DT13_META: ${JSON.stringify(metaPayload)}]`,
-                    created_at: timestampIso
-                }
-            ];
-
-            // 2. Columna O2: FALTANTE DE DEVOLUCIONES (-) -> Diferencia que no llegó en el camión
-            if (numShortageColO2 > 0) {
-                movementsToInsert.push({
-                    product_id: selectedProductId,
-                    warehouse_id: warehouseId,
-                    quantity: -numShortageColO2,
-                    type: 'exit',
-                    status_to: 'available',
-                    reference_type: INVENTORY_MOVEMENT_SUBTYPES.RETURN_SHORTAGE,
-                    reference_id: selectedOrderId || null,
-                    notes: `[FALTANTE DEVOLUCIÓN CAMIÓN -> COL O2 (-${numShortageColO2})] Reportado: ${numReported} vs Recibido: ${numReceived} (${orderReferenceText || 'Ruta'})`,
-                    created_at: timestampIso
-                });
-            }
-
-            // 3. Columna Q: DESPERDICIO / AVERÍA (-) -> Parte recibida del camión no apta para reingreso
-            if (numWaste > 0) {
-                movementsToInsert.push({
-                    product_id: selectedProductId,
-                    warehouse_id: warehouseId,
-                    quantity: -numWaste,
-                    type: 'exit',
-                    status_to: 'available',
-                    reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
-                    reference_id: selectedOrderId || null,
-                    notes: `[AVERÍA EN DEVOLUCIÓN POST-CIERRE -> COL Q (-${numWaste})] Producto no apto al revisar retorno (${orderReferenceText || 'Ruta'})`,
-                    created_at: timestampIso
-                });
-            }
-
-            const { error: movErr } = await supabase.from('inventory_movements').insert(movementsToInsert);
-            if (movErr) throw movErr;
-            // Nota: trigger_inventory_movement actualiza inventory_stocks automáticamente al insertar en inventory_movements.
-
-            // 4. Registro físico de canastillas devueltas en asset_movements
-            if (cratesNum > 0) {
-                const { error: assetErr } = await supabase.from('asset_movements').insert({
-                    order_id: selectedOrderId || null,
-                    type: 'pickup',
-                    movement_type: 'warehouse_return',
-                    delivered_qty: 0,
-                    received_qty: cratesNum,
-                    quantity: -cratesNum,
-                    notes: `Retorno de ${cratesNum} canastilla(s) en muelle (${orderReferenceText || 'Ruta'})`
-                });
-                if (assetErr) throw assetErr;
-            }
-
-            // 5. Si venía de un billing_returns pendiente, marcar su nota como conciliada en muelle
-            if (selectedReturnId) {
-                const targetRet = pendingReturns.find(r => r.id === selectedReturnId);
-                const baseNote = targetRet?.existing_notes || targetRet?.reason || '';
-                const reconciledTag = `[CONCILIADO_D1_MUELLE: ${balanceDate} | Col O: +${numReported}, Col O2: -${numShortageColO2}, Col Q: -${numWaste}, Neto: +${numApprovedNetReentry}]`;
-                const { error: brNoteErr } = await supabase
-                    .from('billing_returns')
-                    .update({
-                        notes: baseNote ? `${baseNote} | ${reconciledTag}` : reconciledTag
-                    })
-                    .eq('id', selectedReturnId);
-                if (brNoteErr) throw brNoteErr;
+            const res = await fetch('/api/ops/devoluciones/reconcile', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                    action: 'reconcile_return',
+                    selectedReturnId,
+                    orderId: selectedOrderId || null,
+                    orderReferenceText: orderReferenceText || 'Retorno de Ruta',
+                    productId: selectedProductId,
+                    warehouseId,
+                    balanceDate,
+                    reportedQty: numReported,
+                    receivedQty: numReceived,
+                    wasteQty: numWaste,
+                    cratesReturned: cratesNum,
+                    inspectorNotes,
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(json?.error || `HTTP ${res.status}`);
             }
 
             setFeedbackBanner({
@@ -385,6 +374,12 @@ export default function OpsDevolucionesPage() {
 
             await loadData();
         } catch (err: unknown) {
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_devoluciones',
+                route: '/ops/devoluciones',
+                error: err,
+            });
             const msg = err instanceof Error ? err.message : 'Error al registrar conciliación de devolución';
             setFeedbackBanner({ type: 'error', message: msg });
         } finally {
@@ -392,17 +387,65 @@ export default function OpsDevolucionesPage() {
         }
     };
 
+    const handleReconcileCash = async (stopId: string) => {
+        setReconcilingCashStopId(stopId);
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const res = await fetch('/api/ops/devoluciones/reconcile', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                    action: 'reconcile_cash',
+                    stopId,
+                    notes: cashNotesByStop[stopId] || null,
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(json?.error || `HTTP ${res.status}`);
+
+            setFeedbackBanner({
+                type: 'success',
+                message: 'Recaudo de ruta conciliado y sellado correctamente.',
+            });
+            await loadData();
+        } catch (err: unknown) {
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_devoluciones_cash',
+                route: '/ops/devoluciones',
+                error: err,
+            });
+            setFeedbackBanner({
+                type: 'error',
+                message: err instanceof Error ? err.message : 'Error conciliando recaudo de ruta',
+            });
+        } finally {
+            setReconcilingCashStopId(null);
+        }
+    };
+
     const filteredProducts = useMemo(() => {
         const q = productFilterText.trim().toLowerCase();
-        if (!q) return products.slice(0, 40);
-        return products
-            .filter(
-                p =>
-                    p.name.toLowerCase().includes(q) ||
-                    String(p.accounting_id ?? '').includes(q)
-            )
-            .slice(0, 40);
-    }, [products, productFilterText]);
+        const baseList = !q
+            ? products.slice(0, 40)
+            : products
+                .filter(
+                    p =>
+                        p.name.toLowerCase().includes(q) ||
+                        String(p.accounting_id ?? '').includes(q)
+                )
+                .slice(0, 40);
+        if (selectedProductId && !baseList.some(p => p.id === selectedProductId)) {
+            const selectedProd = products.find(p => p.id === selectedProductId);
+            if (selectedProd) {
+                return [selectedProd, ...baseList];
+            }
+        }
+        return baseList;
+    }, [products, productFilterText, selectedProductId]);
 
     const filteredLogs = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -564,6 +607,152 @@ export default function OpsDevolucionesPage() {
                     </div>
                 </div>
 
+                {/* Selector de Submódulo: Devoluciones D+1 vs Recaudo de Ruta */}
+                <div style={{ display: 'flex', gap: '0.6rem', marginBottom: '1.15rem', flexWrap: 'wrap' }}>
+                    <button
+                        type="button"
+                        onClick={() => setActiveView('returns')}
+                        style={{
+                            minHeight: '44px',
+                            padding: '0 1rem',
+                            borderRadius: '12px',
+                            border: `1.5px solid ${activeView === 'returns' ? '#10B981' : 'var(--ops-border)'}`,
+                            backgroundColor: activeView === 'returns' ? 'rgba(16, 185, 129, 0.14)' : 'var(--ops-surface)',
+                            color: activeView === 'returns' ? '#10B981' : 'var(--ops-text)',
+                            fontWeight: 900,
+                            fontSize: '0.84rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            cursor: 'pointer',
+                        }}
+                    >
+                        <RotateCcw size={16} />
+                        Devoluciones D+1 ({pendingReturns.length})
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setActiveView('cash')}
+                        style={{
+                            minHeight: '44px',
+                            padding: '0 1rem',
+                            borderRadius: '12px',
+                            border: `1.5px solid ${activeView === 'cash' ? '#10B981' : 'var(--ops-border)'}`,
+                            backgroundColor: activeView === 'cash' ? 'rgba(16, 185, 129, 0.14)' : 'var(--ops-surface)',
+                            color: activeView === 'cash' ? '#10B981' : 'var(--ops-text)',
+                            fontWeight: 900,
+                            fontSize: '0.84rem',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '7px',
+                            cursor: 'pointer',
+                        }}
+                    >
+                        <Banknote size={16} />
+                        Recaudo de Ruta ({pendingCashStops.length})
+                    </button>
+                </div>
+
+                {activeView === 'cash' ? (
+                    <div
+                        style={{
+                            backgroundColor: 'var(--ops-surface)',
+                            border: '1px solid var(--ops-border)',
+                            borderRadius: '18px',
+                            padding: '1.25rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.85rem',
+                        }}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                            <div>
+                                <h2 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900, color: 'var(--ops-text)' }}>
+                                    Arqueo de Recaudo Contraentrega (Conductores)
+                                </h2>
+                                <p style={{ margin: '0.2rem 0 0', fontSize: '0.8rem', color: 'var(--ops-text-muted)' }}>
+                                    Paradas con recaudo en ruta pendientes de confirmación en muelle/tesorería.
+                                </p>
+                            </div>
+                        </div>
+
+                        {pendingCashStops.length === 0 ? (
+                            <div style={{ padding: '2rem 1rem', textAlign: 'center', color: 'var(--ops-text-muted)', fontWeight: 700, fontSize: '0.88rem' }}>
+                                No hay recaudos de ruta pendientes por conciliar.
+                            </div>
+                        ) : (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                                {pendingCashStops.map((st) => (
+                                    <div
+                                        key={st.id}
+                                        style={{
+                                            padding: '0.95rem 1rem',
+                                            borderRadius: '14px',
+                                            border: '1px solid var(--ops-border)',
+                                            backgroundColor: 'var(--ops-bg)',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.65rem',
+                                        }}
+                                    >
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                            <div>
+                                                <div style={{ fontWeight: 900, fontSize: '0.94rem', color: 'var(--ops-text)' }}>
+                                                    {st.vehicle_plate} · {st.driver_name}
+                                                </div>
+                                                <div style={{ fontSize: '0.8rem', color: 'var(--ops-text-muted)' }}>
+                                                    {st.sequence_id ? `Pedido #${st.sequence_id} · ` : ''}{st.customer_name} · Método: <strong>{st.collected_method.toUpperCase()}</strong>
+                                                </div>
+                                            </div>
+                                            <div style={{ fontWeight: 900, fontSize: '1.15rem', color: '#10B981', fontVariantNumeric: 'tabular-nums' }}>
+                                                ${st.collected_amount.toLocaleString('es-CO')}
+                                            </div>
+                                        </div>
+
+                                        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                            <input
+                                                type="text"
+                                                value={cashNotesByStop[st.id] || ''}
+                                                onChange={(e) => setCashNotesByStop((prev) => ({ ...prev, [st.id]: e.target.value }))}
+                                                placeholder="Nota de arqueo / comprobante (opcional)..."
+                                                style={{
+                                                    flex: 1,
+                                                    minWidth: '200px',
+                                                    minHeight: '44px',
+                                                    padding: '0.45rem 0.75rem',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid var(--ops-border)',
+                                                    backgroundColor: 'var(--ops-surface)',
+                                                    color: 'var(--ops-text)',
+                                                    fontSize: '0.84rem',
+                                                }}
+                                            />
+                                            <button
+                                                type="button"
+                                                disabled={reconcilingCashStopId === st.id}
+                                                onClick={() => void handleReconcileCash(st.id)}
+                                                style={{
+                                                    minHeight: '44px',
+                                                    padding: '0 1rem',
+                                                    borderRadius: '10px',
+                                                    border: 'none',
+                                                    backgroundColor: '#10B981',
+                                                    color: '#031810',
+                                                    fontWeight: 900,
+                                                    fontSize: '0.84rem',
+                                                    cursor: reconcilingCashStopId === st.id ? 'not-allowed' : 'pointer',
+                                                }}
+                                            >
+                                                {reconcilingCashStopId === st.id ? 'Conciliando...' : 'Confirmar Recaudo'}
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                ) : (
+                <>
                 {/* KPIs de Ecuación de Conservación de Masa en D+1 */}
                 <div
                     style={{
@@ -1106,6 +1295,8 @@ export default function OpsDevolucionesPage() {
                         </div>
                     </div>
                 </div>
+                </>
+                )}
             </div>
         </div>
     );

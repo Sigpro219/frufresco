@@ -651,7 +651,7 @@ export default function CeoProcurementCashTab() {
         module: 'ceo-procurement-assign-sublist',
         error: err,
       });
-      alert('Error guardando asignación: ' + (err?.message || err));
+      showTempFeedback('Error guardando asignación: ' + (err?.message || err));
     } finally {
       setSavingAssignment(null);
     }
@@ -676,7 +676,7 @@ export default function CeoProcurementCashTab() {
       if (error) throw error;
       showTempFeedback('Umbral de sobreprecio actualizado.');
     } catch (err: any) {
-      alert('Error guardando política: ' + (err?.message || err));
+      showTempFeedback('Error guardando política: ' + (err?.message || err));
     } finally {
       setSavingPolicy(false);
     }
@@ -707,13 +707,13 @@ export default function CeoProcurementCashTab() {
 
   const handleInlineAssignCash = async (buyer: { buyerId: string; buyerName: string; isProfile: boolean }) => {
     if (!buyer.isProfile) {
-      alert(`${buyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
+      showTempFeedback(`${buyer.buyerName} no tiene perfil de usuario en profiles.id; no se puede asignar caja hasta crearle acceso.`);
       return;
     }
     const raw = inlineAmounts[buyer.buyerId] || '';
     const cleanAmount = Number(String(raw).replace(/[^\d]/g, ''));
     if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) {
-      alert(`Ingresa un monto en COP mayor a $0 para ${buyer.buyerName}.`);
+      showTempFeedback(`Ingresa un monto en COP mayor a $0 para ${buyer.buyerName}.`);
       return;
     }
     setAssigningInlineBuyerId(buyer.buyerId);
@@ -739,7 +739,7 @@ export default function CeoProcurementCashTab() {
         module: 'ceo-procurement-assign-cash',
         error: err,
       });
-      alert('Error asignando efectivo: ' + (err?.message || err));
+      showTempFeedback('Error asignando efectivo: ' + (err?.message || err));
     } finally {
       setAssigningInlineBuyerId(null);
     }
@@ -761,7 +761,7 @@ export default function CeoProcurementCashTab() {
       showTempFeedback('Cierre de caja verificado y sellado.');
       await loadData();
     } catch (err: any) {
-      alert('Error verificando cierre: ' + (err?.message || err));
+      showTempFeedback('Error verificando cierre: ' + (err?.message || err));
     } finally {
       setVerifyingBudgetId(null);
     }

@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useRef, useMemo } from "react";
 import Link from "next/link";
+import OpsAndonStrip from '@/components/ops/OpsAndonStrip';
+import { useOpsAndonAlerts } from '@/hooks/useOpsAndonAlerts';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { useAuth } from "../../../lib/authContext";
 import { isAbortError } from "@/lib/errorUtils";
@@ -192,6 +194,11 @@ export default function ProcurementPage() {
   const [filterCategory, setFilterCategory] = useState<string>("");
   const [conversions, setConversions] = useState<any[]>([]);
   const [selectedDate, setSelectedDate] = useState<string>("");
+  const {
+    alerts: andonAlerts,
+    urgentSeverityByProduct,
+    resolveOrSnooze: resolveOrSnoozeAndon,
+  } = useOpsAndonAlerts('compras', selectedDate || undefined);
   const [availableDates, setAvailableDates] = useState<string[]>([]);
   const selectedDateRef = useRef<string>("");
   const filterCategoryRef = useRef<string>("");
@@ -2176,7 +2183,16 @@ export default function ProcurementPage() {
     [sortedGroups]
   );
 
-  const displayedGroups = activeToBuyGroups;
+  const displayedGroups = useMemo(() => {
+    if (urgentSeverityByProduct.size === 0) return activeToBuyGroups;
+    return [...activeToBuyGroups].sort((a, b) => {
+      const sevA = urgentSeverityByProduct.get(a.product_id);
+      const sevB = urgentSeverityByProduct.get(b.product_id);
+      const scoreA = sevA === 'red' ? 0 : sevA === 'amber' ? 1 : 2;
+      const scoreB = sevB === 'red' ? 0 : sevB === 'amber' ? 1 : 2;
+      return scoreA - scoreB;
+    });
+  }, [activeToBuyGroups, urgentSeverityByProduct]);
 
   // Cálculos de Gamificación y Dashboard (exclusivamente sobre grupos Por Comprar)
   const completedTasks = activeToBuyGroups.filter((g) => g.status === "completed").length;
@@ -2878,6 +2894,11 @@ export default function ProcurementPage() {
 
         return (
           <>
+            <OpsAndonStrip
+              alerts={andonAlerts}
+              onResolveOrSnooze={resolveOrSnoozeAndon}
+              compact
+            />
             {pendingAcceptanceBudgets.length > 0 && (
               <div
                 className="no-print"
@@ -3152,6 +3173,30 @@ export default function ProcurementPage() {
                         {(!filterCategory || filterCategory === "Ver Todo" || filterCategory === "__MY_ALL__") && (
                           <span style={{ fontSize: "11px", color: "var(--ops-text-secondary, #CBD5E1)", fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.04em" }}>
                             {group.category}
+                          </span>
+                        )}
+                        {urgentSeverityByProduct.has(group.product_id) && (
+                          <span
+                            style={{
+                              padding: "2px 7px",
+                              borderRadius: "999px",
+                              backgroundColor:
+                                urgentSeverityByProduct.get(group.product_id) === "red"
+                                  ? "var(--ops-card-danger-bg)"
+                                  : "var(--ops-card-partial-bg)",
+                              color:
+                                urgentSeverityByProduct.get(group.product_id) === "red"
+                                  ? "var(--ops-badge-danger-text)"
+                                  : "var(--ops-badge-warn-text)",
+                              border:
+                                urgentSeverityByProduct.get(group.product_id) === "red"
+                                  ? "1px solid var(--ops-badge-danger-text)"
+                                  : "1px solid var(--ops-badge-warn-text)",
+                              fontSize: "10px",
+                              fontWeight: 900,
+                            }}
+                          >
+                            CAMIÓN EN RIESGO
                           </span>
                         )}
                         {group.accounting_id !== undefined && group.accounting_id !== null && (

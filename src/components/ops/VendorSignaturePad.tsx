@@ -7,12 +7,20 @@ interface VendorSignaturePadProps {
   value: string | null;
   onChange: (dataUrl: string | null) => void;
   disabled?: boolean;
+  capturedLabel?: string;
+  emptyButtonLabel?: string;
+  modalTitle?: string;
+  placeholderLabel?: string;
 }
 
 export default function VendorSignaturePad({
   value,
   onChange,
   disabled = false,
+  capturedLabel = 'Firma vendedor capturada (cambiar)',
+  emptyButtonLabel = '+ Firma vendedor (opcional)',
+  modalTitle = 'Firma del vendedor en plaza (opcional)',
+  placeholderLabel = 'Firma del vendedor aquí',
 }: VendorSignaturePadProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [hasStroke, setHasStroke] = useState(false);
@@ -42,6 +50,7 @@ export default function VendorSignaturePad({
       const ctx = canvas?.getContext('2d');
       if (canvas && ctx) {
         const img = new Image();
+        img.crossOrigin = 'anonymous';
         img.onload = () => {
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         };
@@ -142,7 +151,7 @@ export default function VendorSignaturePad({
             }}
           >
             {value ? <CheckCircle2 size={14} /> : <PenTool size={14} />}
-            <span>{value ? 'Firma vendedor capturada (cambiar)' : '+ Firma vendedor (opcional)'}</span>
+            <span>{value ? capturedLabel : emptyButtonLabel}</span>
           </button>
 
           {value && (
@@ -183,7 +192,7 @@ export default function VendorSignaturePad({
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
             <span style={{ fontSize: '0.74rem', fontWeight: 700, color: 'var(--ops-text-muted)' }}>
-              Firma del vendedor en plaza (opcional)
+              {modalTitle}
             </span>
             <button
               type="button"
@@ -242,7 +251,7 @@ export default function VendorSignaturePad({
                     marginBottom: '6px',
                   }}
                 >
-                  Firma del vendedor aquí
+                  {placeholderLabel}
                 </span>
               )}
               <div

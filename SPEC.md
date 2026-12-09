@@ -21196,21 +21196,6 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 582: Saneamiento Forense de Alistamiento (Picking) ↔ Tableros TV (`RED-PICK-01..06`)
-- **Estado:** 🟡 EN DEFINICIÓN / BORRADOR PRE-CÓDIGO (2026-12-08 — Post Auditoría `/cartografo` & `/goldfish`)
-- **Principio Rector del Gemba:** Ni en Alistamiento (`/ops/picking`, `/ops/picking/terminal`) ni en el Tablero TV (`/ops/picking/dashboard`) aplica consolidación padre/hijo (`parent_id`): se alista y monitorea **1:1 exactamente lo que dicen las remisiones (`order_items` de cada pedido)**.
-- **Brechas a Cerrar (`RED-PICK-01..06`):**
-  1. **`RED-PICK-01` (`ESCASO EN PLAZA` en Tablero TV):** Conectar `fetchActiveShortagesByDate` (por `product_id` directo del `order_item`) en `src/hooks/usePickingBoardData.ts` y `src/lib/ops/pickingBoardEngine.ts` para visibilizar escasez en plaza en TV 1 (`?view=fids`) y TV 2 (`?view=kpis`).
-  2. **`RED-PICK-02` (Homologación OPS Día/Noche & Diálogos):** Migrar `src/app/ops/picking/terminal/page.tsx` (`bg-black`/`text-white`) y los estilos fijos del modal de `src/app/ops/picking/page.tsx` a tokens `--ops-*`; reemplazar `alert()` / `window.confirm()` por toast y confirmación inline no bloqueante.
-  3. **`RED-PICK-03` (Ruta huérfana `/ops/picking/cliente/[id]`):** *Pendiente decisión CTO:* deprecar/eliminar la ruta (sin enlaces entrantes en `src/`) o migrarla a `OPERATIONAL_CELLS`, `status = 'available'`, `#accounting_id`, `isSandboxMode()` y tokens `--ops-*`.
-  4. **`RED-PICK-04` (Reglas de Corte y Unidades en Tablero):** Unificar `app_settings.enable_cutoff_rules` entre `picking/page.tsx`, `terminal/page.tsx` y `usePickingBoardData.ts`, y comparar `stock < pendingQty` en la misma unidad de la remisión (sin `parent_id`).
-  5. **`RED-PICK-05` (Cables Pelados Realtime):** Retirar el broadcast muerto `'picking-realtime'` de `src/app/ops/picking/page.tsx` y añadir suscripción `postgres_changes` (`order_items`, `inventory_stocks`) con debounce en `picking/page.tsx` y `inventory_stocks` en `terminal/page.tsx`.
-  6. **`RED-PICK-06` (Aislamiento Sandbox, `DT-17` y Kardex `trigger_deduct_picking`):**
-     - Aplicar `isSandboxMode()` (`sandbox_waste_weighing`, `sandbox_order_picking`) y verificación `{ error }` en `picking/page.tsx` (y corregir `T12:00:00.000Z` -> `-05:00` en `terminal/page.tsx:342`).
-     - *Pendiente decisión CTO:* unificar si `DT-17` en `terminal/page.tsx` bloquea o advierte igual que `picking/page.tsx`, y formalizar en `SPEC.md` / migraciones la verdad de BD sobre `trigger_deduct_picking` (hoy ausente en `supabase/migrations/`).
-
----
-
 ### Escenario 581: Vista Tablet de Despacho (`RecogidaDispatchPanel` 2 Columnas + Info Operativa) & Botón Flotante `Subir` en `/ops/recogida`
 - **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-08)
 - **Contexto:** Al escalar el despacho en Corabastos a `20–40+` compras simultáneas desde tablet, la vista de 1 sola columna (`920px`), la ausencia del botón `Subir` (sí presente en `/ops/compras`), la falta de `created_at`/antigüedad, comprador (`notes`), `variant_label`/`quality_notes`, ordenamiento rápido y agrupación táctil multi-grupo dificultan la operación sin mouse.
@@ -21233,3 +21218,179 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Al hacer scroll `> 320px` en `/ops/recogida`, aparece el botón flotante `Subir` (`>= 44px`) que retorna suavemente al tope sin tapar toasts ni el menú wáfle.
   - **GC-3:** En tablet táctil (sin arrastrar), el supervisor puede crear 2 grupos independientes (`Grupo 1`, `Grupo 2`), asignar ítems a cualquiera de los dos, reordenar por `Antigüedad` vs `Bodega / Puesto` y despacharlos.
   - **GC-4:** `npx.cmd tsc --noEmit` y `node scripts/audit-bogota-dates.mjs` en `0` errores, más batería `/calidad` de 20–40 pedidos reales en Sandbox `PASS`.
+
+---
+
+### Escenario 582: Cockpit Tablet de Alistamiento ("onFRU Picking Cockpit"), Motor de Riesgo por Camión ("Calculadora Casio", Fase 1 — 80/20) y Saneamiento de Tableros TV (`RED-PICK-01..06`)
+- **Estado:** 🟢 IMPLEMENTADO EN LOCAL & BD SANDBOX (`582-A / 582-B / 582-C` — 2026-12-08) — `/goldfish` Post-Vuelo `🟢 CERTIFICADO` (con fix `picked_at` re-verificado: `5/5` tests, `tsc 0`, `audit-bogota-dates 0`, columna `order_items.picked_at` verificada en Sandbox) — Listo para validación visual/E2E en `http://localhost:3015/ops/picking`
+- **Enmiendas Explícitas:**
+  - **ENMIENDA a `Escenario 390` (`DT-15..17`, Alistamiento):** supersede el bloqueo duro de despachar solo con stock real; se permite confirmar sin stock con advertencia ámbar y trazabilidad.
+  - **ENMIENDA a `Escenario 488 §2` (Control de Sobrepeso, `SPEC:18171`):** `created_at` de movimientos de Kardex en alistamiento usa `parseBogotaDate(targetDate)` (`@/lib/dateUtils`, mediodía Bogotá), eliminando `T12:00:00.000Z`.
+  - **ENMIENDA a `Escenario 496 §1/§4` (`SPEC:18400,18411`):** el stock de familia deja de ser "puramente informativo" en Picking y TV: gobierna la clasificación de bandejas en tablet y la cobertura en TV (manteniendo el display 1:1 de remisión).
+- **Principios Rectores del Gemba (Decisiones CTO bloqueadas):**
+  1. **Display 1:1 en Tablet vs. Agregación por Producto en TV:** En el **Cockpit Tablet (`/ops/picking`)**, cada tarjeta corresponde **1:1 a un `order_items`** y muestra la **unidad exacta de la remisión (`order_items.unit`)** (sin consolidar `parent_id`). En el **Tablero TV (`/ops/picking/dashboard`)**, `CellProductRow` mantiene la agregación **por producto** (`orderedQty` sumado entre pedidos), **sin** consolidar padre/hijo (`parent_id`), con cantidades normalizadas a `products.unit_of_measure` vía `@/lib/unitConversionEngine`.
+  2. **Stock de Familia (Misma Regla que Sábana Impresa, Dato Vivo):** Reutilizar `@/lib/inventory/familyStockResolver` (`getFamilyRootId`, `resolveFamilyStockSummary`; `formatFamilyStockBadgeText` opcional) pasando `products.unit_of_measure` (retirar el fallback paralelo `resolvedStock` de `picking/page.tsx:358`).
+     - **Fuente de stock declarada:** stock **vivo** (`/api/inventory/stocks` en Cockpit; `inventory_stocks` con `status = 'available'` en TV). La paridad con `alistamiento-print` es de **regla y presentación**, no de foto histórica (`alistamiento-print` usa `resolveInitialInventory` de cierre previo, por lo que sus cifras `INV` pueden diferir en el día).
+     - **Umbral exacto de bandejas (Fase 1):** va a **Listos** si `ownStock > 0 || familyStock > 0`, **sin reservar ni prorratear stock entre pedidos**. Si `ownStock <= 0 && familyStock > 0`, muestra badge literal `Usar stock familia`. Solo si `ownStock <= 0 && familyStock <= 0` pasa a **En camino / Sin stock**.
+  3. **Candado `READ-ONLY` en Modo Manual:** Prohibido modificar `src/app/admin/orders/alistamiento-print/page.tsx`.
+  4. **Paridad 1:1 con Sábana Maestra Impresa:** Espejar en `src/lib/ops/pickingDisplayHelpers.ts` `extractBranchAndClient` (local en `alistamiento-print/page.tsx:235`) y reutilizar `getOrderSpaceDisplayLabel(order, allOrders)` (`@/lib/stagingSpaceAllocator`), `formatStructuredSpecification` (`@/lib/orderUtils`), `product_nicknames` (`picking_note` / `preferred_options` / `nota_alistamiento`), `SpecialClientBadge` (`[PQR]`, `[SEG]`, `[NUE]`), badge `TIPO` (`I`/`H`), `#accounting_id` (cero `SKU`, cero emojis) y `ESCASO EN PLAZA` (`fetchActiveShortagesByDate`).
+  5. **`DT-17` Sin Parar Operación pero con Trazabilidad:** Cuando `ownStock <= 0 && familyStock <= 0`, confirmar muestra advertencia ámbar inline (modal `--ops-*`, sin `alert()`) y **concatena** (nunca sobrescribe) `[SIN_STOCK_BODEGA]` en `order_items.quality_notes`, sin crear descuentos duplicados en `inventory_movements`.
+  6. **Lógica de `cliente/[id]` portada con PQR válida (no amputada):** Antes de eliminar `src/app/ops/picking/cliente/[id]/page.tsx`, portar a `/ops/picking`: (a) transición `orders.status 'approved' → 'in_preparation'` (`.eq('status','approved')`, validando `{ error }`); (b) PQR preventiva cuando `picked_quantity < quantity`: insertar en `customer_service_pqrs` incluyendo obligatoriamente `category: 'producto'` (`NOT NULL CHECK`), `client_id` (`order.profile_id || null`), `description` (`NOT NULL`), `type: 'queja'`, `priority: 'urgent'`, `status: 'pending'`, `subject: '[Faltante Alistamiento - Escasez]: {producto} ({faltante} {unidad})'`, `defect_category_l1: 'comercial_cliente'`, `defect_subtype_l2: 'producto_agotado_plaza'`, `imputed_responsible: 'proveedor'`. Deduplicar por `eq('order_id', orderId).ilike('subject', '[Faltante Alistamiento - Escasez]: {producto} (%').limit(1)` (nunca `.maybeSingle()` ni `%nombre%` abierto). Si falla la inserción PQR, mostrar **toast de advertencia no bloqueante** (no detiene el alistamiento). Respetar `Escenario 383` (Single-Write, `SPEC:14327`): NUNCA insertar `order_shortage` en `inventory_movements`.
+
+- **Plan de Ejecución en 3 Cortes (`582-A`, `582-B`, `582-C`):**
+
+  #### Corte `582-A`: Núcleo Cockpit Tablet, Paridad Sábana, Migración Terminal/`cliente/[id]` & `picked_at`
+  1. **Migración Aditiva (`supabase/migrations/20261208233000_order_items_picked_at.sql`):** `ALTER TABLE public.order_items ADD COLUMN IF NOT EXISTS picked_at TIMESTAMPTZ NULL;` (solo aditiva, Expand-Only). Al confirmar en Cockpit se persiste `picked_at = new Date().toISOString()`.
+  2. **Unificación de Rutas & Permisos (Expand-Only):** Consolidar en `src/app/ops/picking/page.tsx`; convertir `src/app/ops/picking/terminal/page.tsx` en `redirect('/ops/picking')`; eliminar `src/app/ops/picking/cliente/[id]/page.tsx` tras portar Principio 6. Conservar `ops.picking.terminal`, reetiquetarla en `PermissionTreeEditor.tsx` como `Cockpit de Alistamiento`, permitir `/api/inventory/stocks` para `ops.picking` (no solo `.terminal`), y documentar que por la jerarquía bidireccional de `checkUserPermission`, mostrar el wafle `ALISTAR` con `ops.picking || ops.picking.terminal` incluye perfiles con `ops.picking.category:*` (y el Cockpit sí filtra por categoría, a diferencia del terminal legado).
+  3. **Capacidades Migradas del Terminal + Regla de Rechazo del Cockpit:**
+     - Anti-dedo (`Escenario 488 §2`): si cantidad `<= 0` o `> +25%`, modal inline `--ops-*` (encadenado en pasos separados con el aviso `DT-17` cuando aplique, sin `window.confirm()`).
+     - Re-pesaje/arbitraje y rechazo `quality_status === 'red'` (regla propia del Cockpit): borrado idempotente previo limpiando los **6** `reference_type` (`waste_weighing`, `additional_sale`, `order_picking`, `sandbox_waste_weighing`, `sandbox_additional_sale`, `sandbox_order_picking`) y escritura según `isSandboxMode()` (`sandbox_waste_weighing` para sobrepeso, `sandbox_order_picking` para rechazo `red`), `created_at` vía `parseBogotaDate(targetDate)`, validando `{ error }` en cada `delete`/`insert`.
+  4. **Orden de Camiones Reutilizando el Motor Existente:** Extraer de `usePickingBoardData.ts` / `pickingBoardEngine.ts` las funciones compartidas `buildOrderToTruckMap(routeStops, fleet)` (trayendo `sequence_number` y `fleet_start_time` normalizado `HH:mm:ss` → `HH:mm` antes de `parseBogotaDepartureMs`, ganando la ruta con `fleet_start_time` más temprano si hay múltiples paradas), `UNASSIGNED_TRUCK_KEY` (`'SIN ASIGNAR'` / badge `SIN CAMIÓN` al final) y `TEAM_CONFIG_KEY` (todo aditivo con `sequenceNumber?`, `departureMs?` para no romper TV). Desempate: `departureMs` → `sequence_number` → bahía (`getOrderSpaceDisplayLabel`) → `accounting_id`.
+  5. **Una Sola Fecha Operativa & Refactor Concreto (`<= 600` líneas en `page.tsx`):** Operar siempre sobre una sola fecha (`getOperationalTargetDate(20)` o selector; faltantes usan esa fecha, nunca `activeOrders[0].delivery_date`). Partir en `src/hooks/usePickingCockpitData.ts`, `src/app/ops/picking/components/{PickingTrayList,PickingConfirmPanel,PickingAdjustDrawer}.tsx`, tokens `--ops-*` Día/Noche, `OpsMobileHudBar` + `OpsMenuSheet`, inputs `5B`, cero emojis, Split-Pane `>= 768px`, y relevar sugerencia `RelayRecommendation` en **solo lectura** (confirmación sigue en TV).
+
+  #### Corte `582-B`: Motor Determinístico de Riesgo por Camión (`truckRiskEngine.ts` — "Calculadora Casio")
+  1. **Motor Puro (`src/lib/ops/truckRiskEngine.ts`, cero IA, cero Supabase client, `$0` tokens):** Toma los camiones ya ordenados por `buildOrderToTruckMap`, `order_items` (incluyendo `picked_at`), `inventory_stocks` y datos planos de cadena (`purchases`, `pickup_dispatches`, `procurement_tasks`, `shortages`), y calcula por cada camión:
+     - **Ritmo & Holgura (`holguraMin`):** calcula ritmo real (`kg/min`) desde `order_items.picked_at` del turno (con tasa fallback determinística si hay `< 3` ítems picados), proyecta `estimatedFinishMs = nowMs + pendingKg / rate` y compara contra `departureMs` → semáforo `VERDE | AMARILLO | ROJO`.
+     - **Clasificación de Bloqueos Fuera del Radar (`classifySupplyStage`):** función pura exportada con precedencia estricta sobre objetos planos:
+       1. `ESCASO_EN_PLAZA`: presente en `fetchActiveShortagesByDate` (`provider_novelties`).
+       2. `EN_MUELLE`: compra no anulada (`voided_at == null`) con `status IN ('picked_up', 'partial_pickup', 'receiving')` o `pickup_dispatch.status === 'delivered_awaiting_reception'`.
+       3. `EN_RUTA`: compra no anulada `status === 'pending_pickup'` con `pickup_dispatch_id != null` y `pickup_dispatch.status IN ('assigned', 'accepted')`.
+       4. `SIN_RECOGER`: compra no anulada `status === 'pending_pickup'` con `pickup_dispatch_id == null`.
+       5. `SIN_COMPRAR`: sin compra activa suficiente (`procurement_tasks` por `delivery_date` en `pending`/`partial` o sin compra).
+     - **Responsable exacto del bloqueo:** comprador (`buyer_name`), conductor (`assigned_to`), `'Báscula Recepción'` o célula dueña.
+  2. **UI Visual Andon en Cockpit & Bandeja `En camino / Sin stock`:** Tira compacta "Riesgo por Camión" con holgura en minutos y top bloqueos + origen/responsable en cada ítem sin stock (y punto de enganche para el Push de `Escenario 583`).
+  3. **Test Unitario Congelado (`tests/ops/pickingEngine.cockpit.test.ts`, cubierto por `npm test`):** Fixture con 3 camiones de horas distintas, 1 pedido sin camión, 1 pedido con 2 paradas, 1 hijo con stock solo en familia, `classifySupplyStage` en sus 5 ramas y cálculo de holgura `truckRiskEngine`.
+
+  #### Corte `582-C`: Saneamiento de Tableros TV (`RED-PICK-01/02/04/05/06`)
+  - **`RED-PICK-01`:** Conectar `fetchActiveShortagesByDate` en `usePickingBoardData.ts` y `pickingBoardEngine.ts`; conservar `CellProductRow.isShortage` para déficit de bodega y agregar `isPlazaShortage: boolean` + `plazaShortageReason?: string`.
+  - **`RED-PICK-04`:** Ampliar queries de `usePickingBoardData.ts` (`order_items.unit`, `products.parent_id`, hermanos activos de familia), unificar `enable_cutoff_rules`, normalizar cobertura vía `@/lib/unitConversionEngine` (`resolveCanonicalConversion` / `computeLineWeightKg`, sin `parent_id` en display) y aplicar la regla de familia del Principio 2.
+  - **`RED-PICK-05`:** Retirar `'picking-realtime'`; emitir `'item-picked'` (`{ order_item_id, picked_quantity, sentAt }`) + `'refresh'` sobre `'picking-dual-board-realtime'`; `usePickingBoardData.ts` aplica parche optimista inmediato al recibir `'item-picked'`; suscribir `postgres_changes` (`order_items`, `inventory_stocks`) con debounce en Cockpit.
+  - **`RED-PICK-06`:** `isSandboxMode()`, `{ error }` en todas las escrituras, `America/Bogota` vía `@/lib/dateUtils`. **Verdad de BD verificada:** `trigger_deduct_picking` NO existe en `supabase/migrations/` (solo reside en scripts históricos sueltos `src/lib/fix_inventory_fraccionamiento_v2.sql` y `v3.sql`); por tanto la app no depende de triggers implícitos en migraciones y toda trazabilidad de sobrepeso/rechazo desde el Cockpit se escribe explícitamente con limpieza idempotente de los 6 `reference_type`.
+
+- **Criterios de Aceptación (Golden Cases GC-1..GC-5):**
+  - **GC-1 (`582-A`):** Ítem del camión más temprano con stock aparece primero en **Listos** con badge `Camión · HH:MM`, bahía, sucursal limpia, `TIPO`, `[PQR]/[SEG]/[NUE]`, unidad exacta de remisión, `INV[x]` y píldora ámbar idénticos a la Sábana; hijo con stock propio `0` y familia `> 0` aparece en **Listos** con badge `Usar stock familia`.
+  - **GC-2 (`582-A`):** Confirmar con 1 toque persiste `picked_at`, pasa `approved → in_preparation`, si `picked < ordered` crea **una sola** PQR válida (con `category: 'producto'` y `description`, sin `order_shortage`), re-pesaje en Sandbox no duplica Kardex, y `DT-17` con stock `0` permite confirmar concatenando `[SIN_STOCK_BODEGA]`.
+  - **GC-3 (`582-B`):** `truckRiskEngine` calcula holgura en minutos por camión con `picked_at`, clasifica cada ítem sin stock en las 5 etapas y señala responsable; `npm test` pasa `tests/ops/pickingEngine.cockpit.test.ts` al 100 % PASS.
+  - **GC-4 (`582-C`):** TV1/TV2 muestran `ESCASO EN PLAZA` (`isPlazaShortage`) sin mezclar padre/hijo, y `'item-picked'` actualiza TV en `p95 < 1s` (`recepción TV − sentAt`, objetivo `< 200ms`).
+  - **GC-5 (Global):** `/ops/picking/terminal` redirige, `cliente/[id]` eliminado tras portar su lógica, Día/Noche WCAG AAA sin emojis, `npx.cmd tsc --noEmit` en `0` y `node scripts/audit-bogota-dates.mjs` en `0`.
+
+---
+
+### Escenario 583: Torre de Control Andon Inter-Módulos & Web Push por Takt Time de Camión (Fase 2 del 80/20 — BLINDADO EN SPEC)
+- **Estado:** 🟢 IMPLEMENTADO EN LOCAL & BD SANDBOX (`583` — 2026-12-09) — `/goldfish` Post-Vuelo R2 `🟢 CERTIFICADO CONFORME AL SPEC` (`tsc 0`, `8/8` tests `582+583`, `audit-bogota-dates 0`, tabla `ops_andon_alerts` verificada en Sandbox) — Listo para prueba en vivo (`http://localhost:3015/ops/picking`)
+- **Precondición Operativa Obligatoria:** Las rutas en `/admin/transport` deben registrar horas reales de salida (`routes.logic_parameters_snapshot.fleet_start_time`), evitando dejar todos los camiones con un valor genérico único.
+- **Contrato Técnico (Consume `truckRiskEngine.ts` de `582-B`, sin reimplementarlo):**
+  1. **Extensión Aditiva del Motor (`pickingBoardEngine.ts` + `truckRiskEngine.ts`):**
+     - `OrderTruckAssignment` (`src/lib/ops/pickingBoardEngine.ts`) agrega `routeId?: string | null` (seleccionando `routes(id, vehicle_plate, logic_parameters_snapshot)` en `usePickingCockpitData.ts` y `usePickingBoardData.ts`).
+     - `TruckRiskItemInput`, `TruckRiskBlocker` y `TruckRiskSummary` (`src/lib/ops/truckRiskEngine.ts`) agregan `routeId?: string | null` (`null` para `UNASSIGNED_TRUCK_KEY`; los pedidos sin ruta asignada NO generan filas en `ops_andon_alerts` ni Web Push).
+     - `TruckRiskSummary` agrega `blockers?: TruckRiskBlocker[]` **sin truncar** (conservando `topBlockers` limitado a `3` para UI compacta). `/api/ops/andon/evaluate` consume `blockers` completo para no omitir productos `4..N`.
+     - `SupplyStageResult` y `TruckRiskBlocker` agregan `targetModule?: 'compras' | 'recogida' | 'recepcion' | 'picking'` y `targetUserId?: string | null` (opcionales en tipo para retrocompatibilidad con tests de `582`, siempre poblados por `classifySupplyStage` y fallback `L273`):
+       - `ESCASO_EN_PLAZA` / `SIN_COMPRAR` → `targetModule: 'compras'`, `targetUserId: pendingTask?.assigned_to ?? null` (buscando `pendingTask` antes de la rama `ESCASO_EN_PLAZA`)
+       - `SIN_RECOGER` → `targetModule: 'recogida'`, `targetUserId: null`
+       - `EN_RUTA` → `targetModule: 'recogida'`, `targetUserId: dispatch?.assigned_to ?? null`
+       - `EN_MUELLE` → `targetModule: 'recepcion'`, `targetUserId: null`
+       - Fallback (`L273`) / `MANUAL_ANDON` sin etapa → `targetModule: 'compras'`, `targetUserId: null`
+  2. **Migración Aditiva SQL (`supabase/migrations/YYYYMMDDHHMMSS_ops_andon_alerts.sql`):**
+     - Crear `public.ops_andon_alerts`:
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `operational_date DATE NOT NULL`
+       - `route_id UUID NOT NULL REFERENCES public.routes(id) ON DELETE CASCADE`
+       - `product_id UUID NOT NULL REFERENCES public.products(id) ON DELETE CASCADE`
+       - `stage TEXT NOT NULL CHECK (stage IN ('ESCASO_EN_PLAZA','EN_MUELLE','EN_RUTA','SIN_RECOGER','SIN_COMPRAR','MANUAL_ANDON'))`
+       - `target_module TEXT NOT NULL CHECK (target_module IN ('compras','recogida','recepcion','picking'))`
+       - `target_user_id UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `severity TEXT NOT NULL CHECK (severity IN ('amber','red'))`
+       - `status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','resolved'))`
+       - `is_manual BOOLEAN NOT NULL DEFAULT FALSE`
+       - `triggered_by UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL`
+       - `reason TEXT NULL`
+       - `last_notified_at TIMESTAMPTZ NULL`, `resolved_at TIMESTAMPTZ NULL`, `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`, `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+     - Índice único parcial para deduplicación activa: `CREATE UNIQUE INDEX IF NOT EXISTS idx_ops_andon_active_unique ON public.ops_andon_alerts (operational_date, route_id, product_id, stage) WHERE status = 'active';`
+     - RLS: `ENABLE ROW LEVEL SECURITY`; `SELECT` restringido a staff operativo autenticado (nunca `b2b_client`/`b2c_client`); escrituras exclusivas por `service_role` (`createAdminClient()`). Incluir `ops_andon_alerts` en `supabase_realtime` de forma idempotente.
+  3. **Loader Server-Side Compartido, Precedencia (`T` vs `holguraMin`) & Resolución:**
+     - Crear `src/lib/ops/truckRiskServerLoader.ts` (solo servidor, `createAdminClient()`) que carga órdenes, `route_stops` + `routes(id, ...)`, `inventory_stocks`, familias (`familyStockResolver`), `purchases`, `pickup_dispatches`, `procurement_tasks` y `provider_novelties` en `America/Bogota` reutilizando `buildOrderToTruckMap`, `resolveCanonicalConversion`, `classifySupplyStage` y `computeTruckRisks`.
+     - Para cada camión con `routeId != null`, `departureMs != null` y `missingCount > 0`, en `America/Bogota`:
+       - `T_min = (departureMs - nowMs) / 60000`
+       - `effectiveSlackMin = holguraMin != null ? Math.min(T_min, holguraMin) : T_min`
+       - `T_min > 90 && effectiveSlackMin > 90`: Verde (sin registro en `ops_andon_alerts`).
+       - `45 < effectiveSlackMin <= 90` (y `> 45`): `severity = 'amber'` (franja `<OpsAndonStrip />` + pin arriba, cero Push).
+       - `T_min <= 45 || effectiveSlackMin <= 45`: `severity = 'red'` (franja pulsante + Web Push al responsable con cooldown `10 min` por `(route_id, product_id, stage)` medido contra `last_notified_at`).
+     - Toda alerta activa no manual cuyo `(route_id, product_id, stage)` desaparezca o cambie de etapa pasa automáticamente a `status = 'resolved', resolved_at = now()`. Las alertas `is_manual = true` se resuelven explícitamente vía `POST /api/ops/andon/resolve` (botón "Resolver" en `<OpsAndonStrip />`) o automáticamente cuando el bloqueo desaparece para `(route_id, product_id)` (`missingCount === 0` o ítem completado).
+  4. **Contratos API & Guard RBAC (`/api/ops/andon/*`):**
+     - Helper puro server-side `evaluateOperationalPermission(profile, requiredPermission, systemRoles)` (en `src/lib/ops/opsPush.ts`, sin `'use client'`, replicando `authContext.tsx:387-474`: negaciones `-ops.*`, `system_roles` case-insensitive, `admin.orders` autorizado para `ops.compras|ops.recogida|ops.picking`, `DISPATCHER_ROLES`, y fallbacks `COMPRADOR|COMPRADOR ESPECIALISTA|LIDER DE LISTA` → `ops.compras` y `CONDUCTOR|AUX DE BODEGA|AUX DE RUTA` → `ops.recogida`).
+     - Guard compuesto `verifyOpsAndonAccess(request)` (en `src/lib/ops/opsPush.ts`, usando `verifySessionAndRole` + `evaluateOperationalPermission`): autoriza únicamente a perfiles con algún permiso `ops.compras` | `ops.recogida` | `ops.recepcion` | `ops.picking` | `ops.picking.terminal` | `ops.picking.dashboard` | `admin.orders` o rol `DISPATCHER_ROLES` (`admin`, `ceo`, `gerencia`, `supervisor`, `sys_admin`, `operations`, `coordinador de operaciones`), bloqueando con `403` a `b2b_client`/`b2c_client`.
+     - `GET` & `POST /api/ops/andon/evaluate`: `GET` invocable por Vercel Cron (`vercel.json`, `*/5 * * * *`) con `Authorization: Bearer ${CRON_SECRET}`; `POST` invocable on-demand desde Cockpit/Supervisor con `verifyOpsAndonAccess(request)` (o `CRON_SECRET`). Request `{ operationalDate?: string }` (default `getOperationalTargetDate(20)`). Ejecuta `truckRiskServerLoader` + `computeTruckRisks`. Responde `{ ok: true, operationalDate, evaluatedTrucks, activeAlerts, resolvedAlerts, pushSent }`.
+     - `POST /api/ops/andon/manual` (Cuerda Andon 1 toque): Auth `verifyOpsAndonAccess(request)`. Request `{ operationalDate: string, routeId: string, productId: string, stage?: SupplyStage | 'MANUAL_ANDON', reason?: string }`. Deduce `targetModule` (`MANUAL_ANDON` → `'compras'` por defecto o el módulo de la etapa si viene `SupplyStage`), ejecuta **UPSERT** contra `idx_ops_andon_active_unique` promoviendo a `severity: 'red', is_manual: true, triggered_by` (evitando error `23505`), y dispara Push con cooldown `10 min`. Responde `{ ok: true, alertId, pushSent }`.
+     - `POST /api/ops/andon/resolve`: Auth `verifyOpsAndonAccess(request)`. Request `{ alertId: string }`. Si `is_manual = true`, marca `status = 'resolved', resolved_at = now()`; si `is_manual = false` (bloqueo físico aún vigente), actualiza `last_notified_at = now()` (ack/silencio `10 min`, sin cerrar falsamente el bloqueo real). Responde `{ ok: true, alertId, mode: 'resolved' | 'snoozed' }`.
+     - `GET /api/ops/andon/active?module=compras|recogida|recepcion|picking|all&date=YYYY-MM-DD`: Auth `verifyOpsAndonAccess(request)`. Si `date` se omite, usa `getOperationalTargetDate(20)`. Retorna alertas `status = 'active'` para hidratación inicial de `<OpsAndonStrip />`.
+  5. **Generalización Web Push (`opsPush.ts`, `public/sw.js` & Opt-In Transversal):**
+     - `src/lib/ops/opsPush.ts`: generaliza `src/lib/ops/recogidaPush.ts` (manteniendo `sendPickupDispatchPush` como wrapper compatible) y agrega `sendAndonPushAlert`. Si `targetUserId` es `null` o no tiene filas en `push_subscriptions`, resuelve destinatarios evaluando `evaluateOperationalPermission` para `ops.<targetModule>` sobre todos los usuarios con filas en `push_subscriptions` (cargando `system_roles` una sola vez en batch).
+     - `public/sw.js`: cambiar el default en `L15` a `url: '/ops'` y en `L36` usar `payload.tag || (payload.dispatchId ? ... : 'ops-andon-alert')` (manteniendo `/ops/recogida?dispatch=...` cuando `payload.dispatchId` viene presente).
+     - Opt-in Push transversal: extraer el flujo de registro `/sw.js` + `Notification.requestPermission()` + `POST /api/ops/push/subscribe` (`recogida/page.tsx:965-999`) a un hook/botón reutilizable (`useOpsPushSubscription`) disponible en Compras, Recogida, Recepción y Picking.
+  6. **UI Transversal (`<OpsAndonStrip />`) & Regla de "Pin Arriba":**
+     - `src/components/ops/OpsAndonStrip.tsx` (tokens `--ops-*` Día/Noche, hidratado por `GET /api/ops/andon/active` + `supabase_realtime` en `ops_andon_alerts`, visible solo si `alerts.length > 0`).
+     - Montar dentro del contenedor principal de `/ops/compras`, `/ops/recogida`, `/ops/recepcion` y `/ops/picking` debajo de su sticky shell propio (nunca dentro de `#ops-main-header` de `OpsLayout`).
+     - Expone `urgentSeverityByProduct: Map<string, 'red' | 'amber'>` para que cada módulo ordene primero ("pin arriba") los ítems cuyo `product_id` tenga alerta activa (`red` antes que `amber`) con badge `CAMIÓN EN RIESGO`.
+
+---
+
+### Escenario 584: Corte 1 — Saneamiento Forense de Rectificación de Muelle (`/ops/rectificacion/**`) & Poda de Precinto Numerado
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-09)
+- **Poda SpaceX (Enmienda a §9, §18.11 y §26):** Eliminar el requisito de *precinto numerado* (`routes.seal_number`) en `SPEC.md` y en los textos de `src/app/ops/driver/route/[id]/page.tsx` (`L197, L312, L506`). La compuerta oficial de liberación de muelle es `routes.status === 'rectified'` + checklist + foto de planilla.
+- **Contrato Técnico:**
+  1. **Consultas & Progreso Real (`src/app/ops/rectificacion/page.tsx`):**
+     - Acotar la consulta de `routes` a la ventana operativa (`getOperationalTargetDate(20)` en `America/Bogota` + rutas activas no cerradas), prohibiendo cargar toda la tabla histórica sin fecha ni límite.
+     - Eliminar la lectura de la columna fantasma `routes.validated_orders` (`L107, L283, L369`); calcular el avance real desde las paradas/ítems de `route_stops -> orders -> order_items`.
+     - Validar `{ error }` en `fleet_vehicles` (`L44-46`).
+  2. **Checklist, Faltantes, Reimpresión & Cierre (`src/app/ops/rectificacion/[routeId]/page.tsx` + `POST /api/ops/rectificacion/certify`):**
+     - Eliminar el fallback sintético `crates_count: ord.crates_count || 10` (`L181`); usar `Number(ord.crates_count ?? 0)`.
+     - Proteger `picked_quantity`: `toggleItem` (`L219-224`) no puede pisar un `picked_quantity` parcial ya alistado con `item.quantity`, y `validateWholeOrder` debe preservar intactos los ítems ya declarados como `is_shortage === true` sin sobrescribirlos.
+     - Guardar/persistir los faltantes declarados en `orders` (recalculando `subtotal`, `tax`, `total` y `total_weight_kg` vía `computeLineWeightKg` de `@/lib/orders/unitConversionEngine`) **antes** de abrir `/admin/orders/contingency-print` (`handlePrintRemision`), garantizando que la remisión reimpresa refleje la cantidad neta real (`§26.4`, `Escenario 103`).
+     - Poblar las columnas RCA estructuradas `defect_category_l1`, `defect_subtype_l2`, `imputed_responsible` al insertar en `billing_returns` y `customer_service_pqrs` (ya existentes desde `20261117_unified_transport_ops_deploy.sql`).
+     - Crear Route Handler servidor `POST /api/ops/rectificacion/certify` (auth staff operativo + `createAdminClient()` + `reportServerErrorToBlackBox`) que soporte `action: 'save_shortages' | 'certify'` (idempotente vía `dedup_key` en `billing_returns` y deduplicación por `order_id` + `subject` en `customer_service_pqrs`, validando `operational_shifts.mode === 'manual_mirror'` en servidor) para ejecutar la certificación de salida (`routes.status = 'rectified'`), persistencia de faltantes y evidencia de planilla de forma controlada.
+     - Erradicar los 7 `alert()`/`confirm()` bloqueantes por feedback/confirmación inline, homologar tokens `--ops-*` Día/Noche (eliminando `#0c1a29`/`#1e3a5f` hardcodeados) e instrumentar `reportErrorToBlackBox`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Lista acotada por turno operativo y progreso real calculado sin depender de `routes.validated_orders`.
+  - **GC-2:** Reimpresión de remisión con faltante ya reflejado en BD + recálculo de `orders.total_weight_kg` + columnas RCA pobladas (`defect_category_l1`, `defect_subtype_l2`, `imputed_responsible`).
+  - **GC-3:** `0` `alert`/`confirm`, `0` `crates_count || 10`, modo Día/Noche `--ops-*` y `0` errores en `tsc --noEmit`.
+
+---
+
+### Escenario 585: Corte 2 — Blindaje de Transporte (`/admin/transport` + `/ops/driver/**`), POD Real (`VendorSignaturePad` en `delivery-evidence`) & Cierre `Escenario 574`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-09)
+- **Contrato Técnico:**
+  1. **Migración Aditiva SQL (`supabase/migrations/YYYYMMDDHHMMSS_route_stops_pod_and_storage.sql`, 14 dígitos):**
+     - `ALTER TABLE public.route_stops ADD COLUMN IF NOT EXISTS pod_photo_url TEXT, ADD COLUMN IF NOT EXISTS pod_signature_url TEXT;`
+     - Definir de forma idempotente el bucket `delivery-evidence` y políticas `storage.objects` (`INSERT`/`SELECT` para `authenticated` operativo) o enrutar la subida por Route Handler servidor con `createAdminClient()`.
+  2. **POD Digital Reutilizable (`src/components/ops/VendorSignaturePad.tsx` + `src/app/ops/driver/delivery/[id]/page.tsx`):**
+     - Parametrizar `VendorSignaturePad.tsx` con props opcionales de texto (`capturedLabel`, `emptyButtonLabel`, `modalTitle`, `placeholderLabel`) manteniendo los textos actuales de plaza como defaults para no romper `/ops/compras`, y agregar `img.crossOrigin = 'anonymous'` al cargar URLs HTTPS en el canvas.
+     - En `driver/delivery/[id]/page.tsx`, convertir el DataURL PNG emitido por `VendorSignaturePad` a `Blob (image/png)` (cero Base64 en Postgres), subir firma y foto POD al bucket `delivery-evidence`, y persistir `route_stops.pod_photo_url` y `route_stops.pod_signature_url` **en todas las entregas** (incluyendo entregas limpias con `0` canastillas y sin novedades).
+  3. **Cierre de `Escenario 574` & Higiene Operativa:**
+     - Crear `src/lib/telemetry/serverBlackBox.ts` (`reportServerErrorToBlackBox`), instrumentar `reportErrorToBlackBox` en `RoutePlanner.tsx`, `/api/transport/optimize`, `/api/transport/confirm` y `/ops/driver/**`, y añadir pruebas puras (`optimizeSummary.ts`, `confirmGuards.ts`).
+     - Corregir `src/app/admin/transport/page.tsx:2106-2125` (modal ajuste patio): validar `{ error }` en `app_settings.upsert` y `crates_ledger.insert`, no sobrescribir `patioStock` con el delta crudo en `catch` ni cerrar el modal si hubo fallo.
+     - Homologar tokens `--ops-*` Día/Noche en `driver/route/[id]`, `driver/route-map/[id]` y `driver/delivery/[id]` (reemplazando `#090D16` hardcodeado).
+     - Corregir `new Date(next_due_date)` con `parseBogotaDate` (`@/lib/dateUtils`) en `ops/driver/page.tsx:76-78` y `FleetManagement.tsx:671`; migrar los 7 `type="number"` de `FleetManagement.tsx` al estándar `5B`; erradicar `alert()`/`confirm()` y llamadas zombi a `(window as any).showToast?.(...)` en `driver/**`, `admin/transport/page.tsx`, `CeoProcurementCashTab.tsx` y `ActivityLog.tsx` (cerrando `RED-26`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Entrega limpia con `0` canastillas guarda `pod_photo_url` + `pod_signature_url` reales en `route_stops` sin Base64 en Postgres.
+  - **GC-2:** Modal de patio en `/admin/transport` no corrompe estado si falla escritura y muestra error claro.
+  - **GC-3:** `0` `alert`/`confirm`, `0` `window.showToast`, Día/Noche en `/ops/driver/**` y `node scripts/audit-bogota-dates.mjs` en `0`.
+
+---
+
+### Escenario 586: Corte 3 — Saneamiento de Retorno (`/ops/devoluciones`), Kardex `p_created_at`, Canastillas Completo & Arqueo de Recaudo `collected_amount`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN SANDBOX (2026-12-09)
+- **Contrato Técnico:**
+  1. **Migración Aditiva SQL (`supabase/migrations/YYYYMMDDHHMMSS_retorno_kardex_and_cash_reconcile.sql`, 14 dígitos):**
+     - Auditar previamente en BD real si `trigger_inventory_movement` está activo antes de modificar triggers; versionar en `supabase/migrations/` la firma canónica de `handle_inventory_movement` extendida con `p_created_at TIMESTAMPTZ DEFAULT now()` (retrocompatible con todos los llamadores existentes) sin romper los `.insert('inventory_movements')` legados aún pendientes de migración.
+     - Agregar columnas aditivas de arqueo de recaudo contraentrega en `route_stops`: `cash_reconciled_at TIMESTAMPTZ`, `cash_reconciled_by UUID REFERENCES public.profiles(id) ON DELETE SET NULL`, `cash_reconciled_notes TEXT`.
+  2. **Endpoint Atómico Servidor (`POST /api/ops/devoluciones/reconcile` + `src/app/ops/devoluciones/page.tsx`):**
+     - Reemplazar las 3 escrituras client-side (`inventory_movements`, `asset_movements`, `billing_returns`) por un endpoint servidor idempotente (verificando el prefijo `'[CONCILIADO_D1_MUELLE'` en `billing_returns.notes` para impedir doble `Col O` y filtrarlo en pendientes; además `filteredProducts` garantiza visibilidad del `selectedProductId` preseleccionado en el `<select>`).
+     - Invocar `handle_inventory_movement` con cantidades **positivas** y `p_created_at = '${balanceDate}T12:00:00-05:00'` (`entry` `p_status_from: '' -> 'available'` para `Col O`, `exit` `p_status_from: 'available' -> ''` para `Col O2` y `Col Q`), aplicando `computeTargetMass` + resolución `parent_id` para productos hijos y validando `warehouseId` obligatorio.
+     - Completar `asset_movements` con `profile_id`, `route_id` y `balance_after` actualizando `profiles.crate_balance`.
+     - Usar `@/lib/dateUtils` (`getBogotaDateString`, `getBogotaDayRangeUtcIso`) con regla automática `D+1` tras cierre `19:00 COT` (`Escenario 388`), retirar `.limit(60)` silencioso en `billing_returns`, e instrumentar `reportErrorToBlackBox` / `reportServerErrorToBlackBox`.
+  3. **Arqueo de Recaudo Contraentrega (`route_stops.collected_amount` en `/ops/devoluciones`):**
+     - Incorporar una pestaña/sección de **Recaudo de Ruta** en `/ops/devoluciones` que liste las paradas con `collected_amount > 0` y `cash_reconciled_at IS NULL`, permitiendo al responsable de muelle/tesorería confirmar recepción de efectivo/transferencia (`cash_reconciled_at`, `cash_reconciled_by`, `cash_reconciled_notes`), manteniendo `/ops/control-caja` exclusivo para caja de compradores de plaza.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Conciliación `D+1` idempotente sin doble `Col O` y con `p_created_at` exacto en `inventory_movements`.
+  - **GC-2:** `asset_movements` con `profile_id`/`route_id`/`balance_after` + `profiles.crate_balance` actualizado tras `F5`.
+  - **GC-3:** Parada con `collected_amount > 0` liquidada con `cash_reconciled_at/by` tras `F5` sin tocar `/ops/control-caja`.

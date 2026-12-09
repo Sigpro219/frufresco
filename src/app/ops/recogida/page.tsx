@@ -7,6 +7,9 @@ import { useAuth } from '@/lib/authContext';
 import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
 import OpsMenuSheet from '@/components/ops/OpsMenuSheet';
+import OpsAndonStrip from '@/components/ops/OpsAndonStrip';
+import { useOpsAndonAlerts } from '@/hooks/useOpsAndonAlerts';
+import { useOpsPushSubscription } from '@/hooks/useOpsPushSubscription';
 import PickupWaveCard from '@/components/ops/PickupWaveCard';
 import PickupValidationSheet from '@/components/ops/PickupValidationSheet';
 import RecogidaSettingsModal from '@/components/ops/RecogidaSettingsModal';
@@ -113,6 +116,12 @@ export default function RecogidaPage() {
   const [reassigningId, setReassigningId] = useState<string | null>(null);
   const [acceptingDispatch, setAcceptingDispatch] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+  const {
+    alerts: andonAlerts,
+    urgentSeverityByProduct,
+    resolveOrSnooze: resolveOrSnoozeAndon,
+  } = useOpsAndonAlerts('recogida');
+  const { activatePush } = useOpsPushSubscription();
   const [showScrollTop, setShowScrollTop] = useState(false);
   const [toast, setToast] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -970,27 +979,7 @@ export default function RecogidaPage() {
         const wl = (navigator as Navigator & { wakeLock?: { request: (type: string) => Promise<unknown> } }).wakeLock;
         await wl?.request('screen').catch(() => {});
       }
-      if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.register('/sw.js');
-        if ('Notification' in window && Notification.permission === 'default') {
-          await Notification.requestPermission();
-        }
-        const vapidPublicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
-        if (vapidPublicKey && 'PushManager' in window && Notification.permission === 'granted') {
-          let sub = await reg.pushManager.getSubscription();
-          if (!sub) {
-            sub = await reg.pushManager.subscribe({
-              userVisibleOnly: true,
-              applicationServerKey: urlBase64ToUint8Array(vapidPublicKey) as unknown as BufferSource,
-            });
-          }
-          await fetch('/api/ops/push/subscribe', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ subscription: sub.toJSON() }),
-          });
-        }
-      }
+      await activatePush();
       showToast('Alertas de turno activadas (audio y notificaciones listas).');
     } catch (err) {
       console.warn('Error activando alertas de turno:', err);
@@ -1070,11 +1059,20 @@ export default function RecogidaPage() {
   };
 
   const availableForDispatch = useMemo(
-    () =>
-      allowedPurchases.filter(
+    () => {
+      const base = allowedPurchases.filter(
         (p) => p.status === 'pending_pickup' && !p.pickup_dispatch_id && !p.pickup_claimed_by
-      ),
-    [allowedPurchases]
+      );
+      if (urgentSeverityByProduct.size === 0) return base;
+      return [...base].sort((a, b) => {
+        const sevA = urgentSeverityByProduct.get(a.product_id);
+        const sevB = urgentSeverityByProduct.get(b.product_id);
+        const scoreA = sevA === 'red' ? 0 : sevA === 'amber' ? 1 : 2;
+        const scoreB = sevB === 'red' ? 0 : sevB === 'amber' ? 1 : 2;
+        return scoreA - scoreB;
+      });
+    },
+    [allowedPurchases, urgentSeverityByProduct]
   );
 
   return (
@@ -1280,6 +1278,11 @@ export default function RecogidaPage() {
 
       {/* Main Content */}
       <div style={{ maxWidth: activeTab === 'dispatch' ? '1280px' : '920px', margin: '0 auto', padding: '0.85rem 0.9rem 5rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+        <OpsAndonStrip
+          alerts={andonAlerts}
+          onResolveOrSnooze={resolveOrSnoozeAndon}
+          compact
+        />
 
         {myAwaitingReceptionDispatches.length > 0 && (
           <div
@@ -1337,6 +1340,7 @@ export default function RecogidaPage() {
             reassigningId={reassigningId}
             onAssignPackage={handleAssignPackage}
             onReassignDispatch={handleReassignDispatch}
+            urgentSeverityByProduct={urgentSeverityByProduct}
           />
         ) : activeTab === 'queue' && canDispatch ? (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>

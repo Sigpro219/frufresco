@@ -7,6 +7,8 @@ import { useParams, useRouter } from 'next/navigation';
 import { ArrowLeft, MapPin, Camera, X, Check, AlertTriangle, Package, CornerDownRight } from 'lucide-react';
 import RoleProcessGuide from '@/components/common/RoleProcessGuide';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
 import { resolvePhysicalInstruction } from '@/lib/orderUtils';
 import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
@@ -40,11 +42,14 @@ export default function DeliveryConfirmationPage() {
     const [canastillasDelivered, setCanastillasDelivered] = useState(0);
     const [canastillasReceived, setCanastillasReceived] = useState(0);
     const [evidenceUrl, setEvidenceUrl] = useState<string | null>(null);
+    const [signatureDataUrl, setSignatureDataUrl] = useState<string | null>(null);
     const [crateDamageEvidenceUrl, setCrateDamageEvidenceUrl] = useState<string | null>(null);
     const [collectedAmount, setCollectedAmount] = useState<number | ''>('');
     const [collectedMethod, setCollectedMethod] = useState<'efectivo' | 'transferencia'>('efectivo');
     const [routePlate, setRoutePlate] = useState<string>('');
     const [hasHardwareGps, setHasHardwareGps] = useState<boolean>(false);
+    const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const [showNoPhotoConfirm, setShowNoPhotoConfirm] = useState(false);
 
     useMobileGpsTracker({
         plate: routePlate,
@@ -96,11 +101,12 @@ export default function DeliveryConfirmationPage() {
             const routeObj = Array.isArray((data as any)?.routes) ? (data as any).routes[0] : (data as any)?.routes;
             if (routeObj?.vehicle_plate) {
                 setRoutePlate(routeObj.vehicle_plate);
-                const { data: fv } = await supabase
+                const { data: fv, error: fvErr } = await supabase
                     .from('fleet_vehicles')
                     .select('tracking_source, last_gps_sync, gps_imei')
                     .ilike('plate', routeObj.vehicle_plate)
                     .maybeSingle();
+                if (fvErr) throw fvErr;
                 setHasHardwareGps(Boolean(
                     fv?.gps_imei &&
                     fv?.tracking_source === 'hardware_gps' &&
@@ -204,7 +210,8 @@ export default function DeliveryConfirmationPage() {
             ));
         } catch (err) {
             console.error('Error uploading item photo:', err);
-            alert('Error al subir foto del producto');
+            reportErrorToBlackBox({ source: 'ops', module: 'ops_driver_delivery', route: `/ops/driver/delivery/${String(id)}`, error: err });
+            setFeedbackBanner({ type: 'error', text: 'Error al subir foto del producto.' });
         } finally {
             setSaving(false);
         }
@@ -235,7 +242,11 @@ export default function DeliveryConfirmationPage() {
             setEvidenceUrl(publicUrl);
         } catch (err) {
             console.error('Error uploading photo:', err);
-            (window as any).showToast?.('Error al subir foto: ' + (err instanceof Error ? err.message : 'Verifica conexión o permisos del bucket.'), 'error');
+            reportErrorToBlackBox({ source: 'ops', module: 'ops_driver_delivery', route: `/ops/driver/delivery/${String(id)}`, error: err });
+            setFeedbackBanner({
+                type: 'error',
+                text: 'Error al subir foto: ' + (err instanceof Error ? err.message : 'Verifica conexión o permisos del bucket.'),
+            });
         } finally {
             setSaving(false);
         }
@@ -262,19 +273,46 @@ export default function DeliveryConfirmationPage() {
         }
     };
 
-    const handleFinalize = async () => {
-        if (!evidenceUrl && !hasNovedad) {
-            if (!confirm('¿Deseas finalizar sin foto de evidencia?')) return;
+    const uploadSignatureBlob = async (dataUrl: string): Promise<string> => {
+        if (!dataUrl.startsWith('data:')) {
+            return dataUrl;
+        }
+        const blobRes = await fetch(dataUrl);
+        const blob = await blobRes.blob();
+        const fileName = `pod_sig_${String(id)}_${Date.now()}.png`;
+        const { error: sigUploadErr } = await supabase.storage
+            .from('delivery-evidence')
+            .upload(fileName, blob, { contentType: 'image/png', upsert: true });
+        if (sigUploadErr) {
+            diagnoseStorageError(sigUploadErr, 'delivery-evidence');
+            throw sigUploadErr;
+        }
+        const { data: { publicUrl } } = supabase.storage
+            .from('delivery-evidence')
+            .getPublicUrl(fileName);
+        return publicUrl;
+    };
+
+    const handleFinalize = async (skipNoPhotoCheck = false) => {
+        if (!skipNoPhotoCheck && !evidenceUrl && !signatureDataUrl && !hasNovedad) {
+            setShowNoPhotoConfirm(true);
+            return;
         }
 
         try {
             setSaving(true);
+            setShowNoPhotoConfirm(false);
 
             const activeShift = await fetchActiveShiftClient();
             const isMirrorMode = activeShift?.mode === 'manual_mirror';
             const isTotalCancellation = hasNovedad && TOTAL_CANCELLATION_REASONS.includes(novedadReason);
 
-            // 1. Update stop status
+            let finalSignatureUrl: string | null = null;
+            if (signatureDataUrl) {
+                finalSignatureUrl = await uploadSignatureBlob(signatureDataUrl);
+            }
+
+            // 1. Update stop status + POD evidence (foto y firma en todas las entregas)
             const isContraEntrega = stop?.orders?.payment_method === 'contra_entrega';
             const finalCollectedAmount = (isContraEntrega && !isTotalCancellation) 
                 ? (collectedAmount === '' ? 0 : collectedAmount) 
@@ -287,7 +325,9 @@ export default function DeliveryConfirmationPage() {
                 status: isTotalCancellation ? 'failed' : 'delivered',
                 completion_time: new Date().toISOString(),
                 collected_amount: finalCollectedAmount,
-                collected_method: finalCollectedMethod
+                collected_method: finalCollectedMethod,
+                pod_photo_url: evidenceUrl || null,
+                pod_signature_url: finalSignatureUrl,
             }).eq('id', id);
             if (stopUpdErr) throw stopUpdErr;
 
@@ -318,7 +358,7 @@ export default function DeliveryConfirmationPage() {
             }
 
             if (isMirrorMode) {
-                (window as any).showToast?.('Entrega validada en Modo Espejo (sin duplicar asientos manuales)', 'success');
+                setFeedbackBanner({ type: 'success', text: 'Entrega validada en Modo Espejo (sin duplicar asientos manuales).' });
                 router.push(`/ops/driver/route-map/${stop.route_id}`);
                 return;
             }
@@ -525,21 +565,45 @@ export default function DeliveryConfirmationPage() {
                 if (dmgErr) throw dmgErr;
             }
 
-            (window as any).showToast?.('Entrega finalizada e inventario sincronizado', 'success');
+            setFeedbackBanner({ type: 'success', text: 'Entrega finalizada e inventario sincronizado.' });
             router.push(`/ops/driver/route-map/${stop.route_id}`);
         } catch (err: unknown) {
             console.error('Error finalizing delivery:', err);
+            reportErrorToBlackBox({ source: 'ops', module: 'ops_driver_delivery', route: `/ops/driver/delivery/${String(id)}`, error: err });
             const message = err instanceof Error ? err.message : 'Error desconocido';
-            (window as any).showToast?.('Error al guardar reporte: ' + message, 'error');
+            setFeedbackBanner({ type: 'error', text: 'Error al guardar reporte: ' + message });
         } finally {
             setSaving(false);
         }
     };
 
-    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: '#9CA3AF' }}>Preparando remisión...</div>;
+    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--ops-text-muted)' }}>Preparando remisión...</div>;
 
     return (
-        <div style={{ padding: '1rem', paddingBottom: '7rem', maxWidth: '600px', margin: '0 auto', color: 'white', minHeight: '100vh', backgroundColor: '#090D16' }}>
+        <div style={{ padding: '1rem', paddingBottom: '7rem', maxWidth: '600px', margin: '0 auto', color: 'var(--ops-text)', minHeight: '100vh', backgroundColor: 'var(--ops-bg)' }}>
+            {feedbackBanner && (
+                <div
+                    style={{
+                        marginBottom: '1rem',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '12px',
+                        border: `1.5px solid ${feedbackBanner.type === 'error' ? '#EF4444' : '#10B981'}`,
+                        backgroundColor: feedbackBanner.type === 'error' ? 'var(--ops-card-danger-bg)' : 'var(--ops-pill-done-bg)',
+                        color: feedbackBanner.type === 'error' ? '#EF4444' : 'var(--ops-pill-done-text)',
+                        fontWeight: 800,
+                        fontSize: '0.84rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                    }}
+                >
+                    <span>{feedbackBanner.text}</span>
+                    <button type="button" onClick={() => setFeedbackBanner(null)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>
+                        <X size={15} />
+                    </button>
+                </div>
+            )}
              <header style={{ marginBottom: '1.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <button 
@@ -616,7 +680,7 @@ export default function DeliveryConfirmationPage() {
                                 PAGO CONTRA ENTREGA REQUERIDO
                             </div>
                             <div style={{ fontSize: '1.2rem', fontWeight: '900', color: 'white', marginTop: '2px', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                Cobrar: ${(stop?.orders?.total || 0).toLocaleString('es-CO', { style: 'currency', currency: 'COP', minimumFractionDigits: 0 })}
+                                Cobrar: {(stop?.orders?.total || 0).toLocaleString('es-CO', { style: 'currency', currency: 'COP', minimumFractionDigits: 0 })}
                             </div>
                         </div>
                     </div>
@@ -688,6 +752,18 @@ export default function DeliveryConfirmationPage() {
                             <input type="file" onChange={handlePhotoUpload} style={{ position: 'absolute', width: '1px', height: '1px', padding: '0', margin: '-1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', border: '0', whiteSpace: 'nowrap' }} />
                         </label>
                     )}
+
+                    <div style={{ marginTop: '0.85rem' }}>
+                        <VendorSignaturePad
+                            value={signatureDataUrl}
+                            onChange={setSignatureDataUrl}
+                            disabled={saving}
+                            capturedLabel="Firma de cliente capturada (cambiar)"
+                            emptyButtonLabel="+ Capturar firma del cliente (POD)"
+                            modalTitle="Firma de recibido del cliente (POD)"
+                            placeholderLabel="Firma del cliente aquí"
+                        />
+                    </div>
                 </div>
 
                 {/* Canastillas Control */}
@@ -851,17 +927,17 @@ export default function DeliveryConfirmationPage() {
                                         padding: '0.8rem', 
                                         borderRadius: '12px', 
                                         border: '1px solid rgba(245, 158, 11, 0.4)', 
-                                        backgroundColor: 'rgba(9, 13, 22, 0.7)', 
-                                        color: 'white',
+                                        backgroundColor: 'var(--ops-surface)', 
+                                        color: 'var(--ops-text)',
                                         outline: 'none'
                                     }}
                                 >
-                                    <option value="" style={{ backgroundColor: '#090D16' }}>Selecciona tipo de reporte...</option>
-                                    <optgroup label="CANCELACIÓN TOTAL" style={{ color: '#EF4444', backgroundColor: '#090D16' }}>
-                                        {TOTAL_CANCELLATION_REASONS.map(r => <option key={r} value={r} style={{ backgroundColor: '#090D16', color: 'white' }}>{r}</option>)}
+                                    <option value="" style={{ backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)' }}>Selecciona tipo de reporte...</option>
+                                    <optgroup label="CANCELACIÓN TOTAL" style={{ color: '#EF4444', backgroundColor: 'var(--ops-surface)' }}>
+                                        {TOTAL_CANCELLATION_REASONS.map(r => <option key={r} value={r} style={{ backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)' }}>{r}</option>)}
                                     </optgroup>
-                                    <optgroup label="DEVOLUCIÓN PARCIAL / PRODUCTO" style={{ color: '#059669', backgroundColor: '#090D16' }}>
-                                        <option value="devolucion_parcial" style={{ backgroundColor: '#090D16', color: 'white' }}>Reportar daños o faltantes por producto</option>
+                                    <optgroup label="DEVOLUCIÓN PARCIAL / PRODUCTO" style={{ color: '#059669', backgroundColor: 'var(--ops-surface)' }}>
+                                        <option value="devolucion_parcial" style={{ backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)' }}>Reportar daños o faltantes por producto</option>
                                     </optgroup>
                                 </select>
                             </div>
@@ -938,10 +1014,10 @@ export default function DeliveryConfirmationPage() {
                                                             <select 
                                                                 value={item.return_reason || ''}
                                                                 onChange={(e) => handleItemReasonChange(item.id, e.target.value)}
-                                                                style={{ padding: '0.6rem', borderRadius: '8px', backgroundColor: 'rgba(30, 41, 59, 0.5)', color: 'white', border: '1px solid rgba(255,255,255,0.08)', fontSize: '0.75rem', outline: 'none' }}
+                                                                style={{ padding: '0.6rem', borderRadius: '8px', backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)', border: '1px solid var(--ops-border)', fontSize: '0.75rem', outline: 'none' }}
                                                             >
-                                                                <option value="" style={{ backgroundColor: '#090D16' }}>Motivo devolución...</option>
-                                                                {RETURN_REASONS.map(r => <option key={r} value={r} style={{ backgroundColor: '#090D16' }}>{r}</option>)}
+                                                                <option value="" style={{ backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)' }}>Motivo devolución...</option>
+                                                                {RETURN_REASONS.map(r => <option key={r} value={r} style={{ backgroundColor: 'var(--ops-surface)', color: 'var(--ops-text)' }}>{r}</option>)}
                                                             </select>
                                                             
                                                             <label style={{ 
@@ -971,7 +1047,7 @@ export default function DeliveryConfirmationPage() {
             </div>
 
             <button 
-                onClick={handleFinalize}
+                onClick={() => void handleFinalize(false)}
                 disabled={saving}
                 style={{ 
                     width: '100%', 
@@ -1011,6 +1087,57 @@ export default function DeliveryConfirmationPage() {
                     border-color: rgba(5, 150, 105, 0.3) !important;
                 }
             `}</style>
+            {showNoPhotoConfirm && (
+                <div
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(0, 0, 0, 0.65)',
+                        zIndex: 120,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '1rem',
+                    }}
+                >
+                    <div
+                        style={{
+                            width: '100%',
+                            maxWidth: '420px',
+                            backgroundColor: 'var(--ops-surface)',
+                            border: '1.5px solid var(--ops-border)',
+                            borderRadius: '16px',
+                            padding: '1.15rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.85rem',
+                        }}
+                    >
+                        <div style={{ fontWeight: 900, fontSize: '1rem', color: 'var(--ops-text)' }}>
+                            Finalizar sin foto ni firma POD
+                        </div>
+                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ops-text-secondary)' }}>
+                            ¿Deseas confirmar esta entrega sin foto de evidencia ni firma digital del cliente?
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
+                            <button
+                                type="button"
+                                onClick={() => setShowNoPhotoConfirm(false)}
+                                style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)', color: 'var(--ops-text)', fontWeight: 800, cursor: 'pointer' }}
+                            >
+                                Volver
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => void handleFinalize(true)}
+                                style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 900, cursor: 'pointer' }}
+                            >
+                                Confirmar Entrega
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
             <RedBoxDrawerButton stage="transporte" floating />
         </div>
     );

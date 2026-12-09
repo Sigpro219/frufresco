@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { normalizeFleetOwnership } from '@/lib/transport/fleetOwnership';
-import { formatBogotaDate } from '@/lib/dateUtils';
+import { formatBogotaDate, getBogotaDateString, diffBogotaDays } from '@/lib/dateUtils';
 import { 
     Search, 
     X, 
@@ -609,15 +609,15 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
                         </div>
                         <div>
                             <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>CAPACIDAD (KG)</label>
-                            <input type="number" required placeholder="Ej: 1500" value={newVehicle.capacity_kg} onChange={e => setNewVehicle({...newVehicle, capacity_kg: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
+                            <input type="text" inputMode="numeric" required placeholder="Ej: 1500" value={newVehicle.capacity_kg} onChange={e => setNewVehicle({...newVehicle, capacity_kg: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
                         </div>
                         <div>
                             <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>CAPACIDAD (CANASTILLAS)</label>
-                            <input type="number" required placeholder="Ej: 50" value={newVehicle.max_crates_capacity} onChange={e => setNewVehicle({...newVehicle, max_crates_capacity: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
+                            <input type="text" inputMode="numeric" required placeholder="Ej: 50" value={newVehicle.max_crates_capacity} onChange={e => setNewVehicle({...newVehicle, max_crates_capacity: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
                         </div>
                         <div>
                             <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>ODÓMETRO INICIAL (KM)</label>
-                            <input type="number" value={newVehicle.current_odometer} onChange={e => setNewVehicle({...newVehicle, current_odometer: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
+                            <input type="text" inputMode="numeric" value={newVehicle.current_odometer} onChange={e => setNewVehicle({...newVehicle, current_odometer: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600' }} />
                         </div>
                     </div>
                     <div style={{ marginTop: '1.5rem', display: 'flex', justifyContent: 'flex-end' }}>
@@ -668,7 +668,7 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
                                 const nextMaint = v.maintenance_schedules?.[0];
                                 const isUrgent = nextMaint && (
                                     (nextMaint.task_type === 'km' && (nextMaint.next_due_km - v.current_odometer <= 500)) ||
-                                    (nextMaint.task_type === 'date' && new Date(nextMaint.next_due_date) < new Date(Date.now() + 7 * 24 * 60 * 60 * 1000))
+                                    (nextMaint.task_type === 'date' && Boolean(nextMaint.next_due_date) && diffBogotaDays(getBogotaDateString(), nextMaint.next_due_date) <= 7)
                                 );
 
                                 return (
@@ -832,15 +832,15 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
                                 </div>
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>CAPACIDAD (KG)</label>
-                                    <input type="number" required value={editForm.capacity_kg} onChange={e => setEditForm({...editForm, capacity_kg: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
+                                    <input type="text" inputMode="numeric" required value={editForm.capacity_kg} onChange={e => setEditForm({...editForm, capacity_kg: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
                                 </div>
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>CAPACIDAD (CANASTILLAS)</label>
-                                    <input type="number" required value={editForm.max_crates_capacity} onChange={e => setEditForm({...editForm, max_crates_capacity: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
+                                    <input type="text" inputMode="numeric" required value={editForm.max_crates_capacity} onChange={e => setEditForm({...editForm, max_crates_capacity: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
                                 </div>
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '900', color: '#374151', display: 'block', marginBottom: '0.6rem', letterSpacing: '0.05rem' }}>ODÓMETRO (KM)</label>
-                                    <input type="number" value={editForm.current_odometer} onChange={e => setEditForm({...editForm, current_odometer: parseInt(e.target.value) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
+                                    <input type="text" inputMode="numeric" value={editForm.current_odometer} onChange={e => setEditForm({...editForm, current_odometer: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})} style={{ width: '100%', padding: '0.9rem 1.2rem', borderRadius: '14px', border: '1px solid #D1D5DB', fontWeight: '600', boxSizing: 'border-box' }} />
                                 </div>
                             </div>
                             <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem' }}>
@@ -971,10 +971,11 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
                                     <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#64748B' }}>ODO:</span>
                                     {editingKm?.id === selectedVehicle.id && !readOnly ? (
                                         <input 
-                                            type="number" 
+                                            type="text"
+                                            inputMode="numeric"
                                             autoFocus
                                             value={editingKm.value} 
-                                            onChange={e => setEditingKm({...editingKm, value: parseInt(e.target.value) || 0})}
+                                            onChange={e => setEditingKm({...editingKm, value: parseInt(e.target.value.replace(/[^0-9]/g, ''), 10) || 0})}
                                             onBlur={() => updateOdometer(selectedVehicle.id, editingKm.value)}
                                             onKeyDown={e => e.key === 'Enter' && updateOdometer(selectedVehicle.id, editingKm.value)}
                                             style={{ width: '80px', padding: '0.2rem', borderRadius: '4px', border: '1px solid #0891B2' }}

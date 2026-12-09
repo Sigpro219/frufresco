@@ -259,31 +259,41 @@ export default function SupervisorDonationsSubmodule({
                 throw new Error(whErr?.message || 'No se encontró bodega activa para registrar donaciones.');
             }
 
-            const payload = lines.map(line => {
+            for (const line of lines) {
                 const originTag = line.targetProductId !== line.productId
                     ? ` [Origen hijo ${line.accountingId ? `#${line.accountingId} ` : ''}${line.productName}]`
                     : '';
-                return {
-                    product_id: line.targetProductId,
-                    warehouse_id: warehouseId,
-                    quantity: -Math.abs(line.targetMass),
-                    type: 'exit',
-                    status_to: 'available',
-                    reference_type: 'food_bank',
-                    evidence_url: supportDocUrl,
-                    notes: `[DONACIÓN AUTORIZADA POR SUPERVISOR DE PLANTA: ${resolvedSupervisorName} (${effectiveRole})] Entidad: ${recipientEntity} | Cant: ${line.quantity} ${line.uom} (Kardex: ${line.targetMass} ${line.targetUom})${originTag} | Foto Producto: ${line.productPhotoUrl || 'Adjunta'} | Doc Soporte: ${supportDocUrl}` + (notes ? ` | Obs: ${notes}` : '')
-                };
-            });
+                const donationNotes = `[DONACIÓN AUTORIZADA POR SUPERVISOR DE PLANTA: ${resolvedSupervisorName} (${effectiveRole})] Entidad: ${recipientEntity} | Cant: ${line.quantity} ${line.uom} (Kardex: ${line.targetMass} ${line.targetUom})${originTag} | Foto Producto: ${line.productPhotoUrl || 'Adjunta'} | Doc Soporte: ${supportDocUrl}` + (notes ? ` | Obs: ${notes}` : '');
 
-            const { error } = await supabase.from('inventory_movements').insert(payload);
-            if (error) throw error;
+                const { data: movementId, error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
+                    p_product_id: line.targetProductId,
+                    p_warehouse_id: warehouseId,
+                    p_quantity: Math.abs(line.targetMass),
+                    p_type: 'exit',
+                    p_status_from: 'available',
+                    p_status_to: '',
+                    p_notes: donationNotes,
+                    p_reference_type: 'food_bank',
+                    p_reference_id: null,
+                });
+                if (rpcErr) throw rpcErr;
 
+                if (movementId && supportDocUrl) {
+                    const { error: evErr } = await supabase
+                        .from('inventory_movements')
+                        .update({ evidence_url: supportDocUrl })
+                        .eq('id', movementId);
+                    if (evErr) throw evErr;
+                }
+            }
+
+            const donatedCount = lines.length;
             setLines([]);
             setSupportDocUrl(null);
             setNotes('');
             await loadData();
             if (onSuccess) {
-                onSuccess(`Donación autorizada y registrada en Columna X (${payload.length} productos).`);
+                onSuccess(`Donación autorizada y descontada de inventario (${donatedCount} productos).`);
             }
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : 'Error desconocido';

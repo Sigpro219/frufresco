@@ -1,0 +1,358 @@
+import { NextResponse } from 'next/server';
+import { createAdminClient } from '@/lib/supabase';
+import { verifySessionAndRole } from '@/lib/auth';
+import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
+import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
+
+export const dynamic = 'force-dynamic';
+
+const INVENTORY_MOVEMENT_SUBTYPES = {
+  ROUTE_RETURN: 'route_return',
+  RETURN_SHORTAGE: 'return_shortage',
+  WASTE_DAMAGE: 'waste_damage',
+} as const;
+
+interface ReconcileRequestBody {
+  action?: 'reconcile_return' | 'reconcile_cash';
+  // action === 'reconcile_cash'
+  stopId?: string;
+  notes?: string | null;
+  // action === 'reconcile_return'
+  selectedReturnId?: string | null;
+  orderId?: string | null;
+  orderReferenceText?: string | null;
+  productId?: string;
+  warehouseId?: string | null;
+  balanceDate?: string;
+  reportedQty?: number;
+  receivedQty?: number;
+  wasteQty?: number;
+  cratesReturned?: number;
+  inspectorNotes?: string | null;
+}
+
+export async function POST(request: Request) {
+  let userId: string | null = null;
+  let userRole: string | null = null;
+  let action: 'reconcile_return' | 'reconcile_cash' = 'reconcile_return';
+
+  try {
+    const auth = await verifySessionAndRole(request);
+    if (!auth.authorized || !auth.user?.id) {
+      return NextResponse.json(
+        { error: auth.error || 'Sesión no autorizada' },
+        { status: 401 }
+      );
+    }
+    userId = auth.user.id;
+
+    const admin = createAdminClient();
+    const { data: callerProfile, error: profErr } = await admin
+      .from('profiles')
+      .select('id, role, contact_name')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (profErr) throw profErr;
+    userRole = callerProfile?.role || null;
+
+    if (!isOperationalStaffProfile(callerProfile)) {
+      return NextResponse.json(
+        { error: 'Acceso restringido a personal operativo de muelle' },
+        { status: 403 }
+      );
+    }
+
+    const body = (await request.json().catch(() => ({}))) as ReconcileRequestBody;
+    action = body.action === 'reconcile_cash' ? 'reconcile_cash' : 'reconcile_return';
+
+    // 1. Arqueo de recaudo contraentrega del conductor (route_stops.collected_amount)
+    if (action === 'reconcile_cash') {
+      const stopId = String(body.stopId || '').trim();
+      if (!stopId) {
+        return NextResponse.json({ error: 'stopId es obligatorio' }, { status: 400 });
+      }
+
+      const { data: stopRow, error: stopFetchErr } = await admin
+        .from('route_stops')
+        .select('id, collected_amount, cash_reconciled_at')
+        .eq('id', stopId)
+        .maybeSingle();
+      if (stopFetchErr) throw stopFetchErr;
+      if (!stopRow) {
+        return NextResponse.json({ error: 'Parada no encontrada' }, { status: 404 });
+      }
+      if (stopRow.cash_reconciled_at) {
+        return NextResponse.json({ ok: true, action: 'reconcile_cash', stopId, alreadyReconciled: true });
+      }
+
+      const { error: updErr } = await admin
+        .from('route_stops')
+        .update({
+          cash_reconciled_at: new Date().toISOString(),
+          cash_reconciled_by: userId,
+          cash_reconciled_notes: body.notes ? String(body.notes).trim() : null,
+        })
+        .eq('id', stopId);
+      if (updErr) throw updErr;
+
+      return NextResponse.json({ ok: true, action: 'reconcile_cash', stopId });
+    }
+
+    // 2. Conciliación D+1 de devolución de ruta + canastillas
+    const { data: activeShift, error: shiftErr } = await admin
+      .from('operational_shifts')
+      .select('id, mode')
+      .eq('status', 'active')
+      .order('created_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (shiftErr) throw shiftErr;
+
+    if (activeShift?.mode === 'manual_mirror') {
+      return NextResponse.json(
+        {
+          error:
+            'Turno en Modo Espejo Manual (manual_mirror): Col O y retornos se concilian en Planilla de Contingencia para evitar doble asiento.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const productId = String(body.productId || '').trim();
+    const balanceDate = String(body.balanceDate || '').trim();
+    const numReported = Number(body.reportedQty || 0);
+    const numReceived = Number(body.receivedQty ?? 0);
+    const numWaste = Number(body.wasteQty ?? 0);
+    const cratesNum = Math.max(0, Math.trunc(Number(body.cratesReturned || 0)));
+    const selectedReturnId = body.selectedReturnId ? String(body.selectedReturnId).trim() : null;
+    const orderId = body.orderId ? String(body.orderId).trim() : null;
+    const orderReferenceText = String(body.orderReferenceText || '').trim() || 'Retorno de Ruta';
+    const inspectorNotes = String(body.inspectorNotes || '').trim();
+
+    if (!productId || !balanceDate) {
+      return NextResponse.json(
+        { error: 'productId y balanceDate son obligatorios' },
+        { status: 400 }
+      );
+    }
+    if (!Number.isFinite(numReported) || numReported <= 0) {
+      return NextResponse.json(
+        { error: 'reportedQty debe ser mayor a 0' },
+        { status: 400 }
+      );
+    }
+    if (!Number.isFinite(numReceived) || numReceived < 0 || numReceived > numReported) {
+      return NextResponse.json(
+        { error: 'receivedQty debe estar entre 0 y reportedQty' },
+        { status: 400 }
+      );
+    }
+    if (!Number.isFinite(numWaste) || numWaste < 0 || numWaste > numReceived) {
+      return NextResponse.json(
+        { error: 'wasteQty no puede superar receivedQty' },
+        { status: 400 }
+      );
+    }
+
+    let resolvedWarehouseId = body.warehouseId ? String(body.warehouseId).trim() : '';
+    if (!resolvedWarehouseId) {
+      const { data: whData, error: whErr } = await admin
+        .from('warehouses')
+        .select('id')
+        .limit(1)
+        .maybeSingle();
+      if (whErr) throw whErr;
+      resolvedWarehouseId = whData?.id ? String(whData.id) : '';
+    }
+    if (!resolvedWarehouseId) {
+      return NextResponse.json(
+        { error: 'No se encontró bodega activa para registrar la devolución' },
+        { status: 400 }
+      );
+    }
+
+    // Idempotencia: evitar doble asiento sobre el mismo billing_returns
+    let existingReturnRecord: { id: string; notes?: string | null; reason?: string | null } | null = null;
+    if (selectedReturnId) {
+      const { data: brRow, error: brLookupErr } = await admin
+        .from('billing_returns')
+        .select('id, notes, reason')
+        .eq('id', selectedReturnId)
+        .maybeSingle();
+      if (brLookupErr) throw brLookupErr;
+      if (brRow?.notes && String(brRow.notes).includes('[CONCILIADO_D1_MUELLE')) {
+        return NextResponse.json(
+          { error: 'Esta devolución ya fue conciliada previamente ([CONCILIADO_D1_MUELLE]).' },
+          { status: 409 }
+        );
+      }
+      existingReturnRecord = brRow;
+    }
+
+    // Resolver producto padre + conversión UOM
+    const { data: prodRow, error: prodErr } = await admin
+      .from('products')
+      .select('id, name, accounting_id, unit_of_measure, weight_kg, parent_id')
+      .eq('id', productId)
+      .maybeSingle();
+    if (prodErr) throw prodErr;
+    if (!prodRow) {
+      return NextResponse.json({ error: 'Producto no encontrado' }, { status: 404 });
+    }
+
+    const targetProductId = prodRow.parent_id || prodRow.id;
+    const toTargetMass = (qty: number) => computeTargetMass(qty, prodRow);
+    const originTag = prodRow.parent_id
+      ? ` [Origen hijo ${prodRow.accounting_id ? `#${prodRow.accounting_id} ` : ''}${prodRow.name}]`
+      : '';
+
+    const numShortageColO2 = parseFloat(Math.max(0, numReported - numReceived).toFixed(3));
+    const numApprovedNetReentry = parseFloat(Math.max(0, numReceived - numWaste).toFixed(3));
+
+    const targetReported = toTargetMass(numReported);
+    const targetShortage = toTargetMass(numShortageColO2);
+    const targetWaste = toTargetMass(numWaste);
+    const timestampIso = `${balanceDate}T12:00:00-05:00`;
+
+    const metaPayload = {
+      reported_return_qty: numReported,
+      received_in_warehouse_qty: numReceived,
+      missing_return_qty: numShortageColO2,
+      approved_reentry_qty: numApprovedNetReentry,
+      waste_damage_qty: numWaste,
+      crates_returned: cratesNum,
+      order_ref: orderReferenceText,
+    };
+
+    // 2a. Col O: DEVOLUCIONES (+) -> handle_inventory_movement entry
+    const { error: colOErr } = await admin.rpc('handle_inventory_movement', {
+      p_product_id: targetProductId,
+      p_warehouse_id: resolvedWarehouseId,
+      p_quantity: Math.abs(targetReported),
+      p_type: 'entry',
+      p_status_from: '',
+      p_status_to: 'available',
+      p_notes: `[DEVOLUCIÓN RUTA D+1 -> COL O (+${numReported})] ${orderReferenceText} | Recibido físico: ${numReceived} | Apto neto: +${numApprovedNetReentry}${originTag}${inspectorNotes ? ` | Nota: ${inspectorNotes}` : ''} [DT13_META: ${JSON.stringify(metaPayload)}]`,
+      p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.ROUTE_RETURN,
+      p_reference_id: orderId || null,
+      p_created_at: timestampIso,
+    });
+    if (colOErr) throw colOErr;
+
+    // 2b. Col O2: FALTANTE DE DEVOLUCIONES (-) -> exit
+    if (targetShortage > 0) {
+      const { error: colO2Err } = await admin.rpc('handle_inventory_movement', {
+        p_product_id: targetProductId,
+        p_warehouse_id: resolvedWarehouseId,
+        p_quantity: Math.abs(targetShortage),
+        p_type: 'exit',
+        p_status_from: 'available',
+        p_status_to: '',
+        p_notes: `[FALTANTE DEVOLUCIÓN CAMIÓN -> COL O2 (-${numShortageColO2})] Reportado: ${numReported} vs Recibido: ${numReceived} (${orderReferenceText})${originTag}`,
+        p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.RETURN_SHORTAGE,
+        p_reference_id: orderId || null,
+        p_created_at: timestampIso,
+      });
+      if (colO2Err) throw colO2Err;
+    }
+
+    // 2c. Col Q: AVERÍA / DESPERDICIO (-) -> exit
+    if (targetWaste > 0) {
+      const { error: colQErr } = await admin.rpc('handle_inventory_movement', {
+        p_product_id: targetProductId,
+        p_warehouse_id: resolvedWarehouseId,
+        p_quantity: Math.abs(targetWaste),
+        p_type: 'exit',
+        p_status_from: 'available',
+        p_status_to: '',
+        p_notes: `[AVERÍA EN DEVOLUCIÓN POST-CIERRE -> COL Q (-${numWaste})] Producto no apto al revisar retorno (${orderReferenceText})${originTag}`,
+        p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
+        p_reference_id: orderId || null,
+        p_created_at: timestampIso,
+      });
+      if (colQErr) throw colQErr;
+    }
+
+    // 2d. Registro físico completo de canastillas devueltas en asset_movements + profiles.crate_balance
+    if (cratesNum > 0) {
+      let profileId: string | null = null;
+      let routeId: string | null = null;
+      let balanceAfter: number | null = null;
+
+      if (orderId) {
+        const [{ data: ordRow }, { data: rsRow }] = await Promise.all([
+          admin.from('orders').select('profile_id').eq('id', orderId).maybeSingle(),
+          admin.from('route_stops').select('route_id').eq('order_id', orderId).limit(1).maybeSingle(),
+        ]);
+        profileId = ordRow?.profile_id ? String(ordRow.profile_id) : null;
+        routeId = rsRow?.route_id ? String(rsRow.route_id) : null;
+      }
+
+      if (profileId) {
+        const { data: profRow, error: profFetchErr } = await admin
+          .from('profiles')
+          .select('crate_balance')
+          .eq('id', profileId)
+          .maybeSingle();
+        if (profFetchErr) throw profFetchErr;
+
+        balanceAfter = Math.max(0, Number(profRow?.crate_balance || 0) - cratesNum);
+        const { error: profUpdErr } = await admin
+          .from('profiles')
+          .update({ crate_balance: balanceAfter })
+          .eq('id', profileId);
+        if (profUpdErr) throw profUpdErr;
+      }
+
+      const { error: assetErr } = await admin.from('asset_movements').insert({
+        order_id: orderId || null,
+        route_id: routeId,
+        profile_id: profileId,
+        type: 'pickup',
+        movement_type: 'warehouse_return',
+        delivered_qty: 0,
+        received_qty: cratesNum,
+        quantity: -cratesNum,
+        balance_after: balanceAfter,
+        notes: `Retorno de ${cratesNum} canastilla(s) en muelle (${orderReferenceText})`,
+      });
+      if (assetErr) throw assetErr;
+    }
+
+    // 2e. Sellar billing_returns con [CONCILIADO_D1_MUELLE]
+    if (selectedReturnId) {
+      const baseNote = existingReturnRecord?.notes || existingReturnRecord?.reason || '';
+      const reconciledTag = `[CONCILIADO_D1_MUELLE: ${balanceDate} | Col O: +${numReported}, Col O2: -${numShortageColO2}, Col Q: -${numWaste}, Neto: +${numApprovedNetReentry}]`;
+      const { error: brNoteErr } = await admin
+        .from('billing_returns')
+        .update({
+          notes: baseNote ? `${baseNote} | ${reconciledTag}` : reconciledTag,
+        })
+        .eq('id', selectedReturnId);
+      if (brNoteErr) throw brNoteErr;
+    }
+
+    return NextResponse.json({
+      ok: true,
+      action: 'reconcile_return',
+      targetProductId,
+      netReentry: numApprovedNetReentry,
+    });
+  } catch (err: unknown) {
+    await reportServerErrorToBlackBox({
+      source: 'api',
+      module: 'ops_devoluciones',
+      route: '/api/ops/devoluciones/reconcile',
+      error: err,
+      userId,
+      userRole,
+      metadata: { action },
+    });
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : 'Error interno conciliando devolución/recaudo' },
+      { status: 500 }
+    );
+  }
+}

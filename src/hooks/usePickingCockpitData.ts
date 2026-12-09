@@ -1,0 +1,834 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { RealtimeChannel } from '@supabase/supabase-js';
+import { createClient } from '@/lib/supabase/client';
+import { isAbortError } from '@/lib/errorUtils';
+import { fetchAllRows } from '@/lib/supabase';
+import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
+import { addBogotaDays, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
+import { getOperationalTargetDate, normalizeOperationalCell } from '@/lib/ops/operationalCells';
+import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
+import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
+import { buildSpecialAttentionByProfileMap, type SpecialClientAttentionState } from '@/lib/specialClientAttention';
+import {
+    getFamilyRootId,
+    resolveFamilyStockSummary,
+    type FamilyCatalogProduct,
+    type FamilyStockSummary,
+} from '@/lib/inventory/familyStockResolver';
+import { isSandboxMode } from '@/lib/sandboxGuard';
+import {
+    buildOrderToTruckMap,
+    computePickingBoardSnapshot,
+    DEFAULT_PICKING_TEAM_CONFIG,
+    parsePickingCellTeamConfig,
+    TEAM_CONFIG_KEY,
+    UNASSIGNED_TRUCK_KEY,
+    type OrderTruckAssignment,
+    type RawPickingOrder,
+    type RawPickingProduct,
+    type RelayRecommendation,
+} from '@/lib/ops/pickingBoardEngine';
+import {
+    appendSinStockQualityNote,
+    buildSabanaSpecTags,
+    extractBranchAndClient,
+    resolveOrderClientTypeCode,
+} from '@/lib/ops/pickingDisplayHelpers';
+import {
+    classifySupplyStage,
+    computeTruckRisks,
+    type PlainDispatchForStage,
+    type PlainProcurementTaskForStage,
+    type PlainPurchaseForStage,
+    type SupplyStageResult,
+    type TruckRiskReport,
+} from '@/lib/ops/truckRiskEngine';
+
+const supabase = createClient();
+
+export type CockpitTrayKey = 'ready' | 'missing' | 'completed';
+
+export interface CockpitItem {
+    id: string;
+    orderId: string;
+    orderStatus: string;
+    clientId: string | null;
+    productId: string;
+    accountingId: number | string | null;
+    productName: string;
+    cellName: string;
+    remisionUnit: string;
+    productUnit: string;
+    quantity: number;
+    pickedQuantity: number;
+    qualityStatus: string | null;
+    qualityNotes: string | null;
+    pickedAt: string | null;
+    ownStock: number;
+    familyStock: number;
+    familySummary: FamilyStockSummary | null;
+    usesFamilyStock: boolean;
+    hasNoStock: boolean;
+    isComplete: boolean;
+    tray: CockpitTrayKey;
+    spaceLabel: string;
+    branchName: string;
+    parentName: string;
+    clientType: 'I' | 'H';
+    specialAttention?: SpecialClientAttentionState;
+    structuredSpec: string | null;
+    pickingNote: string | null;
+    plazaShortage: ActiveShortageInfo | null;
+    supplyStage: SupplyStageResult | null;
+    routeId: string | null;
+    truckKey: string;
+    departureTime: string;
+    departureMs: number | null;
+    sequenceNumber: number;
+}
+
+export interface CockpitToast {
+    id: number;
+    message: string;
+    tone: 'success' | 'warning' | 'error';
+}
+
+export function usePickingCockpitData(params: {
+    userCustomPermissions: string[];
+    userRole: string;
+    selectedCell: string;
+}) {
+    const { userCustomPermissions, userRole, selectedCell } = params;
+    const isMounted = useRef(true);
+    const boardChannelRef = useRef<RealtimeChannel | null>(null);
+    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const [targetOpDate, setTargetOpDate] = useState<string>(() => getOperationalTargetDate(20));
+    const [loading, setLoading] = useState(true);
+    const [savingId, setSavingId] = useState<string | null>(null);
+    const [allItems, setAllItems] = useState<CockpitItem[]>([]);
+    const [relayRecommendations, setRelayRecommendations] = useState<RelayRecommendation[]>([]);
+    const [toasts, setToasts] = useState<CockpitToast[]>([]);
+    const [pickedAtSupported, setPickedAtSupported] = useState(true);
+
+    const pushToast = useCallback((message: string, tone: CockpitToast['tone'] = 'success') => {
+        const id = Date.now() + Math.floor(Math.random() * 1000);
+        setToasts((prev) => [...prev.slice(-2), { id, message, tone }]);
+        setTimeout(() => {
+            if (isMounted.current) {
+                setToasts((prev) => prev.filter((t) => t.id !== id));
+            }
+        }, 4200);
+    }, []);
+
+    useEffect(() => {
+        isMounted.current = true;
+        return () => {
+            isMounted.current = false;
+            if (debounceRef.current) clearTimeout(debounceRef.current);
+        };
+    }, []);
+
+    const isCellAllowed = useCallback(
+        (cell: string) => {
+            const perms = userCustomPermissions || [];
+            if (
+                perms.includes('*') ||
+                perms.includes('+*') ||
+                userRole === 'admin' ||
+                userRole === 'sys_admin'
+            ) {
+                return true;
+            }
+            const up = cell.toUpperCase();
+            const low = cell.toLowerCase();
+            if (
+                perms.includes(`-ops.picking.category:${up}`) ||
+                perms.includes(`-ops.picking.category:${low}`) ||
+                perms.includes(`-ops.picking.category:${cell}`)
+            ) {
+                return false;
+            }
+            const hasExplicitAllows = perms.some(
+                (p) => (p.startsWith('ops.picking.category:') || p.startsWith('+ops.picking.category:')) && !p.startsWith('-')
+            );
+            if (!hasExplicitAllows) return true;
+            return (
+                perms.includes(`ops.picking.category:${up}`) ||
+                perms.includes(`+ops.picking.category:${up}`) ||
+                perms.includes(`ops.picking.category:${low}`) ||
+                perms.includes(`+ops.picking.category:${low}`) ||
+                perms.includes(`ops.picking.category:${cell}`) ||
+                perms.includes(`+ops.picking.category:${cell}`)
+            );
+        },
+        [userCustomPermissions, userRole]
+    );
+
+    const loadData = useCallback(
+        async (signal?: AbortSignal, silent = false) => {
+            if (!silent) setLoading(true);
+            try {
+                const buildOrdersSelect = (includePickedAt: boolean) => `
+                    id, status, warehouse_spaces, crates_count, sequence_id, delivery_date, created_at,
+                    profile_id, shipping_address, logistics_data,
+                    profiles:profiles(id, parent_id, company_name, contact_name, role, id_zr, logistics_data),
+                    order_items (
+                        id, product_id, quantity, picked_quantity, unit, selected_options,
+                        quality_status, quality_notes, nickname, variant_label${includePickedAt ? ', picked_at' : ''},
+                        products (id, name, category, unit_of_measure, buying_team, accounting_id, parent_id)
+                    )
+                `;
+
+                const runOrdersFetch = (includePickedAt: boolean) =>
+                    fetchAllRows<any>((from, to) => {
+                        let q = supabase
+                            .from('orders')
+                            .select(buildOrdersSelect(includePickedAt))
+                            .eq('delivery_date', targetOpDate)
+                            .in('status', [...PICKING_PIPELINE_STATUSES])
+                            .range(from, to);
+                        if (signal) q = q.abortSignal(signal);
+                        return q;
+                    });
+
+                let { data: activeOrders, error: orderError } = await runOrdersFetch(pickedAtSupported);
+
+                if (orderError && pickedAtSupported && String((orderError as any)?.message || '').includes('picked_at')) {
+                    setPickedAtSupported(false);
+                    const retry = await runOrdersFetch(false);
+                    activeOrders = retry.data;
+                    orderError = retry.error;
+                }
+
+                if (orderError) {
+                    if (isAbortError(orderError)) return;
+                    throw orderError;
+                }
+
+                const ordersList = (activeOrders || []) as any[];
+                const orderIds = ordersList.map((o) => o.id).filter(Boolean);
+                const profileIds = Array.from(
+                    new Set(ordersList.map((o) => o.profile_id || o.profiles?.id).filter(Boolean))
+                ) as string[];
+                const nicknameProfileIds = Array.from(
+                    new Set(
+                        ordersList
+                            .flatMap((o) => [o.profile_id || o.profiles?.id, o.profiles?.parent_id])
+                            .filter(Boolean)
+                    )
+                ) as string[];
+                const productIds = Array.from(
+                    new Set(
+                        ordersList.flatMap((o) => (o.order_items || []).map((it: any) => it.product_id)).filter(Boolean)
+                    )
+                ) as string[];
+                const familyRootIds = Array.from(
+                    new Set(
+                        ordersList
+                            .flatMap((o) =>
+                                (o.order_items || []).map((it: any) => {
+                                    const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+                                    return it.product_id
+                                        ? getFamilyRootId({ id: it.product_id, parent_id: prod?.parent_id })
+                                        : null;
+                                })
+                            )
+                            .filter(Boolean)
+                    )
+                ) as string[];
+
+                const sixtyDaysAgo = addBogotaDays(getBogotaDateString(), -60);
+
+                const [
+                    histOrdersRes,
+                    histPqrsRes,
+                    activeShortages,
+                    routeStopsRes,
+                    fleetRes,
+                    stockRes,
+                    famRes,
+                    nickRes,
+                    teamCfgRes,
+                    purchasesRes,
+                    dispatchesRes,
+                    tasksRes,
+                    operatorsRes,
+                ] = await Promise.all([
+                    profileIds.length > 0
+                        ? supabase
+                              .from('orders')
+                              .select('id, profile_id, status, delivery_date, created_at, total, subtotal, logistics_data')
+                              .in('profile_id', profileIds)
+                              .gte('delivery_date', sixtyDaysAgo)
+                        : Promise.resolve({ data: [], error: null }),
+                    profileIds.length > 0
+                        ? supabase
+                              .from('customer_service_pqrs')
+                              .select('id, client_id, order_id, subject, created_at, status, primary_photo_url')
+                              .in('client_id', profileIds)
+                              .gte('created_at', sixtyDaysAgo)
+                        : Promise.resolve({ data: [], error: null }),
+                    fetchActiveShortagesByDate(supabase, targetOpDate),
+                    orderIds.length > 0
+                        ? supabase
+                              .from('route_stops')
+                              .select('order_id, sequence_number, routes(id, vehicle_plate, logic_parameters_snapshot)')
+                              .in('order_id', orderIds)
+                        : Promise.resolve({ data: [], error: null }),
+                    orderIds.length > 0
+                        ? supabase.from('fleet_vehicles').select('plate, collaborators:driver_id(contact_name)')
+                        : Promise.resolve({ data: [], error: null }),
+                    productIds.length > 0
+                        ? fetch(`/api/inventory/stocks?t=${Date.now()}`, {
+                              signal,
+                              cache: 'no-store',
+                              headers: { 'Cache-Control': 'no-cache', Pragma: 'no-cache' },
+                          })
+                        : Promise.resolve(null),
+                    familyRootIds.length > 0
+                        ? supabase
+                              .from('products')
+                              .select('id, name, accounting_id, parent_id, unit_of_measure')
+                              .eq('is_active', true)
+                              .or(`id.in.(${familyRootIds.join(',')}),parent_id.in.(${familyRootIds.join(',')})`)
+                        : Promise.resolve({ data: [], error: null }),
+                    nicknameProfileIds.length > 0 && productIds.length > 0
+                        ? supabase
+                              .from('product_nicknames')
+                              .select('customer_id, product_id, picking_note')
+                              .in('customer_id', nicknameProfileIds)
+                              .in('product_id', productIds)
+                        : Promise.resolve({ data: [], error: null }),
+                    supabase.from('app_settings').select('key, value').eq('key', TEAM_CONFIG_KEY).maybeSingle(),
+                    productIds.length > 0
+                        ? supabase
+                              .from('purchases')
+                              .select('id, product_id, status, pickup_dispatch_id, voided_at, notes')
+                              .in('product_id', productIds)
+                              .is('voided_at', null)
+                              .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'receiving'])
+                        : Promise.resolve({ data: [], error: null }),
+                    supabase
+                        .from('pickup_dispatches')
+                        .select('id, status, assigned_to')
+                        .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception']),
+                    productIds.length > 0
+                        ? supabase
+                              .from('procurement_tasks')
+                              .select('product_id, status')
+                              .eq('delivery_date', targetOpDate)
+                              .in('product_id', productIds)
+                        : Promise.resolve({ data: [], error: null }),
+                    supabase
+                        .from('profiles')
+                        .select('id, contact_name, company_name')
+                        .not('contact_name', 'is', null)
+                        .limit(500),
+                ]);
+
+                if (!isMounted.current) return;
+
+                const stockMap: Record<string, number> = {};
+                if (stockRes && stockRes.ok) {
+                    const allStocks = await stockRes.json();
+                    Object.entries(allStocks || {}).forEach(([k, v]) => {
+                        stockMap[k] = Number(v || 0);
+                    });
+                }
+
+                const familyCatalog = ((famRes as any)?.data || []) as FamilyCatalogProduct[];
+
+                const nickMap = new Map<string, string>();
+                ((nickRes as any)?.data || []).forEach((n: any) => {
+                    if (n?.customer_id && n?.product_id && n?.picking_note) {
+                        nickMap.set(`${n.customer_id}::${n.product_id}`, String(n.picking_note).trim());
+                    }
+                });
+
+                const profilesById: Record<string, any> = {};
+                ordersList.forEach((o) => {
+                    const pid = o.profile_id || o.profiles?.id;
+                    if (pid && o.profiles) {
+                        profilesById[pid] = {
+                            ...o.profiles,
+                            logistics_data: {
+                                ...(o.profiles?.logistics_data || {}),
+                                ...(o.logistics_data?.special_attention
+                                    ? { special_attention: o.logistics_data.special_attention }
+                                    : {}),
+                            },
+                        };
+                    }
+                });
+
+                const specialAttentionMap = buildSpecialAttentionByProfileMap(
+                    profileIds,
+                    (histOrdersRes as any)?.data || [],
+                    (histPqrsRes as any)?.data || [],
+                    profilesById
+                );
+
+                const activePurchasesList = ((purchasesRes as any)?.data || []) as PlainPurchaseForStage[];
+                const dispatchesById: Record<string, PlainDispatchForStage> = {};
+                ((dispatchesRes as any)?.data || []).forEach((d: PlainDispatchForStage) => {
+                    if (d?.id) dispatchesById[d.id] = d;
+                });
+                const tasksList = ((tasksRes as any)?.data || []) as PlainProcurementTaskForStage[];
+                const operatorNamesById: Record<string, string> = {};
+                ((operatorsRes as any)?.data || []).forEach((op: any) => {
+                    if (op?.id && (op.contact_name || op.company_name)) {
+                        operatorNamesById[op.id] = String(op.contact_name || op.company_name).trim();
+                    }
+                });
+
+                const orderToTruck: Map<string, OrderTruckAssignment> = buildOrderToTruckMap(
+                    (routeStopsRes as any)?.data || [],
+                    (fleetRes as any)?.data || [],
+                    targetOpDate
+                );
+
+                // Relevo solo lectura desde el motor compartido
+                const teamConfig = parsePickingCellTeamConfig((teamCfgRes as any)?.data?.value);
+                const rawBoardProducts: RawPickingProduct[] = [];
+                const seenProd = new Set<string>();
+                ordersList.forEach((o) => {
+                    (o.order_items || []).forEach((it: any) => {
+                        const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+                        if (it.product_id && prod && !seenProd.has(it.product_id)) {
+                            seenProd.add(it.product_id);
+                            rawBoardProducts.push({
+                                id: it.product_id,
+                                name: prod.name,
+                                category: prod.category,
+                                buying_team: prod.buying_team,
+                                unit_of_measure: prod.unit_of_measure,
+                                current_stock: stockMap[it.product_id] ?? 0,
+                            });
+                        }
+                    });
+                });
+                const boardSnap = computePickingBoardSnapshot({
+                    targetOpDate,
+                    orders: ordersList as RawPickingOrder[],
+                    products: rawBoardProducts,
+                    orderToTruck,
+                    teamConfig: teamConfig || DEFAULT_PICKING_TEAM_CONFIG,
+                });
+                setRelayRecommendations(boardSnap.relayRecommendations || []);
+
+                const nextItems: CockpitItem[] = [];
+                ordersList.forEach((order) => {
+                    const { branchName, parentName } = extractBranchAndClient(order);
+                    const spaceLabel = getOrderSpaceDisplayLabel(order, ordersList);
+                    const clientType = resolveOrderClientTypeCode(order.profiles);
+                    const clientId = order.profile_id || order.profiles?.id || null;
+                    const parentProfileId = order.profiles?.parent_id || null;
+                    const specialAttention = clientId ? specialAttentionMap[clientId] : undefined;
+                    const truck = orderToTruck.get(order.id);
+                    const routeId = truck?.routeId ?? null;
+                    const truckKey = truck?.truckKey || UNASSIGNED_TRUCK_KEY;
+                    const departureTime = truck?.departureTime || '';
+                    const departureMs = truck?.departureMs ?? null;
+                    const sequenceNumber = truck?.sequenceNumber ?? 9999;
+
+                    (order.order_items || []).forEach((item: any) => {
+                        const prod = Array.isArray(item.products) ? item.products[0] : item.products;
+                        if (!prod) return;
+
+                        const cellName = normalizeOperationalCell(prod.buying_team, prod.category);
+                        const ownStock = Number(stockMap[item.product_id] || 0);
+                        const productUnit = prod.unit_of_measure || item.unit || 'Kg';
+                        const remisionUnit = item.unit || prod.unit_of_measure || 'Kg';
+
+                        const familySummary =
+                            familyCatalog.length > 0
+                                ? resolveFamilyStockSummary({
+                                      product: {
+                                          id: item.product_id,
+                                          name: prod.name,
+                                          accounting_id: prod.accounting_id,
+                                          parent_id: prod.parent_id,
+                                          unit_of_measure: productUnit,
+                                      },
+                                      allFamilyProducts: familyCatalog,
+                                      stockMap,
+                                  })
+                                : null;
+                        const familyStock = Number(familySummary?.familyStock || 0);
+                        const usesFamilyStock = ownStock <= 0 && familyStock > 0;
+                        const hasNoStock = ownStock <= 0 && familyStock <= 0;
+
+                        const pickedQuantity = Number(item.picked_quantity || 0);
+                        const quantity = Number(item.quantity || 0);
+                        const isComplete = pickedQuantity >= quantity || item.quality_status === 'red';
+                        const tray: CockpitTrayKey = isComplete ? 'completed' : hasNoStock ? 'missing' : 'ready';
+
+                        const masterPickingNote =
+                            (clientId ? nickMap.get(`${clientId}::${item.product_id}`) : undefined) ||
+                            (parentProfileId ? nickMap.get(`${parentProfileId}::${item.product_id}`) : undefined) ||
+                            null;
+
+                        const { structuredSpec, pickingNote } = buildSabanaSpecTags({
+                            selectedOptions: item.selected_options,
+                            variantLabel: item.variant_label,
+                            productName: prod.name,
+                            masterPickingNote,
+                        });
+
+                        const plazaShortage = activeShortages[item.product_id] || null;
+                        const supplyStage = hasNoStock
+                            ? classifySupplyStage({
+                                  productId: item.product_id,
+                                  plazaShortage,
+                                  purchases: activePurchasesList,
+                                  dispatchesById,
+                                  tasks: tasksList,
+                                  operatorNamesById,
+                              })
+                            : null;
+
+                        nextItems.push({
+                            id: item.id,
+                            orderId: order.id,
+                            orderStatus: order.status,
+                            clientId,
+                            productId: item.product_id,
+                            accountingId: prod.accounting_id ?? null,
+                            productName: prod.name,
+                            cellName,
+                            remisionUnit,
+                            productUnit,
+                            quantity,
+                            pickedQuantity,
+                            qualityStatus: item.quality_status || null,
+                            qualityNotes: item.quality_notes || null,
+                            pickedAt: item.picked_at || null,
+                            ownStock,
+                            familyStock,
+                            familySummary,
+                            usesFamilyStock,
+                            hasNoStock,
+                            isComplete,
+                            tray,
+                            spaceLabel,
+                            branchName,
+                            parentName,
+                            clientType,
+                            specialAttention,
+                            structuredSpec,
+                            pickingNote,
+                            plazaShortage,
+                            supplyStage,
+                            routeId,
+                            truckKey,
+                            departureTime,
+                            departureMs,
+                            sequenceNumber,
+                        });
+                    });
+                });
+
+                // Orden determinístico: departureMs (SIN CAMIÓN al final) -> sequence_number -> bahía -> accounting_id
+                nextItems.sort((a, b) => {
+                    const aUnassigned = a.truckKey === UNASSIGNED_TRUCK_KEY;
+                    const bUnassigned = b.truckKey === UNASSIGNED_TRUCK_KEY;
+                    if (aUnassigned !== bUnassigned) return aUnassigned ? 1 : -1;
+                    const dA = a.departureMs ?? Number.MAX_SAFE_INTEGER;
+                    const dB = b.departureMs ?? Number.MAX_SAFE_INTEGER;
+                    if (dA !== dB) return dA - dB;
+                    if (a.sequenceNumber !== b.sequenceNumber) return a.sequenceNumber - b.sequenceNumber;
+                    const bayCmp = a.spaceLabel.localeCompare(b.spaceLabel, 'es', { numeric: true });
+                    if (bayCmp !== 0) return bayCmp;
+                    const accA = Number(a.accountingId ?? 999999);
+                    const accB = Number(b.accountingId ?? 999999);
+                    if (accA !== accB) return accA - accB;
+                    return a.productName.localeCompare(b.productName, 'es');
+                });
+
+                setAllItems(nextItems);
+            } catch (err: any) {
+                if (isAbortError(err)) return;
+                pushToast(`Error cargando cockpit: ${err?.message || 'reintenta'}`, 'error');
+            } finally {
+                if (isMounted.current) setLoading(false);
+            }
+        },
+        [targetOpDate, pickedAtSupported, pushToast]
+    );
+
+    useEffect(() => {
+        const controller = new AbortController();
+        loadData(controller.signal);
+        return () => controller.abort();
+    }, [loadData]);
+
+    // Realtime único: broadcast a TVs ('picking-dual-board-realtime') + postgres_changes con debounce
+    useEffect(() => {
+        const channel = supabase
+            .channel('picking-dual-board-realtime', { config: { broadcast: { ack: true } } })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, () => {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                debounceRef.current = setTimeout(() => {
+                    if (isMounted.current) loadData(undefined, true);
+                }, 350);
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_stocks' }, () => {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                debounceRef.current = setTimeout(() => {
+                    if (isMounted.current) loadData(undefined, true);
+                }, 350);
+            })
+            .subscribe();
+
+        boardChannelRef.current = channel;
+        return () => {
+            supabase.removeChannel(channel);
+            boardChannelRef.current = null;
+        };
+    }, [loadData]);
+
+    const visibleItems = useMemo(() => {
+        const normSel = selectedCell === 'TODAS' ? 'TODAS' : normalizeOperationalCell(selectedCell);
+        return allItems.filter((it) => {
+            if (!isCellAllowed(it.cellName)) return false;
+            if (normSel !== 'TODAS' && it.cellName !== normSel) return false;
+            return true;
+        });
+    }, [allItems, isCellAllowed, selectedCell]);
+
+    const truckRiskReport: TruckRiskReport = useMemo(() => {
+        return computeTruckRisks({
+            items: visibleItems,
+            nowMs: Date.now(),
+        });
+    }, [visibleItems]);
+
+    const confirmPickItem = useCallback(
+        async (args: {
+            item: CockpitItem;
+            pickedQuantity: number;
+            qualityStatus: 'green' | 'yellow' | 'red';
+            qualityNoteInput?: string;
+        }): Promise<boolean> => {
+            const { item, pickedQuantity, qualityStatus, qualityNoteInput } = args;
+            if (savingId === item.id) return false;
+
+            setSavingId(item.id);
+            try {
+                const nowIso = new Date().toISOString();
+                let nextNotes = (qualityNoteInput || '').trim() || item.qualityNotes || null;
+                if (item.hasNoStock) {
+                    nextNotes = appendSinStockQualityNote(nextNotes);
+                }
+
+                const basePayload = {
+                    picked_quantity: pickedQuantity,
+                    quality_status: qualityStatus,
+                    quality_notes: nextNotes,
+                };
+
+                if (pickedAtSupported) {
+                    const { error: updErr } = await supabase
+                        .from('order_items')
+                        .update({ ...basePayload, picked_at: nowIso })
+                        .eq('id', item.id);
+                    if (updErr) {
+                        if (updErr.message?.includes('picked_at')) {
+                            setPickedAtSupported(false);
+                            const { error: retryErr } = await supabase
+                                .from('order_items')
+                                .update(basePayload)
+                                .eq('id', item.id);
+                            if (retryErr) throw retryErr;
+                        } else {
+                            throw updErr;
+                        }
+                    }
+                } else {
+                    const { error: retryErr } = await supabase
+                        .from('order_items')
+                        .update(basePayload)
+                        .eq('id', item.id);
+                    if (retryErr) throw retryErr;
+                }
+
+                // Portabilidad cliente/[id]: transición approved -> in_preparation
+                if (item.orderStatus === 'approved') {
+                    const { error: orderStErr } = await supabase
+                        .from('orders')
+                        .update({ status: 'in_preparation' })
+                        .eq('id', item.orderId)
+                        .eq('status', 'approved');
+                    if (orderStErr) throw orderStErr;
+                }
+
+                // Limpieza idempotente de los 6 reference_type antes de escribir Kardex
+                const { error: delMovErr } = await supabase
+                    .from('inventory_movements')
+                    .delete()
+                    .eq('reference_id', item.id)
+                    .in('reference_type', [
+                        'waste_weighing',
+                        'additional_sale',
+                        'order_picking',
+                        'sandbox_waste_weighing',
+                        'sandbox_additional_sale',
+                        'sandbox_order_picking',
+                    ]);
+                if (delMovErr) throw delMovErr;
+
+                const isSandbox = isSandboxMode();
+                const opCreatedAt = parseBogotaDate(targetOpDate).toISOString();
+
+                if (qualityStatus === 'red' || pickedQuantity > item.quantity) {
+                    const { data: wh, error: whErr } = await supabase
+                        .from('warehouses')
+                        .select('id')
+                        .limit(1)
+                        .maybeSingle();
+                    if (whErr) throw whErr;
+                    if (!wh?.id) throw new Error('No se encontró bodega activa para registrar Kardex.');
+
+                    if (qualityStatus === 'red') {
+                        const { error: insErr } = await supabase.from('inventory_movements').insert([
+                            {
+                                product_id: item.productId,
+                                warehouse_id: wh.id,
+                                quantity: -item.quantity,
+                                type: 'adjustment',
+                                status_to: 'in_process',
+                                notes: `Rechazo por calidad en alistamiento (${item.branchName})${nextNotes ? `: ${nextNotes}` : ''}`,
+                                reference_type: isSandbox ? 'sandbox_order_picking' : 'order_picking',
+                                reference_id: item.id,
+                                created_at: opCreatedAt,
+                            },
+                        ]);
+                        if (insErr) throw insErr;
+                    } else {
+                        const delta = Number((pickedQuantity - item.quantity).toFixed(2));
+                        if (delta > 0) {
+                            const { error: insErr } = await supabase.from('inventory_movements').insert([
+                                {
+                                    product_id: item.productId,
+                                    warehouse_id: wh.id,
+                                    quantity: -delta,
+                                    type: 'exit',
+                                    status_to: 'available',
+                                    notes: `[EXCEDENTE BÁSCULA COCKPIT] ${item.productName} (+${delta} ${item.remisionUnit})`,
+                                    reference_type: isSandbox ? 'sandbox_waste_weighing' : 'waste_weighing',
+                                    reference_id: item.id,
+                                    created_at: opCreatedAt,
+                                },
+                            ]);
+                            if (insErr) throw insErr;
+                        }
+                    }
+                }
+
+                // Portabilidad cliente/[id]: PQR automática no bloqueante si pickedQuantity < item.quantity (Single-Write, sin order_shortage)
+                if (pickedQuantity < item.quantity) {
+                    const missingQty = Number((item.quantity - pickedQuantity).toFixed(2));
+                    const subjectPrefix = `[Faltante Alistamiento - Escasez]: ${item.productName} (`;
+                    const { data: existingPqrs, error: pqrQueryErr } = await supabase
+                        .from('customer_service_pqrs')
+                        .select('id')
+                        .eq('order_id', item.orderId)
+                        .ilike('subject', `${subjectPrefix}%`)
+                        .limit(1);
+
+                    if (pqrQueryErr) {
+                        pushToast(`Alistado guardado; aviso: no se pudo verificar PQR (${pqrQueryErr.message})`, 'warning');
+                    } else if (!existingPqrs || existingPqrs.length === 0) {
+                        const { error: pqrInsErr } = await supabase.from('customer_service_pqrs').insert([
+                            {
+                                order_id: item.orderId,
+                                client_id: item.clientId || null,
+                                category: 'producto',
+                                type: 'queja',
+                                priority: 'urgent',
+                                status: 'pending',
+                                subject: `${subjectPrefix}${missingQty} ${item.remisionUnit})`,
+                                description: `Durante el alistamiento de ${item.branchName} se alistaron ${pickedQuantity} ${item.remisionUnit} de ${item.quantity} ${item.remisionUnit} solicitados. Faltante: ${missingQty} ${item.remisionUnit}.`,
+                                defect_category_l1: 'comercial_cliente',
+                                defect_subtype_l2: 'producto_agotado_plaza',
+                                imputed_responsible: 'proveedor',
+                            },
+                        ]);
+                        if (pqrInsErr) {
+                            pushToast(`Alistado guardado; aviso: PQR no creada (${pqrInsErr.message})`, 'warning');
+                        }
+                    }
+                }
+
+                // Optimistic local update
+                setAllItems((prev) =>
+                    prev.map((row) => {
+                        if (row.id !== item.id) return row;
+                        const nextComplete = pickedQuantity >= row.quantity || qualityStatus === 'red';
+                        return {
+                            ...row,
+                            pickedQuantity,
+                            qualityStatus,
+                            qualityNotes: nextNotes,
+                            pickedAt: nowIso,
+                            isComplete: nextComplete,
+                            tray: nextComplete ? 'completed' : row.hasNoStock ? 'missing' : 'ready',
+                        };
+                    })
+                );
+
+                // Broadcast delta a TV1 / TV2
+                if (boardChannelRef.current) {
+                    const sentAt = Date.now();
+                    boardChannelRef.current.send({
+                        type: 'broadcast',
+                        event: 'item-picked',
+                        payload: {
+                            order_item_id: item.id,
+                            order_id: item.orderId,
+                            product_id: item.productId,
+                            picked_quantity: pickedQuantity,
+                            quality_status: qualityStatus,
+                            sentAt,
+                        },
+                    });
+                    boardChannelRef.current.send({
+                        type: 'broadcast',
+                        event: 'refresh',
+                        payload: { sentAt },
+                    });
+                }
+
+                pushToast(
+                    `${item.productName}: ${pickedQuantity} ${item.remisionUnit} confirmado (${item.branchName})`,
+                    'success'
+                );
+                return true;
+            } catch (err: any) {
+                pushToast(`Error guardando alistamiento: ${err?.message || 'reintenta'}`, 'error');
+                return false;
+            } finally {
+                if (isMounted.current) setSavingId(null);
+            }
+        },
+        [savingId, pickedAtSupported, targetOpDate, pushToast]
+    );
+
+    return {
+        targetOpDate,
+        setTargetOpDate,
+        loading,
+        savingId,
+        allItems,
+        visibleItems,
+        truckRiskReport,
+        relayRecommendations,
+        toasts,
+        pushToast,
+        loadData,
+        confirmPickItem,
+    };
+}

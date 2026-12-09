@@ -15,6 +15,7 @@ import path from 'path';
 import crypto from 'crypto';
 import { verifySessionAndPermission } from '@/lib/auth';
 import { isSandboxMode, areSandboxExternalApisAllowed } from '@/lib/sandboxGuard';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import {
     classifyOrderGps,
@@ -1207,6 +1208,12 @@ export async function POST(request: Request) {
 
     } catch (error: any) {
         console.error('Optimizer API Error:', error);
+        await reportServerErrorToBlackBox({
+            source: 'api',
+            module: 'transport_optimize',
+            route: '/api/transport/optimize',
+            error,
+        });
         return NextResponse.json({
             type: 'https://frufresco.com/errors/optimizer-failure',
             title: 'Internal Server Error',

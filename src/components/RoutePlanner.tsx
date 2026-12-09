@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { isSandboxMode } from '@/lib/sandboxGuard';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
@@ -1050,6 +1051,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
 
         } catch (err: any) {
             console.warn('Optimization failed:', err);
+            reportErrorToBlackBox({ source: 'client', module: 'transport_route_planner', route: '/admin/transport', error: err });
             const msg = err?.message || 'Ocurrió un error al procesar las rutas.';
             setOptimizationError(msg);
             setOptimizerErrorBanner(msg);
@@ -1187,6 +1189,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
 
         } catch (err: any) {
             console.error('Error confirming routes:', err);
+            reportErrorToBlackBox({ source: 'client', module: 'transport_route_planner', route: '/admin/transport', error: err });
             const msg = err?.message || 'Error al confirmar las rutas';
             setConfirmationError(msg);
             setTimeout(() => setConfirmationError(null), 8000);

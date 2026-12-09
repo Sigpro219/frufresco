@@ -7,6 +7,7 @@ import { useParams, useRouter } from 'next/navigation';
 import ActivityLog from '@/components/ActivityLog';
 import { ArrowLeft, MapPin, Check, X, Map, CheckCircle2, Navigation, Smartphone } from 'lucide-react';
 import { useMobileGpsTracker } from '@/components/telemetry/MobileGpsTracker';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 
 interface RouteStop {
     id: string;
@@ -44,14 +45,16 @@ export default function RouteExecutionPage() {
             try {
                 setLoading(true);
 
-                const { data: routeInfo } = await supabase.from('routes').select('vehicle_plate').eq('id', id).single();
+                const { data: routeInfo, error: routeErr } = await supabase.from('routes').select('vehicle_plate').eq('id', id).single();
+                if (routeErr) throw routeErr;
                 if (routeInfo?.vehicle_plate) {
                     setPlate(routeInfo.vehicle_plate);
-                    const { data: fv } = await supabase
+                    const { data: fv, error: fvErr } = await supabase
                         .from('fleet_vehicles')
                         .select('tracking_source, last_gps_sync, gps_imei')
                         .ilike('plate', routeInfo.vehicle_plate)
                         .maybeSingle();
+                    if (fvErr) throw fvErr;
                     const recentHw = Boolean(
                         fv?.gps_imei &&
                         fv?.tracking_source === 'hardware_gps' &&
@@ -102,6 +105,7 @@ export default function RouteExecutionPage() {
                 if (isAbortError(err)) return;
 
                 console.error('Error fetching stops:', error.message || error);
+                reportErrorToBlackBox({ source: 'ops', module: 'ops_driver_route_map', route: `/ops/driver/route-map/${String(id)}`, error: err });
             } finally {
                 if (isMounted.current) setLoading(false);
             }
@@ -112,7 +116,7 @@ export default function RouteExecutionPage() {
         return () => { isMounted.current = false; };
     }, [id]);
 
-    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: '#9CA3AF' }}>Cargando mapa de ruta...</div>;
+    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--ops-text-muted)' }}>Cargando mapa de ruta...</div>;
 
     const nextStop = stops.find(s => s.status === 'pending');
     const completedStops = stops.filter(s => s.status === 'delivered' || s.status === 'failed').length;
@@ -130,15 +134,15 @@ export default function RouteExecutionPage() {
     };
 
     return (
-        <div style={{ padding: '1rem', paddingBottom: '7rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: '#090D16', color: 'white' }}>
+        <div style={{ padding: '1rem', paddingBottom: '7rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)' }}>
             <header style={{ marginBottom: '1.5rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                     <button 
                         onClick={() => router.push('/ops/driver')} 
                         style={{ 
-                            background: 'rgba(255, 255, 255, 0.05)', 
-                            border: '1px solid rgba(255, 255, 255, 0.08)', 
-                            color: 'white', 
+                            background: 'var(--ops-chip-bg)', 
+                            border: '1px solid var(--ops-border)', 
+                            color: 'var(--ops-text)', 
                             padding: '0.6rem', 
                             borderRadius: '12px',
                             cursor: 'pointer',

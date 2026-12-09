@@ -3,6 +3,7 @@ import { z } from 'zod';
 import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { verifySessionAndPermission } from '@/lib/auth';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
@@ -399,6 +400,12 @@ export async function POST(request: Request) {
 
     } catch (error: any) {
         console.error('Error in confirm routes API:', error);
+        await reportServerErrorToBlackBox({
+            source: 'api',
+            module: 'transport_confirm',
+            route: '/api/transport/confirm',
+            error,
+        });
         return NextResponse.json({
             type: 'https://frufresco.com/errors/confirm-routes-failure',
             title: 'Internal Server Error',

@@ -75,6 +75,7 @@ interface RecogidaDispatchPanelProps {
   reassigningId: string | null;
   onAssignPackage: (purchaseIds: string[], targetUserId: string) => Promise<boolean>;
   onReassignDispatch: (dispatchId: string, targetUserId: string) => Promise<void>;
+  urgentSeverityByProduct?: Map<string, 'red' | 'amber'>;
 }
 
 const BODEGA_PALETTE = [
@@ -116,6 +117,7 @@ export default function RecogidaDispatchPanel({
   reassigningId,
   onAssignPackage,
   onReassignDispatch,
+  urgentSeverityByProduct,
 }: RecogidaDispatchPanelProps) {
   const [groups, setGroups] = useState<DraftGroup[]>([]);
   const [groupTargets, setGroupTargets] = useState<Record<string, string>>({});
@@ -997,10 +999,40 @@ export default function RecogidaDispatchPanel({
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '0.35rem',
+                        flexWrap: 'wrap',
                       }}
                     >
-                      {acct ? `${acct} ` : ''}
-                      {(item.product?.name || 'PRODUCTO').toUpperCase()}
+                      <span>
+                        {acct ? `${acct} ` : ''}
+                        {(item.product?.name || 'PRODUCTO').toUpperCase()}
+                      </span>
+                      {urgentSeverityByProduct?.has(item.product_id) && (
+                        <span
+                          style={{
+                            padding: '0.1rem 0.42rem',
+                            borderRadius: '999px',
+                            backgroundColor:
+                              urgentSeverityByProduct.get(item.product_id) === 'red'
+                                ? 'var(--ops-card-danger-bg)'
+                                : 'var(--ops-card-partial-bg)',
+                            color:
+                              urgentSeverityByProduct.get(item.product_id) === 'red'
+                                ? 'var(--ops-badge-danger-text)'
+                                : 'var(--ops-badge-warn-text)',
+                            border:
+                              urgentSeverityByProduct.get(item.product_id) === 'red'
+                                ? '1px solid var(--ops-badge-danger-text)'
+                                : '1px solid var(--ops-badge-warn-text)',
+                            fontSize: '0.66rem',
+                            fontWeight: 900,
+                          }}
+                        >
+                          CAMIÓN EN RIESGO
+                        </span>
+                      )}
                     </div>
                     <div
                       style={{

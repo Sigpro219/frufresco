@@ -199,7 +199,7 @@ export const permissionTree: TreeNode[] = [
         label: '2.5 Alistamiento (Picking)',
         level: 2,
         children: [
-          { id: 'ops.picking.terminal', label: '2.5.1 Terminal de Alistamiento (Básculas)', level: 3 },
+          { id: 'ops.picking.terminal', label: '2.5.1 Cockpit de Alistamiento (Básculas)', level: 3 },
           { id: 'ops.picking.dashboard', label: '2.5.2 Tablero de Eficiencia del Equipo', level: 3 },
           { id: 'ops.picking.category:ALISTAMIENTO ABARROTES Y FRUTOS SECOS', label: '2.5.3 Mesa: Abarrotes y Frutos Secos', level: 4 },
           { id: 'ops.picking.category:ALISTAMIENTO AGUACATES', label: '2.5.4 Mesa: Aguacates', level: 4 },

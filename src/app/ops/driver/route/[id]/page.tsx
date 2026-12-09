@@ -7,7 +7,8 @@ import { useParams, useRouter } from 'next/navigation';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
 import { useMobileGpsTracker } from '@/components/telemetry/MobileGpsTracker';
-import { ArrowLeft, Package, Check, Navigation, Info, Lock, Zap, ShieldAlert } from 'lucide-react';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
+import { ArrowLeft, Package, Check, Navigation, Info, Lock, Zap, ShieldAlert, X } from 'lucide-react';
 
 interface RouteStop {
     id: string;
@@ -44,6 +45,9 @@ export default function LoadVerificationPage() {
     const [hasHardwareGps, setHasHardwareGps] = useState<boolean>(true);
     const [isCertified, setIsCertified] = useState<boolean>(false);
     const [canBypass, setCanBypass] = useState<boolean>(false);
+    const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const [pendingForceStopId, setPendingForceStopId] = useState<{ id: string; customerName: string } | null>(null);
+    const [showBypassConfirm, setShowBypassConfirm] = useState(false);
     const isMounted = useRef(true);
 
     useMobileGpsTracker({
@@ -51,8 +55,8 @@ export default function LoadVerificationPage() {
         enabled: Boolean(routePlate) && !hasHardwareGps && routeStatus !== 'completed'
     });
 
-    const toggleStop = (id: string) => {
-        const stop = stops.find(s => s.id === id);
+    const toggleStop = (stopId: string, forcePending = false) => {
+        const stop = stops.find(s => s.id === stopId);
         if (!stop) return;
 
         const items = stop.orders?.order_items || [];
@@ -61,21 +65,23 @@ export default function LoadVerificationPage() {
 
         // Si el muelle ya certificó la ruta (incluso por Planilla Papel donde picked_quantity puede ser 0), permitir el cargue
         if (items.length > 0 && !hasStartedPicking && !isCertified && routeStatus !== 'rectified') {
-            alert(`ERROR DE CARGUE: El pedido de ${stop.orders?.customer_name} no ha sido alistado en bodega ni certificado en muelle.`);
+            setFeedbackBanner({
+                type: 'error',
+                text: `ERROR DE CARGUE: El pedido de ${stop.orders?.customer_name} no ha sido alistado en bodega ni certificado en muelle.`,
+            });
             return;
         }
 
         // Warn if partially unpicked (only when not certified by paper sheet)
-        if (hasPendingItems && !loadedStops.has(id) && !isCertified && routeStatus !== 'rectified') {
-            if (!confirm(`ALERTA: El pedido de ${stop.orders?.customer_name} tiene artículos sin alistar (0 Kg). ¿Confirmas que deseas cargarlo de todas formas?`)) {
-                return;
-            }
+        if (!forcePending && hasPendingItems && !loadedStops.has(stopId) && !isCertified && routeStatus !== 'rectified') {
+            setPendingForceStopId({ id: stopId, customerName: stop.orders?.customer_name || 'Cliente' });
+            return;
         }
 
         setLoadedStops(prev => {
             const next = new Set(prev);
-            if (next.has(id)) next.delete(id);
-            else next.add(id);
+            if (next.has(stopId)) next.delete(stopId);
+            else next.add(stopId);
             return next;
         });
     };
@@ -187,21 +193,20 @@ export default function LoadVerificationPage() {
         return () => { isMounted.current = false; };
     }, [id, fetchRouteData]);
 
-    const handleConfirmLoading = async (isBypass: boolean = false) => {
+    const handleConfirmLoading = async (isBypass: boolean = false, bypassConfirmed = false) => {
         if (!isBypass && loadedStops.size < stops.length) {
-            alert('Por favor valida todos los pedidos antes de iniciar.');
+            setFeedbackBanner({ type: 'error', text: 'Por favor valida todos los pedidos antes de iniciar.' });
             return;
         }
 
         if (!isBypass && !isCertified && routeStatus !== 'rectified') {
-            alert('VETO DE DESPACHO: La ruta no ha sido certificada ni precintada en muelle de salida (/ops/rectificacion).');
+            setFeedbackBanner({ type: 'error', text: 'VETO DE DESPACHO: La ruta no ha sido certificada en muelle de salida (/ops/rectificacion).' });
             return;
         }
 
-        if (isBypass) {
-            if (!confirm('MODO PRUEBAS / SANDBOX:\n¿Deseas forzar el inicio de la ruta sin esperar la certificación física en muelle? Esta acción quedará registrada en auditoría.')) {
-                return;
-            }
+        if (isBypass && !bypassConfirmed) {
+            setShowBypassConfirm(true);
+            return;
         }
 
         try {
@@ -254,13 +259,14 @@ export default function LoadVerificationPage() {
             router.push(`/ops/driver/route-map/${id}`);
         } catch (err) {
             console.error('Error confirming load:', err);
-            (window as any).showToast?.('Error al confirmar cargue', 'error');
+            reportErrorToBlackBox({ source: 'ops', module: 'ops_driver_route', route: `/ops/driver/route/${String(id)}`, error: err });
+            setFeedbackBanner({ type: 'error', text: 'Error al confirmar cargue.' });
         } finally {
             setSaving(false);
         }
     };
 
-    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: '#9CA3AF' }}>Validando carga...</div>;
+    if (loading) return <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--ops-text-muted)' }}>Validando carga...</div>;
 
     const totalOrders = stops.length;
     // LIFO Logic: Sort reverse sequence for packing
@@ -268,15 +274,38 @@ export default function LoadVerificationPage() {
     const allLoaded = loadedStops.size === stops.length;
     
     return (
-        <div style={{ padding: '1rem', paddingBottom: '9rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: '#090D16' }}>
+        <div style={{ padding: '1rem', paddingBottom: '9rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)' }}>
+            {feedbackBanner && (
+                <div
+                    style={{
+                        marginBottom: '1rem',
+                        padding: '0.75rem 0.9rem',
+                        borderRadius: '12px',
+                        border: `1.5px solid ${feedbackBanner.type === 'error' ? '#EF4444' : '#10B981'}`,
+                        backgroundColor: feedbackBanner.type === 'error' ? 'var(--ops-card-danger-bg)' : 'var(--ops-pill-done-bg)',
+                        color: feedbackBanner.type === 'error' ? '#EF4444' : 'var(--ops-pill-done-text)',
+                        fontWeight: 800,
+                        fontSize: '0.84rem',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: '0.5rem',
+                    }}
+                >
+                    <span>{feedbackBanner.text}</span>
+                    <button type="button" onClick={() => setFeedbackBanner(null)} style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer' }}>
+                        <X size={15} />
+                    </button>
+                </div>
+            )}
             <header style={{ marginBottom: '1.5rem' }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '1rem' }}>
                     <button 
                         onClick={() => router.back()} 
                         style={{ 
-                            background: 'rgba(255, 255, 255, 0.05)', 
-                            border: '1px solid rgba(255, 255, 255, 0.08)', 
-                            color: 'white', 
+                            background: 'var(--ops-chip-bg)', 
+                            border: '1px solid var(--ops-border)', 
+                            color: 'var(--ops-text)', 
                             padding: '0.6rem', 
                             borderRadius: '12px',
                             cursor: 'pointer',
@@ -287,7 +316,7 @@ export default function LoadVerificationPage() {
                     >
                         <ArrowLeft size={18} />
                     </button>
-                    <h1 style={{ fontSize: '1.4rem', fontWeight: '900', margin: 0, color: 'white', letterSpacing: '-0.3px' }}>
+                    <h1 style={{ fontSize: '1.4rem', fontWeight: '900', margin: 0, color: 'var(--ops-text)', letterSpacing: '-0.3px' }}>
                         Validación de <span style={{ color: '#059669' }}>Cargue</span>
                     </h1>
                 </div>
@@ -309,7 +338,7 @@ export default function LoadVerificationPage() {
                         <Lock size={22} style={{ color: '#EF4444', flexShrink: 0 }} />
                         <div>
                             <div style={{ fontWeight: '800', color: '#F87171', marginBottom: '2px' }}>VETO DE DESPACHO EN MUELLE</div>
-                            <div style={{ opacity: 0.9 }}>Ruta pendiente de rectificación física y precinto numerado de seguridad (/ops/rectificacion).</div>
+                            <div style={{ opacity: 0.9 }}>Ruta pendiente de rectificación física en muelle de salida (/ops/rectificacion).</div>
                         </div>
                     </div>
                 )}
@@ -376,7 +405,7 @@ export default function LoadVerificationPage() {
                                     {loadedStops.has(stop.id) && <Check size={16} />}
                                 </div>
                                 <div>
-                                    <div style={{ fontSize: '1.1rem', fontWeight: '800', color: 'white' }}>{stop.orders?.customer_name}</div>
+                                    <div style={{ fontSize: '1.1rem', fontWeight: '800', color: 'var(--ops-text)' }}>{stop.orders?.customer_name}</div>
                                     <div style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '2px' }}>Parada #{stop.sequence_number} de la ruta</div>
                                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
                                         {stop.orders?.warehouse_spaces && stop.orders.warehouse_spaces.length > 0 && (
@@ -443,12 +472,12 @@ export default function LoadVerificationPage() {
                 left: '1rem', 
                 right: '1rem', 
                 padding: '1rem', 
-                backgroundColor: 'rgba(9, 13, 22, 0.95)', 
+                backgroundColor: 'var(--ops-hud-bg)', 
                 backdropFilter: 'blur(20px)', 
                 borderRadius: '20px',
-                border: '1px solid rgba(255, 255, 255, 0.08)',
+                border: '1px solid var(--ops-border)',
                 zIndex: 101, 
-                boxShadow: '0 -10px 30px rgba(0,0,0,0.6)'
+                boxShadow: '0 -10px 30px rgba(0,0,0,0.35)'
             }}>
                 {canBypass && (!isCertified && routeStatus !== 'rectified') && (
                     <button 
@@ -503,7 +532,7 @@ export default function LoadVerificationPage() {
                     {saving ? 'PROCESANDO...' : (!isCertified && routeStatus !== 'rectified') ? (
                         <>
                             <Lock size={18} />
-                            <span>BLOQUEADO: ESPERANDO PRECINTO DE RECTIFICACIÓN</span>
+                            <span>BLOQUEADO: ESPERANDO CERTIFICACIÓN DE RECTIFICACIÓN</span>
                         </>
                     ) : allLoaded ? (
                         <>
@@ -513,6 +542,36 @@ export default function LoadVerificationPage() {
                     ) : `FALTAN ${totalOrders - loadedStops.size} PEDIDOS`}
                 </button>
             </div>
+
+            {pendingForceStopId && (
+                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.65)', zIndex: 130, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                    <div style={{ width: '100%', maxWidth: '420px', backgroundColor: 'var(--ops-surface)', border: '1.5px solid var(--ops-border)', borderRadius: '16px', padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                        <div style={{ fontWeight: 900, fontSize: '1rem', color: 'var(--ops-text)' }}>Pedido con artículos en 0 Kg</div>
+                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ops-text-secondary)' }}>
+                            El pedido de {pendingForceStopId.customerName} tiene artículos sin alistar (0 Kg). ¿Confirmas que deseas cargarlo de todas formas?
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
+                            <button type="button" onClick={() => setPendingForceStopId(null)} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)', color: 'var(--ops-text)', fontWeight: 800, cursor: 'pointer' }}>Cancelar</button>
+                            <button type="button" onClick={() => { const sid = pendingForceStopId.id; setPendingForceStopId(null); toggleStop(sid, true); }} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#F59E0B', color: '#0F172A', fontWeight: 900, cursor: 'pointer' }}>Cargar igual</button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showBypassConfirm && (
+                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.65)', zIndex: 130, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                    <div style={{ width: '100%', maxWidth: '420px', backgroundColor: 'var(--ops-surface)', border: '1.5px solid var(--ops-border)', borderRadius: '16px', padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                        <div style={{ fontWeight: 900, fontSize: '1rem', color: 'var(--ops-text)' }}>Modo Pruebas / Sandbox</div>
+                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ops-text-secondary)' }}>
+                            ¿Deseas forzar el inicio de la ruta sin esperar la certificación física en muelle? Esta acción quedará registrada en auditoría.
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
+                            <button type="button" onClick={() => setShowBypassConfirm(false)} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)', color: 'var(--ops-text)', fontWeight: 800, cursor: 'pointer' }}>Cancelar</button>
+                            <button type="button" onClick={() => { setShowBypassConfirm(false); void handleConfirmLoading(true, true); }} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#F59E0B', color: '#0F172A', fontWeight: 900, cursor: 'pointer' }}>Forzar salida</button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             <style jsx>{`
                 .stop-card {

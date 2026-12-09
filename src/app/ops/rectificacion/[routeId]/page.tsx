@@ -6,8 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
-import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
-import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
+import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { 
   ArrowLeft, 
@@ -40,6 +39,7 @@ interface MerchandiseItem {
     checked: boolean;
     is_shortage?: boolean;
     actual_quantity?: number;
+    initial_picked_quantity?: number;
     shortage_reason?: string;
 }
 
@@ -91,6 +91,7 @@ export default function RouteRectificationDetailPage() {
     const [showCertificationModal, setShowCertificationModal] = useState(false);
     const [certifiedAgreed, setCertifiedAgreed] = useState(false);
     const [submittingCertification, setSubmittingCertification] = useState(false);
+    const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     // Autocompletar nombre de usuario desde la sesión activa
     useEffect(() => {
@@ -154,18 +155,23 @@ export default function RouteRectificationDetailPage() {
                             : (prof.contact_name || prof.company_name || 'Cliente Hogar');
                         
                         const rawItems = ord.order_items || [];
-                        const mappedItems: MerchandiseItem[] = rawItems.map((itm: any) => ({
-                            id: itm.id,
-                            product_id: itm.product_id,
-                            product_name: itm.products?.accounting_id ? `#${itm.products.accounting_id} ${itm.products?.name || 'Producto'}` : (itm.products?.name || 'Producto'),
-                            quantity: Number(itm.quantity ?? 0),
-                            unit: itm.unit || itm.products?.unit_of_measure || 'Kg',
-                            unit_price: Number(itm.unit_price) || 0,
-                            checked: false,
-                            is_shortage: false,
-                            actual_quantity: itm.picked_quantity !== null && itm.picked_quantity !== undefined ? Number(itm.picked_quantity) : Number(itm.quantity ?? 0),
-                            shortage_reason: ''
-                        }));
+                        const mappedItems: MerchandiseItem[] = rawItems.map((itm: any) => {
+                            const hasPicked = itm.picked_quantity !== null && itm.picked_quantity !== undefined;
+                            const pickedNum = hasPicked ? Number(itm.picked_quantity) : undefined;
+                            return {
+                                id: itm.id,
+                                product_id: itm.product_id,
+                                product_name: itm.products?.accounting_id ? `#${itm.products.accounting_id} ${itm.products?.name || 'Producto'}` : (itm.products?.name || 'Producto'),
+                                quantity: Number(itm.quantity ?? 0),
+                                unit: itm.unit || itm.products?.unit_of_measure || 'Kg',
+                                unit_price: Number(itm.unit_price) || 0,
+                                checked: false,
+                                is_shortage: false,
+                                initial_picked_quantity: pickedNum,
+                                actual_quantity: pickedNum !== undefined ? pickedNum : Number(itm.quantity ?? 0),
+                                shortage_reason: ''
+                            };
+                        });
 
                         const label = getOrderSpaceDisplayLabel(ord, allOrdersInRoute);
                         const spaceLabel = label !== 'S/A' ? `ESP ${label}` : 'Sin Espacio';
@@ -178,7 +184,7 @@ export default function RouteRectificationDetailPage() {
                             customer_name: custName,
                             stop_number: rs.sequence_number || (routeStopsData.length - idx),
                             location: spaceLabel,
-                            crates_count: ord.crates_count || 10,
+                            crates_count: Number(ord.crates_count ?? 0),
                             is_invoiced_fac_imp: Boolean(ord.billing_cut_id || ord.invoice_id),
                             is_off_agreement_split: Boolean(ord.logistics_data?.is_off_agreement_split),
                             is_validated: false,
@@ -194,6 +200,14 @@ export default function RouteRectificationDetailPage() {
             setStops(loadedStops);
         } catch (e) {
             console.error('Error loading route rectification details:', e);
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_rectificacion',
+                route: `/ops/rectificacion/${String(routeId)}`,
+                error: e,
+                userId: profile?.id || null,
+                userRole: profile?.role || null,
+            });
         } finally {
             setLoading(false);
         }
@@ -217,10 +231,14 @@ export default function RouteRectificationDetailPage() {
                         };
                     }
                     const newChecked = !item.checked;
+                    const preservedPicked =
+                        item.initial_picked_quantity !== undefined && item.initial_picked_quantity > 0
+                            ? Math.min(item.quantity, item.initial_picked_quantity)
+                            : item.quantity;
                     return { 
                         ...item, 
                         checked: newChecked,
-                        actual_quantity: newChecked ? item.quantity : 0 
+                        actual_quantity: newChecked ? preservedPicked : (item.initial_picked_quantity ?? item.quantity)
                     };
                 }
                 return item;
@@ -316,30 +334,107 @@ export default function RouteRectificationDetailPage() {
         }));
     };
 
-    // Validar pedido completo digitalmente (100% conforme)
+    // Validar pedido completo digitalmente (100% conforme), preservando ítems ya declarados con faltante
     const validateWholeOrder = (stopId: string) => {
         setStops(prev => prev.map(stop => {
             if (stop.id !== stopId) return stop;
             const newStatus = !stop.is_validated;
+            const updatedItems = stop.items.map(i => {
+                if (newStatus && i.is_shortage) {
+                    return i;
+                }
+                return {
+                    ...i,
+                    checked: newStatus,
+                    is_shortage: false,
+                    actual_quantity: i.initial_picked_quantity !== undefined && i.initial_picked_quantity > 0
+                        ? Math.min(i.quantity, i.initial_picked_quantity)
+                        : i.quantity,
+                    shortage_reason: ''
+                };
+            });
             return {
                 ...stop,
                 is_validated: newStatus,
-                has_shortages: false,
-                items: stop.items.map(i => ({ 
-                    ...i, 
-                    checked: newStatus,
-                    is_shortage: false,
-                    actual_quantity: i.quantity,
-                    shortage_reason: ''
-                }))
+                has_shortages: updatedItems.some(i => i.is_shortage),
+                items: updatedItems
             };
         }));
     };
 
-    // Reimprimir remisión física neta en caliente
-    const handlePrintRemision = (orderId: string) => {
-        const url = `/admin/orders/contingency-print?mode=remissions&orderIds=${orderId}`;
+    // Persistir faltantes en BD antes de abrir la reimpresión de remisiones
+    const persistShortagesAndOpenRemisions = async (
+        orderIds: string[],
+        shortagesPayload: Array<Record<string, unknown>>
+    ) => {
+        if (orderIds.length === 0) return;
+        if (shortagesPayload.length > 0) {
+            try {
+                const { data: { session } } = await supabase.auth.getSession();
+                const res = await fetch('/api/ops/rectificacion/certify', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                    },
+                    body: JSON.stringify({
+                        routeId: String(routeId),
+                        action: 'save_shortages',
+                        vehiclePlate,
+                        shortages: shortagesPayload,
+                    }),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(json?.error || `HTTP ${res.status}`);
+                }
+            } catch (err: any) {
+                reportErrorToBlackBox({
+                    source: 'ops',
+                    module: 'ops_rectificacion',
+                    route: `/ops/rectificacion/${String(routeId)}`,
+                    error: err,
+                    userId: profile?.id || null,
+                    userRole: profile?.role || null,
+                });
+                setFeedbackBanner({
+                    type: 'error',
+                    text: `Error guardando faltantes antes de imprimir: ${err?.message || 'Error desconocido'}`,
+                });
+                return;
+            }
+        }
+
+        const url = `/admin/orders/contingency-print?mode=remissions&orderIds=${orderIds.join(',')}`;
         window.open(url, '_blank');
+    };
+
+    // Reimprimir remisión física neta en caliente (persistiendo faltantes primero si aplica)
+    const handlePrintRemision = async (orderId: string) => {
+        const targetStop = stops.find(s => s.order_id === orderId);
+        const stopShortages = (targetStop?.items || [])
+            .filter(i => i.is_shortage)
+            .map(i => ({
+                stop_id: targetStop?.id,
+                stop_number: targetStop?.stop_number,
+                customer_name: targetStop?.customer_name,
+                order_id: orderId,
+                sequence_id: targetStop?.sequence_id,
+                client_id: targetStop?.client_id,
+                is_invoiced_fac_imp: Boolean(targetStop?.is_invoiced_fac_imp),
+                is_off_agreement_split: Boolean(targetStop?.is_off_agreement_split),
+                item_id: i.id,
+                product_id: i.product_id,
+                product_name: i.product_name,
+                original_quantity: i.quantity,
+                actual_quantity: i.actual_quantity ?? 0,
+                missing_quantity: i.quantity - (i.actual_quantity ?? 0),
+                unit: i.unit,
+                unit_price: i.unit_price || 0,
+                reason: i.shortage_reason || 'Desabastecimiento en Plaza / Agotado Corabastos',
+            }));
+
+        await persistShortagesAndOpenRemisions([orderId], stopShortages);
     };
 
     // Subir foto de la planilla física en papel a Supabase Storage (evitar Base64 en BD)
@@ -364,7 +459,18 @@ export default function RouteRectificationDetailPage() {
             setPaperPhotoUrl(publicUrl);
         } catch (err) {
             console.error('Error subiendo planilla a Storage:', err);
-            alert('Error al subir la foto de la planilla. Verifica tu conexión.');
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_rectificacion',
+                route: `/ops/rectificacion/${String(routeId)}`,
+                error: err,
+                userId: profile?.id || null,
+                userRole: profile?.role || null,
+            });
+            setFeedbackBanner({
+                type: 'error',
+                text: 'Error al subir la foto de la planilla. Verifica tu conexión.',
+            });
         } finally {
             setUploadingPhoto(false);
         }
@@ -373,11 +479,11 @@ export default function RouteRectificationDetailPage() {
     // Paso 1: Confirmar Anexo de Foto en Papel -> Pasar a Pantalla de Certificación
     const proceedToCertificationFromPaper = () => {
         if (!checkerName.trim()) {
-            alert('Por favor confirma el nombre de la persona responsable.');
+            setFeedbackBanner({ type: 'error', text: 'Por favor confirma el nombre de la persona responsable.' });
             return;
         }
         if (!paperPhotoUrl) {
-            alert('Por favor adjunta una foto de la planilla física de cargue.');
+            setFeedbackBanner({ type: 'error', text: 'Por favor adjunta una foto de la planilla física de cargue.' });
             return;
         }
 
@@ -424,161 +530,67 @@ export default function RouteRectificationDetailPage() {
             }))
     );
 
-    // Paso 2: Finalizar Certificación en Base de Datos y Liberar a Transporte
+    // Paso 2: Finalizar Certificación vía API servidor y Liberar a Transporte
     const finalizeCertification = async () => {
         if (!certifiedAgreed) {
-            alert('Debes marcar la casilla de certificación formal para liberar la ruta.');
+            setFeedbackBanner({
+                type: 'error',
+                text: 'Debes marcar la casilla de certificación formal para liberar la ruta.',
+            });
             return;
         }
 
         setSubmittingCertification(true);
         try {
-            const now = new Date().toISOString();
             const mode = paperPhotoUrl ? 'paper' : 'digital';
-            const activeShift = await fetchActiveShiftClient();
-            const isMirrorMode = activeShift?.mode === 'manual_mirror';
+            const { data: { session } } = await supabase.auth.getSession();
 
-            // 1. Radicación de Novedades de Escasez en Gestión de Calidad (Shift-Left)
-            // En Modo Espejo (manual_mirror), no duplicamos billing_returns ni mutamos facturas/totales reales
-            if (!isMirrorMode && allShortages.length > 0) {
-                const ordersToRecalc = new Set<string>();
-
-                for (const shortage of allShortages) {
-                    try {
-                        const dedupKey = `rectificacion_${shortage.order_id}_${shortage.product_id || shortage.item_id}`;
-                        // a. Inserción en billing_returns (para Nota Crédito ADJ si es FAC-IMP, o trazabilidad si es Remisión)
-                        const brPayload: Record<string, any> = {
-                            order_id: shortage.order_id,
-                            product_id: shortage.product_id || null,
-                            quantity_returned: shortage.missing_quantity,
-                            reason: `[Faltante Cargue Muelle${shortage.is_invoiced_fac_imp ? ' · FAC-IMP Nota Crédito ADJ' : ''}]: ${shortage.reason} | Parada #${shortage.stop_number} | Ruta ${vehiclePlate}`,
-                            status: 'pending_review',
-                            source: 'rectificacion_muelle',
-                            dedup_key: dedupKey
-                        };
-                        let { error: brErr } = await supabase.from('billing_returns').insert(brPayload);
-                        if (brErr && brErr.code !== '23505') {
-                            throw brErr;
-                        }
-
-                        // b. Inserción en customer_service_pqrs con tag RCA estándar
-                        const rcaTag = buildRcaMetadataTag({
-                            categoryL1: 'comercial_cliente',
-                            subtypeL2: 'producto_agotado_plaza',
-                            responsible: 'proveedor',
-                            notes: `Faltante en rectificación de muelle (${shortage.is_invoiced_fac_imp ? 'FAC-IMP inmutable -> NC ADJ' : 'Remisión ajustada'})`
-                        });
-                        const { error: pqrsErr } = await supabase.from('customer_service_pqrs').insert({
-                            client_id: shortage.client_id || null,
-                            order_id: shortage.order_id,
-                            type: 'reclamo',
-                            category: 'producto',
-                            priority: 'high',
-                            subject: `[Escasez Muelle] Faltante por Agotado: ${shortage.product_name} - Pedido #${shortage.sequence_id || shortage.order_id.substring(0, 8)}`,
-                            description: `En la rectificación de cargue de la ruta ${vehiclePlate} (Parada #${shortage.stop_number} - ${shortage.customer_name}) se detectó faltante de ${shortage.missing_quantity} ${shortage.unit} de ${shortage.product_name}. Cantidad cargada: ${shortage.actual_quantity} ${shortage.unit}.\n\n${rcaTag}`,
-                            status: 'pending'
-                        });
-                        if (pqrsErr) throw pqrsErr;
-
-                        // c. Protección Fiscal FAC-IMP & Split $0: solo mutar order_items si NO es FAC-IMP facturada en Corte PM y NO es Split $0
-                        if (!shortage.is_invoiced_fac_imp && !shortage.is_off_agreement_split && shortage.item_id) {
-                            const { error: itemUpdErr } = await supabase.from('order_items').update({
-                                picked_quantity: shortage.actual_quantity,
-                                quantity: shortage.actual_quantity
-                            }).eq('id', shortage.item_id);
-                            if (itemUpdErr) throw itemUpdErr;
-                            ordersToRecalc.add(shortage.order_id);
-                        }
-                    } catch (shortageErr) {
-                        console.error('Error registrando novedad de escasez en muelle:', shortageErr);
-                        throw shortageErr;
-                    }
-                }
-
-                // Recalcular subtotal, tax y total en cabecera orders para Remisiones ajustadas (preservando IVA)
-                for (const ordId of Array.from(ordersToRecalc)) {
-                    const { data: ordItems, error: fetchItemsErr } = await supabase
-                        .from('order_items')
-                        .select('quantity, unit_price, products(iva_rate)')
-                        .eq('order_id', ordId);
-                    if (fetchItemsErr) throw fetchItemsErr;
-                    if (ordItems && ordItems.length > 0) {
-                        let newTotal = 0;
-                        let newTax = 0;
-                        for (const it of ordItems as any[]) {
-                            const qty = Number(it.quantity) || 0;
-                            const price = Number(it.unit_price) || 0;
-                            const lineTotal = qty * price;
-                            const prodObj = Array.isArray(it.products) ? it.products[0] : it.products;
-                            const ivaRate = Number(prodObj?.iva_rate || 0);
-                            newTotal += lineTotal;
-                            if (ivaRate > 0) {
-                                newTax += lineTotal * (ivaRate / (100 + ivaRate));
-                            }
-                        }
-                        const roundedTotal = Math.round(newTotal);
-                        const roundedTax = Math.round(newTax);
-                        const roundedSub = roundedTotal - roundedTax;
-                        const { error: ordRecalcErr } = await supabase
-                            .from('orders')
-                            .update({ subtotal: roundedSub, tax: roundedTax, total: roundedTotal })
-                            .eq('id', ordId);
-                        if (ordRecalcErr) throw ordRecalcErr;
-                    }
-                }
-            }
-
-            // 2. Actualizar la ruta en Supabase con auditoría, estado de rectificación y bandera de faltantes
-            const { error: routeUpdErr } = await supabase
-                .from('routes')
-                .update({ 
-                    status: 'rectified',
-                    check_evidence_url: paperPhotoUrl || null,
-                    check_mode: mode,
-                    rectified_by_id: profile?.id || null,
-                    rectified_by_name: checkerName || profile?.contact_name || 'Usuario Activo',
-                    rectified_at: now,
-                    is_certified_complete: true,
-                    has_shortages: allShortages.length > 0,
-                    shortages_summary: allShortages.length > 0 ? allShortages : null
-                })
-                .eq('id', routeId);
-            if (routeUpdErr) throw routeUpdErr;
-
-            // 3. Regla Anti-Contagio RED-16 (Escenario 477 §1):
-            // Nunca escribir 'ready_for_dispatch' en orders.status (ocultaría pedidos en planillas manuales).
-            // En manual_mirror NO mutamos orders.status; en digital_native solo promovemos 'para_compra' a 'picking'.
-            if (!isMirrorMode) {
-                const { data: routeStops, error: stopsFetchErr } = await supabase
-                    .from('route_stops')
-                    .select('order_id, orders:order_id(status)')
-                    .eq('route_id', routeId);
-                if (stopsFetchErr) throw stopsFetchErr;
-
-                const toPromoteIds = (routeStops || [])
-                    .filter((s: any) => s.order_id && s.orders?.status === 'para_compra')
-                    .map((s: any) => s.order_id);
-
-                if (toPromoteIds.length > 0) {
-                    const { error: ordStatErr } = await supabase
-                        .from('orders')
-                        .update({ status: 'picking' })
-                        .in('id', toPromoteIds);
-                    if (ordStatErr) throw ordStatErr;
-                }
+            const res = await fetch('/api/ops/rectificacion/certify', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                    routeId: String(routeId),
+                    action: 'certify',
+                    vehiclePlate,
+                    checkerName: checkerName || profile?.contact_name || 'Usuario Activo',
+                    paperPhotoUrl: paperPhotoUrl || null,
+                    checkMode: mode,
+                    shortages: allShortages,
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(json?.error || `HTTP ${res.status}`);
             }
 
             setShowCertificationModal(false);
-            
             const shortageMsg = allShortages.length > 0
-                ? `\n\nSe radicaron automáticamente ${allShortages.length} novedades de escasez en Gestión de Calidad (RCA: Agotado en Plaza) y se ajustaron las remisiones para facturación neta.`
+                ? ` Se radicaron ${allShortages.length} novedades de escasez en Calidad y se ajustaron las remisiones.`
                 : '';
-
-            alert(`¡CERTIFICACIÓN EXITOSA!\n\nLa ruta ${vehiclePlate} ha sido validada por ${checkerName || 'el usuario'} y liberada a Transporte.${shortageMsg}`);
-            router.push('/ops/driver');
+            setFeedbackBanner({
+                type: 'success',
+                text: `¡Certificación exitosa! La ruta ${vehiclePlate} fue liberada a Transporte.${shortageMsg}`,
+            });
+            setTimeout(() => {
+                router.push('/ops/driver');
+            }, 900);
         } catch (e: any) {
             console.error('Error finalizando certificación de ruta:', e);
-            alert(`Error guardando la certificación en muelle:\n\n${e?.message || 'Error desconocido'}`);
+            reportErrorToBlackBox({
+                source: 'ops',
+                module: 'ops_rectificacion',
+                route: `/ops/rectificacion/${String(routeId)}`,
+                error: e,
+                userId: profile?.id || null,
+                userRole: profile?.role || null,
+            });
+            setFeedbackBanner({
+                type: 'error',
+                text: `Error guardando la certificación en muelle: ${e?.message || 'Error desconocido'}`,
+            });
         } finally {
             setSubmittingCertification(false);
         }
@@ -632,23 +644,51 @@ export default function RouteRectificationDetailPage() {
             </div>
 
             <div style={{ maxWidth: '800px', margin: '0 auto', padding: '1rem' }}>
+                {feedbackBanner && (
+                    <div
+                        style={{
+                            marginBottom: '1rem',
+                            padding: '0.85rem 1rem',
+                            borderRadius: '14px',
+                            border: `1.5px solid ${feedbackBanner.type === 'error' ? '#EF4444' : '#10B981'}`,
+                            backgroundColor: feedbackBanner.type === 'error' ? 'var(--ops-card-danger-bg)' : 'var(--ops-pill-done-bg)',
+                            color: feedbackBanner.type === 'error' ? '#EF4444' : 'var(--ops-pill-done-text)',
+                            fontWeight: 800,
+                            fontSize: '0.86rem',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: '0.75rem',
+                        }}
+                    >
+                        <span>{feedbackBanner.text}</span>
+                        <button
+                            type="button"
+                            onClick={() => setFeedbackBanner(null)}
+                            aria-label="Cerrar mensaje"
+                            style={{ background: 'none', border: 'none', color: 'inherit', cursor: 'pointer', padding: '4px' }}
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
+                )}
                 {/* Info Card LIFO */}
                 <div style={{ 
-                    backgroundColor: '#0c1a29', 
+                    backgroundColor: 'var(--ops-surface)', 
                     borderRadius: '18px', 
-                    border: '1px solid #1e3a5f', 
+                    border: '1px solid var(--ops-border)', 
                     padding: '1rem',
                     marginBottom: '1.25rem',
                     display: 'flex',
                     alignItems: 'flex-start',
                     gap: '12px'
                 }}>
-                    <Info size={22} color="#38bdf8" style={{ flexShrink: 0, marginTop: '2px' }} />
+                    <Info size={22} color="var(--ops-primary)" style={{ flexShrink: 0, marginTop: '2px' }} />
                     <div>
-                        <div style={{ fontWeight: '900', fontSize: '0.85rem', color: '#38bdf8', letterSpacing: '0.04em' }}>
+                        <div style={{ fontWeight: '900', fontSize: '0.85rem', color: 'var(--ops-primary)', letterSpacing: '0.04em' }}>
                             LÓGICA DE CARGUE (LIFO)
                         </div>
-                        <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: '#93c5fd', lineHeight: '1.4' }}>
+                        <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: 'var(--ops-text-secondary)', lineHeight: '1.4' }}>
                             Carga primero lo que entregarás al final para que quede al fondo del camión. Si algún producto no se alistó por escasez o merma, márcalo como <strong>[Agotado]</strong> para regenerar la remisión limpia y radicar la novedad en Calidad.
                         </p>
                     </div>
@@ -1524,7 +1564,7 @@ export default function RouteRectificationDetailPage() {
                                         type="button"
                                         onClick={() => {
                                             const affectedOrderIds = Array.from(new Set(allShortages.map(s => s.order_id)));
-                                            window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${affectedOrderIds.join(',')}`, '_blank');
+                                            void persistShortagesAndOpenRemisions(affectedOrderIds, allShortages);
                                         }}
                                         style={{
                                             padding: '4px 8px',

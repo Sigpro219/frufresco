@@ -246,7 +246,8 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
     const isFieldExecutionRoute =
         Boolean(pathname?.startsWith('/ops/compras')) ||
         Boolean(pathname?.startsWith('/ops/recogida')) ||
-        Boolean(pathname?.startsWith('/ops/recepcion'));
+        Boolean(pathname?.startsWith('/ops/recepcion')) ||
+        (Boolean(pathname?.startsWith('/ops/picking')) && !Boolean(pathname?.startsWith('/ops/picking/dashboard')));
 
     const isPickingDashboardRoute = Boolean(pathname?.startsWith('/ops/picking/dashboard'));
 
@@ -254,7 +255,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         ...(hasPermission('ops.compras') ? [{ href: '/ops/compras', icon: ShoppingBag, label: 'COMPRAS' }] : []),
         ...(hasPermission('ops.recogida') ? [{ href: '/ops/recogida', icon: ShoppingCart, label: 'RECOGIDA' }] : []),
         ...(hasPermission('ops.recepcion') ? [{ href: '/ops/recepcion', icon: Scale, label: 'RECEPCIÓN' }] : []),
-        ...(hasPermission('ops.picking.terminal') ? [{ href: '/ops/picking', icon: Package, label: 'ALISTAR' }] : []),
+        ...((hasPermission('ops.picking') || hasPermission('ops.picking.terminal')) ? [{ href: '/ops/picking', icon: Package, label: 'ALISTAR' }] : []),
         ...(hasPermission('ops.picking.dashboard') ? [{ href: '/ops/picking/dashboard', icon: Monitor, label: 'TABLERO' }] : []),
         ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders')) ? [{ href: '/ops/procesados', icon: Layers, label: 'PROCESADOS' }] : []),
         ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: '/ops/devoluciones', icon: RotateCcw, label: 'RETORNOS' }] : []),
