@@ -201,7 +201,10 @@ export interface RemissionProjectableOrder {
     order_items?: RemissionProjectableItem[];
 }
 
-export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableOrder>(order: T): T {
+export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableOrder>(
+    order: T,
+    productsById?: Map<string, NonNullable<RemissionProjectableItem['products']>>
+): T {
     const snapshot = extractDispatchSnapshot(order.logistics_data);
     if (!snapshot) return order;
 
@@ -218,6 +221,7 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
 
     const projectedItems: RemissionProjectableItem[] = snapshot.items.map((snapIt) => {
         const matchedLive = byItemId.get(snapIt.order_item_id) || byProductId.get(snapIt.product_id);
+        const fallbackProd = productsById?.get(snapIt.product_id);
         return {
             ...(matchedLive || {}),
             id: snapIt.order_item_id,
@@ -228,7 +232,7 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
             variant_label: snapIt.variant_label ?? undefined,
             nickname: snapIt.nickname ?? undefined,
             selected_options: snapIt.selected_options,
-            products: matchedLive?.products ?? { name: snapIt.nickname || 'Producto' },
+            products: matchedLive?.products ?? fallbackProd ?? { name: snapIt.nickname || 'Producto' },
         };
     });
 

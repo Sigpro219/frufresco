@@ -600,6 +600,7 @@ function ContingencyPrintContent() {
     const [includeFacImpGuides, setIncludeFacImpGuides] = useState(false);
     const [spaceSyncWarning, setSpaceSyncWarning] = useState<string | null>(null);
     const [stocks, setStocks] = useState<Record<string, number>>({});
+    const [snapshotProductsMap, setSnapshotProductsMap] = useState<Map<string, any>>(() => new Map());
     const [loading, setLoading] = useState(true);
     const printDocRef = useRef<HTMLDivElement>(null);
 
@@ -803,6 +804,29 @@ function ContingencyPrintContent() {
                         };
                     });
 
+                    const missingSnapProdIds = Array.from(new Set(
+                        enrichedOrders.flatMap((o: any) => {
+                            const livePids = new Set((o.order_items || []).map((it: any) => it.product_id).filter(Boolean));
+                            const snapItems = o.logistics_data?.dispatch_snapshot?.items;
+                            if (!Array.isArray(snapItems)) return [];
+                            return snapItems
+                                .map((si: any) => si?.product_id)
+                                .filter((pid: string) => pid && !livePids.has(pid));
+                        })
+                    )) as string[];
+
+                    if (missingSnapProdIds.length > 0) {
+                        const { data: snapProds } = await supabase
+                            .from('products')
+                            .select('id, name, accounting_id, sku, unit_of_measure, iva_rate, category, parent_id, min_inventory_level')
+                            .in('id', missingSnapProdIds);
+                        const nextMap = new Map<string, any>();
+                        (snapProds || []).forEach((p: any) => nextMap.set(p.id, p));
+                        setSnapshotProductsMap(nextMap);
+                    } else {
+                        setSnapshotProductsMap(new Map());
+                    }
+
                     setOrders(enrichedOrders);
                 }
 
@@ -983,8 +1007,8 @@ function ContingencyPrintContent() {
             ? withoutPickup.filter(o => !isOrderInvoiceRequiredForPrint(o))
             : withoutPickup;
         if (mode !== 'remissions') return base;
-        return base.map((o) => projectOrderFromDispatchSnapshot(o));
-    }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides]);
+        return base.map((o) => projectOrderFromDispatchSnapshot(o, snapshotProductsMap));
+    }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides, snapshotProductsMap]);
 
     const totalRemissionSheets = useMemo(() => {
         return activePrintOrders.reduce((acc, o) => acc + paginateRemissionItems(o.order_items || []).length * 2, 0);
