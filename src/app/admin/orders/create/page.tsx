@@ -1471,30 +1471,35 @@ function CreateOrderContent() {
         };
     }, [clientType, selectedClient, selectedClientB2C, deliveryDate]);
 
-    // Reactively update prices in cart and staged items when contractPrices change (Escenario 437 SDD)
+    // Reactively update prices in cart and staged items when contractPrices change (Escenario 437 & 521 F5)
     useEffect(() => {
-        if (Object.keys(contractPrices).length > 0) {
-            setCart(prev => prev.map(item => {
-                const isOffItem = clientType === 'B2B' && agreementProductIds.size > 0 && !agreementProductIds.has(item.product.id);
-                const resolvedPrice = (contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null)
-                    ? contractPrices[item.product.id]
-                    : 0;
+        const hasPrices = Object.keys(contractPrices).length > 0;
+        setCart(prev => prev.map(item => {
+            if (!hasPrices) {
+                return clientType === 'B2B' ? { ...item, price: 0 } : item;
+            }
+            const resolvedPrice = (contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null)
+                ? contractPrices[item.product.id]
+                : 0;
+            return {
+                ...item,
+                price: resolvedPrice
+            };
+        }));
+        setStagedItems(prev => prev.map(st => {
+            if (!st.suggestedProduct) return st;
+            if (!hasPrices) {
+                return clientType === 'B2B' ? { ...st, price: 0 } : st;
+            }
+            if (contractPrices[st.suggestedProduct.id] !== undefined && contractPrices[st.suggestedProduct.id] !== null) {
                 return {
-                    ...item,
-                    price: resolvedPrice
+                    ...st,
+                    price: contractPrices[st.suggestedProduct.id]
                 };
-            }));
-            setStagedItems(prev => prev.map(st => {
-                if (st.suggestedProduct && contractPrices[st.suggestedProduct.id] !== undefined && contractPrices[st.suggestedProduct.id] !== null) {
-                    return {
-                        ...st,
-                        price: contractPrices[st.suggestedProduct.id]
-                    };
-                }
-                return st;
-            }));
-        }
-    }, [contractPrices]);
+            }
+            return clientType === 'B2B' ? { ...st, price: 0 } : st;
+        }));
+    }, [contractPrices, clientType]);
 
     const loadData = async () => {
         try {
@@ -4311,9 +4316,14 @@ function CreateOrderContent() {
             if (adminNotes) poTokens.push(adminNotes);
             const baseAdminNotes = poTokens.join(' | ');
             const offAgreementNamesList = unpricedOffAgreementItems.map(it => it.product_name).join(', ');
+            const zeroDirectItems = sortedItemsDataForInsert.filter(it => Number(it.unit_price || 0) <= 0);
+            const hasZeroUnpricedDirectB2B = clientType === 'B2B' && !isGiftRemissionClient && orderNature !== 'replacement' && !hasOffAgreement && zeroDirectItems.length > 0;
+            const zeroDirectNamesList = zeroDirectItems.map(it => it.product_name).join(', ');
             const finalAdminNotes = hasOffAgreement
                 ? `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${offAgreementNamesList}]${baseAdminNotes ? ` | ${baseAdminNotes}` : ''}`
-                : baseAdminNotes;
+                : hasZeroUnpricedDirectB2B
+                    ? `[SIN ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${zeroDirectNamesList}]${baseAdminNotes ? ` | ${baseAdminNotes}` : ''}`
+                    : baseAdminNotes;
 
             let finalDeliverySlot = clientType === 'B2C' ? (deliverySlot || 'AM') : (deliverySlot || 'AM');
             let logisticsOverride = null;
@@ -4409,11 +4419,12 @@ function CreateOrderContent() {
                     logistics_data: {
                         ...(logisticsOverride || {}),
                         is_gift_remission: isGiftOrder,
-                        ...((!hasMixedDirectSplit && isOnlyOffAgreementOrder) ? {
+                        ...(((!hasMixedDirectSplit && isOnlyOffAgreementOrder) || hasZeroUnpricedDirectB2B) ? {
                             document_type_override: 'remission',
                             remission_with_prices_override: false,
                             is_off_agreement_split: true,
-                            off_agreement_priced: false
+                            off_agreement_priced: false,
+                            unpriced_reason: hasZeroUnpricedDirectB2B ? 'no_agreement' : 'off_agreement'
                         } : {}),
                         ...(isSameDayExpress ? {
                             is_same_day: true,
@@ -4901,6 +4912,9 @@ function CreateOrderContent() {
                 });
 
                 const total = subtotal + tax;
+                const hasZeroMultiB2B = clientType === 'B2B' && !isGiftRemissionClient && orderNature !== 'replacement' && mappedItems.some(mi => Number(mi.unit_price || 0) <= 0);
+                const multiZeroNames = itemsGroup.filter((_, idx) => Number(mappedItems[idx]?.unit_price || 0) <= 0).map(it => it.suggestedProduct?.name).filter(Boolean).join(', ');
+                const baseMultiNotes = `${poNum} [${deliveryLabel}] - ${clientName}${adminNotes ? ` | ${adminNotes}` : ''}`;
 
                 return {
                     orderData: {
@@ -4916,7 +4930,18 @@ function CreateOrderContent() {
                         origin_source: 'file_upload',
                         delivery_date: targetDate,
                         delivery_slot: deliverySlot,
-                        admin_notes: `${poNum} [${deliveryLabel}] - ${clientName}${adminNotes ? ` | ${adminNotes}` : ''}`,
+                        admin_notes: hasZeroMultiB2B
+                            ? `[SIN ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${multiZeroNames}] | ${baseMultiNotes}`
+                            : baseMultiNotes,
+                        ...(hasZeroMultiB2B ? {
+                            logistics_data: {
+                                document_type_override: 'remission',
+                                remission_with_prices_override: false,
+                                is_off_agreement_split: true,
+                                off_agreement_priced: false,
+                                unpriced_reason: 'no_agreement'
+                            }
+                        } : {}),
                         shipping_address: targetClient?.address || 'Dirección Principal',
                         document_url: docUrl
                     },
@@ -5459,21 +5484,33 @@ function CreateOrderContent() {
                 primaryAdminNotes = `[CONSUMO ABIERTO / PENDIENTE LIQUIDACIÓN A COSTO VIGENTE]\n${primaryAdminNotes}`.trim();
             }
 
+            const zeroNoAgreementCartItems = (!hasMixedCartSplit && !hasOffAgreementItems && clientType === 'B2B' && !isExoneratedZero && !hasPrimaryOpenConsumption)
+                ? primaryCartItems.filter(item => {
+                    const pVal = (item.price !== undefined && item.price !== null) ? Number(item.price) : (item.product?.id && contractPrices[item.product.id] ? Number(contractPrices[item.product.id]) : 0);
+                    return pVal <= 0;
+                })
+                : [];
+            const hasZeroNoAgreementCart = zeroNoAgreementCartItems.length > 0;
+
             if (!hasMixedCartSplit && hasOffAgreementItems) {
                 const offNames = offAgreementCartItems.map(i => i.product?.name).join(', ');
                 primaryAdminNotes = `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${offNames}]\n${primaryAdminNotes}`.trim();
+            } else if (hasZeroNoAgreementCart) {
+                const zeroNames = zeroNoAgreementCartItems.map(i => i.product?.name).filter(Boolean).join(', ');
+                primaryAdminNotes = `[SIN ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${zeroNames}]\n${primaryAdminNotes}`.trim();
             }
 
             const expressActive = isSameDayExpress;
 
             const primaryLogisticsData = {
-                ...((!hasMixedCartSplit && hasOffAgreementItems)
+                ...(((!hasMixedCartSplit && hasOffAgreementItems) || hasZeroNoAgreementCart)
                     ? {
                         ...baseLogisticsData,
                         document_type_override: 'remission',
                         remission_with_prices_override: false,
                         off_agreement_priced: false,
-                        is_off_agreement_split: true
+                        is_off_agreement_split: true,
+                        unpriced_reason: hasZeroNoAgreementCart ? 'no_agreement' : 'off_agreement'
                     }
                     : baseLogisticsData),
                 ...(expressActive ? {

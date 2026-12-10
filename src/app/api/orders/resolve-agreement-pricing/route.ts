@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { diffBogotaDays } from '@/lib/dateUtils';
+import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 
 export const revalidate = 0; // Dynamic route
 
@@ -26,7 +27,7 @@ async function getGeneralInstitutionalPrices(supabase: any): Promise<Record<stri
 
     const [genPricesRes, prodsRes, costRes, rulesRes] = await Promise.all([
         supabase.from('pricing_model_prices').select('product_id, price').eq('model_id', GENERAL_INSTITUCIONAL_ID),
-        supabase.from('products').select('id, base_price, theoretical_shrinkage_pct').eq('is_active', true),
+        supabase.from('products').select('id, theoretical_shrinkage_pct').eq('is_active', true),
         supabase.from('commercial_cost_matrix').select('product_id, manual_cost').eq('is_active', true),
         supabase.from('pricing_rules').select('product_id, margin_adjustment').eq('model_id', GENERAL_INSTITUCIONAL_ID)
     ]);
@@ -58,7 +59,7 @@ async function getGeneralInstitutionalPrices(supabase: any): Promise<Record<stri
             const effectiveCost = shrinkagePct > 0 ? realCost / (1 - shrinkagePct / 100) : realCost;
             const computed = effectiveCost > 0
                 ? Math.ceil((effectiveCost * (1 + ruleMargin / 100)) / 50) * 50
-                : (Number(prod.base_price) > 0 ? Number(prod.base_price) : 0);
+                : 0;
             if (computed > 0) {
                 map[prod.id] = computed;
             }
@@ -167,7 +168,7 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
         // 1. Fetch current client profile
         const { data: currentProfile } = await supabase
             .from('profiles')
-            .select('id, company_name, pricing_model_id, parent_id, role, payment_days, logistics_data, allow_off_agreement_purchases, override_parent_off_agreement')
+            .select('id, company_name, document_type, pricing_model_id, parent_id, role, payment_days, logistics_data, allow_off_agreement_purchases, override_parent_off_agreement')
             .eq('id', clientId)
             .maybeSingle();
 
@@ -186,11 +187,13 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
         if (parentId) {
             const { data: pData } = await supabase
                 .from('profiles')
-                .select('id, company_name, pricing_model_id, parent_id, role, payment_days, logistics_data, allow_off_agreement_purchases, override_parent_off_agreement')
+                .select('id, company_name, document_type, pricing_model_id, parent_id, role, payment_days, logistics_data, allow_off_agreement_purchases, override_parent_off_agreement')
                 .eq('id', parentId)
                 .maybeSingle();
             parentProfile = pData;
         }
+
+        const isGiftRemission = isGiftRemissionProfile(currentProfile, parentProfile);
 
         // 2. Off-agreement purchase permissions (matrix inheritance)
         let allowOff = true;
@@ -264,46 +267,61 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
                 return data ? enrichAgreementDates(data) : null;
             };
 
-            // Level 1: Branch assigned agreement
-            if (branchId) {
-                const branchAg = await fetchClientQuote(branchId);
-                if (branchAg) return branchAg;
-            }
-
-            // Level 2: Matrix parent assigned agreement
-            if (parentId) {
-                const parentAg = await fetchClientQuote(parentId);
-                if (parentAg) return parentAg;
-            }
-
-            // Level 3: Master shared agreement (evalua todos los candidatos en orden sin que uno muerto bloquee al siguiente)
-            const candidateMasterIds: string[] = [];
-            const pushUniqueMasterId = (id: unknown) => {
-                if (typeof id === 'string' && id.trim() && !candidateMasterIds.includes(id.trim())) {
-                    candidateMasterIds.push(id.trim());
-                }
+            const fetchMasterQuoteById = async (masterId: string) => {
+                const { data: sm } = await supabase
+                    .from('quotes')
+                    .select('id, quote_number, start_date, valid_until, model_snapshot_name, status')
+                    .eq('id', masterId)
+                    .eq('status', targetStatus)
+                    .maybeSingle();
+                return sm ? enrichAgreementDates(sm) : null;
             };
 
-            pushUniqueMasterId(currentProfile?.logistics_data?.active_master_agreement_id);
-            pushUniqueMasterId(parentProfile?.logistics_data?.active_master_agreement_id);
-
-            if (branchId || parentId) {
-                const targetIds = [branchId, parentId].filter(Boolean);
+            const fetchMasterAgreementForClient = async (cId: string) => {
                 const { data: modelRows } = await supabase
                     .from('special_agreement_model_clients')
                     .select('model_id')
-                    .in('client_id', targetIds);
-                if (modelRows && modelRows.length > 0) {
-                    const modelIds = Array.from(new Set(modelRows.map((r: any) => r.model_id).filter(Boolean)));
-                    if (modelIds.length > 0) {
-                        const { data: sams } = await supabase
-                            .from('special_agreement_models')
-                            .select('master_quote_id')
-                            .in('id', modelIds);
-                        (sams || []).forEach((s: any) => pushUniqueMasterId(s.master_quote_id));
+                    .eq('client_id', cId);
+                const modelIds = Array.from(new Set((modelRows || []).map((r: any) => r.model_id).filter(Boolean)));
+                if (modelIds.length === 0) return null;
+
+                const { data: sams } = await supabase
+                    .from('special_agreement_models')
+                    .select('master_quote_id')
+                    .in('id', modelIds);
+                for (const s of sams || []) {
+                    if (s?.master_quote_id) {
+                        const resolved = await fetchMasterQuoteById(s.master_quote_id);
+                        if (resolved) return resolved;
                     }
                 }
+                return null;
+            };
 
+            // 1. Sede directa Camino 3 (quotes)
+            if (branchId) {
+                const branchAg = await fetchClientQuote(branchId);
+                if (branchAg) return branchAg;
+
+                // 2. Sede directa Camino 2 (special_agreement_model_clients)
+                const branchMaster = await fetchMasterAgreementForClient(branchId);
+                if (branchMaster) return branchMaster;
+            }
+
+            // 3. Casa Matriz Camino 3 (quotes)
+            if (parentId) {
+                const parentAg = await fetchClientQuote(parentId);
+                if (parentAg) return parentAg;
+
+                // 4. Casa Matriz Camino 2 (special_agreement_model_clients)
+                const parentMaster = await fetchMasterAgreementForClient(parentId);
+                if (parentMaster) return parentMaster;
+            }
+
+            // 5. Fallback legacy app_settings (agreement_clients:*), evaluando branchId antes que parentId
+            const legacyBranchIds: string[] = [];
+            const legacyParentIds: string[] = [];
+            if (branchId || parentId) {
                 const { data: sharedSettings } = await supabase
                     .from('app_settings')
                     .select('key, value')
@@ -312,8 +330,12 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
                     for (const item of sharedSettings) {
                         try {
                             const linkedIds: string[] = JSON.parse(item.value || '[]');
-                            if (linkedIds.includes(branchId) || (parentId && linkedIds.includes(parentId))) {
-                                pushUniqueMasterId(item.key.replace('agreement_clients:', ''));
+                            const masterId = item.key.replace('agreement_clients:', '').trim();
+                            if (!masterId) continue;
+                            if (branchId && linkedIds.includes(branchId) && !legacyBranchIds.includes(masterId)) {
+                                legacyBranchIds.push(masterId);
+                            } else if (parentId && linkedIds.includes(parentId) && !legacyParentIds.includes(masterId)) {
+                                legacyParentIds.push(masterId);
                             }
                         } catch {
                             // ignore json error
@@ -322,17 +344,9 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
                 }
             }
 
-            for (const masterId of candidateMasterIds) {
-                const { data: sm } = await supabase
-                    .from('quotes')
-                    .select('id, quote_number, start_date, valid_until, model_snapshot_name, status')
-                    .eq('id', masterId)
-                    .eq('status', targetStatus)
-                    .maybeSingle();
-                if (sm) {
-                    const enriched = enrichAgreementDates(sm);
-                    if (enriched) return enriched;
-                }
+            for (const masterId of [...legacyBranchIds, ...legacyParentIds]) {
+                const resolved = await fetchMasterQuoteById(masterId);
+                if (resolved) return resolved;
             }
 
             return null;
@@ -378,8 +392,8 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
                 days_expired: daysExpired,
                 agreement_lifecycle: agreementLifecycle
             };
-        } else {
-            let modelId = currentProfile?.pricing_model_id || parentProfile?.pricing_model_id || null;
+        } else if (isB2C || isGiftRemission) {
+            const modelId = currentProfile?.pricing_model_id || parentProfile?.pricing_model_id || null;
             if (modelId) {
                 const { data: pm } = await supabase
                     .from('pricing_models')
@@ -395,16 +409,25 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
                 }
             }
 
-            if (!resolvedModel || expired) {
+            if (isB2C && (!resolvedModel || expired)) {
                 b2cFallback = true;
-                const defaultTargetId = isB2B ? GENERAL_INSTITUCIONAL_ID : CLIENTES_HOGAR_ID;
                 const { data: defModel } = await supabase
                     .from('pricing_models')
                     .select('*')
-                    .eq('id', defaultTargetId)
+                    .eq('id', CLIENTES_HOGAR_ID)
                     .maybeSingle();
-                resolvedModel = defModel || { id: defaultTargetId, name: isB2B ? 'General Institucional' : 'Clientes Hogar' };
+                resolvedModel = defModel || { id: CLIENTES_HOGAR_ID, name: 'Clientes Hogar' };
+            } else if (isGiftRemission && !resolvedModel) {
+                resolvedModel = { id: null, name: 'Obsequio / Muestra ($0 COP)', is_gift_remission: true };
             }
+        } else {
+            // Escenario 521 F5: B2B sin acuerdo asignado -> CERO fallback a General Institucional ni pricing_model_id residual
+            b2cFallback = false;
+            resolvedModel = {
+                id: null,
+                name: 'Sin Acuerdo · Remisión $0 (Pendiente Comercial)',
+                is_unpriced_no_agreement: true
+            };
         }
 
         // 6. Parallel data retrieval: agreement items + general institutional fallback
@@ -489,8 +512,9 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
         // cualquier SKU fuera del acuerdo entra a $0 COP para despacharse como Remision Fuera de Acuerdo (Tarifa Pendiente).
         // Queda ESTRICTAMENTE PROHIBIDO heredar precios automaticos de General Institucional ($3.400) para clientes con acuerdo.
         const hasAssignedAgreement = Boolean(activeAgreement || candidateAgreement);
-        // SDD Escenario 466: Si el cliente B2B tiene acuerdo vigente, PROHIBIDO heredar General Institucional aunque allowOff=true; todo SKU fuera de acuerdo nace en $0 COP.
-        if ((isB2B && !hasAssignedAgreement) || isB2C) {
+        const isUnpricedNoAgreement = Boolean(isB2B && !hasAssignedAgreement && !isGiftRemission);
+        // Escenario 521 (F5): Solo B2C hereda General Institucional/Hogar como fallback; B2B sin acuerdo devuelve $0 COP.
+        if (isB2C) {
             const castedGenPrices = (genPricesMap || {}) as Record<string, number>;
             for (const [prodId, gPrice] of Object.entries(castedGenPrices)) {
                 const numericPrice = Number(gPrice);
@@ -570,6 +594,9 @@ async function handleResolve(clientId: string | null, deliveryDate: string, clie
             daysExpired,
             isExpiredOver30Days,
             isB2CDefault: b2cFallback,
+            hasAssignedAgreement,
+            isUnpricedNoAgreement,
+            isGiftRemission,
             allowOffAgreementPurchases: allowOff,
             contractPrices: priceMap,
             agreementProductIds,

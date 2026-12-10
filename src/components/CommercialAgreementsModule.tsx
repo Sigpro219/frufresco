@@ -11,9 +11,11 @@ import {
 } from '@/lib/commercial/agreementEffectiveGuard';
 import {
     checkClientAgreementConflicts,
-    formatAgreementConflictPrompt,
-    cleanupConflictingAgreementsForClients
+    cleanupConflictingAgreementsForClients,
+    type AgreementConflict,
+    type BranchAgreementException,
 } from '@/lib/commercial/agreementConflictGuard';
+import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { 
     Search, 
@@ -352,6 +354,37 @@ export default function CommercialAgreementsModule() {
     const [linkedClientsSearch, setLinkedClientsSearch] = useState('');
     const [savingLinkedClients, setSavingLinkedClients] = useState(false);
     const [editableLinkedClientIds, setEditableLinkedClientIds] = useState<string[]>([]);
+    const [pathSwitchModal, setPathSwitchModal] = useState<{
+        isOpen: boolean;
+        targetChannel: 'master' | 'individual';
+        targetName: string;
+        conflicts: AgreementConflict[];
+        branchExceptions: BranchAgreementException[];
+        resolve: ((accepted: boolean) => void) | null;
+    }>({
+        isOpen: false,
+        targetChannel: 'individual',
+        targetName: '',
+        conflicts: [],
+        branchExceptions: [],
+        resolve: null,
+    });
+    const requestPathSwitchConfirmation = (params: {
+        targetChannel: 'master' | 'individual';
+        targetName: string;
+        conflicts: AgreementConflict[];
+        branchExceptions: BranchAgreementException[];
+    }): Promise<boolean> =>
+        new Promise((resolve) => {
+            setPathSwitchModal({
+                isOpen: true,
+                targetChannel: params.targetChannel,
+                targetName: params.targetName,
+                conflicts: params.conflicts,
+                branchExceptions: params.branchExceptions,
+                resolve,
+            });
+        });
     
     // Details Drawer State
     const [selectedAgreement, setSelectedAgreement] = useState<Agreement | null>(null);
@@ -726,30 +759,56 @@ export default function CommercialAgreementsModule() {
             const quoteId = managingSharedAgreement.id;
             const prevIds = sharedLinks[quoteId] || [];
 
-            // Expandir automáticamente cualquier Casa Matriz marcada hacia sus sucursales hijas
-            const expandedSet = new Set<string>(editableLinkedClientIds);
-            b2bClients.forEach(c => {
-                if (c.parent_id && expandedSet.has(c.parent_id)) {
-                    expandedSet.add(c.id);
-                }
-            });
-            const newIds = Array.from(expandedSet);
-            const removedIds = prevIds.filter(cid => !expandedSet.has(cid));
+            // Respeta selección exacta de sedes/matrices sin expansión ciega (F4)
+            const uniqueSet = new Set<string>(editableLinkedClientIds);
+            const newIds = Array.from(uniqueSet);
+            const removedIds = prevIds.filter(cid => !uniqueSet.has(cid));
             const addedIds = newIds.filter(cid => !prevIds.includes(cid));
 
-            // 0. Portero Único de Conflictos (Escenario 480) para nuevos clientes añadidos
+            const { data: samMatch } = await supabase
+                .from('special_agreement_models')
+                .select('id')
+                .eq('master_quote_id', quoteId)
+                .maybeSingle();
+            const STRUCTURAL_QUOTE_TO_MODEL: Record<string, string> = {
+                'ab9c0c14-a27e-4317-9995-dfb4ba9bcb80': 'nutresa',
+                '445c8f85-f693-4e05-a1fd-7c3a74c47162': 'colsubsidio',
+                '5afc3173-4ced-4635-a71f-56ef57e144f8': 'colsubsidio',
+                'b5a2abae-68f1-44fe-87a3-84b1817026db': 'general_quincenal',
+                '6572e7d6-4925-4576-8960-caca64a3c47f': 'general_mensual'
+            };
+            const matchedModelId = samMatch?.id || STRUCTURAL_QUOTE_TO_MODEL[quoteId];
+
+            // 0. Portero Único de Conflictos (Escenario 480 & 521 F4) para nuevos clientes añadidos
             if (addedIds.length > 0) {
-                const conflicts = await checkClientAgreementConflicts(supabase, addedIds, quoteId);
+                const { conflicts, branchExceptions } = await checkClientAgreementConflicts(supabase, addedIds, {
+                    excludeQuoteId: quoteId,
+                    excludeModelId: matchedModelId || null,
+                });
                 if (conflicts.length > 0) {
                     const label = managingSharedAgreement.model_snapshot_name || managingSharedAgreement.client_name || 'Lista Maestra';
-                    if (!window.confirm(formatAgreementConflictPrompt(conflicts, label))) {
+                    const confirmed = await requestPathSwitchConfirmation({
+                        targetChannel: 'master',
+                        targetName: label,
+                        conflicts,
+                        branchExceptions,
+                    });
+                    if (!confirmed) {
                         setSavingLinkedClients(false);
                         return;
                     }
                 }
             }
 
-            // 1. Update app_settings y verificar error
+            // 1. Limpieza atómica cross-canal ANTES del upsert para cumplir triggers F4
+            if (newIds.length > 0) {
+                await cleanupConflictingAgreementsForClients(supabase, newIds, {
+                    keepQuoteId: quoteId,
+                    keepModelId: matchedModelId || null
+                });
+            }
+
+            // 2. Update app_settings y verificar error
             const { error: appSetErr } = await supabase
                 .from('app_settings')
                 .upsert({
@@ -759,20 +818,7 @@ export default function CommercialAgreementsModule() {
                 });
             if (appSetErr) throw appSetErr;
 
-            // 1.1 Synchronize special_agreement_model_clients dynamically from special_agreement_models (fallback to structural map)
-            const STRUCTURAL_QUOTE_TO_MODEL: Record<string, string> = {
-                'ab9c0c14-a27e-4317-9995-dfb4ba9bcb80': 'nutresa',
-                '445c8f85-f693-4e05-a1fd-7c3a74c47162': 'colsubsidio',
-                '5afc3173-4ced-4635-a71f-56ef57e144f8': 'colsubsidio',
-                'b5a2abae-68f1-44fe-87a3-84b1817026db': 'general_quincenal',
-                '6572e7d6-4925-4576-8960-caca64a3c47f': 'general_mensual'
-            };
-            const { data: samMatch } = await supabase
-                .from('special_agreement_models')
-                .select('id')
-                .eq('master_quote_id', quoteId)
-                .maybeSingle();
-            const matchedModelId = samMatch?.id || STRUCTURAL_QUOTE_TO_MODEL[quoteId];
+            // 2.1 Synchronize special_agreement_model_clients
             if (matchedModelId) {
                 const { error: delModelErr } = await supabase
                     .from('special_agreement_model_clients')
@@ -797,35 +843,11 @@ export default function CommercialAgreementsModule() {
                 }
             }
 
-            // 1.2 Limpieza atómica cross-canal para preservar Fuente Única de Verdad (Escenario 480)
-            if (newIds.length > 0) {
-                await cleanupConflictingAgreementsForClients(supabase, newIds, {
-                    keepQuoteId: quoteId,
-                    keepModelId: matchedModelId || null
-                });
-            }
-
-            // 2. Update local state
+            // 3. Update local state
             setSharedLinks(prev => ({
                 ...prev,
                 [quoteId]: newIds
             }));
-
-            // 3. Update profiles active_master_agreement_id for linked clients and clean unselected clients
-            for (const cId of newIds) {
-                const client = b2bClients.find(c => c.id === cId);
-                const logData = client?.logistics_data || {};
-                await supabase
-                    .from('profiles')
-                    .update({
-                        logistics_data: {
-                            ...logData,
-                            active_master_agreement_id: quoteId,
-                            ...(matchedModelId ? { special_agreement_model_id: matchedModelId } : {})
-                        }
-                    })
-                    .eq('id', cId);
-            }
 
             if (removedIds.length > 0) {
                 for (const rId of removedIds) {
@@ -3176,10 +3198,16 @@ export default function CommercialAgreementsModule() {
                 // SINGLE MASTER SHARED AGREEMENT (1 to N Cascade Architecture)
                 const masterName = agreementName.trim() || computeDefaultAgreementName(undefined, true, startDate);
 
-                // Portero Único de Conflictos (Escenario 480) antes de crear nueva Lista Maestra
-                const conflicts = await checkClientAgreementConflicts(supabase, selectedClientIds);
-                if (conflicts.length > 0 && !window.confirm(formatAgreementConflictPrompt(conflicts, masterName))) {
-                    return;
+                // Portero Único de Conflictos (Escenario 480 & 521 F4) antes de crear nueva Lista Maestra
+                const { conflicts, branchExceptions } = await checkClientAgreementConflicts(supabase, selectedClientIds);
+                if (conflicts.length > 0) {
+                    const confirmed = await requestPathSwitchConfirmation({
+                        targetChannel: 'master',
+                        targetName: masterName,
+                        conflicts,
+                        branchExceptions,
+                    });
+                    if (!confirmed) return;
                 }
 
                 const { data: newQuote, error: insertQErr } = await supabase
@@ -3226,26 +3254,10 @@ export default function CommercialAgreementsModule() {
                         description: `Clientes vinculados a la lista maestra ${masterName}`
                     });
 
-                // Limpieza atómica cross-canal antes de asignar el nuevo active_master_agreement_id
+                // Limpieza atómica cross-canal sin escribir llaves legacy en profiles.logistics_data
                 await cleanupConflictingAgreementsForClients(supabase, selectedClientIds, {
                     keepQuoteId: newQuote.id
                 });
-
-                // Update profiles active_master_agreement_id in background
-                for (const cId of selectedClientIds) {
-                    const client = b2bClients.find(c => c.id === cId);
-                    const logData = { ...((client as any)?.logistics_data || {}) };
-                    delete logData.special_agreement_model_id;
-                    await supabase
-                        .from('profiles')
-                        .update({
-                            logistics_data: {
-                                ...logData,
-                                active_master_agreement_id: newQuote.id
-                            }
-                        })
-                        .eq('id', cId);
-                }
 
                 await supabase.from('audit_logs').insert({
                     user_id: user?.id || null,
@@ -3255,14 +3267,18 @@ export default function CommercialAgreementsModule() {
 
                 showToast(`Lista Maestra "${masterName}" activada exitosamente con efecto cascada para ${selectedClientIds.length} clientes (${itemsTemplate.length} SKUs)!`, 'success');
             } else {
-                // Modo Individual (1 o varios clientes): Portero Único de Conflictos (Escenario 480)
+                // Modo Individual (1 o varios clientes): Portero Único de Conflictos (Escenario 480 & 521 F4)
                 const targetIds = targetClients.map(c => c.id).filter(Boolean);
-                const conflicts = await checkClientAgreementConflicts(supabase, targetIds);
+                const { conflicts, branchExceptions } = await checkClientAgreementConflicts(supabase, targetIds);
                 if (conflicts.length > 0) {
                     const label = agreementName.trim() || 'Nuevo Acuerdo Comercial';
-                    if (!window.confirm(formatAgreementConflictPrompt(conflicts, label))) {
-                        return;
-                    }
+                    const confirmed = await requestPathSwitchConfirmation({
+                        targetChannel: 'individual',
+                        targetName: label,
+                        conflicts,
+                        branchExceptions,
+                    });
+                    if (!confirmed) return;
                 }
 
                 for (const client of targetClients) {
@@ -3295,20 +3311,7 @@ export default function CommercialAgreementsModule() {
                          
                     if (insertQErr) throw insertQErr;
 
-                    // SPEC.md Escenario 429: Blindaje de Exclusividad Mutua.
-                    // Desvincular al cliente y sus sedes de listas masivas compartidas (Quincenal/Mensual) para evitar colisión de precios.
-                    try {
-                        const targetClientIds = [client.id];
-                        if (client.is_corporate_parent) {
-                            const { data: branches } = await supabase.from('profiles').select('id').eq('parent_id', client.id);
-                            if (branches) branches.forEach(b => targetClientIds.push(b.id));
-                        }
-                        await supabase.from('special_agreement_model_clients').delete().in('client_id', targetClientIds);
-                    } catch (exclErr) {
-                        console.warn('Advertencia desvinculando de listas masivas:', exclErr);
-                    }
-
-                    // Persist discount % to client logistics_data sin resucitar punteros de Lista Maestra eliminados (Escenario 480)
+                    // Persist discount % to client logistics_data sin resucitar punteros de Lista Maestra eliminados (Escenario 480 & 521 F4)
                     const updatedLogistics: Record<string, any> = {
                         ...(client.logistics_data || {}),
                         agreement_discount_pct: agreementDiscountPct
@@ -3319,13 +3322,6 @@ export default function CommercialAgreementsModule() {
                         .from('profiles')
                         .update({ logistics_data: updatedLogistics })
                         .eq('id', client.id);
-
-                    if (client.is_corporate_parent) {
-                        await supabase
-                            .from('profiles')
-                            .update({ logistics_data: updatedLogistics })
-                            .eq('parent_id', client.id);
-                    }
                     
                     if (itemsTemplate.length > 0) {
                         const finalItemsToInsert = Array.from(new Map(itemsTemplate.map(it => [it.product_id, it])).values()).map(item => ({
@@ -12207,6 +12203,23 @@ export default function CommercialAgreementsModule() {
                     to { transform: translateY(0); opacity: 1; }
                 }
             `}} />
+            <AgreementPathSwitchModal
+                isOpen={pathSwitchModal.isOpen}
+                targetChannel={pathSwitchModal.targetChannel}
+                targetAgreementName={pathSwitchModal.targetName}
+                conflicts={pathSwitchModal.conflicts}
+                branchExceptions={pathSwitchModal.branchExceptions}
+                onCancel={() => {
+                    const res = pathSwitchModal.resolve;
+                    setPathSwitchModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    res?.(false);
+                }}
+                onConfirm={() => {
+                    const res = pathSwitchModal.resolve;
+                    setPathSwitchModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    res?.(true);
+                }}
+            />
         </div>
     );
 }

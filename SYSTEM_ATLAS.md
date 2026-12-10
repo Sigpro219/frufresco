@@ -254,56 +254,74 @@ El Dictamen Goldfish en Frío (`2026-11-20`) emitió `🔴 VETO PREVENTIVO` sobr
 flowchart TD
     subgraph C1["CAMINO 1: Matriz de Costos -> Modelos (Hogar, Obsequios & Leads)"]
         M1["commercial_cost_matrix (553 SKUs)"] --> M3["Costo Base"]
-        M2["🔴 F1: 128 SKUs sin matriz -> purchases 2025 sin unidad (bulto = 1 kg)"] --> M3
+        M2["🟢 F1: Filtro compras 2025/sin unidad + Doble Seguro + Andon 2 Bandas"] --> M3
         M3 --> M4["pricing_model_prices: Clientes Hogar | Corporativo | Cotizaciones Leads"]
     end
 
     subgraph C2["CAMINO 2: Acuerdos Especiales — Nivel 1 (4) + Nivel 2 (15+ editables) (~95% B2B)"]
-        S1["SpecialAgreementsModule (Nivel 1: Nutresa, Colsubsidio, Quincenal, Mensual + Nivel 2: Lista 1..15)"] --> S2["special_agreement_models + master_quote_id + quote_items"]
-        S2 --> S3["🔴 F2: Membresía dispersa en 3 sitios (samc + 9 punteros muertos + 8 llaves app_settings) + ClientsModule ciego"]
-        S2 --> S4["🟢 F3: Corte 1:00 p. m. COT implementado (alerta no restrictiva + audit_logs)"]
+        S1["SpecialAgreementsModule (Nivel 1 + Nivel 2 Lista 1..15)"] --> S2["special_agreement_models + master_quote_id + quote_items"]
+        S2 --> S3["🟢 F2: Membresía unificada en samc + 13 punteros limpiados + Paridad CRM"]
+        S2 --> S4["🟢 F3: Corte 1:00 p. m. COT (alerta no restrictiva + audit_logs)"]
     end
 
     subgraph C3["CAMINO 3: Acuerdos Institucionales 1 a 1 (~5% Excepciones B2B)"]
         I1["CommercialAgreementsModule"] --> I2["quotes (status='agreement') + quote_items"]
-        I2 --> I3["🔴 F4: 37 perfiles en colisión Camino 2 + Camino 3"]
-        I2 --> I4["🔴 F11: handleSaveSinglePrice / adenda omiten updated_by_name y fallan audit_logs en silencio"]
+        I2 --> I3["🟢 F4: Exclusividad C2 XOR C3 por client_id + Modal + Triggers SQL + Sede C3 > Sede C2 > Matriz"]
+        I2 --> I4["🟢 F11: updated_by_name en quote_items + audit_logs sin silencios"]
     end
 
     subgraph ENG["MOTOR ÚNICO (/api/orders/resolve-agreement-pricing)"]
         E1["Jerarquía 2 Pasadas: 1. Sede (C3) > 2. Matriz (C3) > 3. Lista Maestra (C2)"]
-        E1 -->|"🔴 F5: !hasAssignedAgreement"| E_NO["Cae a General Institucional (viola Escenario 482)"]
+        E1 -->|"🟢 F5: !hasAssignedAgreement"| E_NO["Remisión $0 Interna (Asignar Precio $0) + Bloqueo solo pedido en Portal B2B"]
         E1 -->|"Vigente / Gracia <= 30d"| E_OK["Precio Acuerdo (o $0 / Bloqueo si fuera de convenio)"]
         E1 -->|"Vencido > 30d"| E_EXP["Remisión $0 COP"]
     end
 
     subgraph CH["CANALES DE CAPTURA, EDICIÓN & REASIGNACIÓN"]
-        D1["orders/create (🔴 F6: 5x base_price)"] --> DB["order_items.unit_price"]
-        D2["EmailDraftsModule + approve (🔴 F7: base_price + OCR)"] --> DB
-        D3["orders/[id] (🔴 F8: ignora acuerdos -> pmp[0]/General Inst.)"] --> DB
-        D4["orders/loading reasignar (🔴 F9: conserva precio viejo)"] --> DB
-        D5["b2b/dashboard, orders/public, ProductGrid (🔴 F12-F14)"] --> DB
+        D1["orders/create (🟢 F6: 5x base_price erradicados)"] --> DB["order_items.unit_price"]
+        D2["EmailDraftsModule + approve (🟢 F7: fail-closed $0)"] --> DB
+        D3["orders/[id] (🟢 F8: usa resolve-agreement-pricing)"] --> DB
+        D4["orders/loading reasignar (🟢 F9: $0 si destino sin tarifa)"] --> DB
+        D5["b2b/dashboard, orders/public, ProductGrid (🟢 F12-F14)"] --> DB
     end
 
+    subgraph CALIDAD["CONTROL DE CALIDAD & NOVEDADES PQRS (novedades + pqrAdjustmentEngine)"]
+        Q1["customer_service_pqrs + billing_returns"] --> Q2{"Estado PQRS / Return"}
+        Q2 -->|"pending / in_progress / pending_review"| Q_HOLD["Retenido por Calidad (isReadyForCut = false)"]
+        Q2 -->|"approved: pqr_ajuste_factura_net / driver_app"| Q_FV["Descuenta neto en Factura Venta (FV)"]
+        Q2 -->|"approved: pqr_nota_credito (is_credit_note)"| Q_NC["Genera Nota Crédito (NC) aparte"]
+        Q2 -->|"approved: Reposición física / Sin costo"| Q_NONE["Sin impacto financiero en FV ni NC"]
+    end
+
+    Q_CTRL["🔴 F15 (RADAR): Control Post-Calidad antes de Corte / World Office (por definir)"]
+
     subgraph FAC["CORTE DE FACTURACIÓN -> WORLD OFFICE (billing/page.tsx)"]
-        DB --> W1["🔴 F10: Exporta billing_cuts sin Semáforo Pre-Corte vs acuerdo vigente"]
+        W1["🔴 F10: Falta Semáforo Pre-Corte vs acuerdo vigente"]
+        W2["Exportación Excel World Office: FV Neta + NC Separadas"]
+        W1 --> W2
     end
 
     M4 --> ENG
     S2 --> ENG
     I2 --> ENG
     ENG --> CH
+    DB --> Q1
+    DB -->|"Sin novedades abiertas"| W1
+    Q_FV --> Q_CTRL
+    Q_NC --> Q_CTRL
+    Q_NONE --> Q_CTRL
+    Q_CTRL --> W1
 ```
 
-### Censo de Estrellas Rojas Tarifarias (`F1`–`F14` — Escenario 521)
+### Censo de Estrellas Rojas Tarifarias (`F1`–`F15` — Escenario 521)
 
 | Tag | Dominio | Archivo & Líneas | Defecto en Código / BD | Estado |
 | :---: | :--- | :--- | :--- | :---: |
 | **F1** | Camino 1 | `src/lib/pricingUtils.ts`, `costFreshnessGuard.ts`, `data.ts`, `CommercialCostAndonBanner.tsx` | Blindado contra compras 2025/sin unidad + Doble Seguro Storefront/Cotizaciones (`>15d`/`$0`) + Andon 2 Bandas | Completado (Local) |
 | **F2** | Camino 2 | `SpecialAgreementsModule.tsx`, `ClientsModule.tsx` | Seed `Lista 1..15`, Rejilla Colapsable Nivel 2 (Opción 2A) editable, 13 punteros muertos limpiados y paridad CRM | Completado (Local) |
 | **F3** | Camino 2/3 | `agreementEffectiveGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | Corte operativo `1:00 p. m. COT`: futuro (`00:01`) y `<13:00` libres; `>=13:00` alerta no restrictiva + conteo pedidos abiertos + `audit_logs` | Completado (Local) |
-| **F4** | Camino 2↔3 | `agreementConflictGuard.ts`, `SpecialAgreements`, `CommercialAgreements` | `37` perfiles en colisión activa Camino 2 + Camino 3 *(guardia preventiva en código cerrada en Escenario 480; falta saneamiento BD con Jefe Comercial)* | 🟡 Parcial |
-| **F5** | Motor | `resolve-agreement-pricing/route.ts:398-407,493-501` | Fallback silencioso a `General Institucional` para B2B sin acuerdo | Pendiente (en espera de definición con Jefe Comercial) |
+| **F4** | Camino 2↔3 | `agreementConflictGuard.ts`, `AgreementPathSwitchModal.tsx`, `SpecialAgreements`, `CommercialAgreements`, `resolve-agreement-pricing` | `5` Casas Matrices saneadas a C3; `LAO KAO S.A.` en C2 con sedes `#195`/`#228` intactas en C3; modal compartido, precedencia `Sede C3 > Sede C2 > Matriz C3 > Matriz C2` y migración triggers `20261210100000` | Completado (Local) |
+| **F5** | Motor & Canales | `giftRemissionGuard.ts`, `resolve-agreement-pricing/route.ts`, `billingOrderUtils.ts`, `assign-off-agreement-prices`, `orders/create`, `email-drafts/approve`, `EmailDraftsModule`, `b2b/dashboard` | Cero fallback a `General Institucional` o `pricing_model_id` residual en B2B sin acuerdo; Remisión `$0` estampada en canales internos; defensa en profundidad Facturación (`isOrderUnpricedOffAgreement` + limpieza `[SIN ACUERDO]`); bloqueo solo de confirmación en Portal B2B preservando históricos/facturas/acuerdos | Completado (Local) |
 | **F6** | Pedidos | `src/app/admin/orders/create/page.tsx` | Erradicados `5` fallbacks a `products.base_price` | Completado (Local) |
 | **F7** | Correo | `EmailDraftsModule.tsx`, `email-drafts/approve/route.ts` | Erradicado `base_price` + fail-closed `$0` sin tarifa oficial | Completado (Local) |
 | **F8** | Edición | `src/app/admin/orders/[id]/page.tsx:422` | `addProductToEditList` migrado a `/api/orders/resolve-agreement-pricing` | Completado (Local) |
@@ -313,6 +331,7 @@ flowchart TD
 | **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1176` | Estandarizado `type: 'b2b'` | Completado (Local) |
 | **F13** | Público | `api/orders/public/route.ts`, `ProductGridContainer.tsx` | Migrados a `special_agreement_model_clients` sin `base_price` | Completado (Local) |
 | **F14** | Gobernanza | `giftRemissionGuard.ts` + `.agents/AGENTS.md §6` | Helper `isGiftRemissionProfile` centralizado y `AGENTS.md §6` alineado | Completado (Local) |
+| **F15** | Calidad → Facturación | `pqrAdjustmentEngine.ts`, `billing/page.tsx` | **RADAR (Parking Lot):** falta control/compuerta post-Calidad/PQRS antes del corte a World Office *(por definir con cliente)* | Pendiente (Radar) |
 
 ---
 

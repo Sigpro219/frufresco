@@ -103,6 +103,7 @@ export default function B2BDashboard() {
     const [historicalOrders, setHistoricalOrders] = useState<any[]>([]);
     const [selectedHistoricalOrderId, setSelectedHistoricalOrderId] = useState<string>('');
     const [agreementPricesMap, setAgreementPricesMap] = useState<Record<string, number>>({});
+    const [isUnpricedNoAgreement, setIsUnpricedNoAgreement] = useState<boolean>(false);
     const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<any | null>(null);
     const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState<boolean>(false);
     const [selectedAgreementForModal, setSelectedAgreementForModal] = useState<any | null>(null);
@@ -637,7 +638,7 @@ export default function B2BDashboard() {
             const p = Array.isArray(item.products) ? item.products[0] : item.products;
             const pId = item.product_id || p?.id;
             const priceFromMap = pricesMap && pId ? pricesMap[pId] : undefined;
-            const unitPrice = priceFromMap !== undefined ? priceFromMap : (item.unit_price || 0);
+            const unitPrice = priceFromMap !== undefined ? priceFromMap : 0;
 
             return {
                 id: item.id || Math.random().toString(36).substr(2, 9),
@@ -664,25 +665,31 @@ export default function B2BDashboard() {
 
             try {
                 const targetProfileId = activeProfile?.id || user.id;
-                const effectiveClientId = activeProfile?.parent_id || activeProfile?.id;
 
-                // 1. Fetch Active Commercial Agreement Prices via API Endpoint (Bypassing Browser RLS)
+                // 1. Fetch Active Commercial Agreement Prices via canonical engine for active branch (F5)
                 let pricesMap: Record<string, number> = {};
-                if (effectiveClientId) {
+                let noAgreementFlag = false;
+                if (targetProfileId) {
                     try {
-                        const res = await fetch(`/api/b2b/agreements?clientId=${effectiveClientId}`);
+                        const res = await fetch(`/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`);
                         if (res.ok) {
                             const json = await res.json();
-                            if (json.pricesMap) {
-                                pricesMap = json.pricesMap;
+                            pricesMap = json.contractPrices || {};
+                            noAgreementFlag = Boolean(json.isUnpricedNoAgreement);
+                        } else {
+                            const fallbackRes = await fetch(`/api/b2b/agreements?clientId=${targetProfileId}`);
+                            if (fallbackRes.ok) {
+                                const fbJson = await fallbackRes.json();
+                                pricesMap = fbJson.pricesMap || {};
                             }
                         }
                     } catch (e) {
-                        console.warn('API agreement fetch error, fallback to direct query:', e);
+                        console.warn('API agreement fetch error:', e);
                     }
                 }
                 if (isMounted.current) {
                     setAgreementPricesMap(pricesMap);
+                    setIsUnpricedNoAgreement(noAgreementFlag);
                 }
 
                 // 2. Fetch Last 10 Orders via API Endpoint (Bypassing Browser RLS)
@@ -1145,6 +1152,10 @@ export default function B2BDashboard() {
     };
 
     const handleFinalSubmit = async () => {
+        if (isUnpricedNoAgreement) {
+            setSubmitError('Tu cuenta no tiene acuerdo comercial vigente para realizar pedidos en línea. Puedes consultar tus históricos, facturación y acuerdos o contactar a tu asesor comercial.');
+            return;
+        }
         const itemsToSubmit = orderItems.filter(item => item.quantity > 0);
         if (itemsToSubmit.length === 0 || !deliveryDate) return;
         setSubmitting(true);
@@ -1483,6 +1494,28 @@ export default function B2BDashboard() {
                 {/* TAB CONTENT */}
                 {activeTab === 'order' && (
                     <>
+                        {isUnpricedNoAgreement && (
+                            <div
+                                style={{
+                                    marginBottom: '1rem',
+                                    padding: '0.9rem 1.15rem',
+                                    borderRadius: THEME.radius.md,
+                                    backgroundColor: '#FEF2F2',
+                                    border: '1px solid #FECACA',
+                                    color: '#991B1B',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '0.75rem',
+                                    fontSize: '0.88rem',
+                                    fontWeight: 600,
+                                }}
+                            >
+                                <AlertTriangle size={20} style={{ flexShrink: 0, color: '#DC2626' }} />
+                                <span>
+                                    Tu cuenta no tiene un acuerdo comercial vigente para confirmar nuevos pedidos en línea. Puedes seguir consultando tus pestañas de <strong>Facturación</strong>, <strong>Consumo / Históricos</strong>, <strong>Acuerdos</strong> y <strong>Canastillas</strong>, o contactar a tu asesor comercial.
+                                </span>
+                            </div>
+                        )}
                         <div className="b2b-dashboard-grid" style={{
                             display: 'grid',
                             gridTemplateColumns: focusMode === 'catalog' ? '1fr 300px' : focusMode === 'cart' ? '320px 1fr' : '1.3fr 1fr',
@@ -2558,15 +2591,15 @@ export default function B2BDashboard() {
                                             )}
                                             <button
                                                 onClick={handleSubmit}
-                                                disabled={submitting || orderItems.filter(i => i.quantity > 0).length === 0}
+                                                disabled={isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0}
                                                 className="btn-premium"
                                                 style={{
                                                     width: '100%',
                                                     fontSize: '0.9rem',
                                                     padding: '0.6rem 1rem',
-                                                    backgroundColor: submitting || orderItems.filter(i => i.quantity > 0).length === 0 ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)',
+                                                    backgroundColor: isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0 ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)',
                                                     color: 'white',
-                                                    cursor: orderItems.filter(i => i.quantity > 0).length === 0 ? 'not-allowed' : 'pointer',
+                                                    cursor: isUnpricedNoAgreement || orderItems.filter(i => i.quantity > 0).length === 0 ? 'not-allowed' : 'pointer',
                                                     display: 'flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',

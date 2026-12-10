@@ -85,7 +85,7 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
 
             // Portero Único de Conflictos + Limpieza Atómica Cross-Canal (Escenario 480)
             if (quoteToApprove.client_id) {
-                const conflicts = await checkClientAgreementConflicts(supabase, [quoteToApprove.client_id], quoteToApprove.id);
+                const { conflicts } = await checkClientAgreementConflicts(supabase, [quoteToApprove.client_id], { excludeQuoteId: quoteToApprove.id });
                 if (conflicts.length > 0 && !window.confirm(formatAgreementConflictPrompt(conflicts, snapshotName))) {
                     setApproving(false);
                     return;

@@ -84,13 +84,24 @@ export async function POST(req: Request) {
       });
     }
 
-    const isGiftRemission = isGiftRemissionProfile(profile);
+    let parentProfile: any = null;
+    if (profile.parent_id) {
+      const { data: pProf } = await supabaseAdmin
+        .from('profiles')
+        .select('id, company_name, razon_social, document_type, pricing_model_id, logistics_data')
+        .eq('id', profile.parent_id)
+        .maybeSingle();
+      parentProfile = pProf;
+    }
+
+    const isGiftRemission = isGiftRemissionProfile(profile, parentProfile);
     const isB2C = profile.role === 'b2c_client' || clientType === 'b2c_client' || clientType === 'b2c';
 
     // Escenario 437 & 479 SDD: Resolver tarifas del Acuerdo Comercial oficial del cliente
     let contractPrices: Record<string, number> = {};
     let hasAssignedAgreement = false;
     let isExpiredOver30Days = false;
+    let isUnpricedNoAgreement = false;
     let agreementProductIdsSet = new Set<string>();
     try {
       const todayBogota = getBogotaDateString();
@@ -105,6 +116,7 @@ export async function POST(req: Request) {
         contractPrices = pData.contractPrices || {};
         hasAssignedAgreement = Boolean(pData.activeAgreement || pData.candidateAgreement);
         isExpiredOver30Days = Boolean(pData.isExpiredOver30Days);
+        isUnpricedNoAgreement = Boolean(pData.isUnpricedNoAgreement);
         agreementProductIdsSet = new Set<string>(Array.isArray(pData.agreementProductIds) ? pData.agreementProductIds : []);
       }
     } catch (e) {
@@ -123,7 +135,10 @@ export async function POST(req: Request) {
       // Escenario 437 & 479 SDD: Prevalencia incondicional del Acuerdo Comercial oficial y $0 fuera de convenio / > 30d
       let unitPrice = 0;
       if (isGiftRemission) {
-        unitPrice = 0;
+        // Escenario 465-B: Si MATRIZ OBSEQUIOS tiene Modelo Corporativo con costo en contractPrices, preservarlo en BD; si es muestra, $0.
+        unitPrice = (contractPrices[pId] !== undefined && contractPrices[pId] !== null && Number(contractPrices[pId]) > 0)
+          ? Number(contractPrices[pId])
+          : 0;
       } else if (hasAssignedAgreement) {
         if (isExpiredOver30Days) {
           unitPrice = 0;
@@ -194,17 +209,21 @@ export async function POST(req: Request) {
       };
     });
 
-    const taxes = isGiftRemission ? 0 : Math.round(totalTax * 100) / 100;
-    const subtotal = isGiftRemission ? 0 : Math.round((totalGross - taxes) * 100) / 100;
+    const hasZeroPriceB2B = !isB2C && !isGiftRemission && formattedItems.some((it: any) => Number(it.unit_price || 0) <= 0);
+    const taxes = (isGiftRemission && totalGross === 0) ? 0 : Math.round(totalTax * 100) / 100;
+    const subtotal = (isGiftRemission && totalGross === 0) ? 0 : Math.round((totalGross - taxes) * 100) / 100;
     const shippingFee = 0;
-    const totalAmount = isGiftRemission ? 0 : (totalGross + shippingFee);
+    const totalAmount = (isGiftRemission && totalGross === 0) ? 0 : (totalGross + shippingFee);
     const roundedWeight = Math.round(totalWeightKg * 1000) / 1000;
 
     // 2. Insert order header into 'orders' table
     const baseAdminNotes = notes || `Pedido ingresado desde Borrador de Correo ID: ${draftId || 'N/A'}`;
+    const unpricedPrefix = isUnpricedNoAgreement
+      ? '[SIN ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL]'
+      : '[DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL]';
     const orderData: any = {
       profile_id: clientId,
-      type: (clientType === 'b2c_client' || profile.role === 'b2c') ? 'b2c' : 'b2b',
+      type: (clientType === 'b2c_client' || profile.role === 'b2c_client' || profile.role === 'b2c') ? 'b2c' : 'b2b',
       document_type: isB2C ? 'remission' : (profile.document_type || 'remission'),
       remission_with_prices: isB2C ? true : (profile.remission_with_prices !== false),
       status: 'pending_approval',
@@ -217,9 +236,20 @@ export async function POST(req: Request) {
       delivery_date: deliveryDate || getBogotaDateString(),
       delivery_slot: deliverySlot || 'AM',
       shipping_address: address || profile.address || 'Bogotá',
-      admin_notes: isGiftRemission ? `[REMISIÓN DE OBSEQUIO / CORTESÍA $0 COP] ${baseAdminNotes}` : baseAdminNotes,
+      admin_notes: isGiftRemission
+        ? `[REMISIÓN DE OBSEQUIO / CORTESÍA $0 COP] ${baseAdminNotes}`
+        : hasZeroPriceB2B
+          ? `${unpricedPrefix} ${baseAdminNotes}`
+          : baseAdminNotes,
       logistics_data: {
         ...(isGiftRemission ? { is_gift_remission: true } : {}),
+        ...(hasZeroPriceB2B ? {
+          document_type_override: 'remission',
+          remission_with_prices_override: false,
+          is_off_agreement_split: true,
+          off_agreement_priced: false,
+          unpriced_reason: isUnpricedNoAgreement ? 'no_agreement' : (isExpiredOver30Days ? 'expired_over_30d' : 'off_agreement')
+        } : {}),
         created_by_id: auth.userId,
         created_by_name: auth.actorName,
         created_by_email: auth.actorEmail,

@@ -6946,12 +6946,13 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         latitude: draftCoordinates?.lat || metadata?.latitude || null,
         longitude: draftCoordinates?.lng || metadata?.longitude || null,
         document_url: draftAttachmentUrl,
-        ...(isOnlyOffAgreement ? {
+        ...((isOnlyOffAgreement || (unpricedItems.length > 0 && allowZeroPriceDispatch && !hasOpenConsumption)) ? {
           logistics_data: {
             document_type_override: 'remission',
             remission_with_prices_override: false,
             is_off_agreement_split: true,
-            off_agreement_priced: false
+            off_agreement_priced: false,
+            unpriced_reason: hasActiveAgreementSplit ? 'off_agreement' : 'no_agreement'
           }
         } : {})
       };

@@ -1,105 +1,108 @@
 ﻿/**
- * Portero Único de Conflictos de Acuerdos Comerciales (Escenario 480 — SDD v1.9.435).
- * Detecta acuerdos activos en conflicto entre acuerdos individuales y Listas Maestras,
- * y ejecuta limpieza atómica cross-canal para garantizar Fuente Única de Verdad.
+ * Portero Único de Conflictos de Acuerdos Comerciales (Escenarios 480 & 521 F4).
+ * Garantiza exclusividad mutua Camino 2 XOR Camino 3 por `client_id` exacto,
+ * permitiendo listas independientes por sede sin expansión ciega hacia arriba o abajo.
  */
 
 export interface AgreementConflict {
     clientId: string;
     clientName: string;
-    existingQuoteId: string;
+    existingQuoteId: string | null;
+    existingModelId?: string | null;
     existingQuoteNumber?: number | null;
     existingName: string;
     validUntil: string | null;
     channel: 'individual' | 'master';
 }
 
-async function expandHierarchyClientIds(
-    supabase: any,
-    clientIds: string[]
-): Promise<{
-    allIds: string[];
-    directSet: Set<string>;
-    relationTagById: Map<string, string>;
-}> {
-    const directIds = Array.from(new Set((clientIds || []).filter(Boolean)));
-    const directSet = new Set(directIds);
-    const allSet = new Set(directIds);
-    const relationTagById = new Map<string, string>();
-    if (directIds.length === 0) {
-        return { allIds: [], directSet, relationTagById };
-    }
+export interface BranchAgreementException {
+    branchId: string;
+    branchName: string;
+    parentId: string;
+    existingName: string;
+    validUntil: string | null;
+    channel: 'individual' | 'master';
+}
 
-    const [{ data: directProfs }, { data: childProfs }] = await Promise.all([
-        supabase.from('profiles').select('id, parent_id').in('id', directIds),
-        supabase.from('profiles').select('id, parent_id').in('parent_id', directIds),
-    ]);
+export interface AgreementConflictCheckResult {
+    conflicts: AgreementConflict[];
+    branchExceptions: BranchAgreementException[];
+}
 
-    for (const p of directProfs || []) {
-        if (p.parent_id && !directSet.has(p.parent_id)) {
-            allSet.add(p.parent_id);
-            if (!relationTagById.has(p.parent_id)) {
-                relationTagById.set(p.parent_id, 'Matriz');
-            }
-        }
-    }
-    for (const c of childProfs || []) {
-        if (c.id && !directSet.has(c.id)) {
-            allSet.add(c.id);
-            if (!relationTagById.has(c.id)) {
-                relationTagById.set(c.id, 'Sede');
-            }
-        }
-    }
+export interface CheckConflictsOptions {
+    excludeQuoteId?: string | null;
+    excludeModelId?: string | null;
+}
 
-    return { allIds: Array.from(allSet), directSet, relationTagById };
+export interface CleanupConflictsOptions {
+    keepQuoteId?: string | null;
+    keepModelId?: string | null;
 }
 
 export async function checkClientAgreementConflicts(
     supabase: any,
     clientIds: string[],
-    excludeQuoteId?: string | null
-): Promise<AgreementConflict[]> {
-    const { allIds: uniqueIds, relationTagById } = await expandHierarchyClientIds(supabase, clientIds);
-    if (uniqueIds.length === 0) return [];
+    opts?: CheckConflictsOptions
+): Promise<AgreementConflictCheckResult> {
+    const directIds = Array.from(new Set((clientIds || []).filter(Boolean)));
+    if (directIds.length === 0) {
+        return { conflicts: [], branchExceptions: [] };
+    }
 
-    const conflictsMap = new Map<string, AgreementConflict>();
-    const addConflict = (c: AgreementConflict) => {
-        if (excludeQuoteId && c.existingQuoteId === excludeQuoteId) return;
-        const key = `${c.clientId}::${c.existingQuoteId}`;
-        if (!conflictsMap.has(key)) {
-            conflictsMap.set(key, c);
-        }
-    };
+    const directSet = new Set(directIds);
+    const excludeQuoteId = opts?.excludeQuoteId || null;
+    const excludeModelId = opts?.excludeModelId || null;
 
-    const [quotesRes, profilesRes, modelClientsRes] = await Promise.all([
+    const [samsRes, quotesRes, profilesRes, modelClientsRes, childProfsRes] = await Promise.all([
+        supabase
+            .from('special_agreement_models')
+            .select('id, name, master_quote_id, valid_until'),
         supabase
             .from('quotes')
             .select('id, quote_number, client_id, client_name, model_snapshot_name, valid_until')
-            .in('client_id', uniqueIds)
+            .in('client_id', directIds)
             .eq('status', 'agreement'),
         supabase
             .from('profiles')
-            .select('id, company_name, contact_name, logistics_data')
-            .in('id', uniqueIds),
+            .select('id, company_name, contact_name')
+            .in('id', directIds),
         supabase
             .from('special_agreement_model_clients')
             .select('client_id, model_id')
-            .in('client_id', uniqueIds),
+            .in('client_id', directIds),
+        supabase
+            .from('profiles')
+            .select('id, company_name, contact_name, parent_id')
+            .in('parent_id', directIds),
     ]);
+
+    const sams = samsRes.data || [];
+    const samById = new Map<string, any>(sams.map((s: any) => [s.id, s]));
+    const masterQuoteIdSet = new Set<string>(
+        sams.map((s: any) => s.master_quote_id).filter((id: any): id is string => typeof id === 'string' && Boolean(id))
+    );
 
     const profNameMap = new Map<string, string>();
     (profilesRes.data || []).forEach((p: any) => {
         profNameMap.set(p.id, p.company_name || p.contact_name || p.id);
     });
 
+    const conflictsMap = new Map<string, AgreementConflict>();
+    const addConflict = (c: AgreementConflict) => {
+        if (excludeQuoteId && c.existingQuoteId && c.existingQuoteId === excludeQuoteId) return;
+        if (excludeModelId && c.existingModelId && c.existingModelId === excludeModelId) return;
+        const key = `${c.clientId}::${c.channel}::${c.existingModelId || c.existingQuoteId || 'none'}`;
+        if (!conflictsMap.has(key)) {
+            conflictsMap.set(key, c);
+        }
+    };
+
+    // 1. Conflictos directos en Camino 3 (quotes individuales, excluyendo master_quote_id)
     (quotesRes.data || []).forEach((q: any) => {
-        if (!q.client_id) return;
-        const baseName = profNameMap.get(q.client_id) || q.client_name || q.client_id;
-        const relTag = relationTagById.get(q.client_id);
+        if (!q.client_id || masterQuoteIdSet.has(q.id)) return;
         addConflict({
             clientId: q.client_id,
-            clientName: relTag ? `${baseName} (${relTag})` : baseName,
+            clientName: profNameMap.get(q.client_id) || q.client_name || q.client_id,
             existingQuoteId: q.id,
             existingQuoteNumber: q.quote_number,
             existingName: q.model_snapshot_name || `Acuerdo #${q.quote_number || ''}`,
@@ -108,57 +111,96 @@ export async function checkClientAgreementConflicts(
         });
     });
 
-    const masterQuoteIds = new Set<string>();
-    const masterLinks: Array<{ clientId: string; quoteId: string }> = [];
-
-    (profilesRes.data || []).forEach((p: any) => {
-        const mId = p.logistics_data?.active_master_agreement_id;
-        if (typeof mId === 'string' && mId.trim() && mId.trim() !== excludeQuoteId) {
-            masterQuoteIds.add(mId.trim());
-            masterLinks.push({ clientId: p.id, quoteId: mId.trim() });
-        }
-    });
-
-    const modelIds = Array.from(new Set((modelClientsRes.data || []).map((r: any) => r.model_id).filter(Boolean)));
-    if (modelIds.length > 0) {
-        const { data: sams } = await supabase
-            .from('special_agreement_models')
-            .select('id, name, master_quote_id, valid_until')
-            .in('id', modelIds);
-        const samById = new Map<string, any>((sams || []).map((s: any) => [s.id, s]));
-        (modelClientsRes.data || []).forEach((mc: any) => {
-            const sam = samById.get(mc.model_id);
-            if (sam?.master_quote_id && sam.master_quote_id !== excludeQuoteId) {
-                masterQuoteIds.add(sam.master_quote_id);
-                masterLinks.push({ clientId: mc.client_id, quoteId: sam.master_quote_id });
-            }
-        });
-    }
-
-    if (masterQuoteIds.size > 0) {
+    // 2. Conflictos directos en Camino 2 (special_agreement_model_clients, incluso si master_quote_id es null)
+    const modelClients = modelClientsRes.data || [];
+    const masterQuoteIdsToFetch = Array.from(
+        new Set(
+            modelClients
+                .map((mc: any) => samById.get(mc.model_id)?.master_quote_id)
+                .filter((id: any): id is string => typeof id === 'string' && Boolean(id))
+        )
+    );
+    const mqById = new Map<string, any>();
+    if (masterQuoteIdsToFetch.length > 0) {
         const { data: masterQuotes } = await supabase
             .from('quotes')
             .select('id, quote_number, client_name, model_snapshot_name, valid_until, status')
-            .in('id', Array.from(masterQuoteIds))
+            .in('id', masterQuoteIdsToFetch)
             .eq('status', 'agreement');
+        (masterQuotes || []).forEach((q: any) => mqById.set(q.id, q));
+    }
 
-        const mqById = new Map<string, any>((masterQuotes || []).map((q: any) => [q.id, q]));
-        masterLinks.forEach((lnk) => {
-            const mq = mqById.get(lnk.quoteId);
-            if (!mq) return;
-            addConflict({
-                clientId: lnk.clientId,
-                clientName: profNameMap.get(lnk.clientId) || lnk.clientId,
-                existingQuoteId: mq.id,
-                existingQuoteNumber: mq.quote_number,
-                existingName: mq.model_snapshot_name || mq.client_name || `Lista Maestra #${mq.quote_number || ''}`,
-                validUntil: mq.valid_until ? String(mq.valid_until).split('T')[0] : null,
+    modelClients.forEach((mc: any) => {
+        const sam = samById.get(mc.model_id);
+        const mq = sam?.master_quote_id ? mqById.get(sam.master_quote_id) : null;
+        const rawValidUntil = mq?.valid_until || sam?.valid_until || null;
+        addConflict({
+            clientId: mc.client_id,
+            clientName: profNameMap.get(mc.client_id) || mc.client_id,
+            existingQuoteId: sam?.master_quote_id || null,
+            existingModelId: mc.model_id,
+            existingQuoteNumber: mq?.quote_number ?? null,
+            existingName: sam?.name || mq?.model_snapshot_name || `Lista Maestra (${mc.model_id})`,
+            validUntil: rawValidUntil ? String(rawValidUntil).split('T')[0] : null,
+            channel: 'master',
+        });
+    });
+
+    // 3. Excepciones informativas de sedes hijas (no incluidas explícitamente en clientIds)
+    const branchExceptions: BranchAgreementException[] = [];
+    const nonSelectedChildren = (childProfsRes.data || []).filter((c: any) => c.id && !directSet.has(c.id));
+    if (nonSelectedChildren.length > 0) {
+        const childIds = nonSelectedChildren.map((c: any) => c.id);
+        const childMap = new Map<string, any>(nonSelectedChildren.map((c: any) => [c.id, c]));
+        const [childQuotesRes, childSamcRes] = await Promise.all([
+            supabase
+                .from('quotes')
+                .select('id, quote_number, client_id, model_snapshot_name, valid_until')
+                .in('client_id', childIds)
+                .eq('status', 'agreement'),
+            supabase
+                .from('special_agreement_model_clients')
+                .select('client_id, model_id')
+                .in('client_id', childIds),
+        ]);
+
+        const seenBranch = new Set<string>();
+        (childQuotesRes.data || []).forEach((q: any) => {
+            if (!q.client_id || masterQuoteIdSet.has(q.id) || seenBranch.has(q.client_id)) return;
+            const ch = childMap.get(q.client_id);
+            if (!ch) return;
+            seenBranch.add(q.client_id);
+            branchExceptions.push({
+                branchId: ch.id,
+                branchName: ch.company_name || ch.contact_name || ch.id,
+                parentId: ch.parent_id,
+                existingName: q.model_snapshot_name || `Acuerdo #${q.quote_number || ''}`,
+                validUntil: q.valid_until ? String(q.valid_until).split('T')[0] : null,
+                channel: 'individual',
+            });
+        });
+
+        (childSamcRes.data || []).forEach((mc: any) => {
+            if (!mc.client_id || seenBranch.has(mc.client_id)) return;
+            const ch = childMap.get(mc.client_id);
+            if (!ch) return;
+            const sam = samById.get(mc.model_id);
+            seenBranch.add(mc.client_id);
+            branchExceptions.push({
+                branchId: ch.id,
+                branchName: ch.company_name || ch.contact_name || ch.id,
+                parentId: ch.parent_id,
+                existingName: sam?.name || `Lista Maestra (${mc.model_id})`,
+                validUntil: sam?.valid_until ? String(sam.valid_until).split('T')[0] : null,
                 channel: 'master',
             });
         });
     }
 
-    return Array.from(conflictsMap.values());
+    return {
+        conflicts: Array.from(conflictsMap.values()),
+        branchExceptions,
+    };
 }
 
 export function formatAgreementConflictPrompt(
@@ -182,56 +224,70 @@ export function formatAgreementConflictPrompt(
 export async function cleanupConflictingAgreementsForClients(
     supabase: any,
     clientIds: string[],
-    opts?: { keepQuoteId?: string | null; keepModelId?: string | null }
+    opts?: CleanupConflictsOptions
 ): Promise<void> {
-    const { allIds: uniqueIds } = await expandHierarchyClientIds(supabase, clientIds);
-    if (uniqueIds.length === 0) return;
+    const directIds = Array.from(new Set((clientIds || []).filter(Boolean)));
+    if (directIds.length === 0) return;
 
     const keepQuoteId = opts?.keepQuoteId || null;
     const keepModelId = opts?.keepModelId || null;
 
-    // 1. Degradar acuerdos individuales previos a 'superseded' (jamás 'expired')
-    let supQuery = supabase
+    const { data: sams, error: samsErr } = await supabase
+        .from('special_agreement_models')
+        .select('id, master_quote_id');
+    if (samsErr) throw samsErr;
+    const masterQuoteIdSet = new Set<string>(
+        (sams || []).map((s: any) => s.master_quote_id).filter((id: any): id is string => typeof id === 'string' && Boolean(id))
+    );
+
+    // 1. Degradar acuerdos individuales previos a 'superseded' (excluyendo keepQuoteId y cualquier master_quote_id)
+    const { data: activeQuotes, error: fetchQErr } = await supabase
         .from('quotes')
-        .update({ status: 'superseded', updated_at: new Date().toISOString() })
-        .in('client_id', uniqueIds)
+        .select('id')
+        .in('client_id', directIds)
         .eq('status', 'agreement');
-    if (keepQuoteId) {
-        supQuery = supQuery.neq('id', keepQuoteId);
-    }
-    const { error: supErr } = await supQuery;
-    if (supErr) throw supErr;
+    if (fetchQErr) throw fetchQErr;
 
-    // 2. Limpiar punteros active_master_agreement_id / special_agreement_model_id en profiles si no coinciden
-    const { data: profs, error: profFetchErr } = await supabase
-        .from('profiles')
-        .select('id, logistics_data')
-        .in('id', uniqueIds);
-    if (profFetchErr) throw profFetchErr;
-    for (const p of profs || []) {
-        const logData = { ...(p.logistics_data || {}) };
-        const hasMasterMismatch = logData.active_master_agreement_id && logData.active_master_agreement_id !== keepQuoteId;
-        const hasModelMismatch = logData.special_agreement_model_id && logData.special_agreement_model_id !== keepModelId;
-        if (hasMasterMismatch || hasModelMismatch) {
-            if (hasMasterMismatch) delete logData.active_master_agreement_id;
-            if (hasModelMismatch) delete logData.special_agreement_model_id;
-            const { error: profUpdErr } = await supabase.from('profiles').update({ logistics_data: logData }).eq('id', p.id);
-            if (profUpdErr) throw profUpdErr;
-        }
+    const idsToSupersede = (activeQuotes || [])
+        .map((q: any) => q.id)
+        .filter((id: string) => id !== keepQuoteId && !masterQuoteIdSet.has(id));
+
+    if (idsToSupersede.length > 0) {
+        const { error: supErr } = await supabase
+            .from('quotes')
+            .update({ status: 'superseded', updated_at: new Date().toISOString() })
+            .in('id', idsToSupersede);
+        if (supErr) throw supErr;
     }
 
-    // 3. Limpiar registros cruzados en special_agreement_model_clients
+    // 2. Eliminar membresías previas en Camino 2 (special_agreement_model_clients) para directIds
     let samcDel = supabase
         .from('special_agreement_model_clients')
         .delete()
-        .in('client_id', uniqueIds);
+        .in('client_id', directIds);
     if (keepModelId) {
         samcDel = samcDel.neq('model_id', keepModelId);
     }
     const { error: samcErr } = await samcDel;
     if (samcErr) throw samcErr;
 
-    // 4. Remover clientIds de otras llaves agreement_clients:* en app_settings
+    // 3. Limpiar llaves deprecadas en profiles.logistics_data para directIds
+    const { data: profs, error: profFetchErr } = await supabase
+        .from('profiles')
+        .select('id, logistics_data')
+        .in('id', directIds);
+    if (profFetchErr) throw profFetchErr;
+    for (const p of profs || []) {
+        const logData = { ...(p.logistics_data || {}) };
+        if ('active_master_agreement_id' in logData || 'special_agreement_model_id' in logData) {
+            delete logData.active_master_agreement_id;
+            delete logData.special_agreement_model_id;
+            const { error: profUpdErr } = await supabase.from('profiles').update({ logistics_data: logData }).eq('id', p.id);
+            if (profUpdErr) throw profUpdErr;
+        }
+    }
+
+    // 4. Remover directIds de llaves legacy agreement_clients:* en app_settings
     const { data: settingsRows, error: setFetchErr } = await supabase
         .from('app_settings')
         .select('key, value')
@@ -243,7 +299,7 @@ export async function cleanupConflictingAgreementsForClients(
         if (keepSettingKey && row.key === keepSettingKey) continue;
         try {
             const arr: string[] = JSON.parse(row.value || '[]');
-            const filtered = arr.filter((id) => !uniqueIds.includes(id));
+            const filtered = arr.filter((id) => !directIds.includes(id));
             if (filtered.length !== arr.length) {
                 const { error: setUpdErr } = await supabase
                     .from('app_settings')

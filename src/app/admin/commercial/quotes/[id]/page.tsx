@@ -630,7 +630,7 @@ export default function QuoteDetailPage() {
 
             // 2.1 Portero Único de Conflictos + Limpieza Atómica Cross-Canal (Escenario 480)
             if (finalClientId) {
-                const conflicts = await checkClientAgreementConflicts(supabase, [finalClientId], quote.id);
+                const { conflicts } = await checkClientAgreementConflicts(supabase, [finalClientId], { excludeQuoteId: quote.id });
                 if (conflicts.length > 0 && !window.confirm(formatAgreementConflictPrompt(conflicts, canonicalSnapshotName))) {
                     return;
                 }

@@ -1,4 +1,5 @@
 import { getOrderReplacementInfo } from '@/lib/orderUtils';
+import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 
 export interface BillingParentProfileInfo {
     id?: string;
@@ -6,6 +7,7 @@ export interface BillingParentProfileInfo {
     company_name?: string | null;
     razon_social?: string | null;
     document_type?: string | null;
+    pricing_model_id?: string | null;
     print_invoice?: boolean | null;
     remission_with_prices?: boolean | null;
     logistics_data?: {
@@ -37,6 +39,8 @@ export interface BillingOrderRecordLike {
         document_type_override?: string | null;
         remission_with_prices_override?: boolean | null;
         is_replacement?: boolean | null;
+        is_open_consumption?: boolean | null;
+        unpriced_reason?: string | null;
         parent_order_id?: string | null;
         parent_sequence_id?: number | string | null;
     } | null;
@@ -70,31 +74,77 @@ export function extractExistingInvoiceNumber(order: BillingOrderRecordLike | nul
     return num && String(num).trim().length > 0 ? String(num).trim() : null;
 }
 
+export function isOrderOpenConsumption(order: BillingOrderRecordLike | null | undefined): boolean {
+    if (!order) return false;
+    const notes = String(order.admin_notes || '').toUpperCase();
+    return notes.includes('CONSUMO ABIERTO') || Boolean(order.logistics_data?.is_open_consumption);
+}
+
 /**
  * Determina si un pedido esta realmente despachado sin precio ($0) basandose en evidencia de order_items.
  * Ignora filas de solo conteo ({ count }) y evita falsos positivos cuando todos los items ya tienen unit_price > 0.
+ * Defensa en profundidad (Escenario 521 F5): tambien atrapa pedidos B2B (!isGift, !isReplacement, !isOpenConsumption)
+ * que lleguen con items en unit_price <= 0 aun sin marcadores de texto.
  */
-export function isOrderUnpricedOffAgreement(order: BillingOrderRecordLike | null | undefined): boolean {
+export function isOrderUnpricedOffAgreement(
+    order: BillingOrderRecordLike | null | undefined,
+    parentsMap: Map<string, BillingParentProfileInfo> = new Map()
+): boolean {
     if (!order) return false;
-    const notes = String(order.admin_notes || '');
-    const hasTextMarker =
-        notes.includes('DESPACHADO SIN PRECIO') ||
-        notes.includes('SE DESPACHÓ SIN PRECIO');
-    const hasSplitMarker = Boolean(
-        order.logistics_data?.is_off_agreement_split && !order.logistics_data?.off_agreement_priced
+    const rawProf = order.profiles;
+    const prof: BillingOrderProfileInfo = (Array.isArray(rawProf) ? rawProf[0] : rawProf) || {};
+    const parent = prof.parent_id ? parentsMap.get(prof.parent_id) || null : null;
+
+    const isB2B =
+        prof.role === 'b2b_client' ||
+        order.type === 'b2b' ||
+        Boolean(prof.parent_id) ||
+        Boolean(prof.is_corporate_parent) ||
+        Boolean(prof.company_name && B2B_NAME_REGEX.test(prof.company_name));
+
+    const isGift = Boolean(
+        order.logistics_data?.is_gift_remission ||
+        order.logistics_data?.document_type_override === 'gift_remission' ||
+        isGiftRemissionProfile(prof, parent)
     );
-    if (!hasTextMarker && !hasSplitMarker) {
+    const isReplacement = Boolean(
+        getOrderReplacementInfo(order as any).isReplacement ||
+        order.origin_source === 'customer_service' ||
+        String(order.admin_notes || '').toUpperCase().includes('REPOSICIÓN DE GARANTÍA')
+    );
+    const isOpenConsumption = isOrderOpenConsumption(order);
+
+    const detailedItems = Array.isArray(order.order_items)
+        ? order.order_items.filter(it => it && (it.unit_price === null || typeof it.unit_price === 'number'))
+        : [];
+    const hasZeroOrNullItem = detailedItems.some(it => Number(it.unit_price ?? 0) <= 0);
+
+    if (order.logistics_data?.off_agreement_priced && detailedItems.length > 0 && !hasZeroOrNullItem) {
         return false;
     }
 
-    const detailedItems = Array.isArray(order.order_items)
-        ? order.order_items.filter(it => it && typeof it.unit_price === 'number')
-        : [];
-    if (detailedItems.length > 0) {
-        return detailedItems.some(it => Number(it.unit_price) <= 0);
+    const notes = String(order.admin_notes || '').toUpperCase();
+    const hasTextMarker =
+        notes.includes('DESPACHADO SIN PRECIO') ||
+        notes.includes('SE DESPACHÓ SIN PRECIO') ||
+        notes.includes('SIN ACUERDO');
+    const hasSplitMarker = Boolean(
+        order.logistics_data?.is_off_agreement_split && !order.logistics_data?.off_agreement_priced
+    );
+
+    if (hasTextMarker || hasSplitMarker) {
+        if (detailedItems.length > 0) {
+            return hasZeroOrNullItem;
+        }
+        return !order.logistics_data?.off_agreement_priced && Number(order.total ?? order.total_amount ?? 0) === 0;
     }
 
-    return !order.logistics_data?.off_agreement_priced && Number(order.total ?? order.total_amount ?? 0) === 0;
+    // Defensa en profundidad F5: B2B no obsequio, no reposición, no consumo abierto con algún ítem en $0
+    if (isB2B && !isGift && !isReplacement && !isOpenConsumption && detailedItems.length > 0 && hasZeroOrNullItem) {
+        return true;
+    }
+
+    return false;
 }
 
 export function hasZombieUnpricedRemissionOverride(
@@ -134,7 +184,7 @@ export function resolveCanonicalDocType(
         Boolean(prof.is_corporate_parent) ||
         Boolean(prof.company_name && B2B_NAME_REGEX.test(prof.company_name));
 
-    const isUnpricedOffAgreement = isOrderUnpricedOffAgreement(order);
+    const isUnpricedOffAgreement = isOrderUnpricedOffAgreement(order, parentsMap);
     const ignoreZombieRemissionOverride = hasZombieUnpricedRemissionOverride(order, isUnpricedOffAgreement);
 
     // Hogar (!isB2B) siempre liquida como remision comercial con valor (REM-VALOR), nunca FAC-IMP/factura directa
@@ -145,12 +195,7 @@ export function resolveCanonicalDocType(
     const isExplicitGift = Boolean(
         order?.logistics_data?.is_gift_remission ||
         order?.logistics_data?.document_type_override === 'gift_remission' ||
-        prof.document_type === 'gift_remission' ||
-        parent?.document_type === 'gift_remission' ||
-        prof.logistics_data?.is_gift_remission ||
-        parent?.logistics_data?.is_gift_remission ||
-        /MATRIZ\s+OBSEQUIOS/i.test(parent?.company_name || '') ||
-        /\bOBSEQUIO\b/i.test(prof.company_name || '')
+        isGiftRemissionProfile(prof, parent)
     );
 
     const effectiveDocOverride = ignoreZombieRemissionOverride

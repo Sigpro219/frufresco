@@ -10,6 +10,13 @@ import {
     countOpenUnbilledOrdersForClients,
     buildPostCutoffConfirmMessage,
 } from '@/lib/commercial/agreementEffectiveGuard';
+import {
+    checkClientAgreementConflicts,
+    cleanupConflictingAgreementsForClients,
+    type AgreementConflict,
+    type BranchAgreementException,
+} from '@/lib/commercial/agreementConflictGuard';
+import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
 
 const formatCompactMoney = (num: number): string => {
     if (Math.abs(num) >= 1_000_000) {
@@ -437,6 +444,13 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
     const [selectedChainFilter, setSelectedChainFilter] = useState<string>('all');
     const [colsubsidioStatusFilter, setColsubsidioStatusFilter] = useState<ColsubsidioVariationFilter>('all');
     const [isSaving, setIsSaving] = useState(false);
+    const [pathSwitchModal, setPathSwitchModal] = useState<{
+        isOpen: boolean;
+        targetName: string;
+        conflicts: AgreementConflict[];
+        branchExceptions: BranchAgreementException[];
+        onProceed: (() => Promise<void>) | null;
+    }>({ isOpen: false, targetName: '', conflicts: [], branchExceptions: [], onProceed: null });
     const [successMsg, setSuccessMsg] = useState<string | null>(null);
     const [sortField, setSortField] = useState<SortField>('name');
     const [sortDir, setSortDir] = useState<SortDirection>('asc');
@@ -1898,26 +1912,11 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
     };
 
     // Confirmar y ejecutar la Consagración Real en Base de Datos (Fuente Única de Verdad: quotes + quote_items + special_agreement_model_clients + app_settings + profiles)
-    const handleConfirmConsagration = async () => {
-        const finalClientIds = Array.from(new Set(selectedClientIdsForRun));
-        const effectiveEval = evaluateAgreementEffectiveWindow(modalStartDate);
-        let postCutoffConfirmed = false;
-
-        if (effectiveEval.requiresPostCutoffWarning) {
-            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, finalClientIds);
-            const confirmed = window.confirm(
-                buildPostCutoffConfirmMessage({
-                    agreementName: modelsMeta[selectedClient]?.name || selectedClient,
-                    startDate: modalStartDate,
-                    formattedTime: effectiveEval.formattedTime,
-                    openUnbilledOrdersCount: openUnbilledCount,
-                    affectedClientsCount: finalClientIds.length,
-                })
-            );
-            if (!confirmed) return;
-            postCutoffConfirmed = true;
-        }
-
+    const executeConsagration = async (
+        finalClientIds: string[],
+        effectiveEval: ReturnType<typeof evaluateAgreementEffectiveWindow>,
+        postCutoffConfirmed: boolean
+    ) => {
         setIsSaving(true);
         try {
             const currentMeta = modelsMeta[selectedClient];
@@ -2006,7 +2005,15 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 })));
             }
 
-            // 2. Ejecutar función RPC atómica `apply_special_agreement_to_clients` en PostgreSQL (depura desmarcados y limpia active_master_agreement_id)
+            // 2. Limpieza atómica cross-canal ANTES del RPC para cumplir triggers F4 sin tocar sedes con excepción propia
+            if (finalClientIds.length > 0) {
+                await cleanupConflictingAgreementsForClients(supabase, finalClientIds, {
+                    keepQuoteId: masterQuoteId || null,
+                    keepModelId: selectedClient,
+                });
+            }
+
+            // 3. Ejecutar función RPC atómica `apply_special_agreement_to_clients` en PostgreSQL
             const { error: rpcErr } = await supabase.rpc('apply_special_agreement_to_clients', {
                 p_model_id: selectedClient,
                 p_start_date: modalStartDate,
@@ -2035,20 +2042,6 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                         description: `Clientes vinculados al Acuerdo Maestro ${currentMeta.name}`
                     });
                 if (appSetErr) throw appSetErr;
-
-                if (finalClientIds.length > 0) {
-                    const parentIdsToClean = allB2BClients
-                        .filter(c => finalClientIds.includes(c.id) && c.parent_id)
-                        .map(c => c.parent_id as string);
-                    const allIdsToSupersede = Array.from(new Set([...finalClientIds, ...parentIdsToClean]));
-
-                    await supabase
-                        .from('quotes')
-                        .update({ status: 'superseded' })
-                        .in('client_id', allIdsToSupersede)
-                        .eq('status', 'agreement')
-                        .neq('id', masterQuoteId);
-                }
 
                 // Limpiar active_master_agreement_id de los clientes que fueron desmarcados hoy
                 if (removedClientIds.length > 0) {
@@ -2108,6 +2101,48 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
         } finally {
             setIsSaving(false);
         }
+    };
+
+    const handleConfirmConsagration = async () => {
+        const finalClientIds = Array.from(new Set(selectedClientIdsForRun));
+        const effectiveEval = evaluateAgreementEffectiveWindow(modalStartDate);
+        let postCutoffConfirmed = false;
+
+        if (effectiveEval.requiresPostCutoffWarning) {
+            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, finalClientIds);
+            const confirmed = window.confirm(
+                buildPostCutoffConfirmMessage({
+                    agreementName: modelsMeta[selectedClient]?.name || selectedClient,
+                    startDate: modalStartDate,
+                    formattedTime: effectiveEval.formattedTime,
+                    openUnbilledOrdersCount: openUnbilledCount,
+                    affectedClientsCount: finalClientIds.length,
+                })
+            );
+            if (!confirmed) return;
+            postCutoffConfirmed = true;
+        }
+
+        const currentMeta = modelsMeta[selectedClient];
+        const { conflicts, branchExceptions } = await checkClientAgreementConflicts(supabase, finalClientIds, {
+            excludeQuoteId: currentMeta?.master_quote_id || null,
+            excludeModelId: selectedClient,
+        });
+
+        if (conflicts.length > 0) {
+            setPathSwitchModal({
+                isOpen: true,
+                targetName: currentMeta?.name || selectedClient,
+                conflicts,
+                branchExceptions,
+                onProceed: async () => {
+                    await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
+                },
+            });
+            return;
+        }
+
+        await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
     };
 
     // Filtros y Ordenamiento Multidimensional de la Tabla Principal (Desglosa cadenas individuales en Nutresa)
@@ -6024,6 +6059,20 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     )}
                 </div>
             )}
+            <AgreementPathSwitchModal
+                isOpen={pathSwitchModal.isOpen}
+                targetChannel="master"
+                targetAgreementName={pathSwitchModal.targetName}
+                conflicts={pathSwitchModal.conflicts}
+                branchExceptions={pathSwitchModal.branchExceptions}
+                isSubmitting={isSaving}
+                onCancel={() => setPathSwitchModal({ isOpen: false, targetName: '', conflicts: [], branchExceptions: [], onProceed: null })}
+                onConfirm={async () => {
+                    const fn = pathSwitchModal.onProceed;
+                    setPathSwitchModal({ isOpen: false, targetName: '', conflicts: [], branchExceptions: [], onProceed: null });
+                    if (fn) await fn();
+                }}
+            />
         </div>
     );
 }

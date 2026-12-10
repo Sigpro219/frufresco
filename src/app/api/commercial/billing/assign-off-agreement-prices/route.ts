@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import { isOrderUnpricedOffAgreement, type BillingParentProfileInfo } from '@/lib/commercial/billingOrderUtils';
 import {
     allocateReturnsAcrossOrderItems,
     recalculateOrderTotalsFromItems,
@@ -39,6 +40,8 @@ export async function GET(req: NextRequest) {
                 delivery_date,
                 delivery_slot,
                 status,
+                type,
+                origin_source,
                 total,
                 subtotal,
                 tax,
@@ -53,6 +56,10 @@ export async function GET(req: NextRequest) {
                     nit,
                     iva_responsible,
                     document_type,
+                    role,
+                    pricing_model_id,
+                    is_corporate_parent,
+                    logistics_data,
                     parent_id
                 ),
                 order_items (
@@ -100,27 +107,24 @@ export async function GET(req: NextRequest) {
         const { data: rawOrders, error } = await query;
         if (error) throw error;
 
-        // Filtrar pedidos que tienen marca de DESPACHADO SIN PRECIO / FUERA DE ACUERDO o ítems a $0 (excluyendo obsequios y reposiciones)
-        const targetOrders = (rawOrders || []).filter((o: any) => {
-            const notes = (o.admin_notes || '').toUpperCase();
-            const isGiftOrReplacement =
-                o.profiles?.document_type === 'gift_remission' ||
-                Boolean(o.logistics_data?.is_gift_remission) ||
-                Boolean(o.logistics_data?.is_replacement) ||
-                notes.includes('REMISIÓN DE OBSEQUIO') ||
-                notes.includes('REPOSICIÓN DE GARANTÍA');
-            if (isGiftOrReplacement) return false;
+        const parentIds = Array.from(
+            new Set(
+                (rawOrders || [])
+                    .map((o: any) => (Array.isArray(o.profiles) ? o.profiles[0]?.parent_id : o.profiles?.parent_id))
+                    .filter(Boolean)
+            )
+        ) as string[];
+        const parentsMap = new Map<string, BillingParentProfileInfo>();
+        if (parentIds.length > 0) {
+            const { data: parentProfs } = await supabaseAdmin
+                .from('profiles')
+                .select('id, role, company_name, razon_social, document_type, pricing_model_id, logistics_data')
+                .in('id', parentIds);
+            (parentProfs || []).forEach((p: any) => parentsMap.set(p.id, p));
+        }
 
-            // Si es Consumo Abierto puro (y no Fuera de Acuerdo / Despachado sin Precio), se liquida por matriz de costo abierta
-            const isUnpricedDispatch =
-                notes.includes('DESPACHADO SIN PRECIO') ||
-                notes.includes('SE DESPACHÓ SIN PRECIO') ||
-                notes.includes('FUERA DE ACUERDO') ||
-                Boolean(o.logistics_data?.is_off_agreement_split);
-
-            const hasZeroItems = (o.order_items || []).some((it: any) => Number(it.unit_price || 0) === 0);
-            return isUnpricedDispatch && hasZeroItems;
-        });
+        // Filtrar pedidos despachados sin precio ($0) o B2B sin acuerdo con ítems en $0 (excluyendo obsequios, reposiciones y consumo abierto)
+        const targetOrders = (rawOrders || []).filter((o: any) => isOrderUnpricedOffAgreement(o, parentsMap));
 
         // Cargar costos de referencia (commercial_cost_matrix y General Institucional) como guía visual para el Jefe Comercial
         const [{ data: costMatrixData }, { data: genPricesData }] = await Promise.all([
@@ -281,7 +285,11 @@ export async function POST(req: NextRequest) {
                 // Buscar órdenes afectadas en esa fecha (o pedido específico)
                 let ordersQuery = supabaseAdmin
                     .from('orders')
-                    .select('id, admin_notes, logistics_data')
+                    .select(`
+                        id, type, origin_source, admin_notes, logistics_data,
+                        profiles (id, role, company_name, razon_social, document_type, pricing_model_id, is_corporate_parent, parent_id, logistics_data),
+                        order_items (id, unit_price)
+                    `)
                     .is('billing_cut_id', null)
                     .neq('status', 'cancelled');
 
@@ -293,16 +301,23 @@ export async function POST(req: NextRequest) {
 
                 const { data: candidateOrders, error: candErr } = await ordersQuery;
                 if (candErr) throw candErr;
+                const candParentIds = Array.from(
+                    new Set(
+                        (candidateOrders || [])
+                            .map((o: any) => (Array.isArray(o.profiles) ? o.profiles[0]?.parent_id : o.profiles?.parent_id))
+                            .filter(Boolean)
+                    )
+                ) as string[];
+                const candParentsMap = new Map<string, BillingParentProfileInfo>();
+                if (candParentIds.length > 0) {
+                    const { data: pProfs } = await supabaseAdmin
+                        .from('profiles')
+                        .select('id, role, company_name, razon_social, document_type, pricing_model_id, logistics_data')
+                        .in('id', candParentIds);
+                    (pProfs || []).forEach((p: any) => candParentsMap.set(p.id, p));
+                }
                 const targetOrderIds = (candidateOrders || [])
-                    .filter((o: any) => {
-                        const notes = (o.admin_notes || '').toUpperCase();
-                        return (
-                            notes.includes('DESPACHADO SIN PRECIO') ||
-                            notes.includes('SE DESPACHÓ SIN PRECIO') ||
-                            notes.includes('FUERA DE ACUERDO') ||
-                            Boolean(o.logistics_data?.is_off_agreement_split)
-                        );
-                    })
+                    .filter((o: any) => isOrderUnpricedOffAgreement(o, candParentsMap))
                     .map((o: any) => o.id);
 
                 if (targetOrderIds.length > 0) {
@@ -311,7 +326,7 @@ export async function POST(req: NextRequest) {
                         .update({ unit_price: cleanPrice })
                         .in('order_id', targetOrderIds)
                         .eq('product_id', assign.productId)
-                        .eq('unit_price', 0)
+                        .or('unit_price.is.null,unit_price.lte.0')
                         .select('id, order_id');
 
                     if (upErr) throw upErr;
@@ -425,8 +440,9 @@ export async function POST(req: NextRequest) {
 
             let updatedNotes = orderData.admin_notes || '';
             if (!stillHasZeroPrice) {
-                // Remover etiquetas de bloqueo DESPACHADO SIN PRECIO / SE DESPACHÓ SIN PRECIO
+                // Remover etiquetas de bloqueo DESPACHADO SIN PRECIO / SE DESPACHÓ SIN PRECIO / SIN ACUERDO
                 updatedNotes = updatedNotes
+                    .replace(/\[SIN ACUERDO[^\]]*\]/gi, '')
                     .replace(/\[FUERA DE ACUERDO\s*-\s*DESPACHADO SIN PRECIO[^\]]*\]/gi, '')
                     .replace(/\[DESPACHADO SIN PRECIO[^\]]*\]/gi, '')
                     .replace(/\[SE DESPACHÓ SIN PRECIO[^\]]*\]/gi, '')
@@ -437,6 +453,7 @@ export async function POST(req: NextRequest) {
             } else {
                 // Actualizar la etiqueta con los productos que aún faltan por precio
                 updatedNotes = updatedNotes
+                    .replace(/\[SIN ACUERDO[^\]]*\]/gi, '')
                     .replace(/\[FUERA DE ACUERDO\s*-\s*DESPACHADO SIN PRECIO[^\]]*\]/gi, '')
                     .replace(/\[DESPACHADO SIN PRECIO[^\]]*\]/gi, '')
                     .trim();
