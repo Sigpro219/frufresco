@@ -21672,3 +21672,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-592-1`: `"tomate, sebolla"` (`OR` + fonético) retorna tomates y cebollas; `"tomate @web"` (`AND` híbrido) retorna solo tomates publicados en web.
   - `GC-592-2`: `@sinfoto` y `#130` funcionan intactos dentro de cláusulas combinadas sin ser alterados por seseo.
   - `GC-592-3`: `sortMasterProducts` ordena correctamente números (`accounting_id`, `iva_rate`, `min_inventory_level`), textos en español (`name`) y booleanos (`show_on_web`, `is_active`).
+
+---
+
+### Escenario 593: Purga SpaceX & Storytelling Humano en Modal «Editar Maestro» (`EditProductModal`)
+- **Estado del Contrato:** `🟢 IMPLEMENTADO EN LOCAL`
+- **Archivos en Alcance:**
+  1. [`src/lib/commercial/productVariantSync.ts`](file:///c:/Projects/frufresco/src/lib/commercial/productVariantSync.ts) *(nuevo módulo puro)*
+  2. [`src/components/EditProductModal.tsx`](file:///c:/Projects/frufresco/src/components/EditProductModal.tsx)
+  3. [`tests/commercial/productVariantSync.test.ts`](file:///c:/Projects/frufresco/tests/commercial/productVariantSync.test.ts)
+- **Reglas de Negocio & Contratos:**
+  1. **Sincronización Automática de Variantes al Guardar (`buildSyncedVariants`):**
+     - `handleSubmit` en `EditProductModal.tsx` invoca `buildSyncedVariants(syncedOptions, variants, formData.sku)` sobre `syncedOptions` antes de persistir `products.variants` y `product_variants` (preservando `id`, `price_adj_pct`, `image_url` y `show_on_web` de variantes equivalentes previas), eliminando el botón manual *"Regenerar Combinaciones Físicas"*.
+  2. **Tab 2 (`2. Jerarquía Padre/Hijos`) — Consistencia de Contadores:**
+     - Conservar el nombre **«2. Jerarquía Padre/Hijos»** y toda la lógica de vinculación/herencia.
+     - Derivar `linkedChildren = localChildren.filter(c => c.id !== product.id)` como fuente única para el badge `[N]` de la pestaña, `activeChildrenCount`, `inactiveChildrenCount` y `displayedChildren`, preservando `isSelfChild` para el badge `PADRE E HIJO` y `handleLinkChild`.
+  3. **Purga SpaceX & Storytelling Humano:**
+     - **Tab 1 (`1. Compra y Bodega`):** Traducir *"Bifurcación Col M vs Col P"* a pregunta operativa clara sobre sobrepeso en báscula y *"TÉRMICA - Sticker de despacho"* a *"¿Imprimir sticker en despacho?"*; unificar `show_on_web` únicamente en Tab 3 y corregir el toggle a `(formData as any).show_on_web === false` (eliminando bug de doble clic cuando viene `undefined`).
+     - **Tab 3 (`3. Venta en Tienda Hogar`):** Eliminar el simulador oscuro en `$0`, eliminar el aviso *"Gobernanza de Variantes del Centro de Mando"*, eliminar `window.confirm()` nativo y el botón *"Bloquear y Proteger"* (reemplazados por selector directo con nota inline), traducir tipologías/calibres a lenguaje cotidiano y colapsar los textos bilingües ES/EN + IA en un acordeón secundario.
+     - **Tab 4 (`4. Maduración & Búsqueda`):** Eliminar el bloque duplicado de *"Presentaciones de Venta Web Activas"* y los botones mutadores de `TYPICAL_RECIPES`; mostrar únicamente **badges informativos de solo lectura** cuando `formData.keywords` tenga coincidencias de recetas, más el campo limpio de **Palabras clave de búsqueda**.
+- **Criterios de Aceptación (`GC-593-1` a `GC-593-2`):**
+  - `GC-593-1`: `buildSyncedVariants` genera el producto cartesiano de `Presentación × Maduración` preservando `id`, `price_adj_pct`, `image_url` y `show_on_web` de variantes previas equivalentes.
+  - `GC-593-2`: Si `options` queda vacío (`values: []`), `buildSyncedVariants` retorna `[]` limpiamente.

@@ -5,6 +5,7 @@ import Image from 'next/image';
 import { supabase, Product } from '@/lib/supabase';
 import { diagnoseStorageError, diagnoseDatabaseError } from '@/lib/errorUtils';
 import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
+import { buildSyncedVariants } from '@/lib/commercial/productVariantSync';
 import { 
     Lock, Unlock, Wand2, Sparkles, Loader2, ShieldAlert, ShieldCheck, Tag, Leaf, Flame, Zap, Check, Plus, 
     HelpCircle, Info, Scale, Package, Truck, X, BookOpen, ChefHat, Soup, 
@@ -352,21 +353,26 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
 
     const isChild = !!formData.parent_id && formData.parent_id !== product.id;
     const isSelfChild = formData.parent_id === product.id || localChildren.some(c => c.id === product.id);
-    const hasOtherChildren = localChildren.some(c => c.id !== product.id);
-    const isParent = !isChild && (hasOtherChildren || formData.parent_id === product.id || localChildren.length > 0);
-    const hasChildren = localChildren.length > 0;
+    const linkedChildren = useMemo(
+        () => localChildren.filter(c => c.id !== product.id),
+        [localChildren, product.id]
+    );
+    const hasOtherChildren = linkedChildren.length > 0;
+    const isParent = !isChild && (hasOtherChildren || formData.parent_id === product.id);
+    const hasChildren = linkedChildren.length > 0;
 
     const [filterOnlyActiveChildren, setFilterOnlyActiveChildren] = useState(true);
+    const [showBilingualCopy, setShowBilingualCopy] = useState(false);
 
-    const activeChildrenCount = localChildren.filter(c => c.is_active).length;
-    const inactiveChildrenCount = localChildren.length - activeChildrenCount;
+    const activeChildrenCount = linkedChildren.filter(c => c.is_active).length;
+    const inactiveChildrenCount = linkedChildren.length - activeChildrenCount;
 
     const displayedChildren = useMemo(() => {
         if (filterOnlyActiveChildren) {
-            return localChildren.filter(c => c.is_active);
+            return linkedChildren.filter(c => c.is_active);
         }
-        return localChildren;
-    }, [localChildren, filterOnlyActiveChildren]);
+        return linkedChildren;
+    }, [linkedChildren, filterOnlyActiveChildren]);
 
     const [showAddChildSearch, setShowAddChildSearch] = useState(false);
     const [addChildQuery, setAddChildQuery] = useState('');
@@ -1107,12 +1113,13 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 presentationValues = granelRes.presentationValues;
             }
 
-            // Unir 'Presentación' con las demás opciones (como Maduración)
+            // Unir 'Presentación' con las demás opciones (como Maduración) y sincronizar variantes automáticamente (Escenario 593)
             const otherOptions = options.filter((o: any) => !((o.name || '').toLowerCase().includes('presentaci')));
             const syncedOptions = [
                 { name: 'Presentación', values: sortSuggestedValues(presentationValues) },
                 ...otherOptions
             ];
+            const syncedVariants = buildSyncedVariants(syncedOptions, variants, formData.sku);
 
             const updatePayload: any = {
                 name: formData.name,
@@ -1147,7 +1154,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                     }
                     return acc;
                 }, {}),
-                variants: variants,
+                variants: syncedVariants,
                 iva_rate: formData.iva_rate,
                 weight_kg: formData.weight_kg !== undefined && formData.weight_kg !== null ? Number(formData.weight_kg) : (formData.unit_of_measure?.toLowerCase() === 'unidad' ? 1.0 : 0.1),
                 display_name: formData.display_name ? normalizeCatalogSpelling(formData.display_name) : formData.display_name,
@@ -1193,7 +1200,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 throw deleteError;
             }
 
-            if (variants && variants.length > 0 && syncedOptions.length > 0) {
+            if (syncedVariants && syncedVariants.length > 0 && syncedOptions.length > 0) {
                 const { data: existingDbVariants } = await supabase
                     .from('product_variants')
                     .select('sku')
@@ -1202,7 +1209,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 const existingOtherSkus = new Set((existingDbVariants || []).map((ev: any) => ev.sku));
                 const seenBatchSkus = new Set<string>();
                 
-                const formattedVariants = variants.map((v, idx) => {
+                const formattedVariants = syncedVariants.map((v, idx) => {
                     let vSku = (v.sku && v.sku.trim()) || `${formData.sku || 'SKU'}-V${idx + 1}`;
                     let testSku = vSku;
                     let c = 2;
@@ -1242,12 +1249,6 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
             setLoading(false);
         }
     };
-
-    // Cálculos de Precios Simulados para Live Preview
-    const baseKgPrice = product.pricing_model_prices?.[0]?.price || 0;
-    const priceLibra = Math.ceil((baseKgPrice * 0.5) / 50) * 50;
-    const priceUnit = Math.ceil((baseKgPrice * (targetGrams / 1000)) / 50) * 50;
-    const priceSecondary = secondaryGrams ? Math.ceil((baseKgPrice * (secondaryGrams / 1000)) / 50) * 50 : 0;
 
     return (
         <div style={{
@@ -1383,7 +1384,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                         }}
                     >
                         <Scale size={16} strokeWidth={2.2} />
-                        <span>1. Logística & Costos</span>
+                        <span>1. Compra y Bodega</span>
                     </button>
 
                     <button
@@ -1407,7 +1408,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                     >
                         <GitFork size={16} strokeWidth={2.2} style={{ transform: 'rotate(180deg)' }} />
                         <span>2. Jerarquía Padre/Hijos</span>
-                        {localChildren.length > 0 && (
+                        {linkedChildren.length > 0 && (
                             <span style={{
                                 backgroundColor: activeTab === 'jerarquia' ? '#1A4D2E' : '#94A3B8',
                                 color: 'white',
@@ -1416,7 +1417,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                 borderRadius: '10px',
                                 fontWeight: '900'
                             }}>
-                                {localChildren.length}
+                                {linkedChildren.length}
                             </span>
                         )}
                     </button>
@@ -1441,7 +1442,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                         }}
                     >
                         <ShoppingCart size={16} strokeWidth={2.2} />
-                        <span>3. Venta Web (Poka-Yoke)</span>
+                        <span>3. Venta en Tienda Hogar</span>
                         <span style={{
                             backgroundColor: activeTab === 'ecommerce' ? '#EA580C' : '#FED7AA',
                             color: activeTab === 'ecommerce' ? 'white' : '#9A3412',
@@ -1450,7 +1451,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                             borderRadius: '8px',
                             fontWeight: '800'
                         }}>
-                            B2C
+                            Hogar
                         </span>
                     </button>
 
@@ -1474,7 +1475,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                         }}
                     >
                         <Sliders size={16} strokeWidth={2.2} />
-                        <span>4. Maduración & Recetas</span>
+                        <span>4. Maduración &amp; Búsqueda</span>
                     </button>
                 </div>
 
@@ -1868,12 +1869,12 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         <div style={{ flex: 1 }}>
                                             <div style={{ fontSize: '0.8rem', fontWeight: '800', color: formData.charge_overweight !== false ? '#1E40AF' : '#92400E', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                                 <Scale size={14} />
-                                                <span>¿Cobrar excedente de pesaje al cliente? (Bifurcación Col M vs Col P)</span>
+                                                <span>En bodega, si pesa de más en báscula: ¿Se cobra la diferencia al cliente?</span>
                                             </div>
                                             <p style={{ margin: '2px 0 0', fontSize: '0.68rem', color: '#64748B', lineHeight: 1.3 }}>
                                                 {formData.charge_overweight !== false
-                                                    ? 'Activado (Granel divisible): El sobrepeso de báscula en Picking se cobra en remisión e impacta Columna M (Venta Adicional).'
-                                                    : 'Desactivado (Fruta indivisible: papaya, melón, patilla): El sobrepeso es tolerancia no facturada e impacta Columna P (Pesada).'}
+                                                    ? 'Sí (Granel divisible): El peso adicional medido en alistamiento se factura al cliente.'
+                                                    : 'No (Pieza entera: papaya, melón, patilla): El peso extra lo asume FruFresco sin recargo.'}
                                             </p>
                                         </div>
                                         <button
@@ -1891,12 +1892,12 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 whiteSpace: 'nowrap'
                                             }}
                                         >
-                                            {formData.charge_overweight !== false ? 'COBRAR (COL M)' : 'TOLERANCIA (COL P)'}
+                                            {formData.charge_overweight !== false ? 'Sí, cobrar sobrepeso' : 'No, asume FruFresco'}
                                         </button>
                                     </div>
 
-                                    {/* Tríada de Estados Operativos (ERP, Tienda Web y Despacho) */}
-                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.85rem' }}>
+                                    {/* Estados Operativos en Planta (ERP y Etiqueta Térmica) */}
+                                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '0.85rem' }}>
                                         {/* 1. Estado ERP */}
                                         <div style={{ 
                                             padding: '0.85rem', 
@@ -1910,11 +1911,11 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                 <span style={{ fontSize: '0.78rem', fontWeight: '800', color: formData.is_active ? '#065F46' : '#991B1B', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                    ESTADO ERP
+                                                    ACTIVO EN OPERACIÓN
                                                 </span>
                                                 <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: formData.is_active ? '#10B981' : '#EF4444' }} />
                                             </div>
-                                            <p style={{ margin: 0, fontSize: '0.68rem', color: '#6B7280', lineHeight: '1.2' }}>Compras y operaciones</p>
+                                            <p style={{ margin: 0, fontSize: '0.68rem', color: '#6B7280', lineHeight: '1.2' }}>Compras, pedidos y bodega</p>
                                             <button
                                                 type="button"
                                                 onClick={() => setFormData({ ...formData, is_active: !formData.is_active })}
@@ -1936,46 +1937,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             </button>
                                         </div>
 
-                                        {/* 2. Tienda Web B2C */}
-                                        <div style={{ 
-                                            padding: '0.85rem', 
-                                            backgroundColor: (formData as any).show_on_web !== false ? '#EFF6FF' : '#F9FAFB', 
-                                            borderRadius: '12px', 
-                                            border: `1.5px solid ${(formData as any).show_on_web !== false ? '#BFDBFE' : '#D1D5DB'}`, 
-                                            display: 'flex', 
-                                            flexDirection: 'column', 
-                                            justifyContent: 'space-between',
-                                            gap: '8px'
-                                        }}>
-                                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                                <span style={{ fontSize: '0.78rem', fontWeight: '800', color: (formData as any).show_on_web !== false ? '#1E40AF' : '#475569', fontFamily: 'var(--font-outfit), sans-serif', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                    <Globe size={13} color={(formData as any).show_on_web !== false ? '#2563EB' : '#94A3B8'} /> TIENDA WEB
-                                                </span>
-                                                <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: (formData as any).show_on_web !== false ? '#2563EB' : '#94A3B8' }} />
-                                            </div>
-                                            <p style={{ margin: 0, fontSize: '0.68rem', color: '#6B7280', lineHeight: '1.2' }}>Catálogo público B2C</p>
-                                            <button
-                                                type="button"
-                                                onClick={() => setFormData({ ...formData, show_on_web: !(formData as any).show_on_web } as any)}
-                                                style={{ 
-                                                    width: '100%',
-                                                    padding: '6px 0', 
-                                                    borderRadius: '8px', 
-                                                    border: 'none', 
-                                                    backgroundColor: (formData as any).show_on_web !== false ? '#2563EB' : '#94A3B8', 
-                                                    color: 'white', 
-                                                    fontWeight: '900', 
-                                                    fontSize: '0.75rem', 
-                                                    cursor: 'pointer',
-                                                    boxShadow: (formData as any).show_on_web !== false ? '0 2px 6px rgba(37, 99, 235, 0.25)' : 'none',
-                                                    transition: 'all 0.15s'
-                                                }}
-                                            >
-                                                {(formData as any).show_on_web !== false ? 'VISIBLE' : 'OCULTO'}
-                                            </button>
-                                        </div>
-
-                                        {/* 3. Etiqueta Térmica */}
+                                        {/* 2. Etiqueta Térmica */}
                                         <div style={{ 
                                             padding: '0.85rem', 
                                             backgroundColor: (formData as any).requires_label ? '#F0FDF4' : '#F9FAFB', 
@@ -1988,11 +1950,11 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         }}>
                                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                                 <span style={{ fontSize: '0.78rem', fontWeight: '800', color: (formData as any).requires_label ? '#166534' : '#475569', fontFamily: 'var(--font-outfit), sans-serif', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                    <Tag size={13} color={(formData as any).requires_label ? '#166534' : '#94A3B8'} /> TÉRMICA
+                                                    <Tag size={13} color={(formData as any).requires_label ? '#166534' : '#94A3B8'} /> ETIQUETA TÉRMICA
                                                 </span>
                                                 <div style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: (formData as any).requires_label ? '#15803D' : '#94A3B8' }} />
                                             </div>
-                                            <p style={{ margin: 0, fontSize: '0.68rem', color: '#6B7280', lineHeight: '1.2' }}>Sticker de despacho</p>
+                                            <p style={{ margin: 0, fontSize: '0.68rem', color: '#6B7280', lineHeight: '1.2' }}>¿Imprimir sticker en despacho?</p>
                                             <button
                                                 type="button"
                                                 onClick={() => setFormData({ ...formData, requires_label: !(formData as any).requires_label } as any)}
@@ -2102,7 +2064,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             title={filterOnlyActiveChildren ? 'Clic para ver también SKUs inactivos' : 'Clic para filtrar únicamente activos'}
                                         >
                                             {filterOnlyActiveChildren ? (
-                                                <span>Ver Todos ({localChildren.length})</span>
+                                                <span>Ver Todos ({linkedChildren.length})</span>
                                             ) : (
                                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                                     <Check size={11} strokeWidth={2.5} /> Solo Activos
@@ -2125,11 +2087,11 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                     fontSize: '0.78rem'
                                 }}>
                                     <p style={{ margin: 0, fontWeight: '600' }}>
-                                        {localChildren.length === 0 
-                                            ? "Este producto es una referencia PADRE, pero aún no tiene SKUs hijos vinculados."
+                                        {linkedChildren.length === 0 
+                                            ? "Este producto es una referencia PADRE, pero aún no tiene productos hijos vinculados."
                                             : "No hay productos hijos en estado activo actualmente."}
                                     </p>
-                                    {localChildren.length > 0 && filterOnlyActiveChildren ? (
+                                    {linkedChildren.length > 0 && filterOnlyActiveChildren ? (
                                         <button
                                             type="button"
                                             onClick={() => setFilterOnlyActiveChildren(false)}
@@ -2144,7 +2106,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 textDecoration: 'underline'
                                             }}
                                         >
-                                            Ver {localChildren.length} SKUs inactivos
+                                            Ver {linkedChildren.length} productos inactivos
                                         </button>
                                     ) : (
                                         <p style={{ margin: '4px 0 0', fontSize: '0.72rem', color: '#94A3B8' }}>
@@ -2243,18 +2205,16 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                                 border: '1px solid #DDD6FE',
                                                                 whiteSpace: 'nowrap'
                                                             }}>
-                                                                SKU Base
+                                                                Producto Base
                                                             </span>
                                                         )}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px', fontSize: '0.68rem', color: '#64748B' }}>
                                                         <span>Unidad: <strong>{child.unit_of_measure || 'Kg'}</strong></span>
-                                                        {(child as any).inherit_price ? (
+                                                        {(child as any).inherit_price && (
                                                             <span style={{ color: '#2563EB', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                                                 <Zap size={11} strokeWidth={2} /> Hereda costo {child.utility_deviation_pct ? `(+${child.utility_deviation_pct}%)` : ''}
                                                             </span>
-                                                        ) : (
-                                                            <span>Precio: <strong>${(child.pricing_model_prices?.[0]?.price || 0).toLocaleString('es-CO')}</strong></span>
                                                         )}
                                                     </div>
                                                 </div>
@@ -2443,7 +2403,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                                     </span>
                                                                     {candidate.id === product.id && (
                                                                         <span style={{ marginLeft: '6px', fontSize: '0.65rem', fontWeight: '800', backgroundColor: '#EDE9FE', color: '#6D28D9', padding: '1px 5px', borderRadius: '4px', border: '1px solid #DDD6FE' }}>
-                                                                            SKU Base
+                                                                            Producto Base
                                                                         </span>
                                                                     )}
                                                                 </div>
@@ -2781,46 +2741,22 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             <ShoppingCart size={22} strokeWidth={2.2} />
                                         </div>
                                         <div>
-                                            <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: '900', color: '#9A3412' }}>
-                                                Asistente Comercial Poka-Yoke (Web Hogar B2C)
+                                            <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '900', color: '#9A3412' }}>
+                                                Configuración para Tienda Hogar
                                             </h3>
-                                            <p style={{ margin: 0, fontSize: '0.8rem', color: '#7C2D12' }}>
-                                                Configuración guiada para clientes en línea. Protegido contra errores y aislado del canal B2B.
+                                            <p style={{ margin: 0, fontSize: '0.78rem', color: '#7C2D12' }}>
+                                                Define cómo lo ve y lo compra el cliente final en la tienda en línea (no cambia el manejo en Kg de bodega/B2B).
                                             </p>
                                         </div>
                                     </div>
 
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                                        {/* Botón de Guía */}
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowEcommerceGuideModal(true)}
-                                            style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '6px',
-                                                padding: '8px 16px',
-                                                backgroundColor: '#FFFFFF',
-                                                border: '1.5px solid #FDBA74',
-                                                borderRadius: '12px',
-                                                color: '#C2410C',
-                                                fontSize: '0.82rem',
-                                                fontWeight: '800',
-                                                cursor: 'pointer',
-                                                boxShadow: '0 2px 5px rgba(194, 65, 12, 0.08)',
-                                                transition: 'all 0.15s'
-                                            }}
-                                        >
-                                            <HelpCircle size={16} strokeWidth={2.2} />
-                                            <span>Guía de Estrategia E-Commerce</span>
-                                        </button>
-
-                                        {/* Toggle Visible en Web */}
+                                        {/* Toggle Visible en Web (corregido bug de doble clic cuando viene undefined) */}
                                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', backgroundColor: 'white', padding: '6px 12px', borderRadius: '12px', border: '1px solid #FED7AA' }}>
                                             <span style={{ fontSize: '0.78rem', fontWeight: '800', color: '#9A3412' }}>TIENDA WEB:</span>
                                             <button
                                                 type="button"
-                                                onClick={() => setFormData({ ...formData, show_on_web: !(formData as any).show_on_web } as any)}
+                                                onClick={() => setFormData({ ...formData, show_on_web: (formData as any).show_on_web === false } as any)}
                                                 style={{
                                                     padding: '4px 12px',
                                                     borderRadius: '16px',
@@ -2939,24 +2875,14 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                     color: '#475569',
                                                     border: '1px solid #CBD5E1'
                                                 }}>
-                                                    <Lock size={12} color="#64748B" />
-                                                    TIPOLOGÍA ASIGNADA Y PROTEGIDA
+                                                    <ShoppingCart size={12} color="#64748B" />
+                                                    ¿CÓMO LO COMPRA EL CLIENTE EN TIENDA HOGAR?
                                                 </div>
-                                                <span style={{ fontSize: '0.72rem', color: '#94A3B8', fontWeight: '500' }}>
-                                                    • Poka-Yoke contra desconfiguración accidental
-                                                </span>
                                             </div>
 
                                             <button
                                                 type="button"
-                                                onClick={() => {
-                                                    const confirmed = window.confirm(
-                                                        '️ ATENCIÓN: Modificar la tipología estructural alterará las reglas de venta web, unidades permitidas y validaciones de este producto.\n\n¿Estás seguro de que deseas desbloquear y cambiar la tipología comercial?'
-                                                    );
-                                                    if (confirmed) {
-                                                        setIsTypologyUnlocked(true);
-                                                    }
-                                                }}
+                                                onClick={() => setIsTypologyUnlocked(true)}
                                                 style={{
                                                     display: 'flex',
                                                     alignItems: 'center',
@@ -2971,17 +2897,9 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                     cursor: 'pointer',
                                                     transition: 'all 0.15s'
                                                 }}
-                                                onMouseOver={(e) => {
-                                                    e.currentTarget.style.borderColor = '#94A3B8';
-                                                    e.currentTarget.style.backgroundColor = '#F1F5F9';
-                                                }}
-                                                onMouseOut={(e) => {
-                                                    e.currentTarget.style.borderColor = '#CBD5E1';
-                                                    e.currentTarget.style.backgroundColor = 'white';
-                                                }}
                                             >
-                                                <Unlock size={13} color="#64748B" />
-                                                Cambiar Tipología
+                                                <Edit3 size={13} color="#64748B" />
+                                                Cambiar forma de venta
                                             </button>
                                         </div>
 
@@ -3145,10 +3063,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 <AlertTriangle size={18} color="#D97706" />
                                                 <div>
                                                     <strong style={{ fontSize: '0.82rem', color: '#92400E', display: 'block' }}>
-                                                        Modo Selección de Tipología Comercial Desbloqueado
+                                                        Elige cómo lo compra el cliente en Tienda Hogar
                                                     </strong>
                                                     <span style={{ fontSize: '0.72rem', color: '#B45309' }}>
-                                                        Selecciona la nueva tipología para este producto o haz clic en Bloquear para proteger la actual.
+                                                        Al guardar cambios, los botones de compra en la web se actualizarán automáticamente.
                                                     </span>
                                                 </div>
                                             </div>
@@ -3170,8 +3088,8 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                     cursor: 'pointer'
                                                 }}
                                             >
-                                                <Lock size={13} color="white" />
-                                                Bloquear y Proteger
+                                                <Check size={13} color="white" />
+                                                Listo
                                             </button>
                                         </div>
 
@@ -3698,219 +3616,152 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         </div>
                                     )}
 
-                                    {/* Nota de Integridad de Gobernanza Simplificada */}
-                                    <div style={{ 
-                                        marginTop: '0.75rem', 
-                                        padding: '0.5rem 0.8rem', 
-                                        backgroundColor: '#F8FAFC', 
-                                        borderRadius: '8px', 
-                                        border: '1px solid #E2E8F0', 
-                                        display: 'flex', 
-                                        alignItems: 'center', 
-                                        gap: '8px'
-                                    }}>
-                                        <ShieldCheck size={15} color="#059669" style={{ flexShrink: 0 }} />
-                                        <span style={{ fontSize: '0.73rem', color: '#475569' }}>
-                                            <strong>Calibres Oficiales:</strong> Opciones sincronizadas con la Gobernanza de Variantes del Centro de Mando.
-                                        </span>
-                                    </div>
-
                                 </div>
 
-                                {/* SIMULADOR DE PRECIO & LIVE PREVIEW DE LA TIENDA */}
-                                <div style={{ backgroundColor: '#1E293B', color: 'white', padding: '1.2rem 1.5rem', borderRadius: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem' }}>
+                                {/* VISTA PREVIA DE PRESENTACIONES EN TIENDA (SIN PRECIO $0 FICTICIO) */}
+                                <div style={{ backgroundColor: '#1E293B', color: 'white', padding: '1rem 1.25rem', borderRadius: '14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
                                     <div>
-                                        <span style={{ fontSize: '0.75rem', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: '800' }}>
-                                            Simulación de Precios al Cliente (Precio Kg: ${baseKgPrice.toLocaleString('es-CO')})
+                                        <span style={{ fontSize: '0.74rem', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: '800', display: 'block' }}>
+                                            Botones que verá el cliente en Tienda Hogar
                                         </span>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '4px', flexWrap: 'wrap' }}>
-                                            {commercialTypology === 'bimodal' && (
-                                                <>
-                                                    <span style={{ fontSize: '1rem', fontWeight: '800', color: '#FCD34D' }}>
-                                                        Libra (500g): <strong style={{ color: 'white' }}>${priceLibra.toLocaleString('es-CO')}</strong>
-                                                    </span>
-                                                    <span style={{ color: '#64748B' }}>|</span>
-                                                    <span style={{ fontSize: '1rem', fontWeight: '800', color: '#67E8F9' }}>
-                                                        Unidad ({targetGrams}g): <strong style={{ color: 'white' }}>${priceUnit.toLocaleString('es-CO')}</strong>
-                                                    </span>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <>
-                                                            <span style={{ color: '#64748B' }}>|</span>
-                                                            <span style={{ fontSize: '1rem', fontWeight: '800', color: '#A5F3FC' }}>
-                                                                2° Calibre ({secondaryGrams}g): <strong style={{ color: 'white' }}>${priceSecondary.toLocaleString('es-CO')}</strong>
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'monounidad' && (
-                                                <>
-                                                    <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#A7F3D0' }}>
-                                                        Pieza ({targetGrams >= 1000 ? `${(targetGrams / 1000).toFixed(1)} kg` : `${targetGrams} g`}): <strong style={{ color: 'white' }}>${priceUnit.toLocaleString('es-CO')}</strong>
-                                                    </span>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <>
-                                                            <span style={{ color: '#64748B' }}>|</span>
-                                                            <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#6EE7B7' }}>
-                                                                2° Calibre ({secondaryGrams >= 1000 ? `${(secondaryGrams / 1000).toFixed(1)} kg` : `${secondaryGrams} g`}): <strong style={{ color: 'white' }}>${priceSecondary.toLocaleString('es-CO')}</strong>
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'empaque' && (
-                                                <>
-                                                    <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#93C5FD' }}>
-                                                        {packageType} ({targetGrams}g): <strong style={{ color: 'white' }}>${priceUnit.toLocaleString('es-CO')}</strong>
-                                                    </span>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <>
-                                                            <span style={{ color: '#64748B' }}>|</span>
-                                                            <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#BFDBFE' }}>
-                                                                2° {packageType} ({secondaryGrams}g): <strong style={{ color: 'white' }}>${priceSecondary.toLocaleString('es-CO')}</strong>
-                                                            </span>
-                                                        </>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'granel' && (
-                                                <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#FDE68A' }}>
-                                                    Libra (500g): <strong style={{ color: 'white' }}>${priceLibra.toLocaleString('es-CO')}</strong>
-                                                </span>
-                                            )}
-                                        </div>
+                                        <span style={{ fontSize: '0.72rem', color: '#CBD5E1' }}>
+                                            El precio se calcula automáticamente desde Matriz de Costos.
+                                        </span>
                                     </div>
-
-                                    {/* Preview de Botones Web */}
-                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-                                        <span style={{ fontSize: '0.68rem', color: '#94A3B8', fontWeight: '700' }}>ASÍ LO VERÁ EL CLIENTE:</span>
-                                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                                            {commercialTypology === 'bimodal' && (
-                                                <>
-                                                    <div style={{ padding: '6px 12px', backgroundColor: '#059669', color: 'white', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800' }}>
-                                                        Libra 500g - ${priceLibra.toLocaleString('es-CO')}
-                                                    </div>
-                                                    <div style={{ padding: '6px 12px', backgroundColor: '#334155', color: '#CBD5E1', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800', border: '1px solid #475569' }}>
-                                                        Unidad ±{targetGrams}g - ${priceUnit.toLocaleString('es-CO')}
-                                                    </div>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <div style={{ padding: '6px 12px', backgroundColor: '#1E293B', color: '#A5F3FC', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800', border: '1.5px dashed #06B6D4' }}>
-                                                            Unidad ±{secondaryGrams}g - ${priceSecondary.toLocaleString('es-CO')}
-                                                        </div>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'monounidad' && (
-                                                <>
-                                                    <div style={{ padding: '6px 14px', backgroundColor: '#059669', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
-                                                        Unidad entera (±{targetGrams >= 1000 ? `${(targetGrams / 1000).toFixed(1)} kg` : `${targetGrams} g`}) - ${priceUnit.toLocaleString('es-CO')}
-                                                    </div>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <div style={{ padding: '6px 14px', backgroundColor: '#1E293B', color: '#A7F3D0', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800', border: '1.5px dashed #10B981' }}>
-                                                            Unidad entera (±{secondaryGrams >= 1000 ? `${(secondaryGrams / 1000).toFixed(1)} kg` : `${secondaryGrams} g`}) - ${priceSecondary.toLocaleString('es-CO')}
-                                                        </div>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'empaque' && (
-                                                <>
-                                                    <div style={{ padding: '6px 14px', backgroundColor: '#2563EB', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
-                                                        {packageType} (±{targetGrams}g) - ${priceUnit.toLocaleString('es-CO')}
-                                                    </div>
-                                                    {secondaryGrams && secondaryGrams > 0 && (
-                                                        <div style={{ padding: '6px 14px', backgroundColor: '#1E293B', color: '#93C5FD', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800', border: '1.5px dashed #3B82F6' }}>
-                                                            {packageType} (±{secondaryGrams}g) - ${priceSecondary.toLocaleString('es-CO')}
-                                                        </div>
-                                                    )}
-                                                </>
-                                            )}
-                                            {commercialTypology === 'granel' && (
-                                                <div style={{ padding: '6px 14px', backgroundColor: '#D97706', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
-                                                    Libra 500g - ${priceLibra.toLocaleString('es-CO')}
+                                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                                        {commercialTypology === 'bimodal' && (
+                                            <>
+                                                <div style={{ padding: '6px 12px', backgroundColor: '#059669', color: 'white', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800' }}>
+                                                    Libra (500g)
                                                 </div>
-                                            )}
-                                        </div>
+                                                <div style={{ padding: '6px 12px', backgroundColor: '#334155', color: '#E2E8F0', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800', border: '1px solid #475569' }}>
+                                                    Unidad / Atado (±{targetGrams}g)
+                                                </div>
+                                                {secondaryGrams && secondaryGrams > 0 && (
+                                                    <div style={{ padding: '6px 12px', backgroundColor: '#0F172A', color: '#A5F3FC', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '800', border: '1.5px dashed #06B6D4' }}>
+                                                        Tamaño 2 (±{secondaryGrams}g)
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+                                        {commercialTypology === 'monounidad' && (
+                                            <>
+                                                <div style={{ padding: '6px 14px', backgroundColor: '#059669', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
+                                                    Unidad entera (±{targetGrams >= 1000 ? `${(targetGrams / 1000).toFixed(1)} kg` : `${targetGrams} g`})
+                                                </div>
+                                                {secondaryGrams && secondaryGrams > 0 && (
+                                                    <div style={{ padding: '6px 14px', backgroundColor: '#0F172A', color: '#A7F3D0', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800', border: '1.5px dashed #10B981' }}>
+                                                        Tamaño 2 (±{secondaryGrams >= 1000 ? `${(secondaryGrams / 1000).toFixed(1)} kg` : `${secondaryGrams} g`})
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+                                        {commercialTypology === 'empaque' && (
+                                            <>
+                                                <div style={{ padding: '6px 14px', backgroundColor: '#2563EB', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
+                                                    {packageType} (±{targetGrams}g)
+                                                </div>
+                                                {secondaryGrams && secondaryGrams > 0 && (
+                                                    <div style={{ padding: '6px 14px', backgroundColor: '#0F172A', color: '#93C5FD', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800', border: '1.5px dashed #3B82F6' }}>
+                                                        {packageType} (±{secondaryGrams}g)
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
+                                        {commercialTypology === 'granel' && (
+                                            <div style={{ padding: '6px 14px', backgroundColor: '#D97706', color: 'white', borderRadius: '8px', fontSize: '0.82rem', fontWeight: '800' }}>
+                                                Libra (500g)
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
 
-                                {/* PANEL BILINGÜE: DESCRIPCIONES (ES / EN) CON GENERACIÓN IA */}
-                                <div style={{ backgroundColor: 'white', padding: '1.2rem', borderRadius: '16px', border: '1.5px solid #FED7AA', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                {/* PANEL BILINGÜE COLAPSABLE: DESCRIPCIONES (ES / EN) */}
+                                <div style={{ backgroundColor: 'white', padding: '1rem 1.2rem', borderRadius: '14px', border: '1px solid #FED7AA', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                            <div style={{ backgroundColor: '#FFEDD5', padding: '6px', borderRadius: '8px', color: '#C2410C' }}>
-                                                <Globe size={18} strokeWidth={2.2} />
-                                            </div>
-                                            <div>
-                                                <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: '800', color: '#9A3412', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                    Narrativa Comercial & Descripciones Bilingües (Tienda Web B2C)
-                                                </h4>
-                                                <p style={{ margin: 0, fontSize: '0.72rem', color: '#7C2D12' }}>
-                                                    Textos optimizados para cautivar al cliente en español y en inglés.
-                                                </p>
-                                            </div>
-                                        </div>
-
                                         <button
                                             type="button"
-                                            onClick={handleGenerateAI}
-                                            disabled={generatingAI}
-                                            style={{
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '6px',
-                                                padding: '6px 14px',
-                                                borderRadius: '10px',
-                                                border: 'none',
-                                                backgroundColor: generatingAI ? '#F1F5F9' : '#4F46E5',
-                                                color: generatingAI ? '#94A3B8' : 'white',
-                                                fontSize: '0.78rem',
-                                                fontWeight: '800',
-                                                fontFamily: 'var(--font-outfit), sans-serif',
-                                                cursor: generatingAI ? 'not-allowed' : 'pointer',
-                                                boxShadow: generatingAI ? 'none' : '0 2px 6px rgba(79, 70, 229, 0.25)',
-                                                transition: 'all 0.15s'
-                                            }}
+                                            onClick={() => setShowBilingualCopy(prev => !prev)}
+                                            style={{ display: 'flex', alignItems: 'center', gap: '8px', background: 'none', border: 'none', cursor: 'pointer', padding: 0, textAlign: 'left' }}
                                         >
-                                            {generatingAI ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}
-                                            <span>{generatingAI ? 'Generando Contenido...' : 'Optimizar con IA (ES & EN)'}</span>
+                                            <div style={{ backgroundColor: '#FFEDD5', padding: '6px', borderRadius: '8px', color: '#C2410C' }}>
+                                                <Globe size={16} strokeWidth={2.2} />
+                                            </div>
+                                            <div>
+                                                <h4 style={{ margin: 0, fontSize: '0.9rem', fontWeight: '800', color: '#9A3412', fontFamily: 'var(--font-outfit), sans-serif' }}>
+                                                    Descripciones públicas para la tienda (ES / EN) {showBilingualCopy ? '▴' : '▾'}
+                                                </h4>
+                                                <p style={{ margin: 0, fontSize: '0.72rem', color: '#7C2D12' }}>
+                                                    Opcional: textos comerciales en español e inglés.
+                                                </p>
+                                            </div>
                                         </button>
+
+                                        {showBilingualCopy && (
+                                            <button
+                                                type="button"
+                                                onClick={handleGenerateAI}
+                                                disabled={generatingAI}
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '6px',
+                                                    padding: '6px 14px',
+                                                    borderRadius: '10px',
+                                                    border: 'none',
+                                                    backgroundColor: generatingAI ? '#F1F5F9' : '#4F46E5',
+                                                    color: generatingAI ? '#94A3B8' : 'white',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '800',
+                                                    fontFamily: 'var(--font-outfit), sans-serif',
+                                                    cursor: generatingAI ? 'not-allowed' : 'pointer',
+                                                    boxShadow: generatingAI ? 'none' : '0 2px 6px rgba(79, 70, 229, 0.25)',
+                                                    transition: 'all 0.15s'
+                                                }}
+                                            >
+                                                {generatingAI ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}
+                                                <span>{generatingAI ? 'Generando Contenido...' : 'Optimizar con IA (ES & EN)'}</span>
+                                            </button>
+                                        )}
                                     </div>
 
-                                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                                        {/* Columna Español */}
-                                        <div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                                                <span style={{ fontSize: '0.78rem', fontWeight: '800', color: '#1E293B', display: 'flex', alignItems: 'center', gap: '4px', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                    <span style={{ padding: '2px 6px', backgroundColor: '#FEF3C7', color: '#B45309', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>ES</span>
-                                                    Descripción en Español (Tienda Web)
-                                                </span>
+                                    {showBilingualCopy && (
+                                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                                            {/* Columna Español */}
+                                            <div>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                                                    <span style={{ fontSize: '0.78rem', fontWeight: '800', color: '#1E293B', display: 'flex', alignItems: 'center', gap: '4px', fontFamily: 'var(--font-outfit), sans-serif' }}>
+                                                        <span style={{ padding: '2px 6px', backgroundColor: '#FEF3C7', color: '#B45309', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>ES</span>
+                                                        Descripción en Español (Tienda Web)
+                                                    </span>
+                                                </div>
+                                                <textarea
+                                                    value={formData.description || ''}
+                                                    onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                                                    rows={4}
+                                                    placeholder="Descripción sensorial y comercial para el consumidor colombiano..."
+                                                    style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.85rem', resize: 'none', fontFamily: 'inherit', lineHeight: '1.45', backgroundColor: '#FFFFFF' }}
+                                                />
                                             </div>
-                                            <textarea
-                                                value={formData.description || ''}
-                                                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                                                rows={4}
-                                                placeholder="Descripción sensorial y comercial para el consumidor colombiano..."
-                                                style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.85rem', resize: 'none', fontFamily: 'inherit', lineHeight: '1.45', backgroundColor: '#FFFFFF' }}
-                                            />
-                                        </div>
 
-                                        {/* Columna Inglés */}
-                                        <div>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
-                                                <span style={{ fontSize: '0.78rem', fontWeight: '800', color: '#1E293B', display: 'flex', alignItems: 'center', gap: '4px', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                    <span style={{ padding: '2px 6px', backgroundColor: '#DBEAFE', color: '#1E40AF', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>EN</span>
-                                                    English Description (Storefront EN)
-                                                </span>
+                                            {/* Columna Inglés */}
+                                            <div>
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '6px' }}>
+                                                    <span style={{ fontSize: '0.78rem', fontWeight: '800', color: '#1E293B', display: 'flex', alignItems: 'center', gap: '4px', fontFamily: 'var(--font-outfit), sans-serif' }}>
+                                                        <span style={{ padding: '2px 6px', backgroundColor: '#DBEAFE', color: '#1E40AF', borderRadius: '4px', fontSize: '0.68rem', fontWeight: '900' }}>EN</span>
+                                                        English Description (Storefront EN)
+                                                    </span>
+                                                </div>
+                                                <textarea
+                                                    value={formData.description_en || ''}
+                                                    onChange={(e) => setFormData({ ...formData, description_en: e.target.value })}
+                                                    rows={4}
+                                                    placeholder="Sensory and commercial description for international clients (?lang=en)..."
+                                                    style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.85rem', resize: 'none', fontFamily: 'inherit', lineHeight: '1.45', backgroundColor: '#F8FAFC' }}
+                                                />
                                             </div>
-                                            <textarea
-                                                value={formData.description_en || ''}
-                                                onChange={(e) => setFormData({ ...formData, description_en: e.target.value })}
-                                                rows={4}
-                                                placeholder="Sensory and commercial description for international clients (?lang=en)..."
-                                                style={{ width: '100%', padding: '0.75rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.85rem', resize: 'none', fontFamily: 'inherit', lineHeight: '1.45', backgroundColor: '#F8FAFC' }}
-                                            />
                                         </div>
-                                    </div>
+                                    )}
                                 </div>
 
                             </div>
@@ -3928,10 +3779,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                                             <div>
                                                 <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: '800', color: '#1F2937', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <Sliders size={16} strokeWidth={2} /> Atributos Físicos (Maduración, Calibre)
+                                                    <Sliders size={16} strokeWidth={2} /> Estados de Maduración
                                                 </h4>
                                                 <p style={{ margin: '2px 0 0', fontSize: '0.72rem', color: '#6B7280' }}>
-                                                    Define estados físicos del producto (ej: Verde, Pintón, Maduro). La presentación se maneja automáticamente en la pestaña E-Commerce.
+                                                    Define estados físicos opcionales (ej: Verde, Pintón, Maduro). Las combinaciones se actualizan automáticamente al guardar.
                                                 </p>
                                             </div>
                                             <button 
@@ -3941,93 +3792,6 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 style={{ padding: '0.4rem 0.8rem', backgroundColor: '#111827', color: 'white', border: 'none', borderRadius: '8px', fontWeight: '700', fontSize: '0.75rem', cursor: 'pointer' }}
                                             >
                                                 + Añadir Atributo
-                                            </button>
-                                        </div>
-
-                                        {/* Resumen de Presentación Comercial Web Activa (Poka-Yoke) */}
-                                        <div style={{ 
-                                            display: 'flex', 
-                                            alignItems: 'center', 
-                                            justifyContent: 'space-between',
-                                            backgroundColor: '#FFF7ED', 
-                                            padding: '0.75rem 1rem', 
-                                            borderRadius: '12px', 
-                                            border: '1.5px solid #FED7AA',
-                                            marginBottom: '1rem',
-                                            gap: '10px'
-                                        }}>
-                                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                <Package size={18} color="#EA580C" style={{ flexShrink: 0 }} />
-                                                <div>
-                                                    <span style={{ fontSize: '0.76rem', fontWeight: '800', color: '#9A3412', display: 'block', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                        Presentaciones de Venta Web Activas:
-                                                    </span>
-                                                    <div style={{ display: 'flex', gap: '6px', marginTop: '4px', flexWrap: 'wrap' }}>
-                                                        {commercialTypology === 'bimodal' && (
-                                                            <>
-                                                                <span style={{ padding: '2px 8px', backgroundColor: '#FFFFFF', color: '#9A3412', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #FDBA74' }}>
-                                                                    1 Libra (500g)
-                                                                </span>
-                                                                <span style={{ padding: '2px 8px', backgroundColor: '#FFFFFF', color: '#9A3412', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #FDBA74' }}>
-                                                                    1 Unidad (±{targetGrams} g)
-                                                                </span>
-                                                                {secondaryGrams && secondaryGrams > 0 && (
-                                                                    <span style={{ padding: '2px 8px', backgroundColor: '#FFF1F2', color: '#BE123C', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #FDA4AF' }}>
-                                                                        2° Calibre: 1 Unidad (±{secondaryGrams} g)
-                                                                    </span>
-                                                                )}
-                                                            </>
-                                                        )}
-                                                        {commercialTypology === 'monounidad' && (
-                                                            <>
-                                                                <span style={{ padding: '2px 8px', backgroundColor: '#FFFFFF', color: '#065F46', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #86EFAC' }}>
-                                                                    Unidad Entera (±{targetGrams >= 1000 ? `${(targetGrams / 1000).toFixed(1)} kg` : `${targetGrams} g`})
-                                                                </span>
-                                                                {secondaryGrams && secondaryGrams > 0 && (
-                                                                    <span style={{ padding: '2px 8px', backgroundColor: '#ECFDF5', color: '#047857', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #6EE7B7' }}>
-                                                                        2° Calibre: (±{secondaryGrams >= 1000 ? `${(secondaryGrams / 1000).toFixed(1)} kg` : `${secondaryGrams} g`})
-                                                                    </span>
-                                                                )}
-                                                            </>
-                                                        )}
-                                                        {commercialTypology === 'empaque' && (
-                                                            <>
-                                                                <span style={{ padding: '2px 8px', backgroundColor: '#FFFFFF', color: '#1E40AF', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #BFDBFE' }}>
-                                                                    {packageType} (±{targetGrams} g)
-                                                                </span>
-                                                                {secondaryGrams && secondaryGrams > 0 && (
-                                                                    <span style={{ padding: '2px 8px', backgroundColor: '#EFF6FF', color: '#1D4ED8', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #93C5FD' }}>
-                                                                        2° {packageType} (±{secondaryGrams} g)
-                                                                    </span>
-                                                                )}
-                                                            </>
-                                                        )}
-                                                        {commercialTypology === 'granel' && (
-                                                            <span style={{ padding: '2px 8px', backgroundColor: '#FFFFFF', color: '#9A3412', borderRadius: '12px', fontSize: '0.72rem', fontWeight: '800', border: '1px solid #FDBA74' }}>
-                                                                1 Libra (500g granel)
-                                                            </span>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => setActiveTab('ecommerce')}
-                                                style={{ 
-                                                    padding: '4px 10px', 
-                                                    backgroundColor: '#FFFFFF', 
-                                                    color: '#EA580C', 
-                                                    border: '1px solid #FDBA74', 
-                                                    borderRadius: '8px', 
-                                                    fontSize: '0.72rem', 
-                                                    fontWeight: '800', 
-                                                    cursor: 'pointer',
-                                                    whiteSpace: 'nowrap',
-                                                    boxShadow: '0 1px 3px rgba(234, 88, 12, 0.1)',
-                                                    transition: 'all 0.15s'
-                                                }}
-                                            >
-                                                Configurar en Pestaña 3 ↗
                                             </button>
                                         </div>
 
@@ -4092,35 +3856,6 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 ))
                                             }
                                         </div>
-
-                                        {options.length > 0 && (
-                                            <button
-                                                type="button"
-                                                onClick={() => generateVariants()}
-                                                style={{ 
-                                                    padding: '0.65rem 1.2rem', 
-                                                    backgroundColor: '#FFFFFF', 
-                                                    color: '#334155', 
-                                                    border: '1.5px solid #CBD5E1', 
-                                                    borderRadius: '10px', 
-                                                    fontWeight: '700', 
-                                                    fontSize: '0.82rem', 
-                                                    fontFamily: 'var(--font-outfit), sans-serif',
-                                                    cursor: 'pointer', 
-                                                    marginTop: '1rem', 
-                                                    width: '100%', 
-                                                    display: 'flex', 
-                                                    alignItems: 'center', 
-                                                    justifyContent: 'center', 
-                                                    gap: '8px',
-                                                    boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-                                                    transition: 'all 0.15s'
-                                                }}
-                                            >
-                                                <RefreshCw size={15} color="#475569" /> 
-                                                <span>Regenerar Combinaciones Físicas</span>
-                                            </button>
-                                        )}
                                     </div>
                                 </div>
 
@@ -4130,60 +3865,46 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                     <div style={{ backgroundColor: '#F0FDF4', padding: '1.2rem', borderRadius: '14px', border: '1px solid #BBF7D0' }}>
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
                                             <label style={{ fontSize: '0.82rem', fontWeight: '800', color: '#166534', display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                <ChefHat size={16} /> Recetas Típicas & Keywords de Búsqueda
+                                                <Search size={16} /> Palabras Clave de Búsqueda &amp; Recetas Asociadas
                                             </label>
-                                            <span style={{ fontSize: '0.72rem', color: '#15803D', fontStyle: 'italic' }}>Asocia el producto a recetas colombianas para el buscador</span>
+                                            <span style={{ fontSize: '0.72rem', color: '#15803D', fontStyle: 'italic' }}>Las recetas se administran en Configuración</span>
                                         </div>
 
-                                        {/* PRESETS DE PLATOS TÍPICOS */}
-                                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
-                                            {TYPICAL_RECIPES.map(({ id, label, Icon }) => {
-                                                const currentList = (formData.keywords || '')
-                                                    .split(',')
-                                                    .map(k => k.trim().toLowerCase())
-                                                    .filter(Boolean);
-                                                const isAssigned = currentList.includes(id) || currentList.includes(label.toLowerCase());
-
-                                                return (
-                                                    <button
-                                                        key={id}
-                                                        type="button"
-                                                        onClick={() => {
-                                                            let updated: string[];
-                                                            if (isAssigned) {
-                                                                updated = currentList.filter(k => k !== id && k !== label.toLowerCase());
-                                                            } else {
-                                                                updated = Array.from(new Set([...currentList, id]));
-                                                            }
-                                                            setFormData({ ...formData, keywords: updated.join(', ') });
-                                                        }}
-                                                        style={{
-                                                            display: 'flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px',
-                                                            padding: '4px 10px',
-                                                            borderRadius: '16px',
-                                                            fontSize: '0.72rem',
-                                                            fontWeight: '700',
-                                                            cursor: 'pointer',
-                                                            transition: 'all 0.15s',
-                                                            backgroundColor: isAssigned ? '#15803D' : '#FFFFFF',
-                                                            color: isAssigned ? '#FFFFFF' : '#166534',
-                                                            border: isAssigned ? '1.5px solid #15803D' : '1px solid #86EFAC',
-                                                            boxShadow: isAssigned ? '0 2px 4px rgba(21, 128, 61, 0.2)' : 'none'
-                                                        }}
-                                                    >
-                                                        <Icon size={12} strokeWidth={isAssigned ? 2.5 : 2} />
-                                                        <span>{label}</span>
-                                                        {isAssigned ? (
-                                                            <Check size={12} strokeWidth={3} style={{ marginLeft: '2px' }} />
-                                                        ) : (
-                                                            <Plus size={12} strokeWidth={2.5} style={{ marginLeft: '2px' }} />
-                                                        )}
-                                                    </button>
-                                                );
-                                            })}
-                                        </div>
+                                        {/* BADGES INFORMATIVOS DE SOLO LECTURA (RECETAS ASOCIADAS) */}
+                                        {(() => {
+                                            const currentList = (formData.keywords || '')
+                                                .split(',')
+                                                .map(k => k.trim().toLowerCase())
+                                                .filter(Boolean);
+                                            const matchedRecipes = TYPICAL_RECIPES.filter(
+                                                ({ id, label }) => currentList.includes(id) || currentList.includes(label.toLowerCase())
+                                            );
+                                            if (matchedRecipes.length === 0) return null;
+                                            return (
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
+                                                    {matchedRecipes.map(({ id, label, Icon }) => (
+                                                        <span
+                                                            key={id}
+                                                            style={{
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '4px',
+                                                                padding: '3px 10px',
+                                                                borderRadius: '16px',
+                                                                fontSize: '0.72rem',
+                                                                fontWeight: '700',
+                                                                backgroundColor: '#DCFCE7',
+                                                                color: '#166534',
+                                                                border: '1px solid #86EFAC',
+                                                            }}
+                                                        >
+                                                            <Icon size={12} strokeWidth={2.2} />
+                                                            <span>En receta: {label}</span>
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            );
+                                        })()}
 
                                         {/* LISTA DE KEYWORDS ACTIVOS Y CAMPO MANUAL */}
                             <div style={{ 
