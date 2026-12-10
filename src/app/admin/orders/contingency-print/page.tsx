@@ -1785,6 +1785,11 @@ function ContingencyPrintContent() {
                     const orderNum = getFriendlyOrderId(order);
                     const isReposicion = (order.admin_notes || '').toLowerCase().includes('reposici') || (order.special_notes || '').toLowerCase().includes('reposici') || Boolean(order.logistics_data?.is_replacement);
                     const isObsequio = !isReposicion && (b2cGift.isB2CGift || rawDocType === 'gift_remission' || Boolean(order.logistics_data?.is_gift_remission) || (order.admin_notes || '').toUpperCase().includes('REMISIÓN DE OBSEQUIO'));
+                    const rawGiftContact = (prof?.contact_name || '').trim();
+                    const normGiftContact = rawGiftContact.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+                    const corpGiftRecipient = (rawGiftContact && normGiftContact !== 'n/a' && normGiftContact !== 'na' && normGiftContact !== 'administracion obsequios')
+                        ? rawGiftContact
+                        : branchName;
                     const isOffAgreementRemission = !isReposicion && !isObsequio && (Boolean(order.logistics_data?.is_off_agreement_split) || isUnpricedOffAgreement);
                     const isZeroCostDoc = isReposicion || isObsequio || isUnpricedOffAgreement;
                     const effectivePricesOverride = ignoreZombieOverride ? undefined : order.logistics_data?.remission_with_prices_override;
@@ -1902,7 +1907,9 @@ function ContingencyPrintContent() {
                             const isLastPage = pageIdx === remissionPages.length - 1;
                             const pageSubtitle = b2cGift.isB2CGift
                                 ? `DE PARTE DE (REMITENTE): ${b2cGift.senderName.toUpperCase()} · PARA: ${b2cGift.recipientName.toUpperCase()}${remissionPages.length > 1 ? ` · PÁG. ${pageIdx + 1} DE ${remissionPages.length}` : ''}`
-                                : `CLIENTE: ${parentName.toUpperCase()}${remissionPages.length > 1 ? ` · PÁG. ${pageIdx + 1} DE ${remissionPages.length}` : ''}`;
+                                : isObsequio
+                                    ? `DESTINATARIO: ${corpGiftRecipient.toUpperCase()}${remissionPages.length > 1 ? ` · PÁG. ${pageIdx + 1} DE ${remissionPages.length}` : ''}`
+                                    : `CLIENTE: ${parentName.toUpperCase()}${remissionPages.length > 1 ? ` · PÁG. ${pageIdx + 1} DE ${remissionPages.length}` : ''}`;
 
                             return (
                                 <Letterhead
@@ -2030,7 +2037,7 @@ function ContingencyPrintContent() {
                                                 </>
                                             ) : (
                                                 <>
-                                                    <div style={{ lineHeight: 1.3 }}><strong style={{ color: '#0F172A' }}>SUCURSAL:</strong> {branchName}</div>
+                                                    <div style={{ lineHeight: 1.3 }}><strong style={{ color: '#0F172A' }}>{isObsequio && !b2cGift.isB2CGift ? 'DESTINATARIO:' : 'SUCURSAL:'}</strong> {isObsequio && !b2cGift.isB2CGift ? corpGiftRecipient : branchName}</div>
                                                     <div style={{ lineHeight: 1.3 }}><strong style={{ color: '#0F172A' }}>NIT / C.C.:</strong> {order.profiles?.nit || 'N/A'}</div>
                                                     <div style={{ lineHeight: 1.3 }}><strong style={{ color: '#0F172A' }}>DIRECCIÓN:</strong> {cleanAddress(order.shipping_address || order.profiles?.address)}</div>
                                                     <div style={{ lineHeight: 1.3 }}><strong style={{ color: '#0F172A' }}>TELÉFONO:</strong> {cleanPhoneNumber(order.profiles?.contact_phone || order.profiles?.phone) || 'Sin registrar'}</div>

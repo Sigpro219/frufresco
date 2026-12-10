@@ -21600,6 +21600,24 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** `buildOrderDispatchSnapshot` y `projectOrderFromDispatchSnapshot` omiten cualquier ítem con `quantity <= 0` (test unitario automatizado).
   - **GC-3:** En `contingency-print` y `alistamiento-print`, un pedido con un ítem histórico en `quantity: 0` no lo cuenta ni lo imprime en la remisión.
 
+---
+
+### Escenario 591: Destinatario Real (`contact_name`) en Remisiones de Obsequio Corporativas
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-10)
+- **Origen Operativo (Gemba Remisiones — `MATRIZ OBSEQUIOS` `#0812_2967` / `#0812_2968`):**
+  - Evitar que las remisiones de obsequio corporativas impriman etiquetas internas (`CLIENTE: MATRIZ OBSEQUIOS` / `SUCURSAL: OBSEQUIO`) cuando el destinatario real está registrado en `profiles.contact_name`.
+- **Contrato Técnico (`src/app/admin/orders/contingency-print/page.tsx`):**
+  1. **Guarda Estricta:** Aplicar únicamente cuando `isObsequio && !b2cGift.isB2CGift` (dejando 100% intactos B2B normal, reposiciones `isReposicion`, guías `FAC-IMP`, `b2cGift.isB2CGift`, `extractParentAndBranch`, Manifiesto de Ruta, Excel y Omnibox).
+  2. **Sanitización de Destinatario (`corpGiftRecipient`):** Leer `prof?.contact_name` (perfil normalizado) con `.trim()`, descartando valores vacíos o genéricos (`'n/a'`, `'na'`, `'administracion obsequios'` sin tildes/case-insensitive), con fallback garantizado a `branchName`.
+  3. **Renderizado en Remisión:**
+     - Subtítulo del `Letterhead`: `DESTINATARIO: ${corpGiftRecipient.toUpperCase()}` (en lugar de `CLIENTE: MATRIZ OBSEQUIOS`).
+     - Micro-Grid de Cliente: `DESTINATARIO: {corpGiftRecipient}` (en lugar de `SUCURSAL: {branchName}`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Una remisión de `MATRIZ OBSEQUIOS` con `contact_name = "TOSTAO - SR. OSCAR CALDERON-OBSEQUIO"` imprime `DESTINATARIO: TOSTAO - SR. OSCAR CALDERON-OBSEQUIO` en subtítulo y micro-grid.
+  - **GC-2:** Si `contact_name` es `null`, vacío, `'N/A'` o `'Administración Obsequios'`, cae al fallback `branchName` sin mostrar texto basura.
+  - **GC-3:** Pedidos B2B normales, reposiciones, `FAC-IMP` y `b2cGift` mantienen intacto su formato previo.
+
+
 
 
 ---
