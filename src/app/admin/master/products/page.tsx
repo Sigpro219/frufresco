@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 // Force re-compilation to fix Turbopack module factory error
 import { supabase, Product } from '@/lib/supabase';
 import Link from 'next/link';
@@ -40,6 +40,8 @@ import {
     FileText,
     Scale,
     ArrowUpDown,
+    ArrowUp,
+    ArrowDown,
     ArrowLeft,
     RefreshCw,
     Camera,
@@ -52,6 +54,13 @@ import {
     Clock
 } from 'lucide-react';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
+import { GalleryOmnibox } from '@/components/common/GalleryOmnibox';
+import {
+    matchesMasterProductSearch,
+    sortMasterProducts,
+    type MasterProductSortConfig,
+    type MasterProductSortKey,
+} from '@/lib/commercial/masterProductSearch';
 
 
 
@@ -63,16 +72,24 @@ interface ProductConversion {
     conversion_factor: number;
 }
 
-const stickyThStyle = (isActive: boolean = false, align: 'left' | 'center' = 'left', width?: string): React.CSSProperties => ({
+const stickyThStyle = (
+    theadTop: number,
+    isActive: boolean = false,
+    align: 'left' | 'center' = 'left',
+    width?: string
+): React.CSSProperties => ({
     ...THEME.typography?.tableHeader,
-    padding: '0.75rem 1rem',
+    padding: '0.7rem 0.9rem',
     textAlign: align,
     width,
     position: 'sticky',
-    top: '147px',
-    zIndex: isActive ? 65 : 50,
-    backgroundColor: '#F8FAFC',
-    borderBottom: `1.5px solid ${THEME.colors.border}`,
+    top: `${theadTop}px`,
+    zIndex: isActive ? 65 : 30,
+    backgroundColor: '#F1F5F9',
+    color: '#0F172A',
+    fontWeight: 800,
+    whiteSpace: 'nowrap',
+    borderBottom: '2px solid #CBD5E1',
     boxShadow: '0 2px 4px rgba(0, 0, 0, 0.04)',
 });
 
@@ -98,6 +115,82 @@ export default function MasterProductsPage() {
     const [filterStatusHeader, setFilterStatusHeader] = useState<string>('all');
     const [filterPhotoHeader, setFilterPhotoHeader] = useState<string>('all');
     const [filterUnitHeader, setFilterUnitHeader] = useState<string>('all');
+    const [sortConfig, setSortConfig] = useState<MasterProductSortConfig>(null);
+
+    // Sticky Docked Telemetry (Gap = 0px)
+    const toolbarRef = useRef<HTMLDivElement>(null);
+    const [navbarHeight, setNavbarHeight] = useState<number>(85);
+    const [toolbarHeight, setToolbarHeight] = useState<number>(54);
+
+    useEffect(() => {
+        const measure = () => {
+            const navEl = document.querySelector('header');
+            if (navEl) {
+                const h = Math.round(navEl.getBoundingClientRect().height);
+                if (h > 0) setNavbarHeight(h);
+            }
+            if (toolbarRef.current) {
+                const th = Math.round(toolbarRef.current.getBoundingClientRect().height);
+                if (th > 0) setToolbarHeight(th);
+            }
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const obs = new ResizeObserver(measure);
+        const navEl = document.querySelector('header');
+        if (navEl) obs.observe(navEl);
+        if (toolbarRef.current) obs.observe(toolbarRef.current);
+        window.addEventListener('resize', measure);
+        return () => {
+            obs.disconnect();
+            window.removeEventListener('resize', measure);
+        };
+    }, []);
+
+    const theadTop = navbarHeight + toolbarHeight;
+
+    const handleToggleSort = (key: MasterProductSortKey) => {
+        setSortConfig((prev) => {
+            if (!prev || prev.key !== key) return { key, direction: 'asc' };
+            if (prev.direction === 'asc') return { key, direction: 'desc' };
+            return null;
+        });
+    };
+
+    const renderSortIcon = (key: MasterProductSortKey) => {
+        if (!sortConfig || sortConfig.key !== key) {
+            return <ArrowUpDown size={12} style={{ opacity: 0.45 }} />;
+        }
+        return sortConfig.direction === 'asc' ? (
+            <ArrowUp size={12} style={{ color: THEME.colors.primary }} />
+        ) : (
+            <ArrowDown size={12} style={{ color: THEME.colors.primary }} />
+        );
+    };
+
+    const hasActiveFilters = Boolean(
+        searchQuery.trim() ||
+            filterHierarchy !== 'all' ||
+            filterCategoryHeader !== 'all' ||
+            filterIvaHeader !== 'all' ||
+            filterWebHeader !== 'all' ||
+            filterStatusHeader !== 'all' ||
+            filterPhotoHeader !== 'all' ||
+            filterUnitHeader !== 'all'
+    );
+
+    const handleClearAllFilters = () => {
+        setSearchQuery('');
+        setFilterHierarchy('all');
+        setFilterCategoryHeader('all');
+        setFilterIvaHeader('all');
+        setFilterWebHeader('all');
+        setFilterStatusHeader('all');
+        setFilterPhotoHeader('all');
+        setFilterUnitHeader('all');
+        setSortConfig(null);
+        setCurrentPage(1);
+    };
 
     useEffect(() => {
         const handleClickOutside = () => setOpenHeaderDropdown(null);
@@ -1124,104 +1217,16 @@ export default function MasterProductsPage() {
             result = result.filter(p => (p.unit_of_measure || '').trim().toLowerCase() === filterUnitHeader.trim().toLowerCase());
         }
 
-        const query = searchQuery.trim().toLowerCase();
-        if (!query) return result;
+        if (searchQuery.trim()) {
+            result = result.filter(p => matchesMasterProductSearch(p, products, searchQuery));
+        }
 
-        // Separar factores por comas
-        const factors = query.split(',').map(f => f.trim()).filter(Boolean);
+        return sortMasterProducts(result, sortConfig);
+    }, [products, searchQuery, filterHierarchy, filterCategoryHeader, filterIvaHeader, filterWebHeader, filterStatusHeader, filterPhotoHeader, filterUnitHeader, sortConfig]);
 
-        return result.filter(p => {
-            const matchesSearch = factors.every(factor => {
-                // 1. Lógica de IDs (#3, #15...)
-                if (factor.startsWith('#')) {
-                    const id = factor.slice(1);
-                    return p.accounting_id?.toString() === id;
-                }
-
-                // 2. Lógica de ETIQUETAS (@web, @oculto...)
-                if (factor.startsWith('@')) {
-                    const tag = factor.slice(1);
-                    
-                    // Filtro Foto / Imagen (@foto, @confoto, @con-foto, @imagen / @sinfoto, @sin-foto, @sinimagen)
-                    const hasPhoto = Boolean(p.image_url && p.image_url.trim() !== '' && p.image_url !== '0');
-                    if (['foto', 'confoto', 'con-foto', 'imagen', 'conimagen', 'con-imagen', 'photo', 'withphoto'].includes(tag)) {
-                        return hasPhoto;
-                    }
-                    if (['sinfoto', 'sin-foto', 'sin_foto', 'sinimagen', 'sin-imagen', 'sin_imagen', 'nophoto', 'no-photo', 'sinimg', 'sin-img'].includes(tag)) {
-                        return !hasPhoto;
-                    }
-
-                    // Filtro Unidad (@kg, @g, @lb, @un, @atado, @bulto, @caja, @lt, @saco, @cubeta)
-                    const unitLower = (p.unit_of_measure || '').trim().toLowerCase();
-                    if (['kg', 'kilo', 'kilos', 'kilogramo', 'kilogramos'].includes(tag)) return unitLower === 'kg';
-                    if (['g', 'gr', 'gramo', 'gramos'].includes(tag)) return unitLower === 'g' || unitLower === 'gr';
-                    if (['lb', 'libra', 'libras'].includes(tag)) return unitLower === 'lb';
-                    if (['un', 'und', 'unidad', 'unidades'].includes(tag)) return unitLower === 'un' || unitLower === 'und' || unitLower === 'unidad';
-                    if (['atado', 'atados'].includes(tag)) return unitLower === 'atado' || unitLower === 'atados';
-                    if (['bulto', 'bultos'].includes(tag)) return unitLower === 'bulto' || unitLower === 'bultos';
-                    if (['caja', 'cajas'].includes(tag)) return unitLower === 'caja' || unitLower === 'cajas';
-                    if (['saco', 'sacos'].includes(tag)) return unitLower === 'saco' || unitLower === 'sacos';
-                    if (['lt', 'litro', 'litros'].includes(tag)) return unitLower === 'lt' || unitLower === 'litro';
-                    if (['cubeta', 'cubetas'].includes(tag)) return unitLower === 'cubeta' || unitLower === 'cubetas';
-
-                    // Filtro IVA (@19, @19%, @0...)
-                    if (['0', '5', '19', '22'].includes(tag.replace('%', ''))) {
-                        const rate = parseInt(tag.replace('%', ''));
-                        return (p.iva_rate ?? 19) === rate;
-                    }
-
-                    // Filtro Web (@web, @virtual, @oculto)
-                    if (tag === 'web' || tag === 'virtual') return p.show_on_web;
-                    if (tag === 'oculto' || tag === 'hidden') return !p.show_on_web;
-
-                    // Filtro Estado Maestro (@on, @activo, @off, @inactivo)
-                    if (tag === 'on' || tag === 'activo') return p.is_active;
-                    if (tag === 'off' || tag === 'inactivo') return !p.is_active;
-
-                    // Filtro Jerarquía (@padre, @hijo, @padrehijo)
-                    if (tag === 'padre') return p.parent_id === p.id || products.some(other => other.parent_id === p.id && other.id !== p.id);
-                    if (tag === 'hijo') return (p.parent_id !== null && p.parent_id !== '') || products.some(other => other.parent_id === p.id && other.id !== p.id && p.parent_id === p.id);
-                    if (tag === 'padrehijo' || tag === 'padre-hijo' || tag === 'ambos') return p.parent_id === p.id || (products.some(other => other.parent_id === p.id && other.id !== p.id) && Boolean(p.parent_id && p.parent_id !== p.id));
-
-                    // Filtro Incompletos (@sindatos)
-                    if (tag === 'sindatos' || tag === 'incompleto') {
-                        return !p.image_url || !p.description || !p.display_name || !p.buying_team || !p.procurement_method;
-                    }
-
-                    // Filtro Categoría (@frutas, @despensa...)
-                    const categoryEntry = Object.entries(CATEGORY_MAP).find(([, label]) => 
-                        label.toLowerCase().startsWith(tag)
-                    );
-                    if (categoryEntry && p.category === categoryEntry[0]) return true;
-
-                    // Filtro Logística, Inventario, Compras y Clasificación (@inventario..., @alistamiento..., @sublista...)
-                    if (p.inventory_group?.toLowerCase().includes(tag)) return true;
-                    if (p.purchase_sublist?.toLowerCase().includes(tag)) return true;
-                    if (p.buying_team?.toLowerCase().includes(tag)) return true;
-                    if (p.procurement_method?.toLowerCase().includes(tag)) return true;
-                    if (p.keywords?.toLowerCase().includes(tag)) return true;
-                    if (Array.isArray(p.tags) && p.tags.some(t => t?.toLowerCase().includes(tag))) return true;
-
-                    return false;
-                }
-
-                // 3. Lógica de TEXTO normal (búsqueda por nombre, sku, ID, inventario, alistamiento, sublista)
-                return (
-                    p.name?.toLowerCase().includes(factor) ||
-                    p.sku?.toLowerCase().includes(factor) ||
-                    p.accounting_id?.toString().includes(factor) ||
-                    p.inventory_group?.toLowerCase().includes(factor) ||
-                    p.buying_team?.toLowerCase().includes(factor) ||
-                    p.purchase_sublist?.toLowerCase().includes(factor) ||
-                    p.procurement_method?.toLowerCase().includes(factor) ||
-                    p.display_name?.toLowerCase().includes(factor) ||
-                    p.keywords?.toLowerCase().includes(factor)
-                );
-            });
-
-            return matchesSearch;
-        });
-    }, [products, searchQuery, filterHierarchy, filterCategoryHeader, filterIvaHeader, filterWebHeader, filterStatusHeader]);
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [searchQuery, filterHierarchy, filterCategoryHeader, filterIvaHeader, filterWebHeader, filterStatusHeader, filterPhotoHeader, filterUnitHeader, sortConfig]);
 
     const paginatedProducts = useMemo(() => {
         const startIndex = (currentPage - 1) * ITEMS_PER_PAGE;
@@ -1591,86 +1596,38 @@ export default function MasterProductsPage() {
                     </div>
                 )}
 
-                {/* Buscador Con Esteroides (X y Info) */}
-                <div style={{ 
-                    position: 'sticky',
-                    top: '85px',
-                    zIndex: 70,
-                    backgroundColor: THEME.colors.background,
-                    paddingTop: '0.75rem',
-                    paddingBottom: '0.75rem',
-                    marginBottom: '0.5rem',
-                    display: 'flex', 
-                    alignItems: 'center', 
-                    gap: '0.75rem',
-                    boxSizing: 'border-box',
-                    height: '62px'
-                }}>
-                    <div style={{ flex: 1, position: 'relative' }}>
-                        <div style={{ position: 'absolute', left: '0.85rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary, display: 'flex', alignItems: 'center' }}>
-                            <Search size={16} strokeWidth={1.5} />
-                        </div>
-                        <input
-                            type="text"
-                            placeholder="Buscar por ID Contable, Nombre o Categoría... (Usa @ para filtros rápidos)"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            style={{
-                                width: '100%',
-                                padding: '0.65rem 2.5rem 0.65rem 2.5rem',
-                                borderRadius: THEME.radius.md,
-                                border: `1px solid ${THEME.colors.border}`,
-                                fontSize: '0.9rem',
-                                fontWeight: '500',
-                                outline: 'none',
-                                transition: 'all 0.2s ease',
-                                backgroundColor: THEME.colors.surface,
-                                boxShadow: THEME.shadow.sm,
-                                color: THEME.colors.textMain,
-                                height: '38px',
-                                boxSizing: 'border-box'
-                            }}
-                            onFocus={(e) => {
-                                e.target.style.borderColor = THEME.colors.primary;
-                                e.target.style.boxShadow = `0 0 0 2px ${THEME.colors.primaryLight}`;
-                            }}
-                            onBlur={(e) => {
-                                e.target.style.borderColor = THEME.colors.border;
-                                e.target.style.boxShadow = THEME.shadow.sm;
-                            }}
-                        />
-                        {searchQuery && (
-                            <button 
-                                onClick={() => setSearchQuery('')}
-                                style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    color: THEME.colors.textSecondary,
-                                    cursor: 'pointer',
-                                    padding: '4px',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    position: 'absolute',
-                                    right: '0.85rem',
-                                    top: '50%',
-                                    transform: 'translateY(-50%)'
-                                }}
-                                title="Limpiar búsqueda"
-                            >
-                                <X size={16} strokeWidth={1.5} />
-                            </button>
-                        )}
-                    </div>
+                {/* Superbuscador GalleryOmnibox + Telemetría Reactiva (Sticky Gap=0px) */}
+                <div
+                    ref={toolbarRef}
+                    style={{ 
+                        position: 'sticky',
+                        top: `${navbarHeight}px`,
+                        zIndex: 40,
+                        backgroundColor: 'rgba(248, 250, 252, 0.95)',
+                        backdropFilter: 'blur(12px)',
+                        paddingTop: '0.5rem',
+                        paddingBottom: '0.5rem',
+                        display: 'flex', 
+                        alignItems: 'center', 
+                        gap: '0.75rem',
+                        boxSizing: 'border-box',
+                    }}
+                >
+                    <GalleryOmnibox
+                        value={searchQuery}
+                        onChange={setSearchQuery}
+                        placeholder="Buscar por #ID, Nombre, Categoría o @etiquetas... (comas = O, espacios = Y, / enfoca)"
+                        style={{ flex: 1, maxWidth: 'none' }}
+                    />
 
-                    {/* Contador de Productos Filtrados */}
+                    {/* Contador Reactivo a todos los filtros */}
                     <div style={{
-                        padding: '0 1rem',
+                        padding: '0 0.85rem',
                         borderRadius: THEME.radius.md,
-                        backgroundColor: searchQuery ? THEME.colors.primaryLight : THEME.colors.surface,
-                        color: searchQuery ? THEME.colors.primary : THEME.colors.textSecondary,
-                        border: `1px solid ${searchQuery ? THEME.colors.primary : THEME.colors.border}`,
-                        fontSize: '0.85rem',
+                        backgroundColor: hasActiveFilters ? THEME.colors.primaryLight : THEME.colors.surface,
+                        color: hasActiveFilters ? THEME.colors.primary : THEME.colors.textSecondary,
+                        border: `1px solid ${hasActiveFilters ? THEME.colors.primary : THEME.colors.border}`,
+                        fontSize: '0.82rem',
                         fontWeight: '600',
                         display: 'flex',
                         alignItems: 'center',
@@ -1680,21 +1637,45 @@ export default function MasterProductsPage() {
                         height: '38px',
                         transition: 'all 0.2s ease',
                         boxShadow: THEME.shadow.sm,
+                        flexShrink: 0,
                     }}>
-                        {searchQuery ? <Search size={14} strokeWidth={1.5} /> : <Database size={14} strokeWidth={1.5} />}
+                        {hasActiveFilters ? <Filter size={14} strokeWidth={1.8} /> : <Database size={14} strokeWidth={1.5} />}
                         <span>
-                            {searchQuery ? (
+                            {hasActiveFilters ? (
                                 <>
-                                    <strong style={{ color: THEME.colors.primary, fontWeight: '700' }}>{formatNumber(filteredProducts.length)}</strong>
-                                    <span style={{ fontWeight: '450', color: THEME.colors.textSecondary, marginLeft: '4px' }}>de {formatNumber(products.length)}</span>
+                                    <strong style={{ color: THEME.colors.primary, fontWeight: '800' }}>{formatNumber(filteredProducts.length)}</strong>
+                                    <span style={{ fontWeight: '500', color: THEME.colors.textSecondary, marginLeft: '4px' }}>de {formatNumber(products.length)}</span>
                                 </>
                             ) : (
                                 <>
-                                    <strong style={{ color: THEME.colors.textMain, fontWeight: '700' }}>{formatNumber(products.length)}</strong>
+                                    <strong style={{ color: THEME.colors.textMain, fontWeight: '800' }}>{formatNumber(products.length)}</strong>
                                     <span style={{ fontWeight: '450', color: THEME.colors.textSecondary, marginLeft: '4px' }}>productos</span>
                                 </>
                             )}
                         </span>
+                        {hasActiveFilters && (
+                            <button
+                                type="button"
+                                onClick={handleClearAllFilters}
+                                title="Limpiar búsqueda, filtros de columna y orden"
+                                style={{
+                                    marginLeft: '4px',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#0F172A',
+                                    border: '1px solid #CBD5E1',
+                                    borderRadius: '6px',
+                                    padding: '2px 6px',
+                                    fontSize: '0.7rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '3px',
+                                }}
+                            >
+                                <X size={11} /> Limpiar
+                            </button>
+                        )}
                     </div>
 
                     {/* Botón Informativo Estándar (Hover/Click) */}
@@ -1806,10 +1787,10 @@ export default function MasterProductsPage() {
                     width: '100%'
                 }}>
                     <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left' }}>
-                        <thead style={{ position: 'sticky', top: '147px', zIndex: 50, backgroundColor: '#F8FAFC' }}>
-                            <tr style={{ backgroundColor: '#F8FAFC', borderBottom: `1.5px solid ${THEME.colors.border}` }}>
+                        <thead style={{ position: 'sticky', top: `${theadTop}px`, zIndex: 30, backgroundColor: '#F1F5F9' }}>
+                            <tr style={{ backgroundColor: '#F1F5F9', borderBottom: '2px solid #CBD5E1' }}>
                                 {/* FOTO */}
-                                <th style={{ ...stickyThStyle(openHeaderDropdown === 'photo', 'left', '80px'), borderTopLeftRadius: THEME.radius.lg }}>
+                                <th style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'photo', 'left', '80px'), borderTopLeftRadius: THEME.radius.lg }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                         <span>FOTO</span>
                                         <button 
@@ -1835,14 +1816,37 @@ export default function MasterProductsPage() {
                                         </div>
                                     )}
                                 </th>
-                                <th style={stickyThStyle(false, 'left', '140px')}>ID Contable</th>
+                                <th
+                                    onClick={() => handleToggleSort('accounting_id')}
+                                    style={{ ...stickyThStyle(theadTop, false, 'left', '140px'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar por ID Contable"
+                                >
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <span>ID CONTABLE</span>
+                                        {renderSortIcon('accounting_id')}
+                                    </div>
+                                </th>
 
-                                <th style={stickyThStyle(false, 'left')}>Nombre Técnico</th>
+                                <th
+                                    onClick={() => handleToggleSort('name')}
+                                    style={{ ...stickyThStyle(theadTop, false, 'left'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar por Nombre Técnico"
+                                >
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <span>NOMBRE TÉCNICO</span>
+                                        {renderSortIcon('name')}
+                                    </div>
+                                </th>
 
                                 {/* CATEGORÍA */}
-                                <th style={stickyThStyle(openHeaderDropdown === 'category', 'left')}>
+                                <th
+                                    onClick={() => handleToggleSort('category')}
+                                    style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'category', 'left'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar o filtrar por Categoría"
+                                >
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                         <span>CATEGORÍA</span>
+                                        {renderSortIcon('category')}
                                         <button 
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); setOpenHeaderDropdown(openHeaderDropdown === 'category' ? null : 'category'); }}
@@ -1875,12 +1879,17 @@ export default function MasterProductsPage() {
                                     )}
                                 </th>
 
-                                <th style={stickyThStyle(false, 'left')}>Logística</th>
+                                <th style={stickyThStyle(theadTop, false, 'left')}>LOGÍSTICA</th>
                                 
                                 {/* UNIDAD */}
-                                <th style={stickyThStyle(openHeaderDropdown === 'unit', 'center')}>
+                                <th
+                                    onClick={() => handleToggleSort('unit_of_measure')}
+                                    style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'unit', 'center'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar o filtrar por Unidad"
+                                >
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                                         <span>UNIDAD</span>
+                                        {renderSortIcon('unit_of_measure')}
                                         <button 
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); setOpenHeaderDropdown(openHeaderDropdown === 'unit' ? null : 'unit'); }}
@@ -1905,9 +1914,14 @@ export default function MasterProductsPage() {
                                 </th>
 
                                 {/* IVA */}
-                                <th style={stickyThStyle(openHeaderDropdown === 'iva', 'center')}>
+                                <th
+                                    onClick={() => handleToggleSort('iva_rate')}
+                                    style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'iva', 'center'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar o filtrar por IVA"
+                                >
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                                         <span>IVA</span>
+                                        {renderSortIcon('iva_rate')}
                                         <button 
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); setOpenHeaderDropdown(openHeaderDropdown === 'iva' ? null : 'iva'); }}
@@ -1935,14 +1949,28 @@ export default function MasterProductsPage() {
                                     )}
                                 </th>
 
-                                <th style={stickyThStyle(false, 'center')}>Mínimo</th>
-                                <th style={stickyThStyle(false, 'center')}>Configuración</th>
-                                <th style={stickyThStyle(false, 'left')}>Descripción</th>
+                                <th
+                                    onClick={() => handleToggleSort('min_inventory_level')}
+                                    style={{ ...stickyThStyle(theadTop, false, 'center'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar por Mínimo"
+                                >
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
+                                        <span>MÍNIMO</span>
+                                        {renderSortIcon('min_inventory_level')}
+                                    </div>
+                                </th>
+                                <th style={stickyThStyle(theadTop, false, 'center')}>CONFIGURACIÓN</th>
+                                <th style={stickyThStyle(theadTop, false, 'left')}>DESCRIPCIÓN</th>
 
                                 {/* WEB */}
-                                <th style={stickyThStyle(openHeaderDropdown === 'web', 'center', '80px')}>
+                                <th
+                                    onClick={() => handleToggleSort('show_on_web')}
+                                    style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'web', 'center', '90px'), cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar o filtrar publicación web"
+                                >
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px' }}>
                                         <span>WEB</span>
+                                        {renderSortIcon('show_on_web')}
                                         <button 
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); setOpenHeaderDropdown(openHeaderDropdown === 'web' ? null : 'web'); }}
@@ -1968,9 +1996,14 @@ export default function MasterProductsPage() {
                                 </th>
 
                                 {/* ESTADO */}
-                                <th style={{ ...stickyThStyle(openHeaderDropdown === 'status', 'left', '120px'), borderTopRightRadius: THEME.radius.lg }}>
+                                <th
+                                    onClick={() => handleToggleSort('is_active')}
+                                    style={{ ...stickyThStyle(theadTop, openHeaderDropdown === 'status', 'left', '120px'), borderTopRightRadius: THEME.radius.lg, cursor: 'pointer', userSelect: 'none' }}
+                                    title="Ordenar o filtrar por Estado"
+                                >
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
                                         <span>ESTADO</span>
+                                        {renderSortIcon('is_active')}
                                         <button 
                                             type="button"
                                             onClick={(e) => { e.stopPropagation(); setOpenHeaderDropdown(openHeaderDropdown === 'status' ? null : 'status'); }}
