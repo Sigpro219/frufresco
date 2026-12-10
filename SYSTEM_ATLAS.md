@@ -293,7 +293,7 @@ flowchart TD
         Q2 -->|"approved: Reposición física / Sin costo"| Q_NONE["Sin impacto financiero en FV ni NC"]
     end
 
-    Q_CTRL["🔴 F15 (RADAR): Control Post-Calidad antes de Corte / World Office (por definir)"]
+    Q_CTRL["🟢 F15: Aprobación Comercial NC (pending_review -> Tareas Pendientes + OPS Adapter + Rebote Urgente PQRS)"]
 
     subgraph FAC["CORTE DE FACTURACIÓN -> WORLD OFFICE (billing/page.tsx)"]
         W1["🟢 F10: Semáforo Pre-Corte vs acuerdo vigente + Canal Bidireccional Facturación ↔ Comercial"]
@@ -331,7 +331,7 @@ flowchart TD
 | **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1176` | Estandarizado `type: 'b2b'` | Completado (Local) |
 | **F13** | Público | `api/orders/public/route.ts`, `ProductGridContainer.tsx` | Migrados a `special_agreement_model_clients` sin `base_price` | Completado (Local) |
 | **F14** | Gobernanza | `giftRemissionGuard.ts` + `.agents/AGENTS.md §6` | Helper `isGiftRemissionProfile` centralizado y `AGENTS.md §6` alineado | Completado (Local) |
-| **F15** | Calidad → Facturación | `pqrAdjustmentEngine.ts`, `billing/page.tsx` | **RADAR (Parking Lot):** falta control/compuerta post-Calidad/PQRS antes del corte a World Office *(por definir con cliente)* | Pendiente (Radar) |
+| **F15** | Calidad → Facturación | `20261210110000_f15_billing_returns_pqr_id.sql`, `physicalReturnAdapter.ts`, `credit-notes/review`, `CommercialCostAndonBanner.tsx`, `FinancialAdjustmentModal.tsx`, `pqrAdjustmentEngine.ts`, `billing/page.tsx`, `customer-service/page.tsx` | Compuerta NC (`pending_review`), barra unificada `Tareas Pendientes`, cable pelado OPS Devoluciones, RBAC anti auto-aprobación, cierre fuga Excel/ADJ y reapertura urgente PQRS | Completado (Local) |
 
 ---
 

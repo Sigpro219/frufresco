@@ -350,6 +350,7 @@ export function allocateReturnsAcrossOrderItems<T extends OrderItemLike>(
 
     const remainingCreditNotes = safeReturns.map((r) => {
         if (!isCreditNoteReturn(r)) return 0;
+        if (r.status && r.status !== 'approved') return 0;
         if (
             opts?.creditNoteNumber &&
             r.credit_note_number !== opts.creditNoteNumber

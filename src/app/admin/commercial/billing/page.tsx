@@ -131,6 +131,7 @@ interface BillingReturn {
     reason: string;
     photo_url: string;
     status: string;
+    source?: string | null;
     notes?: string;
     credit_note_number?: string;
     reference_invoice_number?: string;
@@ -2394,9 +2395,10 @@ export default function BillingDashboard() {
     }, [returns, billingSearchQuery, returnsViewMode]);
 
     // Consolidado diario de Novedades para Notas Crédito World Office (Gemba Accounting)
+    // Escenario 521 F15: solo Notas Crédito aprobadas por Comercial (nunca pending_review)
     const creditNotesItems = useMemo<CreditNoteReportItem[]>(() => {
         return returns
-            .filter(ret => isCreditNoteReturn(ret as any) && ret.status !== 'rejected')
+            .filter(ret => isCreditNoteReturn(ret as any) && ret.status === 'approved')
             .map(ret => {
                 const o: any = ret.orders || {};
                 const prof = o.profiles || {};
@@ -8336,20 +8338,26 @@ export default function BillingDashboard() {
                                                             <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>
                                                                 <div style={{ display: 'inline-flex', gap: '5px' }}>
                                                                     {ret.status === 'pending_review' ? (
-                                                                        <>
-                                                                            <button
-                                                                                onClick={() => handleProcessReturn(ret, 'approved')}
-                                                                                style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}
-                                                                            >
-                                                                                Aprobar Descuento
-                                                                            </button>
-                                                                            <button
-                                                                                onClick={() => handleProcessReturn(ret, 'rejected')}
-                                                                                style={{ backgroundColor: '#F1F5F9', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer' }}
-                                                                            >
-                                                                                Rechazar
-                                                                            </button>
-                                                                        </>
+                                                                        ret.source === 'pqr_nota_credito' ? (
+                                                                            <span style={{ backgroundColor: '#EEF2FF', color: '#3730A3', border: '1px solid #C7D2FE', padding: '0.28rem 0.65rem', borderRadius: '6px', fontWeight: '800', fontSize: '0.7rem' }}>
+                                                                                Pendiente Aprobación Comercial (F15)
+                                                                            </span>
+                                                                        ) : (
+                                                                            <>
+                                                                                <button
+                                                                                    onClick={() => handleProcessReturn(ret, 'approved')}
+                                                                                    style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}
+                                                                                >
+                                                                                    Aprobar Descuento
+                                                                                </button>
+                                                                                <button
+                                                                                    onClick={() => handleProcessReturn(ret, 'rejected')}
+                                                                                    style={{ backgroundColor: '#F1F5F9', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.35rem 0.7rem', borderRadius: '6px', fontWeight: '700', fontSize: '0.72rem', cursor: 'pointer' }}
+                                                                                >
+                                                                                    Rechazar
+                                                                                </button>
+                                                                            </>
+                                                                        )
                                                                     ) : (
                                                                         <span style={{ fontSize: '0.70rem', color: '#059669', fontWeight: '800' }}>Aprobado</span>
                                                                     )}

@@ -327,7 +327,7 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
     // KPI Metrics Calculation
     const kpiMetrics = useMemo(() => {
         const totalPqrs = pqrs.length;
-        const pendingCount = pqrs.filter(p => p.status === 'pending').length;
+        const pendingCount = pqrs.filter(p => p.status === 'pending' || p.status === 'in_progress').length;
         const inProgressCount = pqrs.filter(p => p.status === 'in_progress').length;
         const resolvedCount = pqrs.filter(p => p.status === 'resolved' || p.status === 'rejected').length;
         const rejectedCount = pqrs.filter(p => p.status === 'rejected').length;
@@ -392,7 +392,7 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
         let result = pqrs;
 
         if (activeTab === 'pending') {
-            result = result.filter(p => p.status === 'pending');
+            result = result.filter(p => p.status === 'pending' || p.status === 'in_progress');
         } else if (activeTab === 'in_progress') {
             result = result.filter(p => p.status === 'in_progress');
         } else if (activeTab === 'resolved') {
@@ -430,7 +430,20 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
             });
         }
 
-        return result;
+        return [...result].sort((a, b) => {
+            const aUrgent =
+                a.priority === 'urgent' ||
+                String(a.resolution_notes || '').includes('[NC_RECHAZADA_COMERCIAL')
+                    ? 1
+                    : 0;
+            const bUrgent =
+                b.priority === 'urgent' ||
+                String(b.resolution_notes || '').includes('[NC_RECHAZADA_COMERCIAL')
+                    ? 1
+                    : 0;
+            if (aUrgent !== bUrgent) return bUrgent - aUrgent;
+            return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+        });
     }, [pqrs, activeTab, searchTerm]);
 
     const filteredNovelties = useMemo(() => {
@@ -1002,22 +1015,52 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                                         const typeStyle = getTypeBadgeStyle(pqr.type);
                                         const catObj = customTaxonomy.find(c => c.code === rca.categoryL1);
 
+                                        const isRejectedNc = String(pqr.resolution_notes || '').includes('[NC_RECHAZADA_COMERCIAL');
+                                        const isUrgentPqr = isRejectedNc || pqr.priority === 'urgent';
+                                        const rejectedNcLine = isRejectedNc
+                                            ? String(pqr.resolution_notes || '')
+                                                  .split('\n')
+                                                  .find(l => l.includes('[NC_RECHAZADA_COMERCIAL')) || ''
+                                            : '';
+                                        const defaultRowBg = isUrgentPqr
+                                            ? '#FEF2F2'
+                                            : idx % 2 === 0
+                                                ? 'white'
+                                                : '#FAFAFA';
+
                                         return (
                                             <tr
                                                 key={pqr.id}
                                                 onClick={() => handleOpenAuditModal(pqr)}
                                                 style={{
-                                                    backgroundColor: idx % 2 === 0 ? 'white' : '#FAFAFA',
+                                                    backgroundColor: defaultRowBg,
+                                                    borderLeft: isUrgentPqr ? '4px solid #DC2626' : undefined,
                                                     cursor: 'pointer',
                                                     transition: 'background-color 0.15s ease'
                                                 }}
-                                                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = '#F1F5F9')}
-                                                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = idx % 2 === 0 ? 'white' : '#FAFAFA')}
+                                                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = isUrgentPqr ? '#FEE2E2' : '#F1F5F9')}
+                                                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = defaultRowBg)}
                                             >
                                                 {/* 1. Folio & Fecha (3 Filas) */}
                                                 <td style={{ padding: '8px 10px', borderBottom: '1px solid #F1F5F9', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                            {isUrgentPqr && (
+                                                                <span style={{
+                                                                    fontSize: '0.62rem',
+                                                                    fontWeight: '900',
+                                                                    textTransform: 'uppercase',
+                                                                    padding: '2px 6px',
+                                                                    borderRadius: '4px',
+                                                                    backgroundColor: '#DC2626',
+                                                                    color: '#FFFFFF',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '3px'
+                                                                }}>
+                                                                    <AlertTriangle size={10} /> {isRejectedNc ? 'NC RECHAZADA · URGENTE' : 'URGENTE'}
+                                                                </span>
+                                                            )}
                                                             <span style={{
                                                                 fontSize: '0.65rem',
                                                                 fontWeight: '800',
@@ -1040,6 +1083,14 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                                                         <div style={{ fontSize: '0.65rem', color: '#94A3B8' }}>
                                                             {new Date(pqr.created_at).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}
                                                         </div>
+                                                        {rejectedNcLine && (
+                                                            <div
+                                                                title={rejectedNcLine}
+                                                                style={{ fontSize: '0.64rem', fontWeight: '700', color: '#991B1B', maxWidth: '210px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                                                            >
+                                                                {rejectedNcLine}
+                                                            </div>
+                                                        )}
                                                     </div>
                                                 </td>
 

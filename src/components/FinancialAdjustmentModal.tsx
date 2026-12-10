@@ -491,20 +491,22 @@ export default function FinancialAdjustmentModal({
 
                 const existingRow = (candidateRows || []).find(
                     (r: any) =>
-                        r.status === 'pending_review' ||
-                        (r.reason && String(r.reason).includes(`PQR #${shortPqrId}`))
+                        r.status !== 'rejected' &&
+                        (r.status === 'pending_review' ||
+                            (r.reason && String(r.reason).includes(`PQR #${shortPqrId}`)))
                 ) || null;
 
                 const custodyMatch = String(existingRow?.notes || '').match(/\[RETORNO_FISICO:\s*(SI|NO)\]/i);
                 const custodyTag = custodyMatch ? `[RETORNO_FISICO: ${custodyMatch[1].toUpperCase()}]` : '[RETORNO_FISICO: NO]';
                 const reasonText = `[${prefixTag} PQR #${shortPqrId}] ${item.novelty_type.toUpperCase()}: ${notes || pqr.subject}`;
-                const notesText = `${custodyTag} | RCA: ${rcaCategoryL1} / ${rcaSubtypeL2} - Responsable: ${rcaResponsible}${mode === 'credit_note' ? ` | NC: Pendiente Corte ADJ (Ref: ${referenceInvoiceNumber})` : ''}`;
+                const notesText = `${custodyTag} | RCA: ${rcaCategoryL1} / ${rcaSubtypeL2} - Responsable: ${rcaResponsible}${mode === 'credit_note' ? ` | NC: Pendiente Aprobación Comercial F15 (Ref: ${referenceInvoiceNumber})` : ''}`;
                 const resolvedSource =
                     mode === 'credit_note'
                         ? 'pqr_nota_credito'
                         : existingRow?.source === 'rectificacion_muelle'
                             ? 'rectificacion_muelle'
                             : 'pqr_ajuste_factura_net';
+                const targetReturnStatus = mode === 'credit_note' ? 'pending_review' : 'approved';
                 const lineAmount = round2(item.affected_quantity * item.unit_price);
 
                 if (existingRow?.id) {
@@ -513,32 +515,39 @@ export default function FinancialAdjustmentModal({
                         .update({
                             quantity_returned: item.affected_quantity,
                             reason: reasonText,
-                            status: 'approved',
+                            status: targetReturnStatus,
                             source: resolvedSource,
                             calculated_amount: lineAmount,
                             notes: notesText,
-                            resolved_at: nowIso,
+                            resolved_at: mode === 'credit_note' ? null : nowIso,
                             credit_note_number: null,
                             reference_invoice_number: referenceInvoiceNumber || null
                         })
                         .eq('id', existingRow.id);
                     if (updErr) throw updErr;
                 } else {
-                    const { error: insErr } = await supabase
+                    const insertPayload: Record<string, any> = {
+                        order_id: orderId,
+                        pqr_id: pqr.id,
+                        product_id: item.product_id,
+                        quantity_returned: item.affected_quantity,
+                        reason: reasonText,
+                        status: targetReturnStatus,
+                        source: resolvedSource,
+                        calculated_amount: lineAmount,
+                        notes: notesText,
+                        resolved_at: mode === 'credit_note' ? null : nowIso,
+                        credit_note_number: null,
+                        reference_invoice_number: referenceInvoiceNumber || null
+                    };
+                    let { error: insErr } = await supabase
                         .from('billing_returns')
-                        .insert([{
-                            order_id: orderId,
-                            product_id: item.product_id,
-                            quantity_returned: item.affected_quantity,
-                            reason: reasonText,
-                            status: 'approved',
-                            source: resolvedSource,
-                            calculated_amount: lineAmount,
-                            notes: notesText,
-                            resolved_at: nowIso,
-                            credit_note_number: null,
-                            reference_invoice_number: referenceInvoiceNumber || null
-                        }]);
+                        .insert([insertPayload]);
+                    if (insErr && (insErr.code === '42703' || String(insErr.message || '').includes('pqr_id'))) {
+                        const { pqr_id: _omit, ...fallbackPayload } = insertPayload;
+                        const retry = await supabase.from('billing_returns').insert([fallbackPayload]);
+                        insErr = retry.error;
+                    }
                     if (insErr) throw insErr;
                 }
             };
@@ -555,22 +564,29 @@ export default function FinancialAdjustmentModal({
                 if (orderId) {
                     if (useManualGlobal) {
                         const globalReason = `[NOTA CRÉDITO GLOBAL PQR #${shortPqrId}]: ${notes || pqr.subject || 'Ajuste financiero global'}`;
-                        const globalNotes = `[RETORNO_FISICO: NO] | RCA: ${rcaCategoryL1} / ${rcaSubtypeL2} - Responsable: ${rcaResponsible} | NC: Pendiente Corte ADJ (Ref: ${referenceInvoiceNumber})`;
-                        const { error: globalInsErr } = await supabase
+                        const globalNotes = `[RETORNO_FISICO: NO] | RCA: ${rcaCategoryL1} / ${rcaSubtypeL2} - Responsable: ${rcaResponsible} | NC: Pendiente Aprobación Comercial F15 (Ref: ${referenceInvoiceNumber})`;
+                        const globalPayload: Record<string, any> = {
+                            order_id: orderId,
+                            pqr_id: pqr.id,
+                            product_id: null,
+                            quantity_returned: 1,
+                            calculated_amount: round2(calculatedCreditAmount),
+                            reason: globalReason,
+                            status: 'pending_review',
+                            source: 'pqr_nota_credito',
+                            notes: globalNotes,
+                            resolved_at: null,
+                            credit_note_number: null,
+                            reference_invoice_number: referenceInvoiceNumber || null
+                        };
+                        let { error: globalInsErr } = await supabase
                             .from('billing_returns')
-                            .insert([{
-                                order_id: orderId,
-                                product_id: null,
-                                quantity_returned: 1,
-                                calculated_amount: round2(calculatedCreditAmount),
-                                reason: globalReason,
-                                status: 'approved',
-                                source: 'pqr_nota_credito',
-                                notes: globalNotes,
-                                resolved_at: nowIso,
-                                credit_note_number: null,
-                                reference_invoice_number: referenceInvoiceNumber || null
-                            }]);
+                            .insert([globalPayload]);
+                        if (globalInsErr && (globalInsErr.code === '42703' || String(globalInsErr.message || '').includes('pqr_id'))) {
+                            const { pqr_id: _omit, ...fallbackGlobal } = globalPayload;
+                            const retryGlobal = await supabase.from('billing_returns').insert([fallbackGlobal]);
+                            globalInsErr = retryGlobal.error;
+                        }
                         if (globalInsErr) throw globalInsErr;
                     } else if (selectedItems.length > 0) {
                         for (const item of selectedItems) {
@@ -588,8 +604,8 @@ export default function FinancialAdjustmentModal({
                         .maybeSingle();
                     if (ordFetchErr) throw ordFetchErr;
                     const prevAdminNotes = currentOrder?.admin_notes || '';
-                    const cnTag = `[NOTA_CREDITO_PQR #${shortPqrId} | NC: Pendiente Corte ADJ | FACTURA_REF: ${referenceInvoiceNumber} | VALOR: -${formatMoney(calculatedCreditAmount)}]: Nota Crédito comercial emitida por Calidad (SAC).`;
-                    if (!prevAdminNotes.includes(`NOTA_CREDITO_PQR #${shortPqrId}`)) {
+                    const cnTag = `[NOTA_CREDITO_PQR #${shortPqrId} | EN REVISIÓN COMERCIAL F15 | FACTURA_REF: ${referenceInvoiceNumber} | VALOR: -${formatMoney(calculatedCreditAmount)}]: Nota Crédito generada por Calidad (SAC), pendiente de aprobación en Tareas Pendientes de Comercial.`;
+                    if (!prevAdminNotes.includes(`NOTA_CREDITO_PQR #${shortPqrId}`) || prevAdminNotes.includes('NOTA_CREDITO_PQR_RECHAZADA')) {
                         const { error: ordUpdErr } = await supabase
                             .from('orders')
                             .update({
@@ -620,7 +636,7 @@ export default function FinancialAdjustmentModal({
                     localStorage.removeItem(`pqr_audit_draft_${pqr.id}`);
                 } catch {}
 
-                onSuccess(`Nota Crédito de ${formatMoney(calculatedCreditAmount)} aprobada y encolada para Corte ADJ.`);
+                onSuccess(`Nota Crédito de ${formatMoney(calculatedCreditAmount)} enviada a Tareas Pendientes de Comercial para aprobación (F15).`);
                 onClose();
 
             } else {
