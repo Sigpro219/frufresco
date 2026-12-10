@@ -20,6 +20,10 @@ import {
     resolveCanonicalDocType,
 } from '@/lib/commercial/billingOrderUtils';
 import {
+    recalculateProjectedInvoiceNumbers,
+    type PreCutOrderAuditResult,
+} from '@/lib/commercial/preCutPriceAudit';
+import {
     allocateReturnsAcrossOrderItems,
     recalculateOrderTotalsFromItems,
     recalculateCreditNoteTotalsFromItems,
@@ -776,6 +780,13 @@ export default function BillingDashboard() {
     const [toasts, setToasts] = useState<Array<{ id: string; type: 'success' | 'error' | 'warning' | 'info'; title?: string; message: string }>>([]);
     const [confirmBatchLiquidation, setConfirmBatchLiquidation] = useState(false);
     const [previewCutPokaYokeError, setPreviewCutPokaYokeError] = useState<string | null>(null);
+    const [preCutAuditGate, setPreCutAuditGate] = useState<{
+        context: 'cut' | 'preview_export' | 'pending_export';
+        blockingResults: PreCutOrderAuditResult[];
+        warningResults: PreCutOrderAuditResult[];
+        pendingCleanOrders?: any[];
+    } | null>(null);
+    const [sendingToCommercialReview, setSendingToCommercialReview] = useState(false);
 
     // Zero-Gap Sticky Dock Telemetry
     const billingDockRef = useRef<HTMLDivElement>(null);
@@ -2847,6 +2858,8 @@ export default function BillingDashboard() {
             });
 
             setPreviewOrders(mapped);
+            setPreCutAuditGate(null);
+            setPreviewCutPokaYokeError(null);
         } catch (err: any) {
             console.error('Error generating preview:', err);
             showToast({ type: 'error', message: `Error al cargar la previsualización: ${err.message}` });
@@ -2855,26 +2868,185 @@ export default function BillingDashboard() {
         }
     };
 
+    // Shared F5/F10 Helpers: $0 Poka-Yoke + Batch Pre-Cut Price Audit
+    const findZeroPriceBlockingOrder = (ordersToCheck: any[]) => {
+        return (ordersToCheck || []).find((o) => {
+            const prof = Array.isArray(o.profiles) ? o.profiles[0] : (o.profile || o.profiles);
+            const rep = getOrderReplacementInfo(o);
+            const isGiftOrReplacement =
+                prof?.document_type === 'gift_remission' ||
+                o.logistics_data?.is_gift_remission === true ||
+                o.logistics_data?.document_type_override === 'gift_remission' ||
+                rep.isReplacement ||
+                o.origin_source === 'customer_service' ||
+                /reposici[oó]n/i.test(o.admin_notes || '') ||
+                /obsequio/i.test(o.admin_notes || '');
+            if (isGiftOrReplacement) return false;
+            const totalVal = o.netTotal !== undefined ? Number(o.netTotal) : Number(o.total ?? 0);
+            return totalVal === 0 || isOrderUnpricedOffAgreement(o, parentProfilesMap);
+        });
+    };
+
+    const runPreCutPriceAuditGate = async (
+        orderIds: string[],
+        context: 'cut' | 'preview_export' | 'pending_export',
+        pendingCleanOrders?: any[]
+    ): Promise<boolean> => {
+        if (!orderIds || orderIds.length === 0) return true;
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) {
+            throw new Error('Sesión expirada. Recarga la página antes de validar el corte.');
+        }
+
+        const resp = await fetch('/api/commercial/billing/audit-pre-cut-prices', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${accessToken}`,
+            },
+            body: JSON.stringify({ orderIds }),
+        });
+
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok || !payload?.success) {
+            throw new Error(payload?.error || 'No se pudo ejecutar el Semáforo Pre-Corte contra acuerdos.');
+        }
+
+        const allResults = (payload.results || []) as PreCutOrderAuditResult[];
+        const blockingResults = allResults.filter((r) => r.semaphore === 'red');
+        const warningResults = allResults.filter((r) => r.semaphore === 'yellow');
+
+        if (blockingResults.length > 0) {
+            const blockingSet = new Set(blockingResults.map((r) => r.orderId));
+            setPreCutAuditGate({
+                context,
+                blockingResults,
+                warningResults,
+                pendingCleanOrders:
+                    context === 'pending_export' && pendingCleanOrders
+                        ? pendingCleanOrders.filter((o) => !blockingSet.has(o.id))
+                        : undefined,
+            });
+            showToast({
+                type: 'error',
+                title: 'Semáforo Pre-Corte (F10) Bloqueado',
+                message: `${blockingResults.length} pedido(s) tienen diferencias de precio frente al acuerdo vigente.`,
+            });
+            return false;
+        }
+
+        if (warningResults.length > 0) {
+            setPreCutAuditGate({
+                context,
+                blockingResults: [],
+                warningResults,
+            });
+            showToast({
+                type: 'warning',
+                title: 'Aviso Tarifario (Amarillo)',
+                message: `${warningResults.length} pedido(s) tienen lista actualizada después de su creación (no bloquea el corte).`,
+            });
+        } else {
+            setPreCutAuditGate(null);
+        }
+
+        return true;
+    };
+
+    const handleSendPreCutToCommercial = async () => {
+        if (!preCutAuditGate || preCutAuditGate.blockingResults.length === 0) return;
+        setSendingToCommercialReview(true);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const accessToken = sessionData?.session?.access_token;
+            if (!accessToken) throw new Error('Sesión expirada.');
+
+            const targetIds = preCutAuditGate.blockingResults.map((r) => r.orderId);
+            const resp = await fetch('/api/commercial/billing/resolve-price-audit', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify({
+                    action: 'request_commercial_review',
+                    orderIds: targetIds,
+                }),
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload?.success) {
+                throw new Error(payload?.error || 'Error enviando alertas a Comercial.');
+            }
+
+            setPreCutAuditGate((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          blockingResults: prev.blockingResults.map((r) => ({
+                              ...r,
+                              reason: 'En revisión por el Área Comercial',
+                              persistedAudit: {
+                                  ...(r.persistedAudit || { discrepancies: r.blockingDiscrepancies }),
+                                  status: 'pending_commercial',
+                              },
+                          })),
+                      }
+                    : null
+            );
+
+            showToast({
+                type: 'success',
+                title: 'Enviado al Área Comercial',
+                message: `${payload.updatedCount ?? targetIds.length} pedido(s) quedaron visibles en el Panel Comercial para alineación o ratificación.`,
+            });
+        } catch (err: any) {
+            showToast({ type: 'error', message: err?.message || 'No se pudo enviar a revisión Comercial.' });
+        } finally {
+            setSendingToCommercialReview(false);
+        }
+    };
+
+    const handleExcludePreCutBlockingOrders = async () => {
+        if (!preCutAuditGate || preCutAuditGate.blockingResults.length === 0) return;
+        const blockingSet = new Set(preCutAuditGate.blockingResults.map((r) => r.orderId));
+
+        if (preCutAuditGate.context === 'pending_export') {
+            const cleanOrders = preCutAuditGate.pendingCleanOrders || [];
+            setPreCutAuditGate(null);
+            if (cleanOrders.length === 0) {
+                showToast({
+                    type: 'warning',
+                    message: 'Todos los pedidos seleccionados tenían novedad de precio; no quedaron pedidos limpios para exportar.',
+                });
+                return;
+            }
+            await executePendingWorldOfficeExport(cleanOrders);
+            return;
+        }
+
+        const isNcSlot = previewSlot === 'ADJ';
+        const activePrefix = isNcSlot ? ncPrefix : invoicePrefix;
+        const startNumber = isNcSlot ? ncNextNumber : invoiceNextNumber;
+        const filtered = previewOrders.filter((o) => !blockingSet.has(o.id));
+        const renumbered = recalculateProjectedInvoiceNumbers(filtered, activePrefix, startNumber);
+        setPreviewOrders(renumbered);
+        setPreCutAuditGate(null);
+        showToast({
+            type: 'info',
+            title: 'Pedidos con Novedad Excluidos',
+            message: `Se excluyeron ${blockingSet.size} pedido(s) y se renumeraron contiguamente ${renumbered.length} facturas FV sin saltos.`,
+        });
+    };
+
     // Execute Official Cut Generation
     const handleConfirmGenerateCut = async () => {
         if (previewOrders.length === 0) return;
         setPreviewCutPokaYokeError(null);
 
-        // Poka-Yoke Canónico (Escenario 121 SDD): solo aplica en cortes de venta FV (AM/PM), nunca en ADJ
+        // Poka-Yoke Canónico (Escenario 121 + 521 F10): solo aplica en cortes de venta FV (AM/PM), nunca en ADJ
         if (previewSlot !== 'ADJ') {
-            const unpricedOrder = previewOrders.find(o => {
-                const rep = getOrderReplacementInfo(o);
-                const isGiftOrReplacement = o.profile?.document_type === 'gift_remission' 
-                    || rep.isReplacement 
-                    || o.origin_source === 'customer_service'
-                    || /reposici[oó]n/i.test(o.admin_notes || '')
-                    || /obsequio/i.test(o.admin_notes || '');
-                if (isGiftOrReplacement) return false;
-                return (
-                    o.netTotal === 0 ||
-                    isOrderUnpricedOffAgreement(o)
-                );
-            });
+            const unpricedOrder = findZeroPriceBlockingOrder(previewOrders);
             if (unpricedOrder) {
                 const errorMsg = `El pedido #${unpricedOrder.sequence_id || unpricedOrder.id.slice(0, 8)} fue despachado sin precio (o sobre consumo abierto no liquidado). Acción requerida: El Área Comercial debe fijar la tarifa o se debe liquidar el pedido a costo vigente antes de emitir la factura electrónica.`;
                 setPreviewCutPokaYokeError(errorMsg);
@@ -2883,6 +3055,17 @@ export default function BillingDashboard() {
                     title: 'Poka-Yoke de Facturación Activo',
                     message: errorMsg
                 });
+                return;
+            }
+
+            try {
+                const passedPreCut = await runPreCutPriceAuditGate(
+                    previewOrders.map((o) => o.id),
+                    'cut'
+                );
+                if (!passedPreCut) return;
+            } catch (auditErr: any) {
+                setPreviewCutPokaYokeError(auditErr?.message || 'Error ejecutando Semáforo Pre-Corte.');
                 return;
             }
         }
@@ -3945,21 +4128,21 @@ export default function BillingDashboard() {
     };
 
     // Direct Export of Pending Orders to World Office (.xlsx)
-    const handleExportPendingToWorldOffice = async () => {
+    const executePendingWorldOfficeExport = async (targetOrders: any[]) => {
+        if (targetOrders.length === 0) {
+            showToast({ type: 'warning', message: 'No hay pedidos seleccionados o disponibles para exportar.' });
+            return;
+        }
+
         const rawSourceList = subTab === 'batch_accumulated' ? filteredBatchAccumulatedOrders : filteredPendingOrders;
         const sourceList = subTab === 'batch_accumulated'
             ? [...rawSourceList].sort((a, b) => Number(a?.sequence_id || 0) - Number(b?.sequence_id || 0))
             : [...rawSourceList]
                 .filter(o => isOrderEligibleForCanonicalBilling(o, parentProfilesMap))
                 .sort((a, b) => compareCanonicalBillingOrder(a, b, parentProfilesMap));
-        const targetOrders = selectedOrderIds.length > 0
-            ? sourceList.filter(o => selectedOrderIds.includes(o.id))
-            : sourceList;
 
-        if (targetOrders.length === 0) {
-            showToast({ type: 'warning', message: 'No hay pedidos seleccionados o disponibles para exportar.' });
-            return;
-        }
+        const targetIdSet = new Set(targetOrders.map((o) => o.id));
+        const cleanSourceList = sourceList.filter((o) => targetIdSet.has(o.id));
 
         setIsProcessing(true);
         try {
@@ -3990,13 +4173,13 @@ export default function BillingDashboard() {
                 return;
             }
 
-            // Mapeo canonico de consecutivos FV: identico a projectedInvoiceMap y a handleOpenCutPreview
+            // Mapeo canonico de consecutivos FV contiguos sobre el subconjunto exportado
             const canonicalMap = subTab === 'batch_accumulated'
-                ? buildCanonicalProjectedInvoiceMap(sourceList, invoicePrefix, invoiceNextNumber, parentProfilesMap)
-                : projectedInvoiceMap;
+                ? buildCanonicalProjectedInvoiceMap(cleanSourceList, invoicePrefix, invoiceNextNumber, parentProfilesMap)
+                : buildCanonicalProjectedInvoiceMap(cleanSourceList, invoicePrefix, invoiceNextNumber, parentProfilesMap);
 
             const pendingInvoiceMap = new Map<string, { docNum: number; projected: string }>();
-            sourceList.forEach((o, idx) => {
+            cleanSourceList.forEach((o, idx) => {
                 const proj = extractExistingInvoiceNumber(o)
                     || canonicalMap.get(o.id)?.number
                     || `${invoicePrefix}-${invoiceNextNumber + idx}`;
@@ -4046,6 +4229,50 @@ export default function BillingDashboard() {
         } finally {
             setIsProcessing(false);
         }
+    };
+
+    const handleExportPendingToWorldOffice = async () => {
+        const rawSourceList = subTab === 'batch_accumulated' ? filteredBatchAccumulatedOrders : filteredPendingOrders;
+        const sourceList = subTab === 'batch_accumulated'
+            ? [...rawSourceList].sort((a, b) => Number(a?.sequence_id || 0) - Number(b?.sequence_id || 0))
+            : [...rawSourceList]
+                .filter(o => isOrderEligibleForCanonicalBilling(o, parentProfilesMap))
+                .sort((a, b) => compareCanonicalBillingOrder(a, b, parentProfilesMap));
+        const targetOrders = selectedOrderIds.length > 0
+            ? sourceList.filter(o => selectedOrderIds.includes(o.id))
+            : sourceList;
+
+        if (targetOrders.length === 0) {
+            showToast({ type: 'warning', message: 'No hay pedidos seleccionados o disponibles para exportar.' });
+            return;
+        }
+
+        const zeroOrder = findZeroPriceBlockingOrder(targetOrders);
+        if (zeroOrder) {
+            showToast({
+                type: 'error',
+                title: 'Poka-Yoke $0 Activo',
+                message: `El pedido #${zeroOrder.sequence_id || zeroOrder.id.slice(0, 8)} tiene ítems en $0 sin liquidar. Asigna tarifa en Comercial antes de exportar a World Office.`
+            });
+            return;
+        }
+
+        setIsProcessing(true);
+        try {
+            const passed = await runPreCutPriceAuditGate(
+                targetOrders.map((o) => o.id),
+                'pending_export',
+                targetOrders
+            );
+            if (!passed) return;
+        } catch (err: any) {
+            showToast({ type: 'error', message: err?.message || 'Error ejecutando Semáforo Pre-Corte.' });
+            return;
+        } finally {
+            setIsProcessing(false);
+        }
+
+        await executePendingWorldOfficeExport(targetOrders);
     };
 
     // Export Relación de Documentos (.xlsx) por Fecha Activa (contextual a Pendientes o Lotes)
@@ -4276,6 +4503,28 @@ export default function BillingDashboard() {
     // Export orders in preview modal to World Office Excel
     const handleExportPreviewToWorldOffice = async () => {
         if (previewOrders.length === 0) return;
+        setPreviewCutPokaYokeError(null);
+
+        if (previewSlot !== 'ADJ') {
+            const zeroOrder = findZeroPriceBlockingOrder(previewOrders);
+            if (zeroOrder) {
+                const errorMsg = `El pedido #${zeroOrder.sequence_id || zeroOrder.id.slice(0, 8)} fue despachado sin precio ($0). Liquídalo antes de exportar a World Office.`;
+                setPreviewCutPokaYokeError(errorMsg);
+                showToast({ type: 'error', title: 'Poka-Yoke $0 Activo', message: errorMsg });
+                return;
+            }
+            try {
+                const passedPreCut = await runPreCutPriceAuditGate(
+                    previewOrders.map((o) => o.id),
+                    'preview_export'
+                );
+                if (!passedPreCut) return;
+            } catch (auditErr: any) {
+                setPreviewCutPokaYokeError(auditErr?.message || 'Error ejecutando Semáforo Pre-Corte.');
+                return;
+            }
+        }
+
         setIsProcessing(true);
         try {
             const orderIds = previewOrders.map(o => o.id);
@@ -9050,8 +9299,19 @@ export default function BillingDashboard() {
                                                         </span>
                                                     </td>
                                                     <td style={{ padding: '0.6rem 0.85rem', borderBottom: `1px solid ${THEME.colors.border}` }}>
-                                                        <div style={{ fontWeight: '800', color: '#0F172A', fontSize: '0.78rem' }}>
-                                                            {ord.profile?.company_name || 'Cliente'}
+                                                        <div style={{ fontWeight: '800', color: '#0F172A', fontSize: '0.78rem', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                                            <span>{ord.profile?.company_name || 'Cliente'}</span>
+                                                            {(ord.logistics_data?.pre_cut_price_audit?.status === 'approved_by_commercial' ||
+                                                                ord.logistics_data?.pre_cut_price_audit?.status === 'aligned_to_agreement') && (
+                                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#DCFCE7', color: '#166534', border: '1px solid #86EFAC', padding: '0.1rem 0.4rem', borderRadius: '999px', fontSize: '0.64rem', fontWeight: '800' }}>
+                                                                    <ShieldCheck size={11} /> Validado por Comercial
+                                                                </span>
+                                                            )}
+                                                            {ord.logistics_data?.pre_cut_price_audit?.status === 'pending_commercial' && (
+                                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA', padding: '0.1rem 0.4rem', borderRadius: '999px', fontSize: '0.64rem', fontWeight: '800' }}>
+                                                                    <Clock size={11} /> En revisión Comercial
+                                                                </span>
+                                                            )}
                                                         </div>
                                                         <div style={{ fontSize: '0.68rem', color: '#64748B' }}>
                                                             NIT: {ord.profile?.nit || 'N/A'}
@@ -9077,6 +9337,81 @@ export default function BillingDashboard() {
                                     </table>
                                 )}
                             </div>
+
+                            {preCutAuditGate && preCutAuditGate.context !== 'pending_export' && (
+                                <div style={{
+                                    margin: '0.75rem 0',
+                                    padding: '0.9rem 1rem',
+                                    backgroundColor: preCutAuditGate.blockingResults.length > 0 ? '#FEF2F2' : '#FFFBEB',
+                                    border: `1px solid ${preCutAuditGate.blockingResults.length > 0 ? '#FECACA' : '#FDE68A'}`,
+                                    borderRadius: '10px',
+                                    color: preCutAuditGate.blockingResults.length > 0 ? '#991B1B' : '#92400E',
+                                }}>
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '0.5rem' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: '800', fontSize: '0.84rem' }}>
+                                            {preCutAuditGate.blockingResults.length > 0 ? (
+                                                <ShieldAlert size={18} style={{ color: '#DC2626' }} />
+                                            ) : (
+                                                <AlertTriangle size={18} style={{ color: '#D97706' }} />
+                                            )}
+                                            <span>
+                                                {preCutAuditGate.blockingResults.length > 0
+                                                    ? `Semáforo Pre-Corte (F10): ${preCutAuditGate.blockingResults.length} pedido(s) bloqueados por discrepancia tarifaria`
+                                                    : `Aviso Tarifario: ${preCutAuditGate.warningResults.length} pedido(s) con lista actualizada después del pedido`}
+                                            </span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => setPreCutAuditGate(null)}
+                                            style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', padding: '2px' }}
+                                        >
+                                            <X size={15} />
+                                        </button>
+                                    </div>
+
+                                    {preCutAuditGate.blockingResults.length > 0 && (
+                                        <div style={{ maxHeight: '180px', overflowY: 'auto', backgroundColor: '#FFFFFF', borderRadius: '8px', border: '1px solid #FECACA', padding: '0.5rem', marginBottom: '0.65rem' }}>
+                                            {preCutAuditGate.blockingResults.map((res) => (
+                                                <div key={res.orderId} style={{ padding: '0.45rem 0.5rem', borderBottom: '1px solid #FEE2E2', fontSize: '0.75rem' }}>
+                                                    <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                                        <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
+                                                        <span style={{ color: '#B91C1C' }}>
+                                                            {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : (res.reason || 'Discrepancia')}
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '2px', color: '#475569' }}>
+                                                        {res.blockingDiscrepancies.map((d) => (
+                                                            <div key={d.orderItemId}>
+                                                                #{d.accountingId ?? 'S/N'} {d.productName}: Pedido <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo <strong>{formatMoney(d.agreementUnitPrice)}</strong> ({d.diffAmount > 0 ? `+${formatMoney(d.diffAmount)}` : formatMoney(d.diffAmount)})
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    {preCutAuditGate.blockingResults.length > 0 && (
+                                        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                            <button
+                                                type="button"
+                                                onClick={handleExcludePreCutBlockingOrders}
+                                                style={{ backgroundColor: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', padding: '0.45rem 0.85rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.76rem', cursor: 'pointer' }}
+                                            >
+                                                Excluir pedidos con novedad y continuar
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={handleSendPreCutToCommercial}
+                                                disabled={sendingToCommercialReview}
+                                                style={{ backgroundColor: '#DC2626', color: 'white', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                            >
+                                                <ShieldAlert size={14} /> {sendingToCommercialReview ? 'Enviando...' : 'Enviar a Revisión Comercial'}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {previewCutPokaYokeError && (
                                 <div style={{
@@ -9134,6 +9469,71 @@ export default function BillingDashboard() {
                                         <CheckCircle2 size={15} /> {isProcessing ? 'Procesando Corte...' : 'Confirmar y Emitir Corte Oficial'}
                                     </button>
                                 </div>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* F10: PRE-CUT AUDIT GATE MODAL FOR DIRECT PENDING EXPORT */}
+                {preCutAuditGate && preCutAuditGate.context === 'pending_export' && preCutAuditGate.blockingResults.length > 0 && (
+                    <div style={{ position: 'fixed', inset: 0, zIndex: 110, backgroundColor: 'rgba(15, 23, 42, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                        <div style={{ backgroundColor: 'white', borderRadius: '14px', width: '100%', maxWidth: '680px', maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+                            <div style={{ padding: '1rem 1.25rem', backgroundColor: '#FEF2F2', borderBottom: '1px solid #FECACA', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991B1B', fontWeight: '800', fontSize: '0.95rem' }}>
+                                    <ShieldAlert size={19} style={{ color: '#DC2626' }} />
+                                    <span>Semáforo Pre-Corte (F10): {preCutAuditGate.blockingResults.length} pedido(s) bloqueados</span>
+                                </div>
+                                <button type="button" onClick={() => setPreCutAuditGate(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#991B1B' }}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <div style={{ padding: '1rem 1.25rem', overflowY: 'auto', flex: 1 }}>
+                                <p style={{ fontSize: '0.8rem', color: '#475569', marginTop: 0, marginBottom: '0.75rem' }}>
+                                    Se detectaron precios diferentes al acuerdo vigente del cliente. Puedes excluir estos pedidos para exportar el resto sin bloqueos, o enviarlos a Comercial para alinear o ratificar.
+                                </p>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                    {preCutAuditGate.blockingResults.map((res) => (
+                                        <div key={res.orderId} style={{ padding: '0.65rem 0.75rem', border: '1px solid #FECACA', borderRadius: '8px', backgroundColor: '#FFFBFB', fontSize: '0.76rem' }}>
+                                            <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between' }}>
+                                                <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
+                                                <span style={{ color: '#B91C1C' }}>
+                                                    {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : (res.reason || 'Discrepancia')}
+                                                </span>
+                                            </div>
+                                            <div style={{ marginTop: '4px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                {res.blockingDiscrepancies.map((d) => (
+                                                    <div key={d.orderItemId}>
+                                                        #{d.accountingId ?? 'S/N'} {d.productName}: Pedido <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo <strong>{formatMoney(d.agreementUnitPrice)}</strong>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                            <div style={{ padding: '0.85rem 1.25rem', borderTop: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap', backgroundColor: '#F8FAFC' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setPreCutAuditGate(null)}
+                                    style={{ backgroundColor: '#FFFFFF', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.45rem 0.9rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer' }}
+                                >
+                                    Cancelar
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleExcludePreCutBlockingOrders}
+                                    style={{ backgroundColor: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', padding: '0.45rem 0.9rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer' }}
+                                >
+                                    Excluir pedidos con novedad y continuar ({preCutAuditGate.pendingCleanOrders?.length || 0})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleSendPreCutToCommercial}
+                                    disabled={sendingToCommercialReview}
+                                    style={{ backgroundColor: '#DC2626', color: 'white', border: 'none', padding: '0.45rem 1rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                >
+                                    <ShieldAlert size={14} /> {sendingToCommercialReview ? 'Enviando...' : 'Enviar a Revisión Comercial'}
+                                </button>
                             </div>
                         </div>
                     </div>

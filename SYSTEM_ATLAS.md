@@ -296,7 +296,7 @@ flowchart TD
     Q_CTRL["🔴 F15 (RADAR): Control Post-Calidad antes de Corte / World Office (por definir)"]
 
     subgraph FAC["CORTE DE FACTURACIÓN -> WORLD OFFICE (billing/page.tsx)"]
-        W1["🔴 F10: Falta Semáforo Pre-Corte vs acuerdo vigente"]
+        W1["🟢 F10: Semáforo Pre-Corte vs acuerdo vigente + Canal Bidireccional Facturación ↔ Comercial"]
         W2["Exportación Excel World Office: FV Neta + NC Separadas"]
         W1 --> W2
     end
@@ -326,7 +326,7 @@ flowchart TD
 | **F7** | Correo | `EmailDraftsModule.tsx`, `email-drafts/approve/route.ts` | Erradicado `base_price` + fail-closed `$0` sin tarifa oficial | Completado (Local) |
 | **F8** | Edición | `src/app/admin/orders/[id]/page.tsx:422` | `addProductToEditList` migrado a `/api/orders/resolve-agreement-pricing` | Completado (Local) |
 | **F9** | Despacho | `src/app/admin/orders/loading/page.tsx:1288-1325` | Reasignación de sede pone `$0` si destino no tiene tarifa en acuerdo | Completado (Local) |
-| **F10** | Facturación | `src/app/admin/commercial/billing/page.tsx:2859-2950` | Sin Semáforo Pre-Corte contra acuerdo vigente antes de World Office | Pendiente |
+| **F10** | Facturación | `preCutPriceAudit.ts`, `preCutPriceAuditServer.ts`, `audit-pre-cut-prices`, `resolve-price-audit`, `billing/page.tsx`, `CommercialUnifiedDashboard.tsx` | Semáforo Pre-Corte batch (Rojo bloqueo / Amarillo lista posterior / Verde validado), cierre 3 exports World Office sin saltos FV, y canal bidireccional Facturación ↔ Comercial (`logistics_data.pre_cut_price_audit` + `pqrAdjustmentEngine`) | Completado (Local) |
 | **F11** | Camino 3 | `CommercialAgreementsModule.tsx:1872-2075` | `updated_by*` en `quote_items` + `collaborator_id` y `{ error }` en `audit_logs` | Completado (Local) |
 | **F12** | Portal B2B | `src/app/b2b/dashboard/page.tsx:1176` | Estandarizado `type: 'b2b'` | Completado (Local) |
 | **F13** | Público | `api/orders/public/route.ts`, `ProductGridContainer.tsx` | Migrados a `special_agreement_model_clients` sin `base_price` | Completado (Local) |

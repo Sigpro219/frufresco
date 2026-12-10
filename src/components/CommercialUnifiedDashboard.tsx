@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { isOrderUnpricedOffAgreement } from '@/lib/commercial/billingOrderUtils';
+import type { PreCutPriceAuditState } from '@/lib/commercial/preCutPriceAudit';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
@@ -395,7 +396,7 @@ interface CostTrendItem {
 
 interface CommercialAlertItem {
     id: string;
-    type: 'quote_expiring' | 'quote_expired' | 'agreement_expiring' | 'lead_pending' | 'churn_risk' | 'cost_expired' | 'cost_expiring' | 'unpriced_dispatch';
+    type: 'quote_expiring' | 'quote_expired' | 'agreement_expiring' | 'lead_pending' | 'churn_risk' | 'cost_expired' | 'cost_expiring' | 'unpriced_dispatch' | 'pre_cut_price_discrepancy';
     severity: 'critical' | 'warning' | 'info';
     title: string;
     subtitle: string;
@@ -403,6 +404,7 @@ interface CommercialAlertItem {
     linkUrl: string;
     linkText: string;
     amount?: number;
+    orderId?: string;
 }
 
 interface GeoZoneItem {
@@ -469,6 +471,13 @@ export default function CommercialUnifiedDashboard({
     const [unpricedPriceDrafts, setUnpricedPriceDrafts] = useState<Record<string, string>>({});
     const [savingUnpricedOrderId, setSavingUnpricedOrderId] = useState<string | null>(null);
     const [unpricedFeedback, setUnpricedFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+    // Pre-Cut Price Audit Modal State (Escenario 521 F10)
+    const [preCutPendingOrders, setPreCutPendingOrders] = useState<any[]>([]);
+    const [selectedPreCutOrder, setSelectedPreCutOrder] = useState<any | null>(null);
+    const [preCutJustification, setPreCutJustification] = useState('');
+    const [resolvingPreCutAction, setResolvingPreCutAction] = useState<'align_to_agreement' | 'ratify_special_price' | null>(null);
+    const [preCutModalFeedback, setPreCutModalFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
     // KPI Summary
     const [kpis, setKpis] = useState({
@@ -614,7 +623,7 @@ export default function CommercialUnifiedDashboard({
             (profilesData || []).forEach(p => profileMap.set(p.id, p));
 
             // 2. Fetch Active Products Catalog, Matrix Costs, Purchases, Leads, Quotes, Bulletin Audit & Special Agreements
-            const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes] = await Promise.all([
+            const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, preCutPendingRes] = await Promise.all([
                 supabase
                     .from('products')
                     .select('id, name, sku, accounting_id, category, unit_of_measure, is_active')
@@ -653,7 +662,14 @@ export default function CommercialUnifiedDashboard({
                 supabase
                     .from('app_settings')
                     .select('key, value')
-                    .like('key', 'agreement_clients:%')
+                    .like('key', 'agreement_clients:%'),
+                supabase
+                    .from('orders')
+                    .select('id, sequence_id, created_at, delivery_date, total, logistics_data, profiles (company_name, contact_name)')
+                    .filter('logistics_data->pre_cut_price_audit->>status', 'eq', 'pending_commercial')
+                    .neq('status', 'cancelled')
+                    .order('created_at', { ascending: false })
+                    .limit(50)
             ]);
 
             if (bulletinAuditRes?.data?.value) {
@@ -1423,6 +1439,32 @@ export default function CommercialUnifiedDashboard({
                     dateInfo: uo.delivery_date ? `Entrega: ${uo.delivery_date} • Pendiente fijar tarifa antes de cierre de corte` : 'Despachado a alistamiento sin precio ($0)',
                     linkUrl: `/admin/commercial/billing?search=${uo.sequence_id || uo.id.slice(0, 8)}&assign_price=1&order_id=${uo.id}${uo.delivery_date ? `&date=${uo.delivery_date}` : ''}`,
                     linkText: 'Asignar Precio'
+                });
+            });
+
+            // Alertas Críticas F10: Discrepancias Pre-Corte enviadas por Facturación
+            const preCutOrders = (preCutPendingRes?.data || []) as any[];
+            setPreCutPendingOrders(preCutOrders);
+            preCutOrders.forEach((po: any) => {
+                const prof = Array.isArray(po.profiles) ? po.profiles[0] : po.profiles;
+                const clientName = prof?.company_name || prof?.contact_name || 'Cliente B2B';
+                const audit = po.logistics_data?.pre_cut_price_audit as PreCutPriceAuditState | undefined;
+                const discList = Array.isArray(audit?.discrepancies) ? audit.discrepancies : [];
+                const itemsSummary = discList.length > 0
+                    ? discList.slice(0, 3).map((d) => `#${d.accountingId ?? 'S/N'} ${d.productName}`).join(', ') + (discList.length > 3 ? ` (+${discList.length - 3})` : '')
+                    : 'Diferencia tarifaria vs acuerdo vigente';
+
+                generatedAlerts.push({
+                    id: `pre-cut-audit-${po.id}`,
+                    type: 'pre_cut_price_discrepancy',
+                    severity: 'critical',
+                    title: `REVISIÓN PRE-CORTE: Pedido #${po.sequence_id || po.id.slice(0, 8)}`,
+                    subtitle: `${clientName} · ${itemsSummary}`,
+                    dateInfo: po.delivery_date ? `Entrega: ${po.delivery_date} · Bloqueado en Facturación` : 'Bloqueado en Facturación',
+                    linkUrl: `/admin/commercial/billing?search=${po.sequence_id || po.id.slice(0, 8)}`,
+                    linkText: 'Revisar Tarifas',
+                    orderId: po.id,
+                    amount: Number(po.total || 0),
                 });
             });
 
@@ -2656,7 +2698,36 @@ export default function CommercialUnifiedDashboard({
                                             <div style={{ fontSize: '0.8rem', fontWeight: '700', color: THEME.colors.textMain, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flex: 1 }}>
                                                 {alert.subtitle}
                                             </div>
-                                            {alert.linkUrl.includes('subtab=cost-matrix') ? (
+                                            {alert.type === 'pre_cut_price_discrepancy' && alert.orderId ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        const targetOrder = preCutPendingOrders.find((po) => po.id === alert.orderId);
+                                                        if (targetOrder) {
+                                                            setSelectedPreCutOrder(targetOrder);
+                                                            setPreCutJustification('');
+                                                            setPreCutModalFeedback(null);
+                                                        }
+                                                    }}
+                                                    style={{
+                                                        border: 'none',
+                                                        cursor: 'pointer',
+                                                        fontSize: '0.7rem',
+                                                        fontWeight: '800',
+                                                        padding: '0.28rem 0.65rem',
+                                                        borderRadius: '6px',
+                                                        backgroundColor: '#DC2626',
+                                                        color: 'white',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px',
+                                                        whiteSpace: 'nowrap',
+                                                        flexShrink: 0
+                                                    }}
+                                                >
+                                                    {alert.linkText} <ChevronRight size={11} />
+                                                </button>
+                                            ) : alert.linkUrl.includes('subtab=cost-matrix') ? (
                                                 <button
                                                     type="button"
                                                     onClick={() => {
@@ -3878,6 +3949,169 @@ export default function CommercialUnifiedDashboard({
                     </div>
                 </div>
             )}
+
+            {/* F10: MODAL DE REVISIÓN PRE-CORTE (BIDIRECCIONAL FACTURACIÓN <-> COMERCIAL) */}
+            {selectedPreCutOrder && (() => {
+                const prof = Array.isArray(selectedPreCutOrder.profiles) ? selectedPreCutOrder.profiles[0] : selectedPreCutOrder.profiles;
+                const clientName = prof?.company_name || prof?.contact_name || 'Cliente B2B';
+                const audit = selectedPreCutOrder.logistics_data?.pre_cut_price_audit as PreCutPriceAuditState | undefined;
+                const discrepancies = Array.isArray(audit?.discrepancies) ? audit.discrepancies : [];
+
+                const handleResolvePreCut = async (action: 'align_to_agreement' | 'ratify_special_price') => {
+                    if (action === 'ratify_special_price' && preCutJustification.trim().length < 5) {
+                        setPreCutModalFeedback({
+                            type: 'error',
+                            message: 'Ingresa una justificación de al menos 5 caracteres para ratificar el precio especial.',
+                        });
+                        return;
+                    }
+                    setResolvingPreCutAction(action);
+                    setPreCutModalFeedback(null);
+                    try {
+                        const { data: sessionData } = await supabase.auth.getSession();
+                        const accessToken = sessionData?.session?.access_token;
+                        if (!accessToken) throw new Error('Sesión expirada.');
+
+                        const resp = await fetch('/api/commercial/billing/resolve-price-audit', {
+                            method: 'POST',
+                            headers: {
+                                'Content-Type': 'application/json',
+                                Authorization: `Bearer ${accessToken}`,
+                            },
+                            body: JSON.stringify({
+                                action,
+                                orderId: selectedPreCutOrder.id,
+                                justification: preCutJustification.trim(),
+                            }),
+                        });
+                        const payload = await resp.json().catch(() => ({}));
+                        if (!resp.ok || !payload?.success) {
+                            throw new Error(payload?.error || 'Error resolviendo revisión pre-corte.');
+                        }
+
+                        setPreCutModalFeedback({
+                            type: 'success',
+                            message:
+                                action === 'align_to_agreement'
+                                    ? 'Pedido alineado al acuerdo vigente, totales recalculados y habilitado en Facturación.'
+                                    : 'Precio especial ratificado y pedido habilitado (Verde) en Facturación.',
+                        });
+                        setPreCutPendingOrders((prev) => prev.filter((o) => o.id !== selectedPreCutOrder.id));
+                        setTimeout(() => {
+                            setSelectedPreCutOrder(null);
+                            handleRefresh();
+                        }, 900);
+                    } catch (err: any) {
+                        setPreCutModalFeedback({
+                            type: 'error',
+                            message: err?.message || 'No se pudo procesar la resolución.',
+                        });
+                    } finally {
+                        setResolvingPreCutAction(null);
+                    }
+                };
+
+                return (
+                    <div style={{ position: 'fixed', inset: 0, zIndex: 120, backgroundColor: 'rgba(15, 23, 42, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                        <div style={{ backgroundColor: 'white', borderRadius: '14px', width: '100%', maxWidth: '680px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+                            <div style={{ padding: '1rem 1.25rem', backgroundColor: '#FEF2F2', borderBottom: '1px solid #FECACA', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991B1B', fontWeight: '800', fontSize: '0.95rem' }}>
+                                    <ShieldAlert size={19} style={{ color: '#DC2626' }} />
+                                    <span>Revisión Pre-Corte (F10) · Pedido #{selectedPreCutOrder.sequence_id || selectedPreCutOrder.id.slice(0, 8)}</span>
+                                </div>
+                                <button type="button" onClick={() => setSelectedPreCutOrder(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#991B1B' }}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+                            <div style={{ padding: '1rem 1.25rem', overflowY: 'auto', flex: 1 }}>
+                                <div style={{ fontSize: '0.82rem', color: '#0F172A', fontWeight: '800', marginBottom: '4px' }}>{clientName}</div>
+                                <div style={{ fontSize: '0.75rem', color: '#64748B', marginBottom: '0.75rem' }}>
+                                    {audit?.requested_by ? `Solicitado por: ${audit.requested_by}` : 'Reportado desde Facturación'} {selectedPreCutOrder.delivery_date ? `· Entrega: ${selectedPreCutOrder.delivery_date}` : ''}
+                                </div>
+
+                                <div style={{ border: '1px solid #E2E8F0', borderRadius: '8px', overflow: 'hidden', marginBottom: '0.85rem' }}>
+                                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                                        <thead>
+                                            <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569' }}>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>Producto (#ID)</th>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Precio Pedido</th>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Precio Acuerdo</th>
+                                                <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Diferencia</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {discrepancies.map((d) => (
+                                                <tr key={d.orderItemId} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                                    <td style={{ padding: '0.5rem 0.65rem', fontWeight: '700', color: '#0F172A' }}>
+                                                        #{d.accountingId ?? 'S/N'} {d.productName}
+                                                    </td>
+                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{formatMoney(d.orderUnitPrice)}</td>
+                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: '#0D7A57', fontWeight: '700' }}>{formatMoney(d.agreementUnitPrice)}</td>
+                                                    <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: '#DC2626', fontWeight: '800' }}>
+                                                        {d.diffAmount > 0 ? `+${formatMoney(d.diffAmount)}` : formatMoney(d.diffAmount)}
+                                                    </td>
+                                                </tr>
+                                            ))}
+                                        </tbody>
+                                    </table>
+                                </div>
+
+                                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: '700', color: '#334155', marginBottom: '4px' }}>
+                                    Justificación Comercial (obligatoria si ratificas precio especial):
+                                </label>
+                                <textarea
+                                    value={preCutJustification}
+                                    onChange={(e) => setPreCutJustification(e.target.value)}
+                                    rows={2}
+                                    placeholder="Ej. Tarifa promocional aprobada por Gerencia para esta entrega..."
+                                    style={{ width: '100%', padding: '0.55rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem', resize: 'vertical' }}
+                                />
+
+                                {preCutModalFeedback && (
+                                    <div style={{
+                                        marginTop: '0.65rem',
+                                        padding: '0.55rem 0.75rem',
+                                        borderRadius: '8px',
+                                        fontSize: '0.76rem',
+                                        fontWeight: '700',
+                                        backgroundColor: preCutModalFeedback.type === 'success' ? '#ECFDF5' : '#FEF2F2',
+                                        color: preCutModalFeedback.type === 'success' ? '#065F46' : '#991B1B',
+                                        border: `1px solid ${preCutModalFeedback.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
+                                    }}>
+                                        {preCutModalFeedback.message}
+                                    </div>
+                                )}
+                            </div>
+                            <div style={{ padding: '0.85rem 1.25rem', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap', backgroundColor: '#F8FAFC' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedPreCutOrder(null)}
+                                    disabled={resolvingPreCutAction !== null}
+                                    style={{ backgroundColor: '#FFFFFF', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.45rem 0.9rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer' }}
+                                >
+                                    Cerrar
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleResolvePreCut('ratify_special_price')}
+                                    disabled={resolvingPreCutAction !== null}
+                                    style={{ backgroundColor: '#0F172A', color: 'white', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                >
+                                    <ShieldCheck size={14} /> {resolvingPreCutAction === 'ratify_special_price' ? 'Ratificando...' : 'Ratificar Precio Especial'}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => handleResolvePreCut('align_to_agreement')}
+                                    disabled={resolvingPreCutAction !== null}
+                                    style={{ backgroundColor: '#0D7A57', color: 'white', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                >
+                                    <CheckCircle2 size={14} /> {resolvingPreCutAction === 'align_to_agreement' ? 'Alineando...' : 'Alinear al Acuerdo Vigente'}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
 
             {/* WEEKLY MARKET BULLETIN HITL MODAL */}
             <WeeklyMarketBulletinModal
