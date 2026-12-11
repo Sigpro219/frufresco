@@ -275,6 +275,7 @@ export default function SupervisorDonationsSubmodule({
                     p_notes: donationNotes,
                     p_reference_type: 'food_bank',
                     p_reference_id: null,
+                    p_created_at: new Date().toISOString(),
                 });
                 if (rpcErr) throw rpcErr;
 

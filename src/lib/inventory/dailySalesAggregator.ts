@@ -314,7 +314,8 @@ export function aggregateDailyOrderSales(params: {
         const meta = launchedOrderMeta.get(o.id);
         const liveItems = itemsByOrder.get(o.id) || [];
 
-        if (postCutoffOrderIdsSet.has(o.id)) {
+        const snapshot = orderSnapshots.get(o.id);
+        if (postCutoffOrderIdsSet.has(o.id) && !snapshot) {
             for (const it of liveItems) {
                 if (!it.product_id) continue;
                 accumulatePostCutoff(postCutoffSales, it.product_id, o.id, it.id ?? null, meta, it, 'order_post_cutoff');
@@ -322,7 +323,6 @@ export function aggregateDailyOrderSales(params: {
             continue;
         }
 
-        const snapshot = orderSnapshots.get(o.id);
         if (!snapshot) {
             for (const it of liveItems) {
                 if (!it.product_id) continue;

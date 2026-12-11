@@ -176,7 +176,8 @@ export default function OpsDevolucionesPage() {
             setPendingReturns(formattedPending);
 
             // 2. Fetch reconciled return movements for the selected balanceDate (Bogotá UTC-5)
-            const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(balanceDate);
+            const safeBalanceDate = /^\d{4}-\d{2}-\d{2}$/.test(balanceDate) ? balanceDate : getOperationalTargetDate(19);
+            const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(safeBalanceDate);
             const { data: movsData, error: movsErr } = await supabase
                 .from('inventory_movements')
                 .select('id, product_id, quantity, reference_type, notes, created_at')
@@ -572,7 +573,11 @@ export default function OpsDevolucionesPage() {
                             <input
                                 type="date"
                                 value={balanceDate}
-                                onChange={e => setBalanceDate(e.target.value)}
+                                onChange={e => {
+                                    if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) {
+                                        setBalanceDate(e.target.value);
+                                    }
+                                }}
                                 style={{
                                     backgroundColor: 'transparent',
                                     border: 'none',

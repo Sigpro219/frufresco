@@ -220,29 +220,34 @@ export default function PickingConfirmPanel({
                     </div>
                 )}
 
-                {item.supplyStage && !item.plazaShortage && (
-                    <div
-                        style={{
-                            padding: '0.5rem 0.75rem',
-                            borderRadius: '10px',
-                            backgroundColor: 'var(--ops-card-partial-bg)',
-                            border: '1px solid var(--ops-card-partial-border)',
-                            color: 'var(--ops-text)',
-                            fontSize: '0.84rem',
-                            fontWeight: 800,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '0.5rem',
-                            flexWrap: 'wrap',
-                        }}
-                    >
-                        <span>Estado en cadena: {item.supplyStage.label}</span>
-                        <span style={{ color: 'var(--ops-badge-warn-text, #D97706)' }}>
-                            Responsable: {item.supplyStage.responsible}
-                        </span>
-                    </div>
-                )}
+                {item.supplyStage && !item.plazaShortage && (() => {
+                    const isInTransit = ['EN_MUELLE', 'EN_RUTA', 'SIN_RECOGER'].includes(item.supplyStage.stage);
+                    return (
+                        <div
+                            style={{
+                                padding: '0.5rem 0.75rem',
+                                borderRadius: '10px',
+                                backgroundColor: isInTransit ? 'var(--ops-card-partial-bg)' : 'rgba(148, 163, 184, 0.12)',
+                                border: isInTransit ? '1px solid var(--ops-card-partial-border)' : '1px solid rgba(148, 163, 184, 0.35)',
+                                color: 'var(--ops-text)',
+                                fontSize: '0.84rem',
+                                fontWeight: 800,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: '0.5rem',
+                                flexWrap: 'wrap',
+                            }}
+                        >
+                            <span>
+                                {isInTransit ? `En tránsito: ${item.supplyStage.label}` : `Sin stock: ${item.supplyStage.label}`}
+                            </span>
+                            <span style={{ color: isInTransit ? 'var(--ops-badge-warn-text, #D97706)' : '#94A3B8' }}>
+                                Responsable: {item.supplyStage.responsible}
+                            </span>
+                        </div>
+                    );
+                })()}
             </div>
 
             {/* Confirmación DT-17 inline (sin bloqueo duro) */}

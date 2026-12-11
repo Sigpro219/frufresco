@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Map as GoogleMap, AdvancedMarker, useMap } from '@vis.gl/react-google-maps';
 import {
     X,
@@ -164,13 +164,25 @@ export function RouteSpaghettiMapModal({
 }: RouteSpaghettiMapModalProps) {
     const [selectedVehicleId, setSelectedVehicleId] = useState<string>(initialVehicleId || 'ALL');
     const [activeStopKey, setActiveStopKey] = useState<string | null>(null);
+    const onCloseRef = useRef(onClose);
+    onCloseRef.current = onClose;
 
     useEffect(() => {
-        if (isOpen) {
-            setSelectedVehicleId(initialVehicleId || 'ALL');
-            setActiveStopKey(null);
-        }
+        if (!isOpen) return;
+        setSelectedVehicleId(initialVehicleId || 'ALL');
+        setActiveStopKey(null);
     }, [isOpen, initialVehicleId]);
+
+    useEffect(() => {
+        if (!isOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                onCloseRef.current();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isOpen]);
 
     const orderById = useMemo(() => {
         const map = new Map<string, any>();

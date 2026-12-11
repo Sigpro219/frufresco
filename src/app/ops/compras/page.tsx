@@ -474,7 +474,12 @@ export default function ProcurementPage() {
       if (!isMounted.current || signal.aborted) return;
 
       let dateToUse = defaultDate;
-      if (uniqueDates.length > 0 && !uniqueDates.includes(defaultDate)) {
+      const urlDateParam = typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("date")
+        : null;
+      if (urlDateParam && /^\d{4}-\d{2}-\d{2}$/.test(urlDateParam)) {
+        dateToUse = urlDateParam;
+      } else if (uniqueDates.length > 0 && !uniqueDates.includes(defaultDate)) {
         if (uniqueDates.includes(todayBogotaInit)) dateToUse = todayBogotaInit;
         else if (uniqueDates.includes(tomorrowBogotaInit)) dateToUse = tomorrowBogotaInit;
       }
@@ -1175,28 +1180,19 @@ export default function ProcurementPage() {
         }
       }
 
+      // Solo ajustar huérfanas cuando la fecha ya tiene órdenes consolidadas; jamás ejecutar DELETE destructivo en background
+      const datesWithOrders = new Set(
+        Object.keys(totals).map((k) => k.slice(k.lastIndexOf("_") + 1))
+      );
       const orphanTasks = (existingTasks || []).filter((et: any) => {
         const key = `${et.product_id}_${et.variant_label || ''}_${et.delivery_date}`;
-        return !totals[key] && Number(et.total_requested) > 0;
+        return datesWithOrders.has(et.delivery_date) && !totals[key] && Number(et.total_requested) > 0;
       });
 
       if (orphanTasks.length > 0) {
         hasChanges = true;
         const orphanIds = orphanTasks.map((o: any) => o.id);
-        const { data: linkedPurchases } = await supabase
-          .from("purchases")
-          .select("task_id")
-          .in("task_id", orphanIds);
-        const protectedIds = new Set((linkedPurchases || []).map((p: any) => p.task_id));
-        const toDelete = orphanIds.filter((id: string) => !protectedIds.has(id));
-        const toZero = orphanIds.filter((id: string) => protectedIds.has(id));
-
-        if (toDelete.length > 0) {
-          await supabase.from("procurement_tasks").delete().in("id", toDelete);
-        }
-        if (toZero.length > 0) {
-          await supabase.from("procurement_tasks").update({ total_requested: 0 }).in("id", toZero);
-        }
+        await supabase.from("procurement_tasks").update({ total_requested: 0 }).in("id", orphanIds);
       }
 
       return { hasChanges, syncedDates };
@@ -1734,10 +1730,12 @@ export default function ProcurementPage() {
     .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0);
 
   const todayBogota = getBogotaDateString();
+  const yesterdayBogota = addBogotaDays(todayBogota, -1);
   const tomorrowBogota = addBogotaDays(todayBogota, 1);
   const isFutureReadOnlyDate = Boolean(selectedDate && selectedDate > tomorrowBogota);
 
   const handleSelectOperationalDate = (nextDate: string) => {
+    setCashBudgets([]);
     setSelectedDate(nextDate);
     setTargetDateLabel(nextDate);
     fetchTasks(undefined, filterCategory, nextDate);
@@ -2483,6 +2481,22 @@ export default function ProcurementPage() {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
                   <button
                     type="button"
+                    onClick={() => handleSelectOperationalDate(yesterdayBogota)}
+                    style={{
+                      fontSize: '0.76rem',
+                      fontWeight: 800,
+                      padding: '6px 10px',
+                      borderRadius: '8px',
+                      border: selectedDate === yesterdayBogota ? '1.5px solid #94A3B8' : '1px solid var(--ops-border, #22354c)',
+                      backgroundColor: selectedDate === yesterdayBogota ? 'rgba(148, 163, 184, 0.16)' : 'var(--ops-chip-bg, #111927)',
+                      color: selectedDate === yesterdayBogota ? '#F1F5F9' : 'var(--ops-text-secondary, #CBD5E1)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    Ayer
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => handleSelectOperationalDate(todayBogota)}
                     style={{
                       fontSize: '0.76rem',
@@ -2741,7 +2755,9 @@ export default function ProcurementPage() {
                   >
                     <User size={12} />
                     <span>{bg.shortName}</span>
-                    <span style={{ fontSize: "0.68rem", opacity: 0.75 }}>({bg.sublists.length})</span>
+                    <span style={{ fontSize: "0.68rem", opacity: 0.75 }}>
+                      ({bg.sublists.filter((cat) => tasks.some((t) => t.category === cat)).length})
+                    </span>
                   </button>
                 );
               })}
@@ -3127,15 +3143,15 @@ export default function ProcurementPage() {
                 groupBorderColor = "#EF4444";
                 outerBorderColor = "var(--ops-card-danger-border, rgba(239, 68, 68, 0.65))";
                 cardBgColor = "var(--ops-card-danger-bg, rgba(239, 68, 68, 0.16))";
+              } else if (isPartial || group.hasDeficit || group.hasWarning) {
+                groupBorderColor = "var(--ops-card-partial-accent, #F59E0B)";
+                outerBorderColor = "var(--ops-card-partial-border, rgba(245, 158, 11, 0.65))";
+                cardBgColor = "var(--ops-card-partial-bg, rgba(245, 158, 11, 0.14))";
               } else if (isCovered || isDone) {
                 groupBorderColor = "var(--ops-card-done-accent, #334155)";
                 outerBorderColor = "var(--ops-card-done-border, #1E293B)";
                 cardBgColor = "var(--ops-card-done-bg, #070B12)";
                 leftBarWidth = "4px";
-              } else if (isPartial || group.hasDeficit || group.hasWarning) {
-                groupBorderColor = "var(--ops-card-partial-accent, #F59E0B)";
-                outerBorderColor = "var(--ops-card-partial-border, rgba(245, 158, 11, 0.65))";
-                cardBgColor = "var(--ops-card-partial-bg, rgba(245, 158, 11, 0.14))";
               }
 
               return (
@@ -3148,7 +3164,7 @@ export default function ProcurementPage() {
                     borderRadius: "14px",
                     border: `${(isDone || isCovered) ? "1px" : "1.5px"} solid ${outerBorderColor}`,
                     borderLeft: `${leftBarWidth} solid ${groupBorderColor}`,
-                    opacity: (isDone || isCovered) && !group.hasRejection ? 0.55 : 1,
+                    opacity: (isDone || isCovered) && !group.hasRejection && !group.hasDeficit ? 0.55 : 1,
                     transition: "all 0.2s ease",
                     padding: "14px 16px",
                     position: "relative",
@@ -3745,6 +3761,54 @@ export default function ProcurementPage() {
                         : " requeridas"}
                       . Esta tarea está cerrada.
                     </p>
+                    {(() => {
+                      const taskNovelties = novelties.filter((n) => n.task_id === selectedTask.id);
+                      const partialPurchases = taskPurchases.filter(
+                        (p) =>
+                          p.task_id === selectedTask.id &&
+                          !p.voided_at &&
+                          p.status === "partial_pickup" &&
+                          Number(p.picked_up_quantity ?? p.quantity) < Number(p.quantity || 0)
+                      );
+                      if (taskNovelties.length === 0 && partialPurchases.length === 0) return null;
+                      const diffAmount = partialPurchases.reduce((sum, p) => {
+                        const missingQty = Math.max(
+                          0,
+                          Number(p.quantity || 0) - Number(p.picked_up_quantity || 0)
+                        );
+                        return sum + missingQty * Number(p.unit_price || 0);
+                      }, 0);
+                      return (
+                        <div
+                          style={{
+                            marginTop: "0.9rem",
+                            padding: "0.85rem 1rem",
+                            borderRadius: "12px",
+                            backgroundColor: "rgba(245, 158, 11, 0.14)",
+                            border: "1.5px solid #F59E0B",
+                            color: "#FDE68A",
+                            fontSize: "0.82rem",
+                            fontWeight: 700,
+                            textAlign: "left",
+                            width: "100%",
+                          }}
+                        >
+                          <div style={{ fontWeight: 900, marginBottom: "0.25rem", color: "#FBBF24" }}>
+                            Alerta de Recogida Parcial / Novedades ({taskNovelties.length || partialPurchases.length})
+                          </div>
+                          {diffAmount > 0 && (
+                            <div>
+                              Diferencial pagado no recogido: <strong>{formatMoney(diffAmount)}</strong> (ajustar en Mis Compras / Tesorería).
+                            </div>
+                          )}
+                          {taskNovelties[0]?.reason && (
+                            <div style={{ marginTop: "0.2rem", opacity: 0.9 }}>
+                              Motivo: {taskNovelties[0].reason}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </>
                 )}
 
@@ -5128,9 +5192,30 @@ export default function ProcurementPage() {
                           }}
                         >
                           <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: "2px", color: "#FBBF24" }} />
-                          <span>
-                            Excede tu saldo en mano por <strong>{formatMoney(overdraftDiff)}</strong> (Saldo actual: {formatMoney(availableCash)}). Pide refuerzo en Compras &amp; Caja o cámbiala a Crédito.
-                          </span>
+                          <div style={{ flex: 1 }}>
+                            <span>
+                              Excede tu saldo en mano por <strong>{formatMoney(overdraftDiff)}</strong> (Saldo actual: {formatMoney(availableCash)}). Pide refuerzo en Compras &amp; Caja o cámbiala a Crédito.
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMethod("credit")}
+                              style={{
+                                display: "inline-flex",
+                                alignItems: "center",
+                                marginLeft: "0.5rem",
+                                padding: "2px 8px",
+                                borderRadius: "6px",
+                                border: "1px solid #38BDF8",
+                                backgroundColor: "rgba(14, 165, 233, 0.18)",
+                                color: "#BAE6FD",
+                                fontSize: "0.72rem",
+                                fontWeight: 900,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Cambiar a Crédito
+                            </button>
+                          </div>
                         </div>
                       )}
                       <button
@@ -5813,6 +5898,26 @@ export default function ProcurementPage() {
         onClose={() => setShowMenuSheet(false)}
         topSlot={
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={() => {
+                handleSelectOperationalDate(yesterdayBogota);
+                setShowMenuSheet(false);
+              }}
+              style={{
+                flex: 1,
+                minHeight: '48px',
+                borderRadius: '10px',
+                border: selectedDate === yesterdayBogota ? '1.5px solid #94A3B8' : '1px solid #243247',
+                backgroundColor: selectedDate === yesterdayBogota ? 'rgba(148, 163, 184, 0.16)' : '#111927',
+                color: selectedDate === yesterdayBogota ? '#F1F5F9' : '#FFFFFF',
+                fontWeight: 800,
+                fontSize: '0.84rem',
+                cursor: 'pointer',
+              }}
+            >
+              Ayer · {formatBogotaDate(yesterdayBogota, { day: 'numeric', month: 'short' })}
+            </button>
             <button
               type="button"
               onClick={() => {

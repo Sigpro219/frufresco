@@ -1173,6 +1173,7 @@ export default function CeoProcurementCashTab() {
                             <input
                               type="text"
                               inputMode="numeric"
+                              aria-label={`Asignar efectivo para ${eb.buyerName}`}
                               disabled={!eb.isProfile || isBusy}
                               placeholder="$ 0"
                               value={formatCopInput(rawVal)}

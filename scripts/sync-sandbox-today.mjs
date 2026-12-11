@@ -94,10 +94,12 @@ async function main() {
     !sandboxUrl ||
     prodUrl === sandboxUrl ||
     !prodUrl.includes('csqurhdykbalvlnpowcz') ||
-    !sandboxUrl.includes('xqhjlfhjnnrmwvklppsh')
+    !sandboxUrl.includes('xqhjlfhjnnrmwvklppsh') ||
+    !sbxEnv.SUPABASE_SERVICE_ROLE_KEY ||
+    sbxEnv.NEXT_PUBLIC_SANDBOX_MODE !== 'true'
   ) {
-    console.error('[ABORT] Validacion URL Prod vs Sandbox fallida.');
-    console.error({ prodUrl, sandboxUrl });
+    console.error('[ABORT] Validacion Triple Candado Prod vs Sandbox fallida.');
+    console.error({ prodUrl, sandboxUrl, hasSbxKey: Boolean(sbxEnv.SUPABASE_SERVICE_ROLE_KEY), sbxMode: sbxEnv.NEXT_PUBLIC_SANDBOX_MODE });
     process.exit(1);
   }
 
@@ -249,9 +251,21 @@ async function main() {
         }
       }
 
-      // 7. Upsert orders (parents first if applicable, else all cleanly)
-      const parentOrders = preparedOrders.filter((o) => !o.parent_order_id);
-      const childOrders = preparedOrders.filter((o) => Boolean(o.parent_order_id));
+      // 7. Upsert orders (filtrando columnas que no existan en esquema SBX, ej. delivery_fee)
+      const { data: sbxOrderSample } = await sbx.from('orders').select('*').limit(1).maybeSingle();
+      const sbxOrderCols = sbxOrderSample ? new Set(Object.keys(sbxOrderSample)) : null;
+      const sanitizedOrders = sbxOrderCols
+        ? preparedOrders.map((o) => {
+            const clean = {};
+            for (const k of Object.keys(o)) {
+              if (sbxOrderCols.has(k)) clean[k] = o[k];
+            }
+            return clean;
+          })
+        : preparedOrders;
+
+      const parentOrders = sanitizedOrders.filter((o) => !o.parent_order_id);
+      const childOrders = sanitizedOrders.filter((o) => Boolean(o.parent_order_id));
 
       const resParents = await upsertInChunks(sbx, 'orders', parentOrders, 'id', 50);
       const resChildren = childOrders.length
@@ -302,6 +316,77 @@ async function main() {
     }
   }
 
+  // 8.5 Copy latest valid inventory closing (< targetDate: official locked OR [CIERRE_PARCIAL]) + closing_date movements
+  let syncedClosingDate = null;
+  let syncedClosingLocked = false;
+  let syncedClosingItemsCount = 0;
+  let syncedMovementsCount = 0;
+
+  const { data: recentClosings } = await prod
+    .from('daily_inventory_closings')
+    .select('*')
+    .lt('closing_date', targetDate)
+    .order('closing_date', { ascending: false })
+    .limit(5);
+
+  const latestClosing =
+    (recentClosings || []).find((c) => c.is_locked === true || String(c.notes || '').includes('[CIERRE_PARCIAL]')) ||
+    (recentClosings || [])[0] ||
+    null;
+
+  if (latestClosing) {
+    const { data: sbxClosingSample } = await sbx.from('daily_inventory_closings').select('*').limit(1).maybeSingle();
+    const sbxClosingCols = sbxClosingSample ? new Set(Object.keys(sbxClosingSample)) : null;
+    const cleanClosing = {};
+    for (const k of Object.keys(latestClosing)) {
+      if (!sbxClosingCols || sbxClosingCols.has(k)) cleanClosing[k] = latestClosing[k];
+    }
+    const { error: clErr } = await sbx
+      .from('daily_inventory_closings')
+      .upsert([cleanClosing], { onConflict: 'closing_date' });
+    if (clErr) throw clErr;
+
+    syncedClosingDate = latestClosing.closing_date;
+    syncedClosingLocked = Boolean(latestClosing.is_locked);
+    syncedClosingItemsCount = Array.isArray(latestClosing.snapshot_items) ? latestClosing.snapshot_items.length : 0;
+
+    // Copy inventory_movements for that closing_date (Bogota bounds)
+    const startUtc = new Date(`${syncedClosingDate}T00:00:00.000-05:00`).toISOString();
+    const endUtc = new Date(`${syncedClosingDate}T23:59:59.999-05:00`).toISOString();
+    const { data: prodMovs, error: pmErr } = await prod
+      .from('inventory_movements')
+      .select('*')
+      .gte('created_at', startUtc)
+      .lte('created_at', endUtc)
+      .in('reference_type', [
+        'blind_count',
+        'blind_count_shift_close',
+        'purchase_reception',
+        'waste_damage',
+        'waste_cleaning',
+        'food_bank',
+      ]);
+    if (pmErr) throw pmErr;
+
+    if (prodMovs && prodMovs.length > 0) {
+      const { data: sbxMovSample } = await sbx.from('inventory_movements').select('*').limit(1).maybeSingle();
+      const sbxMovCols = sbxMovSample ? new Set(Object.keys(sbxMovSample)) : null;
+      const cleanMovs = prodMovs.map((m) => {
+        if (!sbxMovCols) return m;
+        const c = {};
+        for (const k of Object.keys(m)) {
+          if (sbxMovCols.has(k)) c[k] = m[k];
+        }
+        return c;
+      });
+      const movRes = await upsertInChunks(sbx, 'inventory_movements', cleanMovs, 'id', 100);
+      syncedMovementsCount = movRes.okCount;
+      if (movRes.failures.length > 0) {
+        console.warn('[WARN] Movimientos inventario con error:', movRes.failures);
+      }
+    }
+  }
+
   // 9. Final status summary in Sandbox for targetDate
   const sbxTargetOrders = await fetchAllPaginated(() =>
     sbx.from('orders').select('id, status').eq('delivery_date', targetDate)
@@ -317,6 +402,7 @@ async function main() {
   console.log(`Pedidos sincronizados      : ${syncedOrdersCount}`);
   console.log(`Items sincronizados        : ${syncedItemsCount}`);
   console.log(`Omitidos (sin profile SBX) : ${skippedNoProfile.length}`);
+  console.log(`Cierre inv. copiado        : ${syncedClosingDate || 'N/A'} (locked=${syncedClosingLocked}, items=${syncedClosingItemsCount}, movs=${syncedMovementsCount})`);
   console.log(`Total SBX para ${targetDate}  : ${sbxTargetOrders.length}`);
   console.table(byStatus);
   console.log('======================================================');

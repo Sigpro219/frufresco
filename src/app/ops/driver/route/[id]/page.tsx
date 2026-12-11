@@ -274,7 +274,7 @@ export default function LoadVerificationPage() {
     const allLoaded = loadedStops.size === stops.length;
     
     return (
-        <div style={{ padding: '1rem', paddingBottom: '9rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)' }}>
+        <div style={{ padding: '1rem', paddingBottom: '12rem', maxWidth: '600px', margin: '0 auto', minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)' }}>
             {feedbackBanner && (
                 <div
                     style={{
@@ -396,7 +396,7 @@ export default function LoadVerificationPage() {
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                                 <div style={{ 
-                                    width: '30px', height: '30px', borderRadius: '50%', 
+                                    width: '30px', height: '30px', borderRadius: '50%', flexShrink: 0,
                                     backgroundColor: loadedStops.has(stop.id) ? '#059669' : 'rgba(0,0,0,0.3)',
                                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                                     border: `1.5px solid ${loadedStops.has(stop.id) ? '#059669' : 'rgba(255,255,255,0.2)'}`,
@@ -404,7 +404,7 @@ export default function LoadVerificationPage() {
                                 }}>
                                     {loadedStops.has(stop.id) && <Check size={16} />}
                                 </div>
-                                <div>
+                                <div style={{ minWidth: 0 }}>
                                     <div style={{ fontSize: '1.1rem', fontWeight: '800', color: 'var(--ops-text)' }}>{stop.orders?.customer_name}</div>
                                     <div style={{ fontSize: '0.75rem', color: '#9CA3AF', marginTop: '2px' }}>Parada #{stop.sequence_number} de la ruta</div>
                                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '6px' }}>
@@ -471,6 +471,8 @@ export default function LoadVerificationPage() {
                 bottom: '80px', 
                 left: '1rem', 
                 right: '1rem', 
+                maxWidth: '600px',
+                margin: '0 auto',
                 padding: '1rem', 
                 backgroundColor: 'var(--ops-hud-bg)', 
                 backdropFilter: 'blur(20px)', 

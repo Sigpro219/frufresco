@@ -6,7 +6,7 @@ import { createClient } from '@/lib/supabase/client';
 import { isAbortError } from '@/lib/errorUtils';
 import { fetchAllRows } from '@/lib/supabase';
 import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
-import { addBogotaDays, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
+import { addBogotaDays, getBogotaDateString, getBogotaDayRangeUtcIso, parseBogotaDate } from '@/lib/dateUtils';
 import { getOperationalTargetDate, normalizeOperationalCell } from '@/lib/ops/operationalCells';
 import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
@@ -310,11 +310,13 @@ export function usePickingCockpitData(params: {
                               .in('product_id', productIds)
                               .is('voided_at', null)
                               .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'receiving'])
+                              .gte('created_at', getBogotaDayRangeUtcIso(addBogotaDays(targetOpDate, -1)).startUtcIso)
                         : Promise.resolve({ data: [], error: null }),
                     supabase
                         .from('pickup_dispatches')
                         .select('id, status, assigned_to')
-                        .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception']),
+                        .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception'])
+                        .gte('assigned_at', getBogotaDayRangeUtcIso(addBogotaDays(targetOpDate, -1)).startUtcIso),
                     productIds.length > 0
                         ? supabase
                               .from('procurement_tasks')
@@ -576,6 +578,18 @@ export function usePickingCockpitData(params: {
                 }, 350);
             })
             .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_stocks' }, () => {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                debounceRef.current = setTimeout(() => {
+                    if (isMounted.current) loadData(undefined, true);
+                }, 350);
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'purchases' }, () => {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                debounceRef.current = setTimeout(() => {
+                    if (isMounted.current) loadData(undefined, true);
+                }, 350);
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'pickup_dispatches' }, () => {
                 if (debounceRef.current) clearTimeout(debounceRef.current);
                 debounceRef.current = setTimeout(() => {
                     if (isMounted.current) loadData(undefined, true);

@@ -427,7 +427,8 @@ export default function SupervisorDashboard() {
           p_status_to: 'available',
           p_notes: `Liberado de cuarentena por supervisor. Notas: ${notes || 'Sin observaciones'}`,
           p_reference_type: 'purchase_reception',
-          p_reference_id: selectedQuarantine.id
+          p_reference_id: selectedQuarantine.id,
+          p_created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -471,7 +472,8 @@ export default function SupervisorDashboard() {
           p_status_to: '',
           p_notes: `Rechazado en cuarentena. Notas: ${notes || 'Sin observaciones'}. Motivo: ${finalReason}`,
           p_reference_type: 'purchase_reception',
-          p_reference_id: selectedQuarantine.id
+          p_reference_id: selectedQuarantine.id,
+          p_created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -600,7 +602,8 @@ export default function SupervisorDashboard() {
           p_status_to: 'available',
           p_notes: `Excedente autorizado por supervisor: +${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
           p_reference_type: 'purchase_reception',
-          p_reference_id: selectedDiscrepancy.purchase_id
+          p_reference_id: selectedDiscrepancy.purchase_id,
+          p_created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -640,7 +643,8 @@ export default function SupervisorDashboard() {
           p_status_to: '',
           p_notes: `Excedente rechazado por supervisor: -${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
           p_reference_type: 'purchase_reception',
-          p_reference_id: selectedDiscrepancy.purchase_id
+          p_reference_id: selectedDiscrepancy.purchase_id,
+          p_created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;

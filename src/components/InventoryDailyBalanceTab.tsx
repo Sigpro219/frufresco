@@ -654,27 +654,44 @@ export default function InventoryDailyBalanceTab({
         productName: string;
         accountingId: number | string;
         unitOfMeasure: string;
+        currentColMTotal: number;
+        currentColMDetails: string[];
+        readOnly: boolean;
     } | null>(null);
     const [overweightStep, setOverweightStep] = useState<1 | 2 | 3>(1);
     const [overweightLoadingOrders, setOverweightLoadingOrders] = useState(false);
     const [overweightOrderItems, setOverweightOrderItems] = useState<OverweightOrderCandidate[]>([]);
+    const [overweightSearch, setOverweightSearch] = useState('');
     const [selectedOverweightItem, setSelectedOverweightItem] = useState<OverweightOrderCandidate | null>(null);
     const [overweightPickedInput, setOverweightPickedInput] = useState('');
     const [overweightThresholdCop, setOverweightThresholdCop] = useState<number>(2000);
     const [overweightSubmitting, setOverweightSubmitting] = useState(false);
 
     const openOverweightModal = async (row: InventoryDailyRow) => {
-        if (!canEditSheet || closingRecord?.is_locked) return;
+        const isReadOnlyModal = !canEditSheet || sheetMode !== 'manual_edit' || Boolean(closingRecord?.is_locked);
+        if (isReadOnlyModal && (row.colM_additionalSales || 0) <= 0) return;
+
+        const details = (row.colM_additionalTooltip || '')
+            .split('\n')
+            .map(s => s.trim())
+            .filter(Boolean);
+
         setOverweightModalProduct({
             productId: row.productId,
             productName: row.colD_productName,
             accountingId: row.colB_idProducto,
             unitOfMeasure: row.unit_of_measure || 'Kg',
+            currentColMTotal: row.colM_additionalSales || 0,
+            currentColMDetails: details,
+            readOnly: isReadOnlyModal,
         });
         setOverweightStep(1);
         setSelectedOverweightItem(null);
         setOverweightPickedInput('');
+        setOverweightSearch('');
         setOverweightOrderItems([]);
+
+        if (isReadOnlyModal) return;
         setOverweightLoadingOrders(true);
 
         try {
@@ -4157,7 +4174,7 @@ interface CommittedSaleData {
                                             e.stopPropagation();
                                             openOverweightModal(row);
                                         }}
-                                        title="Cargar sobrepeso de remisión física (3 pasos)"
+                                        title="Ver desglose Col M / Cargar sobrepeso de remisión física"
                                         style={{
                                             display: 'inline-flex',
                                             alignItems: 'center',
@@ -4200,7 +4217,32 @@ interface CommittedSaleData {
                                         </button>
                                     )}
                                 </div>
-                            ) : undefined,
+                            ) : (row.colM_additionalSales > 0 ? (
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        openOverweightModal(row);
+                                    }}
+                                    title="Ver desglose de Venta Adicional (Col M)"
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        width: '17px',
+                                        height: '17px',
+                                        borderRadius: '4px',
+                                        border: '1px solid #C084FC',
+                                        backgroundColor: '#FAF5FF',
+                                        color: '#7E22CE',
+                                        cursor: 'pointer',
+                                        padding: 0,
+                                        marginTop: '2px'
+                                    }}
+                                >
+                                    <Eye size={11} strokeWidth={2.4} />
+                                </button>
+                            ) : undefined),
                             row.colM_additionalTooltip
                         ),
                         N: (colIdx) => renderEditableCell(
@@ -7535,7 +7577,7 @@ interface CommittedSaleData {
                                 </div>
                                 <div>
                                     <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: '#0F172A' }}>
-                                        Sobrepeso de Remisión Física (Col M / P)
+                                        {overweightModalProduct.readOnly ? 'Detalle de Venta Adicional (Col M)' : 'Auditoria Col M & Sobrepeso de Remisión Física'}
                                     </h3>
                                     <p style={{ margin: 0, fontSize: '0.76rem', color: '#64748B', fontWeight: '600' }}>
                                         #{overweightModalProduct.accountingId} · {overweightModalProduct.productName} · {balanceDate}
@@ -7551,8 +7593,44 @@ interface CommittedSaleData {
                             </button>
                         </div>
 
+                        {/* Desglose Actual en Col M (Adicionales reales / post-corte / manuales) */}
+                        <div style={{
+                            padding: '0.75rem 0.9rem',
+                            borderRadius: '10px',
+                            backgroundColor: '#FAF5FF',
+                            border: '1px solid #E9D5FF',
+                            marginBottom: overweightModalProduct.readOnly ? '0.25rem' : '1rem'
+                        }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
+                                <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#6B21A8', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
+                                    Desglose Actual en Col M (Vta. Adicional)
+                                </span>
+                                <span style={{ fontSize: '0.88rem', fontWeight: '900', color: '#7E22CE' }}>
+                                    {formatNumber(overweightModalProduct.currentColMTotal, 2)} {overweightModalProduct.unitOfMeasure}
+                                </span>
+                            </div>
+                            {overweightModalProduct.currentColMDetails.length === 0 ? (
+                                <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                                    Sin adicionales automáticos ni manuales registrados en Col M para esta fecha.
+                                </div>
+                            ) : (
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '140px', overflowY: 'auto' }}>
+                                    {overweightModalProduct.currentColMDetails.map((line, idx) => (
+                                        <div key={idx} style={{ fontSize: '0.75rem', color: '#1E293B', backgroundColor: '#FFFFFF', padding: '4px 8px', borderRadius: '6px', border: '1px solid #F3E8FF', fontWeight: '600' }}>
+                                            {line}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+
+                        {!overweightModalProduct.readOnly && (
+                        <>
+                        <div style={{ fontSize: '0.75rem', fontWeight: '800', color: '#334155', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '0.5rem' }}>
+                            Registrar Sobrepeso de Remisión Física (Col M / P)
+                        </div>
                         {/* Indicador de pasos 1 -> 2 -> 3 */}
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '1rem', fontSize: '0.72rem', fontWeight: '700' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '0.85rem', fontSize: '0.72rem', fontWeight: '700' }}>
                             {[
                                 { step: 1, label: '1. Pedido' },
                                 { step: 2, label: '2. Peso real (kg)' },
@@ -7575,9 +7653,26 @@ interface CommittedSaleData {
                         {/* PASO 1: Seleccionar pedido lanzado del balanceDate */}
                         {overweightStep === 1 && (
                             <div>
-                                <p style={{ fontSize: '0.78rem', color: '#475569', marginTop: 0, marginBottom: '0.75rem' }}>
+                                <p style={{ fontSize: '0.78rem', color: '#475569', marginTop: 0, marginBottom: '0.5rem' }}>
                                     Selecciona el pedido lanzado de <strong>{balanceDate}</strong> al que corresponde el sobrepeso de la remisión física:
                                 </p>
+                                {overweightOrderItems.length > 0 && (
+                                    <input
+                                        type="text"
+                                        value={overweightSearch}
+                                        onChange={(e) => setOverweightSearch(e.target.value)}
+                                        placeholder="Filtrar por cliente o #pedido..."
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.45rem 0.7rem',
+                                            borderRadius: '8px',
+                                            border: '1px solid #CBD5E1',
+                                            fontSize: '0.78rem',
+                                            marginBottom: '0.6rem',
+                                            outline: 'none'
+                                        }}
+                                    />
+                                )}
                                 {overweightLoadingOrders ? (
                                     <div style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B', fontSize: '0.8rem' }}>
                                         Buscando pedidos lanzados...
@@ -7587,8 +7682,14 @@ interface CommittedSaleData {
                                         No hay pedidos lanzados con este producto para {balanceDate}.
                                     </div>
                                 ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '300px', overflowY: 'auto' }}>
-                                        {overweightOrderItems.map(item => (
+                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', maxHeight: '260px', overflowY: 'auto' }}>
+                                        {overweightOrderItems
+                                            .filter(item => {
+                                                if (!overweightSearch.trim()) return true;
+                                                const q = overweightSearch.trim().toLowerCase();
+                                                return item.clientName.toLowerCase().includes(q) || String(item.sequenceId ?? '').includes(q);
+                                            })
+                                            .map(item => (
                                             <button
                                                 key={item.orderItemId}
                                                 type="button"
@@ -7615,7 +7716,7 @@ interface CommittedSaleData {
                                                         Pedido #{item.sequenceId ?? '?'} · {item.clientName}
                                                     </div>
                                                     <div style={{ fontSize: '0.73rem', color: '#64748B', marginTop: '2px' }}>
-                                                        Pedido: <strong>{formatNumber(item.quantity, 2)} {item.unit}</strong> · Tarifa: <strong>{item.unitPrice > 0 ? `$${formatMoney(item.unitPrice)} COP` : '$0 (Sin tarifa)'}</strong>
+                                                        Pedido: <strong>{formatNumber(item.quantity, 2)} {item.unit}</strong> · Tarifa: <strong>{item.unitPrice > 0 ? `${formatMoney(item.unitPrice)} COP` : '$0 (Sin tarifa)'}</strong>
                                                     </div>
                                                 </div>
                                                 <ChevronRight size={16} color="#7E22CE" />
@@ -7641,7 +7742,7 @@ interface CommittedSaleData {
                                             Pedido #{selectedOverweightItem.sequenceId ?? '?'} · {selectedOverweightItem.clientName}
                                         </div>
                                         <div style={{ color: '#64748B', marginTop: '3px' }}>
-                                            Cantidad pedida: <strong>{formatNumber(selectedOverweightItem.quantity, 2)} {selectedOverweightItem.unit}</strong> · Precio unitario: <strong>{selectedOverweightItem.unitPrice > 0 ? `$${formatMoney(selectedOverweightItem.unitPrice)} COP` : '$0 COP'}</strong>
+                                            Cantidad pedida: <strong>{formatNumber(selectedOverweightItem.quantity, 2)} {selectedOverweightItem.unit}</strong> · Precio unitario: <strong>{selectedOverweightItem.unitPrice > 0 ? `${formatMoney(selectedOverweightItem.unitPrice)} COP` : '$0 COP'}</strong>
                                         </div>
                                     </div>
 
@@ -7682,12 +7783,12 @@ interface CommittedSaleData {
                                             <div>
                                                 Diferencia: <strong>{deltaKg >= 0 ? '+' : ''}{formatNumber(deltaKg, 2)} kg</strong>
                                                 {deltaKg > 0 && selectedOverweightItem.unitPrice > 0 && (
-                                                    <> · Valorización: <strong>${formatMoney(deltaCop)} COP</strong> (Umbral: ${formatMoney(overweightThresholdCop)})</>
+                                                    <> · Valorización: <strong>{formatMoney(deltaCop)} COP</strong> (Umbral: {formatMoney(overweightThresholdCop)})</>
                                                 )}
                                             </div>
                                             {isAutoColP && (
                                                 <div style={{ marginTop: '4px', color: '#92400E', fontWeight: '700' }}>
-                                                    El delta económico es menor al umbral (${formatMoney(overweightThresholdCop)} COP): se auto-registrará directamente en Col P (Pesada / Merma).
+                                                    El delta económico es menor al umbral ({formatMoney(overweightThresholdCop)} COP): se auto-registrará directamente en Col P (Pesada / Merma).
                                                 </div>
                                             )}
                                             {deltaKg > 0 && selectedOverweightItem.unitPrice <= 0 && (
@@ -7750,7 +7851,7 @@ interface CommittedSaleData {
                                             Pedido #{selectedOverweightItem.sequenceId ?? '?'} · {selectedOverweightItem.clientName}
                                         </div>
                                         <div style={{ color: '#475569' }}>
-                                            Excedente: <strong>+{formatNumber(deltaKg, 2)} kg</strong> · Valorización: <strong>{selectedOverweightItem.unitPrice > 0 ? `$${formatMoney(deltaCop)} COP` : '$0 (Sin tarifa)'}</strong>
+                                            Excedente: <strong>+{formatNumber(deltaKg, 2)} kg</strong> · Valorización: <strong>{selectedOverweightItem.unitPrice > 0 ? `${formatMoney(deltaCop)} COP` : '$0 (Sin tarifa)'}</strong>
                                         </div>
                                     </div>
 
@@ -7813,6 +7914,8 @@ interface CommittedSaleData {
                                 </div>
                             );
                         })()}
+                        </>
+                        )}
                     </div>
                 </div>
             )}

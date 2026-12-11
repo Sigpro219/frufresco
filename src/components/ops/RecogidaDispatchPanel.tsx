@@ -55,6 +55,7 @@ export interface OnlineOperatorPresence {
   user_id: string;
   display_name: string;
   role: string;
+  custom_permissions?: string[];
   online_at: string;
 }
 
@@ -136,7 +137,7 @@ export default function RecogidaDispatchPanel({
     const fallbackIds = new Set(fallbackOperators.map((fb) => fb.id));
     const map = new Map<string, { id: string; label: string; online: boolean; disabled: boolean }>();
     for (const op of onlineOperators) {
-      if (isWarehouseCollaboratorRole(op.role) || fallbackIds.has(op.user_id)) {
+      if (isWarehouseCollaboratorRole(op.role, op.custom_permissions) || fallbackIds.has(op.user_id)) {
         map.set(op.user_id, {
           id: op.user_id,
           label: `${op.display_name} (${op.role || 'Bodega'} · En línea)`,
@@ -216,7 +217,7 @@ export default function RecogidaDispatchPanel({
     const map = new Map<string, RecogidaPurchase[]>();
     const source = allShiftPurchases || availablePurchases;
     for (const p of source) {
-      if (!p.pickup_dispatch_id) continue;
+      if (!p.pickup_dispatch_id || p.status === 'rejected') continue;
       const list = map.get(p.pickup_dispatch_id) || [];
       list.push(p);
       map.set(p.pickup_dispatch_id, list);
@@ -410,8 +411,8 @@ export default function RecogidaDispatchPanel({
           }
           .recogida-dispatch-rail {
             position: sticky;
-            top: 72px;
-            max-height: calc(100vh - 88px);
+            top: 224px;
+            max-height: calc(100vh - 240px);
             overflow-y: auto;
             padding-right: 2px;
           }
@@ -681,12 +682,12 @@ export default function RecogidaDispatchPanel({
                 {(() => {
                   const opQuery = (operatorSearch[group.id] || '').trim().toLowerCase();
                   const filteredOps = opQuery
-                    ? operatorOptions.filter((op) => op.label.toLowerCase().includes(opQuery))
-                    : operatorOptions;
+                    ? selectableOperators.filter((op) => op.label.toLowerCase().includes(opQuery))
+                    : selectableOperators;
                   const effectiveTarget =
-                    (filteredOps.some((o) => !o.disabled && o.id === resolvedTarget)
+                    (filteredOps.some((o) => o.id === resolvedTarget)
                       ? resolvedTarget
-                      : filteredOps.find((o) => !o.disabled)?.id) || '';
+                      : filteredOps[0]?.id) || '';
 
                   return (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
@@ -1223,6 +1224,14 @@ export default function RecogidaDispatchPanel({
               selectableOperators[0]?.id ||
               '';
             const canReassign = canReassignDispatchStatus(d.status);
+            const activeItems = dispatchItemsById.get(d.id) || [];
+            const liveCount = activeItems.length > 0 ? activeItems.length : d.item_count;
+            const liveKg =
+              activeItems.length > 0
+                ? Math.round(
+                    activeItems.reduce((acc, it) => acc + estimatePurchaseWeightKg(it, true), 0) * 100
+                  ) / 100
+                : d.total_estimated_kg;
 
             return (
               <div
@@ -1243,7 +1252,7 @@ export default function RecogidaDispatchPanel({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
                   <div style={{ fontWeight: 900, fontSize: '0.9rem', color: 'var(--ops-text)', fontVariantNumeric: 'tabular-nums' }}>
-                    {d.dispatch_code} · {opName} · {d.item_count} ítems ({d.total_estimated_kg} kg)
+                    {d.dispatch_code} · {opName} · {liveCount} ítems ({liveKg} kg)
                   </div>
                   <span
                     style={{
@@ -1341,8 +1350,8 @@ export default function RecogidaDispatchPanel({
                         fontWeight: 700,
                       }}
                     >
-                      {operatorOptions.map((op) => (
-                        <option key={op.id} value={op.id} disabled={op.disabled}>
+                      {selectableOperators.map((op) => (
+                        <option key={op.id} value={op.id}>
                           {op.label}
                         </option>
                       ))}

@@ -321,6 +321,7 @@ export default function RecogidaPage() {
             user_id: profile.id,
             display_name: profile.contact_name || profile.company_name || profile.email || 'Operador',
             role: profile.role || 'ops',
+            custom_permissions: profile.custom_permissions || [],
             online_at: new Date().toISOString(),
           });
         }
@@ -687,13 +688,14 @@ export default function RecogidaPage() {
   const closeDispatchBySiblingItems = async (dispatchId: string) => {
     const { data: siblingItems, error: sibErr } = await supabase
       .from('purchases')
-      .select('id, status')
+      .select('id, status, quantity, picked_up_quantity, purchase_unit')
       .eq('pickup_dispatch_id', dispatchId)
       .is('voided_at', null);
 
     if (sibErr) throw sibErr;
     const nowIso = new Date().toISOString();
-    if (!siblingItems || siblingItems.length === 0) {
+    const activeItems = (siblingItems || []).filter((s) => s.status !== 'rejected');
+    if (activeItems.length === 0 && (!siblingItems || siblingItems.length === 0)) {
       const { error: emptyCloseErr } = await supabase
         .from('pickup_dispatches')
         .update({
@@ -705,17 +707,32 @@ export default function RecogidaPage() {
       return;
     }
 
-    const anyPending = siblingItems.some((s) => s.status === 'pending_pickup');
-    if (anyPending) return;
+    const anyPending = (siblingItems || []).some((s) => s.status === 'pending_pickup');
+    const activeKg =
+      Math.round(
+        activeItems.reduce((acc, it) => acc + estimatePurchaseWeightKg(it as RecogidaPurchase, true), 0) * 100
+      ) / 100;
+    if (anyPending) {
+      await supabase
+        .from('pickup_dispatches')
+        .update({ item_count: activeItems.length, total_estimated_kg: activeKg })
+        .eq('id', dispatchId);
+      return;
+    }
 
-    const anyDelivered = siblingItems.some((s) =>
+    const anyDelivered = activeItems.some((s) =>
       ['picked_up', 'partial_pickup'].includes(s.status)
     );
     const { error: dispUpdateErr } = await supabase
       .from('pickup_dispatches')
       .update(
         anyDelivered
-          ? { status: 'delivered_awaiting_reception', delivered_at: nowIso }
+          ? {
+              status: 'delivered_awaiting_reception',
+              delivered_at: nowIso,
+              item_count: activeItems.length,
+              total_estimated_kg: activeKg,
+            }
           : buildRejectedAllDispatchClose(nowIso)
       )
       .eq('id', dispatchId);
@@ -1087,7 +1104,7 @@ export default function RecogidaPage() {
         }
         @media (min-width: 768px) {
           .ops-recogida-sticky-shell {
-            top: 63px;
+            top: 61px;
           }
         }
       `}</style>

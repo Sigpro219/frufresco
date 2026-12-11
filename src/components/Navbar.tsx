@@ -1010,8 +1010,8 @@ export default function Navbar() {
                 }
 
                 
-                /* ── Tablet / Compact Desktop (1024px - 1280px) ── */
-                @media (max-width: 1240px) {
+                /* ── Tablet / Compact Desktop (1024px - 1320px) ── */
+                @media (max-width: 1320px) {
                     .premium-nav-link { 
                         font-size: 0.82rem !important; 
                         padding: 4px 6px !important; 

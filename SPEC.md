@@ -21878,3 +21878,89 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** En `PickingTrayList.tsx` y `PickingConfirmPanel.tsx`, `SIN_COMPRAR` se renderiza en tono neutro pizarra (`SIN STOCK`), `EN_MUELLE | EN_RUTA | SIN_RECOGER` en ámbar (`EN TRÁNSITO`), y `plazaShortage` en rojo (`ESCASO EN PLAZA`).
   - **GC-2:** `usePickingCockpitData.ts` escucha `purchases` y `pickup_dispatches` en `picking-dual-board-realtime` y existe `supabase/migrations/20261211054000_enable_realtime_purchases.sql`.
   - **GC-3:** `purchases` (`.gte('created_at', shiftStartIso)`) y `pickup_dispatches` (`.gte('assigned_at', shiftStartIso)`) están acotados a `targetOpDate` tanto en `usePickingCockpitData.ts` como en `truckRiskServerLoader.ts`; `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 598: Saneamiento Post-Estrés de `/ops/recogida` y Faltantes sobre Sobrecompra en `/ops/compras`
+- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto del Gemba:**
+  - La batería de estrés R01–R11 en `/ops/recogida` y el dictamen `/goldfish` Pre-Vuelo detectaron 4 brechas concretas: (1) usuarios en turno con rol `sys_admin`/`admin`/`supervisor` excluidos del `<select>` de Despacho y opciones deshabilitadas `collab:*` visibles en los desplegables; (2) `closeDispatchBySiblingItems` y `dispatchItemsById` no recalculan `item_count`/`total_estimated_kg` con `picked_up_quantity` ni excluyen ítems `rejected`; (3) `.ops-recogida-sticky-shell` (`top: 63px`) y `.recogida-dispatch-rail` (`top: 72px`) colisionan visualmente bajo `#ops-main-header` (`61px`); (4) en `/ops/compras`, cuando un `partial_pickup` ocurre sobre una sobrecompra (`status = 'completed'`), `isDone` opaca `group.hasDeficit` en la lista y el modal oculta el `NOVELTY RESOLUTION PANEL` y el diferencial pagado no recogido.
+- **Contrato Técnico:**
+  1. **Selector de Despacho (`src/lib/ops/recogidaHelpers.ts` + `src/app/ops/recogida/page.tsx` + `src/components/ops/RecogidaDispatchPanel.tsx`):**
+     - Ampliar `WAREHOUSE_COLLABORATOR_ROLES` con `'SUPERVISOR'`, `'OPERATIONS'`, `'ADMIN'`, `'SYS_ADMIN'`, `'LIDER DE BODEGA'`, `'LIDER DE LISTA'`.
+     - Incluir `custom_permissions` en `presenceChannel.track` (`recogida/page.tsx`) y evaluarlo en `isWarehouseCollaboratorRole(op.role, op.custom_permissions)` (`RecogidaDispatchPanel.tsx`).
+     - Excluir opciones `disabled` (`collab:*`) de los `<select>` de Asignar y Reasignar (usando `selectableOperators` y `filteredOps.filter(op => !op.disabled)`).
+  2. **Peso e Ítems Reales en `pickup_dispatches` (`src/app/ops/recogida/page.tsx` + `src/components/ops/RecogidaDispatchPanel.tsx`):**
+     - En `closeDispatchBySiblingItems`: consultar `quantity, picked_up_quantity, purchase_unit`, filtrar `activeItems = siblingItems.filter(s => s.status !== 'rejected')` y actualizar `item_count: activeItems.length` y `total_estimated_kg` usando `estimatePurchaseWeightKg(it, true)`.
+     - En `dispatchItemsById`: excluir ítems con `p.status === 'rejected'`.
+  3. **Alineación Sticky (`src/app/ops/recogida/page.tsx` + `src/components/ops/RecogidaDispatchPanel.tsx`):**
+     - Ajustar `.ops-recogida-sticky-shell` a `top: 61px` y `.recogida-dispatch-rail` a `top: 196px; max-height: calc(100vh - 212px);`.
+  4. **Déficit sobre Sobrecompra en `/ops/compras` (`src/app/ops/compras/page.tsx`):**
+     - En la lista: evaluar `isPartial || group.hasDeficit || group.hasWarning` **antes** que `isCovered || isDone` (y no aplicar `opacity: 0.55` si `group.hasDeficit`).
+     - En el modal de tarea cerrada (`selectedTask.status === 'completed'`): si existen `novelties` activas de `task_id === selectedTask.id` o compras `partial_pickup` en la tarea, mostrar una alerta visible con el diferencial pagado no recogido (`(quantity - picked_up_quantity) * unit_price`) y las novedades pendientes.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** En `/ops/recogida`, `FruFresco Admin` (`sys_admin`) aparece en el `<select>` de Despacho y no aparecen opciones `collab:*` deshabilitadas; el rail izquierdo no queda tapado por `.ops-recogida-sticky-shell`.
+  - **GC-2:** Tras rechazar o entregar parcial en `REC-*`, la tarjeta en `Despachos en curso` refleja el peso real recogido y excluye ítems rechazados.
+  - **GC-3:** En `/ops/compras`, una tarea `completed` con sobrecompra + `partial_pickup` conserva visibilidad ámbar (`hasDeficit`) y muestra el diferencial pagado no recogido dentro del modal; `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 597 (Solicitud 9): Desglose Real de `Col M (Venta Adicional)`, Blindaje Anti-Falso-Positivo en `dailySalesAggregator.ts` & Saneamiento Modal Sobrepeso
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Problema del Gemba:**
+  1. En `InventoryDailyBalanceTab.tsx`, el modal abierto desde `Col M (Vta. Adicional)` lista todos los pedidos lanzados del día (para registro de sobrepeso) sin mostrar el desglose real de los pedidos adicionales que suman el valor de `Col M`, induciendo a confundir `90 Kg` de un adicional (ej. CESAP) con `123 Kg` de pedidos regulares de otros clientes; además muestra `$$` duplicado en 5 líneas de la tarifa/umbral del modal (`L7618, L7644, L7685, L7690, L7753`) y en modo vista/solo lectura (`sheetMode === 'view'`) no existe trigger para auditar el desglose de `Col M`.
+  2. En `src/lib/inventory/dailySalesAggregator.ts:317`, `if (postCutoffOrderIdsSet.has(o.id))` envía el 100% del pedido a `postCutoffSales` (`Col M`) incluso cuando el pedido ya posee `dispatch_snapshot` (que corresponde a `Col H / Col I` bajo Regla B, salvo deltas `post_launch_delta`).
+- **Contrato Técnico:**
+  1. **Blindaje en `src/lib/inventory/dailySalesAggregator.ts`:**
+     - En el bucle principal (`L312–L332`), un pedido que ya tiene `dispatch_snapshot` (`orderSnapshots.has(o.id)`) **JAMÁS** entra como `order_post_cutoff` completo: evaluar `if (postCutoffOrderIdsSet.has(o.id) && !orderSnapshots.has(o.id))` para que todo pedido con snapshot se procese por Regla B (snapshot $\rightarrow$ `committedSales` en `Col H / Col I`, y únicamente `currentQty > snapQty` o ítems nuevos $\rightarrow$ `post_launch_delta` en `Col M`).
+     - Solo pedidos **sin** `dispatch_snapshot` cuyo `created_at` supere el corte (`postCutoffOrderIdsSet.has(o.id)`) se clasifican completos como `order_post_cutoff` en `Col M`.
+     - Agregar test unitario en `tests/inventory/dailySalesAggregator.test.ts` cubriendo un pedido con `dispatch_snapshot` y `created_at > launchCutoffIso`.
+  2. **Modal Auditoría `Col M` + Trigger Solo Lectura + Separación de Sobrepeso en `src/components/InventoryDailyBalanceTab.tsx`:**
+     - `overweightModalProduct` incluye `currentColMTotal: number`, `currentColMDetails: string[]` (provenientes de `row.colM_additionalSales` y `row.colM_additionalTooltip?.split('\n').filter(Boolean)`) y `readOnly: boolean`.
+     - **Trigger en Celda `M` (`L4152`):**
+       - En edición activa (`canEditSheet && sheetMode === 'manual_edit' && !closingRecord?.is_locked`): mantener botón `<Plus />` para abrir el modal completo (`readOnly: false`).
+       - En modo vista/solo lectura/cerrado (`!canEditSheet || sheetMode !== 'manual_edit' || Boolean(closingRecord?.is_locked)`): si `row.colM_additionalSales > 0`, renderizar botón de auditoría con `<Eye size={11} />` (Lucide) que abre el modal en `readOnly: true`.
+     - **Comportamiento en `openOverweightModal`:**
+       - Calcular `const isReadOnlyModal = !canEditSheet || sheetMode !== 'manual_edit' || Boolean(closingRecord?.is_locked);`.
+       - Si `isReadOnlyModal && (row.colM_additionalSales || 0) <= 0`, hacer `return;`.
+       - Si `isReadOnlyModal`, omitir las consultas Supabase de `orders` / `order_items` / `app_settings` (`L680–L753`).
+     - **Render del Modal (`L7530+`):**
+       - Mostrar arriba el bloque **"Desglose Actual en Col M (`Vta. Adicional`)"** con el total y cada línea de `currentColMDetails` (pedido adicional / post-corte / delta / manual).
+       - Solo cuando `!overweightModalProduct.readOnly`, renderizar el stepper `1 -> 2 -> 3` y el bloque inferior **"Registrar Sobrepeso de Remisión Física (Col M / P)"** (con filtro rápido `overweightSearch` por cliente o `#pedido`).
+     - **Saneamiento `$$` duplicado:** Corregir `$${formatMoney(...)}` a `${formatMoney(...)}` en las **5 ocurrencias** del modal (`L7618`, `L7644`, `L7685`, `L7690`, `L7753`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Un pedido con `dispatch_snapshot` cuyo `created_at > launchCutoffIso` va a `committedSales` (`Col H/I`) y NO infla `postCutoffSales` (`Col M`) con su cantidad base.
+  - **GC-2:** En `InventoryDailyBalanceTab.tsx`, el modal de `Col M` muestra primero el desglose real de adicionales (`currentColMDetails`), soporta apertura solo-lectura con `<Eye />` cuando `colM_additionalSales > 0` sin disparar queries de sobrepeso, separa el flujo de sobrepeso cuando está en edición, y no tiene `$$` duplicado en ninguna de las 5 líneas.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y `npx.cmd tsx --test tests/inventory/dailySalesAggregator.test.ts` PASS.
+
+---
+
+### Escenario 598 (Solicitud 10): Reporte Interactivo & Excel Estructurado de `Venta Nómina (Col N)` para Conciliación de Descuentos
+- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Enmendado para /goldfish)`
+- **Problema del Gemba:**
+  - En `src/components/InventoryUnifiedDashboard.tsx`, la tarjeta `Ventas a Nómina (Col N)` (`L1875`) únicamente muestra totales agregados y no es interactiva; ninguna pestaña de Inventario muestra en pantalla el detalle por colaborador para conciliar descuentos con Nómina.
+  - Además, `handleExportExecutiveReports('payroll')` (`L1124`) exporta `m.notes` como texto crudo sin separar la columna `Colaborador`, sin agrupar totales por empleado, y usa `p?.id` sin `#accounting_id`.
+- **Contrato Técnico (`src/components/InventoryUnifiedDashboard.tsx`):**
+  1. **Cálculo Estructurado de Registros Nómina (`payrollRows` & `payrollByEmployee` en `useMemo`):**
+     - Filtrar `movements` por `m.reference_type === 'employee_sale'` (nota: `fetchData` en `L256, L316` ya excluye `sandbox_%`).
+     - Parsear de `m.notes`:
+       - `employeeName`: regex `/(?:\|\s*)?Empleado:\s*([^|]+)/i` (para cubrir `[AJUSTE AUTOMÁTICO] | Empleado: ...` y `[VENTA NÓMINA] Empleado: ...`, con fallback `'Colaborador no especificado'`).
+       - `recordedAmount`: si existe `/Valor Nómina:\s*\$?([\d.,]+)/i`, sanitizar miles con `.replace(/\./g, '').replace(',', '.')` y redondear (`Math.round(parseFloat(...))`); si no existe o no es finito `> 0`, usar fallback `Math.round(q * (costMatrix[m.product_id] || 0))`.
+     - Cada fila expone: `id`, `dateStr` (`formatBogotaDate(m.created_at)`), `employeeName`, `accountingId` (`p?.accounting_id || '-'`), `productName` (`p?.name || m.product_id`), `unit` (`p?.unit_of_measure || 'Kg'`), `quantity` (`Math.abs(Number(m.quantity || 0))`), `unitCost` (`costMatrix[m.product_id] || 0`), `totalCop`, `notes` (`m.notes || '-'`).
+     - Agregar `payrollByEmployee` agrupado por `employeeName` (`employeeName`, `movementsCount`, `totalQty`, `totalCop`), ordenado descendente por `totalCop`.
+     - Alinear `floorConciliation.payrollKg` / `payrollCost` (`L802`) sumando directamente sobre `payrollRows` (`quantity` y `totalCop`) para consistencia 1:1 entre tarjeta y reporte.
+  2. **Tarjeta Clickeable + Modal `"Reporte de Descuentos a Nómina (Col N)"`:**
+     - Estado `isPayrollReportOpen` + `payrollSearchFilter`.
+     - La tarjeta `Ventas a Nómina (Col N)` (`L1875`) abre `setIsPayrollReportOpen(true)` al hacer clic, mostrando en su pie `"Ver reporte y descargar Excel"` con ícono Lucide (`FileSpreadsheet` / `ChevronRight`).
+     - El modal muestra:
+       - Resumen KPI (Total Descuentos COP, Colaboradores, Volumen Total) + buscador por colaborador o producto + botón **`Descargar Excel Nómina (.xlsx)`** (`handleExportExecutiveReports('payroll')`).
+       - Sección 1: **Resumen por Colaborador** (`Colaborador`, `Movimientos`, `Volumen`, `Total a Descontar COP`).
+       - Sección 2: **Detalle de Movimientos** (`Fecha`, `Colaborador`, `#ID` + `Producto`, `Cantidad`, `Total Descuento COP`).
+  3. **Excel Dual-Hoja (`handleExportExecutiveReports('payroll')`):**
+     - Hoja 1 `Resumen_Colaboradores`: `Colaborador`, `Movimientos`, `Volumen Total`, `Total a Descontar (COP)`.
+     - Hoja 2 `Detalle_Nomina`: `Fecha`, `Colaborador`, `ID Contable`, `Producto`, `Unidad`, `Cantidad`, `Costo Base (COP)`, `Total Descuento (COP)`, `Notas`.
+     - Cero `sku` expuesto en UI/Excel nuevo, cero emojis (solo Lucide), fechas vía `formatBogotaDate` / `getBogotaDateString`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al hacer clic en la tarjeta `Ventas a Nómina (Col N)` del Dashboard Directivo, se abre el modal con el resumen agrupado por colaborador y el detalle de movimientos coincidiendo 1:1 con el total de la tarjeta.
+  - **GC-2:** El botón de descarga genera `FruFresco_Descuentos_Nomina_<timeRange>_<fecha>.xlsx` con las 2 hojas (`Resumen_Colaboradores` y `Detalle_Nomina`) y columna `Colaborador` limpia.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).

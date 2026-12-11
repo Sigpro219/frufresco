@@ -1,5 +1,6 @@
 import { createAdminClient } from '@/lib/supabase';
 import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
+import { addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { getOperationalTargetDate, normalizeOperationalCell } from '@/lib/ops/operationalCells';
 import {
     buildOrderToTruckMap,
@@ -117,11 +118,13 @@ export async function loadServerTruckRiskReport(
                   .in('product_id', Array.from(productIdsSet))
                   .is('voided_at', null)
                   .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'receiving'])
+                  .gte('created_at', getBogotaDayRangeUtcIso(addBogotaDays(operationalDate, -1)).startUtcIso)
             : Promise.resolve({ data: [], error: null }),
         admin
             .from('pickup_dispatches')
             .select('id, status, assigned_to')
-            .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception']),
+            .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception'])
+            .gte('assigned_at', getBogotaDayRangeUtcIso(addBogotaDays(operationalDate, -1)).startUtcIso),
         productIdsSet.size > 0
             ? admin
                   .from('procurement_tasks')

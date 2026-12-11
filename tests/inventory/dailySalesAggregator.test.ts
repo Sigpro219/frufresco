@@ -235,3 +235,49 @@ test('Escenario 546 GC-4: computeDedupedPostCutoffKg with isBaseDiscreteUnit=tru
     );
     assert.equal(res.effectiveKg, 12);
 });
+
+test('Escenario 597 GC-1: order with dispatch_snapshot and created_at > launchCutoffIso stays in committedSales, not order_post_cutoff', () => {
+    const snapshot = buildOrderDispatchSnapshot(
+        { total: 405000, subtotal: 405000, tax: 0, total_weight_kg: 90 },
+        [
+            {
+                id: 'item-snap-1',
+                product_id: 'prod-158',
+                quantity: 90,
+                unit: 'Kg',
+                unit_price: 4500,
+            },
+        ],
+        { id: 'ops', name: 'Ops' },
+        'launch_operation',
+        '2026-12-10T03:05:00.000Z'
+    );
+
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-10',
+        cutoffHour: 20,
+        enableCutoffRules: true,
+        launchCutoffIso: '2026-12-10T01:00:00.000Z',
+        orders: [
+            {
+                id: 'order-with-snap',
+                sequence_id: 2976,
+                created_at: '2026-12-10T03:00:00.000Z', // > launchCutoffIso
+                logistics_data: { dispatch_snapshot: snapshot },
+                profiles: { company_name: 'COOPIDROGAS AUTO MEDELLIN' },
+            },
+        ],
+        orderItems: [
+            {
+                id: 'item-snap-1',
+                order_id: 'order-with-snap',
+                product_id: 'prod-158',
+                quantity: 90,
+                unit: 'Kg',
+            },
+        ],
+    });
+
+    assert.equal(payload.committedSales['prod-158']?.pureKg, 90);
+    assert.equal(payload.postCutoffSales['prod-158'], undefined);
+});

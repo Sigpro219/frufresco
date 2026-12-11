@@ -112,6 +112,10 @@ export default function ReceptionPage() {
     // Filter/Tab State
     const [activeTab, setActiveTab] = useState<'transport' | 'received'>('transport');
     const [targetDateLabel, setTargetDateLabel] = useState('');
+
+    useEffect(() => {
+        document.title = 'onFRU OPS | Recepción';
+    }, []);
     const {
         alerts: andonAlerts,
         urgentSeverityByProduct,
@@ -225,8 +229,9 @@ export default function ReceptionPage() {
             );
             const shiftDateStr = bogotaHour < 17 ? addBogotaDays(todayBogota, -1) : todayBogota;
             const shiftStartISO = new Date(`${shiftDateStr}T17:00:00-05:00`).toISOString();
+            const historyStartISO = new Date(`${addBogotaDays(todayBogota, -1)}T00:00:00-05:00`).toISOString();
 
-            // Fetch ALL relevant statuses for Reception context to calculate global progress (since shift start)
+            // Fetch ALL relevant statuses for Reception context (48h window for Historial, preserving pre-digital exclusion)
             const { data, error } = await supabase
                 .from('purchases')
                 .select(`
@@ -247,7 +252,7 @@ export default function ReceptionPage() {
                 `)
                 .is('voided_at', null)
                 .not('is_pre_digital_entry', 'is', true)
-                .or(`status.in.(picked_up,partial_pickup,receiving),and(status.in.(received_ok,received_review,received_rejected,received_partial),created_at.gte.${shiftStartISO})`)
+                .or(`status.in.(picked_up,partial_pickup,receiving),and(status.in.(received_ok,received_review,received_rejected,received_partial),created_at.gte.${historyStartISO})`)
                 .order('created_at', { ascending: false });
 
             if (error) throw error;
@@ -583,7 +588,8 @@ export default function ReceptionPage() {
                         p_status_to: statusTo,
                         p_notes: `Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- OK (Cantidad Esperada)${originTag}`,
                         p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id
+                        p_reference_id: selectedItem.id,
+                        p_created_at: new Date().toISOString()
                     });
                     if (movExpectedErr) throw movExpectedErr;
 
@@ -597,7 +603,8 @@ export default function ReceptionPage() {
                         p_status_to: 'in_process',
                         p_notes: `[Excedente: +${excessQty} ${selectedItem.product.unit_of_measure}] Pendiente de aprobación por supervisor${originTag}`,
                         p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id
+                        p_reference_id: selectedItem.id,
+                        p_created_at: new Date().toISOString()
                     });
                     if (movExcessErr) throw movExcessErr;
 
@@ -621,7 +628,8 @@ export default function ReceptionPage() {
                         p_status_to: statusTo,
                         p_notes: `${notePrefix}Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'OK'}${originTag}`,
                         p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id
+                        p_reference_id: selectedItem.id,
+                        p_created_at: new Date().toISOString()
                     });
                     if (movNormalErr) throw movNormalErr;
                 }
@@ -636,7 +644,8 @@ export default function ReceptionPage() {
                     p_status_to: 'rejected',
                     p_notes: `Rechazo en recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'Motivo no especificado'}${originTag}`,
                     p_reference_type: 'purchase_reception',
-                    p_reference_id: selectedItem.id
+                    p_reference_id: selectedItem.id,
+                    p_created_at: new Date().toISOString()
                 });
                 if (movRejErr) throw movRejErr;
             }
@@ -655,7 +664,11 @@ export default function ReceptionPage() {
             fetchIncoming();
         } catch (err: unknown) {
             console.error('Error in handleSubmitResult:', err);
-            const message = err instanceof Error ? err.message : 'Error desconocido';
+            const message = err instanceof Error
+                ? err.message
+                : (typeof err === 'object' && err !== null && 'message' in err && typeof (err as { message?: unknown }).message === 'string')
+                    ? (err as { message: string }).message
+                    : 'Error desconocido';
             showRecepcionToast('Error al guardar recepción: ' + message, 'error');
         } finally {
             setProcessing(false);
@@ -747,20 +760,36 @@ export default function ReceptionPage() {
         return 0;
     });
 
+    const nowHud = new Date();
+    const todayBogotaHud = getBogotaDateString(nowHud);
+    const bogotaHourHud = Number(
+        new Intl.DateTimeFormat('en-US', {
+            timeZone: 'America/Bogota',
+            hour: '2-digit',
+            hour12: false,
+        }).format(nowHud)
+    );
+    const shiftStartHudIso = new Date(`${(bogotaHourHud < 17 ? addBogotaDays(todayBogotaHud, -1) : todayBogotaHud)}T17:00:00-05:00`).toISOString();
+    const currentShiftItems = permittedIncomingItems.filter(p => {
+        if (['picked_up', 'partial_pickup', 'receiving', 'received_partial'].includes(p.status)) return true;
+        const refTs = (p as any).pickup_loaded_at || (p as any).created_at;
+        return Boolean(refTs && refTs >= shiftStartHudIso);
+    });
+
     // PENDIENTES: Lo que viene en camino (completo) o se está recibiendo ahora
-    const pendingCount = permittedIncomingItems.filter(p => ['picked_up', 'receiving'].includes(p.status)).length;
+    const pendingCount = currentShiftItems.filter(p => ['picked_up', 'receiving'].includes(p.status)).length;
     
     // PARCIALES: Lo que llegó incompleto del mercado O lo que recibió incompleto la bodega
-    const partialCount = permittedIncomingItems.filter(p => ['partial_pickup', 'received_partial'].includes(p.status)).length;
+    const partialCount = currentShiftItems.filter(p => ['partial_pickup', 'received_partial'].includes(p.status)).length;
 
     // ÉXITO: Recibido conforme
-    const successCount = permittedIncomingItems.filter(p => ['received_ok', 'received_review'].includes(p.status)).length;
+    const successCount = currentShiftItems.filter(p => ['received_ok', 'received_review'].includes(p.status)).length;
     
     // RECHAZO: No recibido en bodega
-    const rejectedCount = permittedIncomingItems.filter(p => p.status === 'received_rejected').length;
+    const rejectedCount = currentShiftItems.filter(p => p.status === 'received_rejected').length;
 
     const completedCount = successCount + partialCount; // Definimos progreso como lo que ya entró (aunque sea parcial)
-    const totalCount = permittedIncomingItems.length;
+    const totalCount = currentShiftItems.length;
     
     // El progreso real hacia la meta de bodega (sin contar rechazados como "avance exitoso")
     const progress = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
@@ -1835,43 +1864,64 @@ export default function ReceptionPage() {
                                         </div>
 
                                         <h3 style={{ textAlign: 'center', marginBottom: '1rem', color: 'var(--ops-text)' }}>Validar Calidad</h3>
-                                        <div style={{ display: 'flex', gap: '1rem', justifyContent: 'center', marginBottom: '2rem' }}>
+                                        <div style={{ display: 'flex', gap: '1.25rem', justifyContent: 'center', marginBottom: '1.5rem' }}>
                                             <button
+                                                type="button"
+                                                aria-label="Conforme"
                                                 onClick={() => { setQualityStatus('green'); setShowRejectionOptions(false); }}
                                                 style={{
-                                                    width: '70px', height: '70px', borderRadius: '50%',
+                                                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem',
+                                                    background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--ops-text)'
+                                                }}
+                                            >
+                                                <span style={{
+                                                    width: '68px', height: '68px', borderRadius: '50%',
                                                     backgroundColor: qualityStatus === 'green' ? '#10B981' : 'var(--ops-border)',
                                                     border: qualityStatus === 'green' ? '4px solid #D1FAE5' : 'none',
                                                     color: qualityStatus === 'green' ? 'white' : 'var(--ops-text)',
-                                                    fontSize: '1.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
-                                                    transform: qualityStatus === 'green' ? 'scale(1.1)' : 'scale(1)',
-                                                    cursor: 'pointer'
-                                                }}
-                                            ><Check size={20} /></button>
+                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
+                                                    transform: qualityStatus === 'green' ? 'scale(1.08)' : 'scale(1)'
+                                                }}><Check size={20} /></span>
+                                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: qualityStatus === 'green' ? '#10B981' : 'var(--ops-text-muted, var(--ops-text))' }}>Conforme</span>
+                                            </button>
                                             <button
+                                                type="button"
+                                                aria-label="Para Revisión"
                                                 onClick={() => { setQualityStatus('yellow'); setShowRejectionOptions(false); }}
                                                 style={{
-                                                    width: '70px', height: '70px', borderRadius: '50%',
+                                                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem',
+                                                    background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--ops-text)'
+                                                }}
+                                            >
+                                                <span style={{
+                                                    width: '68px', height: '68px', borderRadius: '50%',
                                                     backgroundColor: qualityStatus === 'yellow' ? '#F59E0B' : 'var(--ops-border)',
                                                     border: qualityStatus === 'yellow' ? '4px solid #FEF3C7' : 'none',
                                                     color: qualityStatus === 'yellow' ? 'white' : 'var(--ops-text)',
-                                                    fontSize: '1.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
-                                                    transform: qualityStatus === 'yellow' ? 'scale(1.1)' : 'scale(1)',
-                                                    cursor: 'pointer'
-                                                }}
-                                            ><AlertTriangle size={20} /></button>
+                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
+                                                    transform: qualityStatus === 'yellow' ? 'scale(1.08)' : 'scale(1)'
+                                                }}><AlertTriangle size={20} /></span>
+                                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: qualityStatus === 'yellow' ? '#F59E0B' : 'var(--ops-text-muted, var(--ops-text))' }}>Obs.</span>
+                                            </button>
                                             <button
+                                                type="button"
+                                                aria-label="No Conforme"
                                                 onClick={() => { setQualityStatus('red'); setShowRejectionOptions(true); }}
                                                 style={{
-                                                    width: '70px', height: '70px', borderRadius: '50%',
+                                                    display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.35rem',
+                                                    background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--ops-text)'
+                                                }}
+                                            >
+                                                <span style={{
+                                                    width: '68px', height: '68px', borderRadius: '50%',
                                                     backgroundColor: qualityStatus === 'red' ? '#EF4444' : 'var(--ops-border)',
                                                     border: qualityStatus === 'red' ? '4px solid #FEE2E2' : 'none',
                                                     color: qualityStatus === 'red' ? 'white' : 'var(--ops-text)',
-                                                    fontSize: '1.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
-                                                    transform: qualityStatus === 'red' ? 'scale(1.1)' : 'scale(1)',
-                                                    cursor: 'pointer'
-                                                }}
-                                            ><X size={20} /></button>
+                                                    display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s',
+                                                    transform: qualityStatus === 'red' ? 'scale(1.08)' : 'scale(1)'
+                                                }}><X size={20} /></span>
+                                                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: qualityStatus === 'red' ? '#EF4444' : 'var(--ops-text-muted, var(--ops-text))' }}>Rechazar</span>
+                                            </button>
                                         </div>
 
                                         <div style={{ textAlign: 'center', marginTop: '-1rem', marginBottom: '1.5rem', fontWeight: '600', color: qualityStatus === 'green' ? '#10B981' : qualityStatus === 'yellow' ? '#F59E0B' : '#EF4444' }}>

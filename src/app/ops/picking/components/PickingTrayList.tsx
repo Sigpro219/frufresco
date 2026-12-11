@@ -306,21 +306,24 @@ export default function PickingTrayList({
                                                 <AlertTriangle size={11} /> ESCASO EN PLAZA
                                             </span>
                                         )}
-                                        {item.supplyStage && !item.plazaShortage && (
-                                            <span
-                                                style={{
-                                                    padding: '0.1rem 0.45rem',
-                                                    borderRadius: '6px',
-                                                    backgroundColor: 'var(--ops-card-partial-bg)',
-                                                    border: '1px solid var(--ops-card-partial-border)',
-                                                    color: 'var(--ops-badge-warn-text, #D97706)',
-                                                    fontSize: '0.72rem',
-                                                    fontWeight: 800,
-                                                }}
-                                            >
-                                                {item.supplyStage.label} · {item.supplyStage.responsible}
-                                            </span>
-                                        )}
+                                        {item.supplyStage && !item.plazaShortage && (() => {
+                                            const isInTransit = ['EN_MUELLE', 'EN_RUTA', 'SIN_RECOGER'].includes(item.supplyStage.stage);
+                                            return (
+                                                <span
+                                                    style={{
+                                                        padding: '0.1rem 0.45rem',
+                                                        borderRadius: '6px',
+                                                        backgroundColor: isInTransit ? 'var(--ops-card-partial-bg)' : 'rgba(148, 163, 184, 0.14)',
+                                                        border: isInTransit ? '1px solid var(--ops-card-partial-border)' : '1px solid rgba(148, 163, 184, 0.35)',
+                                                        color: isInTransit ? 'var(--ops-badge-warn-text, #D97706)' : '#94A3B8',
+                                                        fontSize: '0.72rem',
+                                                        fontWeight: 800,
+                                                    }}
+                                                >
+                                                    {isInTransit ? `EN TRÁNSITO · ${item.supplyStage.label}` : `SIN STOCK · ${item.supplyStage.label}`} · {item.supplyStage.responsible}
+                                                </span>
+                                            );
+                                        })()}
                                     </div>
                                 </div>
                             </button>

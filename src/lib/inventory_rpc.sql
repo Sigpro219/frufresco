@@ -8,7 +8,8 @@ CREATE OR REPLACE FUNCTION handle_inventory_movement(
     p_status_to TEXT DEFAULT 'available',
     p_notes TEXT DEFAULT '',
     p_reference_type TEXT DEFAULT 'manual',
-    p_reference_id UUID DEFAULT NULL
+    p_reference_id UUID DEFAULT NULL,
+    p_created_at TIMESTAMPTZ DEFAULT now()
 )
 RETURNS UUID AS $$
 DECLARE
@@ -17,11 +18,12 @@ BEGIN
     -- 1. Record the movement
     INSERT INTO inventory_movements (
         product_id, warehouse_id, quantity, type, 
-        status_from, status_to, notes, reference_type, reference_id
+        status_from, status_to, notes, reference_type, reference_id, created_at
     )
     VALUES (
         p_product_id, p_warehouse_id, p_quantity, p_type,
-        p_status_from, p_status_to, p_notes, p_reference_type, p_reference_id
+        p_status_from, p_status_to, p_notes, p_reference_type, p_reference_id,
+        COALESCE(p_created_at, now())
     )
     RETURNING id INTO v_movement_id;
 

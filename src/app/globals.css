@@ -397,9 +397,8 @@ input:-webkit-autofill:active {
 
 .sf-sandbox-badge {
   position: fixed;
-  top: 6px;
-  left: 50%;
-  transform: translateX(-50%);
+  bottom: 14px;
+  right: 16px;
   z-index: 9999;
   pointer-events: none;
   display: inline-flex;
