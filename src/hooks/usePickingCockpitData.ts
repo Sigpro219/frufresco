@@ -800,9 +800,9 @@ export function usePickingCockpitData(params: {
                             {
                                 product_id: convRed.targetProductId,
                                 warehouse_id: wh.id,
-                                quantity: -convRed.qty,
-                                type: 'adjustment',
-                                status_from: null,
+                                quantity: convRed.qty,
+                                type: 'transfer',
+                                status_from: 'available',
                                 status_to: 'in_process',
                                 notes: `Rechazo por calidad en alistamiento (${item.branchName})${convRed.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}${nextNotes ? `: ${nextNotes}` : ''}`,
                                 reference_type: isSandbox ? 'sandbox_order_picking' : 'order_picking',

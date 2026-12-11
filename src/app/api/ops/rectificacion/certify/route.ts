@@ -4,6 +4,7 @@ import { verifySessionAndRole } from '@/lib/auth';
 import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
+import { resolveRectificationShortageRca } from '@/lib/ops/rectificacionHelpers';
 import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -109,18 +110,19 @@ export async function POST(request: Request) {
         const missingQty = Number(shortage.missing_quantity || 0);
         const actualQty = Number(shortage.actual_quantity ?? 0);
         const dedupKey = `rectificacion_${shortage.order_id}_${shortage.product_id || shortage.item_id || shortage.product_name}`;
+        const rca = resolveRectificationShortageRca(shortage.reason);
 
         const brPayload: Record<string, unknown> = {
           order_id: shortage.order_id,
           product_id: shortage.product_id || null,
           quantity_returned: missingQty,
-          reason: `[Faltante Cargue Muelle${shortage.is_invoiced_fac_imp ? ' · FAC-IMP Nota Crédito ADJ' : ''}]: ${shortage.reason || 'Desabastecimiento en Plaza / Agotado Corabastos'} | Parada #${shortage.stop_number || 0} | Ruta ${vehiclePlate}`,
+          reason: `[Faltante Cargue Muelle${shortage.is_invoiced_fac_imp ? ' · FAC-IMP Nota Crédito ADJ' : ''}]: ${shortage.reason || rca.label} | Parada #${shortage.stop_number || 0} | Ruta ${vehiclePlate}`,
           status: 'pending_review',
           source: 'rectificacion_muelle',
           dedup_key: dedupKey,
-          defect_category_l1: 'comercial_cliente',
-          defect_subtype_l2: 'producto_agotado_plaza',
-          imputed_responsible: 'proveedor',
+          defect_category_l1: rca.categoryL1,
+          defect_subtype_l2: rca.subtypeL2,
+          imputed_responsible: rca.responsible,
         };
 
         const { error: brErr } = await admin.from('billing_returns').insert(brPayload);
@@ -128,7 +130,7 @@ export async function POST(request: Request) {
           throw brErr;
         }
 
-        const subject = `[Escasez Muelle] Faltante por Agotado: ${shortage.product_name} - Pedido #${shortage.sequence_id || shortage.order_id.substring(0, 8)}`;
+        const subject = `${rca.pqrPrefix}: ${shortage.product_name} - Pedido #${shortage.sequence_id || shortage.order_id.substring(0, 8)}`;
         const { data: existingPqrs, error: pqrsLookupErr } = await admin
           .from('customer_service_pqrs')
           .select('id')
@@ -140,9 +142,9 @@ export async function POST(request: Request) {
 
         if (!existingPqrs || existingPqrs.length === 0) {
           const rcaTag = buildRcaMetadataTag({
-            categoryL1: 'comercial_cliente',
-            subtypeL2: 'producto_agotado_plaza',
-            responsible: 'proveedor',
+            categoryL1: rca.categoryL1,
+            subtypeL2: rca.subtypeL2,
+            responsible: rca.responsible,
             notes: `Faltante en rectificación de muelle (${shortage.is_invoiced_fac_imp ? 'FAC-IMP inmutable -> NC ADJ' : 'Remisión ajustada'})`,
           });
 
@@ -155,9 +157,9 @@ export async function POST(request: Request) {
             subject,
             description: `En la rectificación de cargue de la ruta ${vehiclePlate} (Parada #${shortage.stop_number || 0} - ${shortage.customer_name || 'Cliente'}) se detectó faltante de ${missingQty} ${shortage.unit || 'Kg'} de ${shortage.product_name}. Cantidad cargada: ${actualQty} ${shortage.unit || 'Kg'}.\n\n${rcaTag}`,
             status: 'pending',
-            defect_category_l1: 'comercial_cliente',
-            defect_subtype_l2: 'producto_agotado_plaza',
-            imputed_responsible: 'proveedor',
+            defect_category_l1: rca.categoryL1,
+            defect_subtype_l2: rca.subtypeL2,
+            imputed_responsible: rca.responsible,
           });
           if (pqrsErr) throw pqrsErr;
         }

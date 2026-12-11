@@ -22081,6 +22081,32 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 603: Unificación Real de Productos, Cantidades y Consecutivo en "Unificar en 1 Sola Factura" (`/admin/commercial/billing`)
+- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Listo para /goldfish)`
+- **Problema del Gemba:**
+  - En `src/app/admin/commercial/billing/page.tsx`, al usar **"Unificar en 1 Sola Factura"** sobre remisiones acumuladas por lote (ej. CESAP), `handleUnifyOrdersIntoSingleInvoice` (`L4905`) únicamente suma totales monetarios, crea la cabecera en `billing_invoices` con el consecutivo siguiente y enlaza los pedidos, pero:
+    1. El modal de confirmación (`unifyConfirmOrderIds`, `L11257`) no muestra el consecutivo de factura que se asignará ni la tabla consolidada de productos y cantidades sumadas.
+    2. Al exportar a World Office (`buildWorldOfficeExportRows`, `L3560`), los ítems de múltiples pedidos que comparten una misma factura unificada (`invNum`) no se consolidan por producto/tarifa/unidad, generando líneas duplicadas por cada remisión.
+    3. Al abrir el modal de detalle/exportación de una factura unificada desde Historial (`cuts`), no se consolida en pantalla la lista única de productos con cantidades sumadas.
+- **Contrato Técnico (`src/app/admin/commercial/billing/page.tsx` + helper puro opcional en `src/lib/billing/`):**
+  1. **Motor Puro de Consolidación de Ítems Unificados (`consolidateUnifiedInvoiceItems`):**
+     - Recibe la lista de `orders` con sus `order_items` (`product_id`, `quantity`, `picked_quantity`, `unit_price`, `unit`, `selected_options`, `products.{id, name, accounting_id, iva_rate, unit_of_measure}`).
+     - Calcula la cantidad efectiva de cada ítem (respetando `_charge_overweight` cuando `picked_quantity > quantity`) y agrupa líneas por clave determinista: `${productId}::${unitPrice}::${normalizedUnit}` (o `productId::unitPrice::ivaRate` cuando compartan unidad), sumando `quantity`, `subtotal`, `tax` y `total`, preservando `#accounting_id` (cero `sku` en UI), `productName`, `unit`, `unitPrice` y los `#sequence_id` de las remisiones origen.
+  2. **Modal de Confirmación Previa (`unifyConfirmOrderIds`, `L11326+`):**
+     - Mostrar en el encabezado el **Consecutivo de Factura asignado** (`${invoicePrefix}-${invoiceNextNumber}`, ej. `FEV-XXXX`).
+     - Renderizar sección **"Detalle Consolidado de Productos y Cantidades a Facturar"** usando `consolidateUnifiedInvoiceItems(selectedList)`, mostrando cada producto único (`#accounting_id`, nombre, unidad), la **cantidad total sumada**, precio unitario y subtotal, además del resumen de remisiones unidas.
+  3. **Persistencia en `handleUnifyOrdersIntoSingleInvoice` (`L4958+`):**
+     - Mantener la generación atómica de `invoiceNum = ${livePrefix}-${liveStartNum}` y avance de `billing_invoice_next_number`.
+     - Guardar en `logistics_data` del pedido primario (y cada pedido unido) `unified_order_ids` y `unified_sequence_ids` junto a `unified_invoice_id` y `unified_invoice_number`.
+  4. **Consolidación en Exportación World Office (`buildWorldOfficeExportRows`, `L3560+`):**
+     - Para `tipoDocumento === 'FV'`, cuando múltiples pedidos exportados comparten el mismo `invNum` (factura unificada), agrupar sus filas de exportación por `(invNum, codigoProducto, valorUnitario, unidadMedida)` sumando `cantidad` y recalculando bases/totales en el agregado antes de enviar a `downloadWorldOfficeExcel`, evitando líneas repetidas del mismo producto por remisión.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Al seleccionar 2+ remisiones de un mismo NIT (ej. CESAP) y abrir "Unificar en 1 Sola Factura", el modal muestra el consecutivo siguiente (`${invoicePrefix}-${invoiceNextNumber}`) y la tabla consolidada con productos únicos y cantidades sumadas.
+  - **GC-2:** Al exportar a World Office remisiones unificadas bajo el mismo número de factura (`invNum`), los ítems con igual producto/tarifa/unidad salen consolidados en 1 sola fila con la cantidad sumada.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y test unitario de `consolidateUnifiedInvoiceItems` PASS.
+
+---
+
 ### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
 - **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
@@ -22440,3 +22466,66 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - `PickingKpisView.tsx`: agregar `paddingBottom: '48px'` en el contenedor principal/grid para librar limpiamente `.sf-sandbox-badge` (`SANDBOX • BD AISLADA`).
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`/ops/picking` y `/ops/picking/dashboard`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 614: Motor de Caja Roja Intramuros (Kardex Opción A) & Torre Documental de Calidad 360° (Fase 1)
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Frontera de Negocio (Intramuros vs. Extramuros):**
+  - **Intramuros (antes de subir al camión — Caja Roja):** Todo hallazgo de calidad en planta se aísla y resuelve hacia atrás (`rectificar → alistar → recepcion/inventario → recogida → compras`) con cadena de custodia completa en `red_box_items` / `red_box_transitions`, sin tocar `billing_returns` ni la factura del cliente.
+  - **Extramuros (post-despacho — `/ops/devoluciones` + `/admin/customer-service`):** Sigue siendo dueño de `billing_returns` y `customer_service_pqrs`. Puede crear opcionalmente un puente (`origin_stage = 'devoluciones'`, nunca `current_stage`, con `UPSTREAM_STAGE_MAP.devoluciones = ['compras']` y `quarantineFromAvailableStock` forzado a `false`) para trazabilidad y recupero a proveedor.
+- **Evidencia GC-0 Verificada en Sandbox (`xqhjlfhjnnrmwvklppsh`):**
+  - `rpc('handle_inventory_movement')` escribe `2x` (`delta_available = -20, delta_in_process = +20` para `qty = 10`) al coexistir con `trg_update_inventory_stock`.
+  - `INSERT` directo en `inventory_movements` (`transfer` con `qty = +10` `available → in_process` y `exit` con `qty = -10` `in_process → null`) aplica `1x` exacto y revierte limpio al borrar.
+- **Contrato Técnico (Fase 1 — Zona Disjunta, `RED_BOX_UI_FROZEN = true` intacto en `/ops/*`):**
+  1. **Migración Expand-Only (`supabase/migrations/20261211151500_escenario_614_red_box_motor.sql`):**
+     - Agrega `root_product_id UUID`, `root_quantity NUMERIC(12,3)`, `root_unit TEXT`, `billing_return_id UUID`, `pqr_id UUID`, `source_movement_id UUID` a `red_box_items`.
+     - Amplía CHECKs: `origin_stage` (+ `'devoluciones'`), `status` (+ `'donated'`), `red_box_transitions.action` (+ `'donated'`).
+     - Índice parcial único idempotente `uq_red_box_open_order_item` sobre `(order_item_id) WHERE status = 'open_quarantine' AND order_item_id IS NOT NULL`.
+  2. **Motor Puro (`src/lib/ops/redBoxEngine.ts`):**
+     - Tipa `'devoluciones'` en `RedBoxOriginStage` (solo origen, `UPSTREAM_STAGE_MAP.devoluciones = ['compras']`), `'donated'` en `RedBoxStatus` y `RedBoxAction`, `billingReturnId` y `pqrId` en `CreateRedBoxInput`.
+     - Exporta `computeInternalContainmentRate(intramurosRootKg, extramurosQualityKg)` (`null` si denominador `<= 0`) y `computeRedBoxDispositionBreakdown(items)` (`providerRecoveryRatePct = returnedToProvider / closedCount * 100`, `null` si `closedCount === 0`).
+  3. **Kardex Opción A & Concurrencia (`POST /api/ops/red-box` y `POST /api/ops/red-box/[id]/transition`):**
+     - Prohíbe `adjust_inventory_stock_atomic`, `handle_inventory_movement` y `type: 'adjustment'` (neutralidad 100% con `InventoryDailyBalanceTab.tsx` bajo Candado `477 §1`).
+     - Convierte cantidad al SKU raíz vía `resolveFamilyRoot` + `convertQtyToFamilyRoot` (`src/lib/inventory/productFamilyHierarchy.ts`, Escenario 612); ordena `warehouses` por `id ASC` (nunca `created_at`).
+     - Contención (`quarantineFromAvailableStock === true && originStage !== 'devoluciones'`): inserta `type: 'transfer'`, `status_from: 'available'`, `status_to: 'in_process'`, `quantity: +rootQty`, `reference_type: 'quarantine_red_box'` y guarda `source_movement_id` + `quarantine_applied = true`.
+     - Si `INSERT red_box_items` falla por `23505` en `uq_red_box_open_order_item` (`order_item_id`), retorna `HTTP 409 Conflict`.
+     - `transition/route.ts` aplica bloqueo optimista (`WHERE id = redBoxId AND status = 'open_quarantine' AND current_stage = currentStage`) retornando `HTTP 409 Conflict` si `0` filas; valida `{ error }` en todos los inserts; usa fallback legacy `root_product_id || product_id` y `root_quantity ?? quantity`; y solo mueve Kardex cuando `quarantine_applied === true && warehouse_id`:
+       - `cleared_ok`: `transfer`, `in_process → available`, `+rootQty`, `reference_type: 'red_box_cleared'`.
+       - `scrapped_merma` / `replacement_triggered`: `exit`, `in_process → null`, `-rootQty`, `reference_type: 'waste_damage'` (`Col Q`; reapertura de `procurement_tasks` diferida a Fase 2).
+       - `donated`: `exit`, `in_process → null`, `-rootQty`, `reference_type: 'food_bank'` (`Col X`).
+       - `returned_provider`: `exit`, `in_process → null`, `-rootQty`, `reference_type: INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT` (`'purchase_return_discount'`, `Col G2`) + `provider_novelties` si hay `purchase_id`.
+  4. **Torre Documental Calidad 360° (`GET /api/ops/red-box/metrics` + `QualityTowerInternalTab.tsx` en `/admin/customer-service`):**
+     - `GET /api/ops/red-box/metrics?from=YYYY-MM-DD&to=YYYY-MM-DD` (default últimos 7 días `America/Bogota` vía `getBogotaDayRangeUtcIso`), calcula `extramurosQualityKg` desde `billing_returns` (`status IN ('pending_review', 'approved')`) convertidos con `productFamilyHierarchy.ts`, y retorna `{ ok, range, summary: { openCount, closedCount, intramurosRootKg, extramurosQualityKg, containmentRatePct, providerRecoveryRatePct, dispositionBreakdown, byOriginStage }, items, providerNovelties, weightDiscrepancies }`.
+     - `QualityTowerInternalTab.tsx` renderiza KPIs, creación/transición de `CR-XXXXXX`, novedades de proveedor y discrepancias de peso con `#accounting_id` (cero `SKU`, cero emojis, fechas `America/Bogota`).
+- **Golden Cases:**
+  - `GC-614-1`: Contención de SKU hijo (`#921` x50 → `#150`, `#985` x1 → `#211`) mueve `1x` vía `transfer` (`available → in_process`) y `cleared_ok` reingresa `1x` (nunca `2x`).
+  - `GC-614-2`: Cierres `donated` (`food_bank`), `scrapped_merma` (`waste_damage`), `returned_provider` (`purchase_return_discount` + `provider_novelties`) y `replacement_triggered` (`waste_damage`) desde `in_process` sin tocar `available`.
+  - `GC-614-3`: Escalamiento inverso intramuros + bloqueo optimista `409 Conflict` ante cierre concurrente o `order_item_id` duplicado.
+  - `GC-614-4`: Puente `'devoluciones' → 'compras'` fuerza `quarantine_applied = false` (sin tocar `available`).
+  - `GC-614-5`: Métricas de Torre Interna (`containmentRatePct`, `providerRecoveryRatePct`, `dispositionBreakdown`) tipadas con manejo seguro de denominador `0` (`null`).
+- **Criterios de Aceptación:**
+  - `npx.cmd tsx --test tests/ops/redBoxEngine.test.ts`, `npx.cmd tsc --noEmit`, `npm.cmd run audit:dates:test`, `npm.cmd run audit:dates`, `node scripts/bdd-guard.mjs` y certificación `/goldfish` Modo 2.
+
+### Escenario 615: Sincronización de Rectificación (Progreso, Novedades de Picking, RCA Fiel) y Rediseño Tablero de Flota Transporte (`/ops/driver`)
+- **Fecha:** 2026-12-11
+- **Estado:** 🟢 CERTIFICADO
+- **Contexto:** Tras cerrar en vivo el picking de `2026-12-11` (`821/821` ítems) y certificar `NHP287` en `/ops/rectificacion`, la auditoría Goldfish Modo 1 identificó 4 desalineaciones en rectificación y un diseño heredado de selector ciego en `/ops/driver`.
+- **Contratos y Reglas:**
+  1. **Sincronización de Progreso y KPIs en [`/ops/rectificacion`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/page.tsx):**
+     - `order_items` incluye `quality_status`; un ítem con `quality_status === 'red'` cuenta como `100%` resuelto en picking (paridad 1:1 con `usePickingCockpitData.ts`).
+     - Las rutas en estado inicial (`planning | planned | loading | assigned | in_picking`) con `pickingPct >= 100` se promueven automáticamente a `ready_for_rectification` en UI, suman en el KPI `LISTOS RECTIFICAR` y coinciden `1:1` con el filtro `Pendientes`.
+     - El badge de tarjeta distingue explícitamente `in_transit` (`EN RUTA`) de `LISTO PARA RECTIFICAR`, sin usar `'LISTO PARA RECTIFICAR'` como fallback sobre rutas ya en tránsito.
+  2. **Visibilidad de Novedades de Picking en [`/ops/rectificacion/[routeId]`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/%5BrouteId%5D/page.tsx):**
+     - Consulta `quality_status, quality_notes, picked_at` en `order_items`.
+     - Preserva sobrepesos (`picked_quantity > quantity`) sin recortar con `Math.min(...)` al inicializar/validar, y expone badges claros de **Sobrepeso (`+X`)**, **Observación (`yellow`)** y **Rechazo Picking (`red`)** con `quality_notes`.
+     - Corrige singular/plural en barra inferior (`FALTA 1 PEDIDO` vs `FALTAN N PEDIDOS`).
+  3. **Taxonomía RCA Fiel en Modal y API (`src/lib/ops/rectificacionHelpers.ts` + [`certify/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/rectificacion/certify/route.ts)):**
+     - `resolveRectificationShortageRca(reason)` mapea el motivo seleccionado en la compuerta Shift-Left hacia `defect_category_l1`, `defect_subtype_l2`, `imputed_responsible` y `label` reales de `src/lib/rcaTaxonomy.ts`, reflejándose tanto en el resumen del modal de certificación como en `billing_returns` y `customer_service_pqrs` (prohibido hardcodear `producto_agotado_plaza` cuando el motivo es calidad/merma o faltante en bodega).
+  4. **Tablero Operativo de Flota en [`/ops/driver`](file:///c:/Projects/frufresco/src/app/ops/driver/page.tsx):**
+     - Reemplaza el selector ciego (`-- Elige una placa --`) y el bloqueo previo de odómetro por un **Tablero de Flota del Día** (`America/Bogota` vía `@/lib/dateUtils`, excluyendo `completed` y `cancelled`):
+       - **Header + KPIs (`tabular-nums`):** `Listos para Salida` (`rectified`), `En Ruta` (`in_transit`), `En Muelle` (`planning | loading`), y `Con Alerta Mto.` + chips de filtro (`Todos`, `Listos`, `En Ruta`, `En Muelle`) + buscador rápido por placa/conductor.
+       - **Tarjetas de Camión Clicables:** muestran placa, conductor, estado semántico, pedidos, kilos, alertas de mantenimiento y CTA directo (`Iniciar Salida` / `Continuar Ruta`).
+       - **Compuerta de Odómetro con Contexto:** al iniciar salida de un camión aún no despachado (`planning | loading | rectified`), muestra el **último kilometraje registrado** y valida `nuevoKm >= current_odometer` antes de abrir `/ops/driver/route/[id]`; para rutas ya `in_transit`, permite entrar directo a `/ops/driver/route-map/[id]` sin bloquear la supervisión.
+     - Preserva intactos `route/[id]`, `route-map/[id]`, `delivery/[id]`, `ActivityLog` y `<RedBoxDrawerButton stage="transporte" floating />` (`RED_BOX_UI_FROZEN = true`).
+- **Golden Cases:** `GC-615-1` (ítem `red` en picking = `100%` en rectificación + badges de sobrepeso/observación/rechazo), `GC-615-2` (`loading` al `100%` suma en `LISTOS RECTIFICAR` y filtro `Pendientes`), `GC-615-3` (RCA fiel en modal + `billing_returns`/`customer_service_pqrs`), `GC-615-4` (`/ops/driver` muestra flota activa `America/Bogota` sin bloqueo ciego previo), `GC-615-5` (continuidad `rectified → route/[id] → route-map/[id] → delivery/[id] → /ops/devoluciones`).

@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/authContext';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import { resolveRectificationShortageRca } from '@/lib/ops/rectificacionHelpers';
 import { 
   ArrowLeft, 
   Info, 
@@ -41,6 +42,9 @@ interface MerchandiseItem {
     actual_quantity?: number;
     initial_picked_quantity?: number;
     shortage_reason?: string;
+    quality_status?: string | null;
+    quality_notes?: string | null;
+    picked_at?: string | null;
 }
 
 interface OrderStop {
@@ -136,7 +140,7 @@ export default function RouteRectificationDetailPage() {
                                 id, company_name, contact_name, role
                             ),
                             order_items (
-                                id, product_id, quantity, picked_quantity, unit, unit_price,
+                                id, product_id, quantity, picked_quantity, unit, unit_price, quality_status, quality_notes, picked_at,
                                 products (id, name, unit_of_measure, accounting_id)
                             )
                         )
@@ -169,7 +173,10 @@ export default function RouteRectificationDetailPage() {
                                 is_shortage: false,
                                 initial_picked_quantity: pickedNum,
                                 actual_quantity: pickedNum !== undefined ? pickedNum : Number(itm.quantity ?? 0),
-                                shortage_reason: ''
+                                shortage_reason: '',
+                                quality_status: itm.quality_status || null,
+                                quality_notes: itm.quality_notes || null,
+                                picked_at: itm.picked_at || null,
                             };
                         });
 
@@ -233,7 +240,7 @@ export default function RouteRectificationDetailPage() {
                     const newChecked = !item.checked;
                     const preservedPicked =
                         item.initial_picked_quantity !== undefined && item.initial_picked_quantity > 0
-                            ? Math.min(item.quantity, item.initial_picked_quantity)
+                            ? item.initial_picked_quantity
                             : item.quantity;
                     return { 
                         ...item, 
@@ -348,7 +355,7 @@ export default function RouteRectificationDetailPage() {
                     checked: newStatus,
                     is_shortage: false,
                     actual_quantity: i.initial_picked_quantity !== undefined && i.initial_picked_quantity > 0
-                        ? Math.min(i.quantity, i.initial_picked_quantity)
+                        ? i.initial_picked_quantity
                         : i.quantity,
                     shortage_reason: ''
                 };
@@ -942,10 +949,36 @@ export default function RouteRectificationDetailPage() {
                                                     {item.product_name}
                                                 </span>
 
+                                                {/* Badges de Novedad en Picking (Sobrepeso / Observación / Rechazo) */}
+                                                {(item.quality_status === 'red' || item.quality_status === 'yellow' || (item.initial_picked_quantity !== undefined && item.initial_picked_quantity > item.quantity)) && (
+                                                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px', marginTop: '3px' }}>
+                                                        {item.initial_picked_quantity !== undefined && item.initial_picked_quantity > item.quantity && (
+                                                            <span style={{ fontSize: '0.64rem', fontWeight: '800', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(16, 185, 129, 0.14)', color: '#34D399', border: '1px solid rgba(16, 185, 129, 0.35)' }}>
+                                                                SOBREPESO +{Number((item.initial_picked_quantity - item.quantity).toFixed(2))} {item.unit}
+                                                            </span>
+                                                        )}
+                                                        {item.quality_status === 'yellow' && (
+                                                            <span style={{ fontSize: '0.64rem', fontWeight: '800', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(245, 158, 11, 0.15)', color: '#FBBF24', border: '1px solid rgba(245, 158, 11, 0.35)' }}>
+                                                                OBSERVACIÓN PICKING
+                                                            </span>
+                                                        )}
+                                                        {item.quality_status === 'red' && (
+                                                            <span style={{ fontSize: '0.64rem', fontWeight: '800', padding: '1px 6px', borderRadius: '4px', backgroundColor: 'rgba(239, 68, 68, 0.15)', color: '#F87171', border: '1px solid rgba(239, 68, 68, 0.35)' }}>
+                                                                RECHAZO PICKING
+                                                            </span>
+                                                        )}
+                                                        {item.quality_notes && (
+                                                            <span style={{ fontSize: '0.68rem', color: 'var(--ops-text-muted)', fontStyle: 'italic' }}>
+                                                                {item.quality_notes}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                )}
+
                                                 {/* Detalle si es faltante */}
                                                 {item.is_shortage && (
                                                     <div style={{ fontSize: '0.7rem', fontWeight: '800', color: '#FCD34D', marginTop: '1px' }}>
-                                                        Agotado en Plaza · Cargado: {item.actual_quantity} {item.unit} (Faltante: {item.quantity - (item.actual_quantity || 0)} {item.unit})
+                                                        {resolveRectificationShortageRca(item.shortage_reason).label} · Cargado: {item.actual_quantity} {item.unit} (Faltante: {item.quantity - (item.actual_quantity || 0)} {item.unit})
                                                     </div>
                                                 )}
                                             </div>
@@ -959,7 +992,7 @@ export default function RouteRectificationDetailPage() {
                                                 color: item.is_shortage ? '#FBBF24' : (item.checked ? 'var(--ops-primary)' : 'var(--ops-text)'),
                                                 whiteSpace: 'nowrap'
                                             }}>
-                                                {item.is_shortage ? item.actual_quantity : (item.checked ? item.quantity : 0)} / {item.quantity} {item.unit}
+                                                {item.is_shortage ? item.actual_quantity : (item.checked ? (item.actual_quantity ?? item.quantity) : (item.initial_picked_quantity ?? 0))} / {item.quantity} {item.unit}
                                             </span>
 
                                             {/* Si NO es faltante: Botón Declarar Agotado */}
@@ -1093,7 +1126,7 @@ export default function RouteRectificationDetailPage() {
                     ) : (
                         <>
                             <AlertTriangle size={18} color="#FBBF24" />
-                            <span>FALTAN {remainingStops} {remainingStops === 1 ? 'PEDIDO' : 'PEDIDOS'} POR VALIDAR</span>
+                            <span>{remainingStops === 1 ? 'FALTA 1 PEDIDO POR VALIDAR' : `FALTAN ${remainingStops} PEDIDOS POR VALIDAR`}</span>
                         </>
                     )}
                 </div>
@@ -1608,8 +1641,22 @@ export default function RouteRectificationDetailPage() {
                                 </div>
 
                                 <div style={{ fontSize: '0.7rem', color: '#FCD34D', marginTop: '0.6rem', lineHeight: '1.3' }}>
-                                    Se insertará ticket en Calidad (RCA: <em>Desabastecimiento en Plaza</em>) imputado a Compras.<br/>
-                                    La facturación se generará por el valor neto exacto sin requerir notas crédito posteriores.
+                                    {(() => {
+                                        const rcaSummaries = Array.from(
+                                            new Set(
+                                                allShortages.map((sh: any) => {
+                                                    const rca = resolveRectificationShortageRca(sh.reason);
+                                                    return `${rca.label} → ${rca.responsibleLabel}`;
+                                                })
+                                            )
+                                        );
+                                        return (
+                                            <>
+                                                Se insertará ticket en Calidad (RCA: <em>{rcaSummaries.join(' | ')}</em>).<br/>
+                                                La facturación se generará por el valor neto exacto sin requerir notas crédito posteriores.
+                                            </>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                         )}

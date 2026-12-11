@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import { computeRoutePickingProgress } from '@/lib/ops/rectificacionHelpers';
 import { 
   ClipboardCheck, 
   Truck, 
@@ -69,7 +70,8 @@ export default function RectificacionListPage() {
                             id,
                             order_items (
                                 quantity,
-                                picked_quantity
+                                picked_quantity,
+                                quality_status
                             )
                         )
                     )
@@ -84,36 +86,13 @@ export default function RectificacionListPage() {
                     const plate = (r.vehicle_plate || '').toUpperCase().trim();
                     const driverName = r.driver_name || plateToDriver.get(plate) || 'Conductor Asignado';
                     
-                    // Calcular avance real de alistamiento (picking_pct) y pedidos listos
-                    let totalQty = 0;
-                    let totalPicked = 0;
-                    let totalOrdersCount = 0;
-                    let readyOrdersCount = 0;
-                    
-                    (r.route_stops || []).forEach((stop: any) => {
-                        if (stop.orders) {
-                            totalOrdersCount++;
-                            const items = stop.orders.order_items || [];
-                            let orderAllPicked = items.length > 0;
-                            items.forEach((item: any) => {
-                                const q = Number(item.quantity || 0);
-                                const p = Number(item.picked_quantity || 0);
-                                totalQty += q;
-                                totalPicked += Math.min(q, p);
-                                if (p < q) orderAllPicked = false;
-                            });
-                            if (orderAllPicked) readyOrdersCount++;
-                        }
-                    });
-
-                    const pickingPct = totalQty > 0 ? Math.floor((totalPicked / totalQty) * 100) : (r.status === 'ready_for_rectification' || r.status === 'rectified' ? 100 : 0);
-                    
-                    let computedStatus = r.status || 'in_picking';
-                    if (pickingPct < 100 && computedStatus !== 'rectified' && computedStatus !== 'rectifying') {
-                        computedStatus = 'in_picking';
-                    } else if (pickingPct >= 100 && computedStatus === 'in_picking') {
-                        computedStatus = 'ready_for_rectification';
-                    }
+                    const {
+                        totalQty,
+                        totalOrdersCount,
+                        readyOrdersCount,
+                        pickingPct,
+                        computedStatus,
+                    } = computeRoutePickingProgress(r.status, r.route_stops);
 
                     const effectiveTotalOrders = totalOrdersCount || r.total_orders || 0;
                     const effectiveReadyOrders =
@@ -163,6 +142,7 @@ export default function RectificacionListPage() {
     const stats = {
         total: routes.length,
         ready: routes.filter(r => (r.status === 'ready_for_rectification' || r.status === 'rectifying') && r.picking_pct === 100).length,
+        pending: routes.filter(r => r.status !== 'rectified' && r.status !== 'completed').length,
         completed: routes.filter(r => r.status === 'rectified' || r.status === 'completed').length
     };
 
@@ -264,7 +244,7 @@ export default function RectificacionListPage() {
                             transition: 'all 0.2s'
                         }}
                     >
-                        Pendientes ({stats.ready})
+                        Pendientes ({stats.pending})
                     </button>
                     <button
                         onClick={() => setActiveFilter('completed')}
@@ -305,10 +285,10 @@ export default function RectificacionListPage() {
             ) : (
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))', gap: '1.25rem' }}>
                     {filteredRoutes.map(route => {
-                        const isCompleted = route.status === 'rectified' || route.status === 'completed';
+                        const isInTransit = route.status === 'in_transit';
+                        const isCompleted = route.status === 'rectified' || route.status === 'completed' || isInTransit;
                         const isRectifying = route.status === 'rectifying';
                         const isPickingIncomplete = route.picking_pct < 100 && !isCompleted;
-                        const isReadyForRectify = (route.status === 'ready_for_rectification' || route.picking_pct === 100) && !isCompleted && !isRectifying;
                         const pct = route.total_orders > 0 ? Math.round((route.ready_orders / route.total_orders) * 100) : 0;
 
                         // Determinar texto y estilos de badge de estado
@@ -317,7 +297,12 @@ export default function RectificacionListPage() {
                         let badgeColor = '#10B981';
                         let badgeBorder = 'rgba(16, 185, 129, 0.3)';
 
-                        if (isCompleted) {
+                        if (isInTransit) {
+                            badgeLabel = 'EN RUTA';
+                            badgeBg = 'rgba(37, 99, 235, 0.15)';
+                            badgeColor = '#60A5FA';
+                            badgeBorder = 'rgba(37, 99, 235, 0.35)';
+                        } else if (isCompleted) {
                             badgeLabel = 'EN TRANSPORTE';
                             badgeBg = 'rgba(16, 185, 129, 0.15)';
                             badgeColor = '#10B981';
