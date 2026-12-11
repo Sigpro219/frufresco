@@ -865,7 +865,11 @@ export function usePickingCockpitData(params: {
                         ]);
                         if (pqrInsErr) {
                             pushToast(`Alistado guardado; aviso: PQR no creada (${pqrInsErr.message})`, 'warning');
+                        } else {
+                            pushToast(`PQR creada por faltante (-${missingQty} ${item.remisionUnit})`, 'warning');
                         }
+                    } else {
+                        pushToast(`Faltante guardado · PQR previa vigente (sin duplicar)`, 'warning');
                     }
                 }
 
@@ -908,10 +912,25 @@ export function usePickingCockpitData(params: {
                     });
                 }
 
-                pushToast(
-                    `${item.productName}: ${pickedQuantity} ${item.remisionUnit} confirmado (${item.branchName})`,
-                    'success'
-                );
+                if (qualityStatus === 'red') {
+                    pushToast(`RECHAZO registrado: ${item.productName} (${item.branchName})`, 'error');
+                } else if (qualityStatus === 'yellow') {
+                    pushToast(
+                        `Confirmado con OBSERVACIÓN: ${item.productName} (${pickedQuantity} ${item.remisionUnit})`,
+                        'warning'
+                    );
+                } else if (pickedQuantity > item.quantity) {
+                    const delta = Number((pickedQuantity - item.quantity).toFixed(2));
+                    pushToast(
+                        `Confirmado con SOBREPESO (+${delta} ${item.remisionUnit}): ${item.productName}`,
+                        'warning'
+                    );
+                } else {
+                    pushToast(
+                        `${item.productName}: ${pickedQuantity} ${item.remisionUnit} confirmado (${item.branchName})`,
+                        'success'
+                    );
+                }
                 void loadData(undefined, true);
                 return true;
             } catch (err: any) {

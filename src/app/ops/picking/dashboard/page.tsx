@@ -854,21 +854,21 @@ function PickingDashboardInner() {
                         key={`banner-${andonAlert.id}`}
                         style={{
                             position: 'fixed',
-                            top: '58px',
-                            left: '50%',
-                            transform: 'translateX(-50%)',
+                            bottom: '16px',
+                            left: '16px',
                             pointerEvents: 'none',
                             zIndex: 860,
                             backgroundColor: 'var(--ops-hud-bg)',
                             border: `2px solid ${andonAlert.accent}`,
                             color: 'var(--ops-text)',
                             borderRadius: '12px',
-                            padding: '10px 18px',
+                            padding: '10px 16px',
                             display: 'flex',
                             alignItems: 'center',
-                            gap: '12px',
+                            gap: '10px',
                             boxShadow: '0 14px 36px rgba(0,0,0,0.45)',
-                            maxWidth: '90vw',
+                            maxWidth: 'calc(100vw - 260px)',
+                            flexWrap: 'wrap',
                         }}
                     >
                         <span

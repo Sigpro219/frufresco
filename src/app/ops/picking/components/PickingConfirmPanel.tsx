@@ -133,6 +133,22 @@ export default function PickingConfirmPanel({
                         {item.quantity} {item.remisionUnit}
                     </div>
                 </div>
+                {item.pickedQuantity > 0 && item.pickedQuantity < item.quantity && item.qualityStatus !== 'red' && (
+                    <div
+                        style={{
+                            padding: '0.35rem 0.65rem',
+                            borderRadius: '8px',
+                            backgroundColor: 'var(--ops-card-partial-bg)',
+                            border: '1px solid var(--ops-card-partial-border)',
+                            color: 'var(--ops-badge-warn-text)',
+                            fontSize: '0.8rem',
+                            fontWeight: 900,
+                            fontVariantNumeric: 'tabular-nums',
+                        }}
+                    >
+                        Alistado: {item.pickedQuantity} {item.remisionUnit} · Faltan: {Number((item.quantity - item.pickedQuantity).toFixed(2))} {item.remisionUnit}
+                    </div>
+                )}
 
                 {/* Inventario vivo INV[x] + Stock Familia */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -335,7 +351,9 @@ export default function PickingConfirmPanel({
                     <span>
                         {saving
                             ? 'Guardando...'
-                            : `1-Tap Confirmar ${item.quantity} ${item.remisionUnit}`}
+                            : item.pickedQuantity > 0 && item.pickedQuantity < item.quantity && item.qualityStatus !== 'red'
+                              ? `Completar ${item.quantity} ${item.remisionUnit} (+${Number((item.quantity - item.pickedQuantity).toFixed(2))} faltantes)`
+                              : `1-Tap Confirmar ${item.quantity} ${item.remisionUnit}`}
                     </span>
                 </button>
 

@@ -97,7 +97,7 @@ export default function ClientLayout({ children, initialStorefrontConfig }: Clie
         </Suspense>
       )}
 
-      {isOpsOrAdmin && !isPrintPage && (
+      {isOpsOrAdmin && !isPrintPage && !pathname?.startsWith('/ops/picking/dashboard') && (
         <Suspense fallback={null}>
           <PQRFloatingWidget />
         </Suspense>

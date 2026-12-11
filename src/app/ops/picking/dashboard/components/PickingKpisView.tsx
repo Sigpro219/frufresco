@@ -9,6 +9,8 @@ import {
     ChevronLeft,
     ChevronRight,
     PackageX,
+    Pause,
+    Play,
     RefreshCw,
     Truck,
     Users,
@@ -40,6 +42,9 @@ export function PickingKpisView({
     onClearRelay,
 }: PickingKpisViewProps) {
     const [truckPage, setTruckPage] = useState(0);
+    const [autoRotatePaused, setAutoRotatePaused] = useState(false);
+    const [isHovered, setIsHovered] = useState(false);
+    const [manualTickReset, setManualTickReset] = useState(0);
 
     const activeTrucks = useMemo(
         () => snapshot.trucks.filter((t) => !t.isComplete),
@@ -53,12 +58,12 @@ export function PickingKpisView({
     }, [truckPage, totalTruckPages]);
 
     useEffect(() => {
-        if (totalTruckPages <= 1) return;
+        if (totalTruckPages <= 1 || autoRotatePaused || isHovered) return;
         const timer = setInterval(() => {
             setTruckPage((p) => (p + 1) % totalTruckPages);
         }, 14000);
         return () => clearInterval(timer);
-    }, [totalTruckPages]);
+    }, [totalTruckPages, autoRotatePaused, isHovered, manualTickReset]);
 
     const visibleTrucks = useMemo(() => {
         const start = truckPage * TRUCKS_PER_PAGE;
@@ -80,7 +85,7 @@ export function PickingKpisView({
             style={{
                 flex: 1,
                 overflow: 'hidden',
-                padding: '14px 16px',
+                padding: '14px 16px 48px',
                 display: 'grid',
                 gridTemplateColumns: 'minmax(0, 1.35fr) minmax(0, 1fr)',
                 gap: '14px',
@@ -88,6 +93,8 @@ export function PickingKpisView({
         >
             {/* BLOQUE 1 (IZQUIERDA): COLA DE CAMIONES EN DESPACHO */}
             <section
+                onMouseEnter={() => setIsHovered(true)}
+                onMouseLeave={() => setIsHovered(false)}
                 style={{
                     backgroundColor: 'var(--ops-surface)',
                     border: '1px solid var(--ops-border)',
@@ -129,34 +136,74 @@ export function PickingKpisView({
                             Listos: {completedTrucksCount}/{snapshot.trucks.length}
                         </span>
                         {totalTruckPages > 1 && (
-                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                 <button
-                                    onClick={() => setTruckPage((p) => (p - 1 + totalTruckPages) % totalTruckPages)}
+                                    type="button"
+                                    onClick={() => setAutoRotatePaused((v) => !v)}
+                                    title={autoRotatePaused ? 'Reanudar rotación automática (14s)' : 'Pausar rotación automática'}
                                     style={{
-                                        padding: '4px',
-                                        borderRadius: '6px',
+                                        minHeight: '36px',
+                                        padding: '0 10px',
+                                        borderRadius: '8px',
+                                        border: '1px solid var(--ops-border)',
+                                        backgroundColor: autoRotatePaused ? 'var(--ops-card-partial-bg)' : 'var(--ops-chip-bg)',
+                                        color: autoRotatePaused ? 'var(--ops-badge-warn-text)' : 'var(--ops-text)',
+                                        fontSize: '0.74rem',
+                                        fontWeight: 800,
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '4px',
+                                    }}
+                                >
+                                    {autoRotatePaused ? <Play size={13} /> : <Pause size={13} />}
+                                    <span>{autoRotatePaused ? 'Pausado' : 'Auto 14s'}</span>
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-label="Página anterior de camiones"
+                                    onClick={() => {
+                                        setTruckPage((p) => (p - 1 + totalTruckPages) % totalTruckPages);
+                                        setManualTickReset((n) => n + 1);
+                                    }}
+                                    style={{
+                                        minWidth: '36px',
+                                        minHeight: '36px',
+                                        padding: '6px',
+                                        borderRadius: '8px',
                                         border: '1px solid var(--ops-border)',
                                         backgroundColor: 'var(--ops-chip-bg)',
                                         color: 'var(--ops-text)',
                                         cursor: 'pointer',
                                         display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                     }}
                                 >
                                     <ChevronLeft size={16} />
                                 </button>
-                                <span style={{ fontSize: '0.8rem', fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+                                <span style={{ fontSize: '0.82rem', fontWeight: 800, fontVariantNumeric: 'tabular-nums', minWidth: '28px', textAlign: 'center' }}>
                                     {truckPage + 1}/{totalTruckPages}
                                 </span>
                                 <button
-                                    onClick={() => setTruckPage((p) => (p + 1) % totalTruckPages)}
+                                    type="button"
+                                    aria-label="Página siguiente de camiones"
+                                    onClick={() => {
+                                        setTruckPage((p) => (p + 1) % totalTruckPages);
+                                        setManualTickReset((n) => n + 1);
+                                    }}
                                     style={{
-                                        padding: '4px',
-                                        borderRadius: '6px',
+                                        minWidth: '36px',
+                                        minHeight: '36px',
+                                        padding: '6px',
+                                        borderRadius: '8px',
                                         border: '1px solid var(--ops-border)',
                                         backgroundColor: 'var(--ops-chip-bg)',
                                         color: 'var(--ops-text)',
                                         cursor: 'pointer',
                                         display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
                                     }}
                                 >
                                     <ChevronRight size={16} />

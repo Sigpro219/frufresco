@@ -587,8 +587,8 @@ export function PickingFidsView({
                                             borderRight: '2px solid var(--ops-border)',
                                             borderBottom: '1px solid var(--ops-border)',
                                             padding: '6px 12px',
-                                            minWidth: '290px',
-                                            maxWidth: '340px',
+                                            minWidth: '300px',
+                                            maxWidth: '380px',
                                             opacity: row.isComplete ? 0.65 : 1,
                                         }}
                                     >
@@ -598,6 +598,7 @@ export function PickingFidsView({
                                                 alignItems: 'center',
                                                 justifyContent: 'space-between',
                                                 gap: '8px',
+                                                flexWrap: 'wrap',
                                             }}
                                         >
                                             <span
@@ -610,16 +611,15 @@ export function PickingFidsView({
                                                           ? 'var(--ops-badge-danger-text)'
                                                           : 'var(--ops-text)',
                                                     textDecoration: row.isComplete ? 'line-through' : 'none',
-                                                    whiteSpace: 'nowrap',
-                                                    overflow: 'hidden',
-                                                    textOverflow: 'ellipsis',
+                                                    whiteSpace: 'normal',
+                                                    lineHeight: 1.2,
                                                 }}
                                                 title={row.product.name}
                                             >
                                                 {row.product.name}
                                             </span>
 
-                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                                                 {(() => {
                                                     const st = row.andonStatus || (row.isShortage ? (row.isOutOfStock ? 'SIN_STOCK' : 'DEFICIT') : 'STOCK_OK');
                                                     const isTransit = st === 'EN_TRANSITO';

@@ -126,6 +126,14 @@ export default function PickingAdjustDrawer({ item, saving, onClose, onConfirm }
                         </div>
                         <div style={{ fontSize: '0.8rem', color: 'var(--ops-text-muted)', fontWeight: 700 }}>
                             {item.branchName} · Pedido: {item.quantity} {item.remisionUnit}
+                            {item.pickedQuantity > 0 && (
+                                <>
+                                    {' · '}Ya alistado: {item.pickedQuantity} {item.remisionUnit}
+                                    {item.pickedQuantity < item.quantity
+                                        ? ` · Faltan: ${Number((item.quantity - item.pickedQuantity).toFixed(2))} ${item.remisionUnit}`
+                                        : ''}
+                                </>
+                            )}
                         </div>
                     </div>
                     <button

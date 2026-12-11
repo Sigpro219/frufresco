@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Package, Search, Truck, Users } from 'lucide-react';
+import { AlertOctagon, AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Package, Scale, Search, Truck, Users } from 'lucide-react';
 import type { CockpitItem, CockpitTrayKey } from '@/hooks/usePickingCockpitData';
 import {
     groupCockpitItemsByTruck,
@@ -63,6 +63,21 @@ export default function PickingTrayList({
     const renderItemCard = (item: CockpitItem) => {
         const isSelected = item.id === selectedItemId;
         const isUnassigned = item.truckKey === UNASSIGNED_TRUCK_KEY;
+        const isPartialReady =
+            !item.isComplete &&
+            item.pickedQuantity > 0 &&
+            item.pickedQuantity < item.quantity &&
+            item.qualityStatus !== 'red';
+        const missingQty = Number(Math.max(0, item.quantity - item.pickedQuantity).toFixed(2));
+        const overweightDelta =
+            item.qualityStatus === 'green' && item.pickedQuantity > item.quantity
+                ? Number((item.pickedQuantity - item.quantity).toFixed(2))
+                : 0;
+        const isWarnCard =
+            isPartialReady ||
+            (item.isComplete && (item.qualityStatus === 'yellow' || overweightDelta > 0));
+        const isRedCard = item.isComplete && item.qualityStatus === 'red';
+
         return (
             <button
                 key={item.id}
@@ -76,14 +91,24 @@ export default function PickingTrayList({
                     padding: '0.75rem 0.9rem',
                     border: isSelected
                         ? '2px solid var(--ops-accent, #10B981)'
-                        : '1px solid var(--ops-border)',
-                    backgroundColor: isSelected ? 'var(--ops-card-pending-bg)' : 'var(--ops-surface)',
+                        : isRedCard
+                          ? '1px solid var(--ops-card-danger-border)'
+                          : isWarnCard
+                            ? '1px solid var(--ops-card-partial-border)'
+                            : '1px solid var(--ops-border)',
+                    backgroundColor: isSelected
+                        ? 'var(--ops-card-pending-bg)'
+                        : isRedCard
+                          ? 'var(--ops-card-danger-bg)'
+                          : isWarnCard
+                            ? 'var(--ops-card-partial-bg)'
+                            : 'var(--ops-surface)',
                     color: 'var(--ops-text)',
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: '0.35rem',
-                    opacity: item.isComplete ? 0.72 : 1,
+                    opacity: item.isComplete ? 0.85 : 1,
                 }}
             >
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
@@ -159,7 +184,7 @@ export default function PickingTrayList({
                             whiteSpace: 'nowrap',
                         }}
                     >
-                        {item.quantity} {item.remisionUnit}
+                        {isPartialReady ? `${item.pickedQuantity}/${item.quantity} ${item.remisionUnit}` : `${item.quantity} ${item.remisionUnit}`}
                     </span>
                 </div>
 
@@ -171,7 +196,15 @@ export default function PickingTrayList({
                             {item.productName}
                         </span>
                     </div>
-                    {item.isComplete && <CheckCircle2 size={17} style={{ color: 'var(--ops-success, #10B981)', flexShrink: 0 }} />}
+                    {item.isComplete && (
+                        isRedCard ? (
+                            <AlertOctagon size={17} style={{ color: 'var(--ops-badge-danger-text)', flexShrink: 0 }} />
+                        ) : isWarnCard ? (
+                            <AlertTriangle size={17} style={{ color: 'var(--ops-badge-warn-text)', flexShrink: 0 }} />
+                        ) : (
+                            <CheckCircle2 size={17} style={{ color: 'var(--ops-pill-done-text)', flexShrink: 0 }} />
+                        )
+                    )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -179,6 +212,66 @@ export default function PickingTrayList({
                         {item.branchName}
                     </span>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {isPartialReady && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-pill-partial-bg)',
+                                    color: 'var(--ops-pill-partial-text)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 900,
+                                }}
+                            >
+                                Faltan {missingQty} {item.remisionUnit}
+                            </span>
+                        )}
+                        {item.isComplete && item.qualityStatus === 'red' && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-card-danger-bg)',
+                                    color: 'var(--ops-badge-danger-text)',
+                                    border: '1px solid var(--ops-card-danger-border)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 900,
+                                }}
+                            >
+                                RECHAZO
+                            </span>
+                        )}
+                        {item.isComplete && item.qualityStatus === 'yellow' && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-pill-partial-bg)',
+                                    color: 'var(--ops-badge-warn-text)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 900,
+                                }}
+                            >
+                                OBSERVACIÓN
+                            </span>
+                        )}
+                        {item.isComplete && overweightDelta > 0 && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-pill-partial-bg)',
+                                    color: 'var(--ops-badge-warn-text)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 900,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                }}
+                            >
+                                <Scale size={11} /> SOBREPESO +{overweightDelta}
+                            </span>
+                        )}
                         {item.usesFamilyStock && (
                             <span
                                 style={{

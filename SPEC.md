@@ -22405,3 +22405,38 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias en `tests/inventory/productFamilyHierarchy.test.ts` + smoke SQL en Sandbox.
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 613: Sprint de Deuda Técnica UX & Operación en Vivo — Cockpit Tablet (Parciales/PQR, Feedback Diferenciado) y Tablero TV (KPIs Paginación, FIDS & Cero Superposiciones)
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Aislamiento de Fase 3:** La reparación histórica de saldos negativos (`#985 -20`, `#1504 -400` de `Escenario 612`) permanece estrictamente separada en su propia migración SQL auditada.
+- **Contrato Técnico:**
+  1. **Parciales & Trazabilidad PQR (`P1-1` — `usePickingCockpitData.ts`, `PickingTrayList.tsx`, `PickingConfirmPanel.tsx`, `PickingAdjustDrawer.tsx`):**
+     - Todo `CockpitItem` en bandeja `Listos` con `pickedQuantity > 0 && pickedQuantity < quantity` (`qualityStatus !== 'red'`):
+       - En `PickingTrayList`, usa el estilo oficial `--ops-card-partial-*` / `--ops-pill-partial-*` y renderiza `{pickedQuantity}/{quantity} {remisionUnit}` más badge `Faltan {missing} {remisionUnit}`.
+       - En `PickingConfirmPanel`, muestra desglose explícito `Alistado: {picked} · Faltan: {missing}` y cambia el texto del botón `1-Tap` a `Completar {quantity} {remisionUnit} (+{missing} faltantes)` (manteniendo sobreescritura absoluta a `item.quantity`, segura para `trigger_deduct_picking`).
+       - En `PickingAdjustDrawer`, muestra en cabecera `Ya alistado: {picked} · Faltan: {missing}` cuando `pickedQuantity > 0`.
+     - En `confirmPickItem` (`usePickingCockpitData.ts`): si `pickedQuantity < item.quantity`:
+       - Al insertar una nueva PQR en `customer_service_pqrs`, emite un toast `warning` explícito: `PQR creada por faltante (-{missingQty} {unit})`.
+       - Si ya existía (`existingPqrs.length > 0`), emite toast `warning`: `Faltante guardado · PQR previa vigente (sin duplicar)`.
+  2. **Feedback Diferenciado por Estado (`P1-2` — `usePickingCockpitData.ts`, `PickingTrayList.tsx`):**
+     - Toast de `confirmPickItem`:
+       - `qualityStatus === 'red'` → `tone: 'error'`, `'RECHAZO registrado: {productName} ({branchName})'`.
+       - `qualityStatus === 'yellow'` → `tone: 'warning'`, `'Confirmado con OBSERVACIÓN: {productName} ({pickedQuantity} {unit})'`.
+       - `qualityStatus === 'green'` y `pickedQuantity > item.quantity` → `tone: 'warning'`, `'Confirmado con SOBREPESO (+{delta} {unit}): {productName}'`.
+       - `qualityStatus === 'green'` y `pickedQuantity === item.quantity` → `tone: 'success'`, `'{productName}: {pickedQuantity} {unit} confirmado ({branchName})'`.
+     - En `PickingTrayList` (`Completados` / tarjetas): usar exclusivamente tokens oficiales `--ops-card-danger-*`, `--ops-badge-danger-text`, `--ops-card-partial-*`, `--ops-badge-warn-text`, `--ops-pill-done-*` e iconos Lucide:
+       - `qualityStatus === 'red'` → `<AlertOctagon />` rojo + badge `RECHAZO`.
+       - `qualityStatus === 'yellow'` → `<AlertTriangle />` ámbar + badge `OBSERVACIÓN`.
+       - `qualityStatus === 'green'` con `pickedQuantity > quantity` → `<Scale />` ámbar + badge `SOBREPESO +{delta}`.
+       - `qualityStatus === 'green'` exacto → `<CheckCircle2 />` verde.
+  3. **Paginación `COLA DE DESPACHO` en KPIs (`P2-4` — `PickingKpisView.tsx`):**
+     - Botones `<` y `>` con `type="button"`, hitbox táctil mínimo `36×36px`, pausa de auto-rotación en `onMouseEnter`, botón `Auto 14s / Pausar` y reinicio del timer al hacer clic manual en `<` o `>`.
+  4. **Cero Superposiciones en `/ops/picking/dashboard` (`P2-5` & `P2-6`):**
+     - `src/app/ops/picking/dashboard/page.tsx`: reubicar el banner `andonAlert` a la esquina inferior izquierda (`bottom: '16px', left: '16px'`) para no obstruir jamás las cabeceras de camiones en `FIDS` ni `COLA DE DESPACHO` en `KPIs`.
+     - `PickingFidsView.tsx`: permitir en la columna producto el apilado limpio de badges críticos (`RECHAZO CALIDAD`, `INV. NEGATIVO`) debajo o en flujo `flexWrap` con ancho suficiente para no truncar nombres cortos/medios (`Manzana royal gala...`).
+     - `ClientLayout.tsx`: excluir `<PQRFloatingWidget />` cuando `pathname?.startsWith('/ops/picking/dashboard')`.
+     - `PickingKpisView.tsx`: agregar `paddingBottom: '48px'` en el contenedor principal/grid para librar limpiamente `.sf-sandbox-badge` (`SANDBOX • BD AISLADA`).
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`/ops/picking` y `/ops/picking/dashboard`) y certificación `/goldfish` Modo 2.
