@@ -12,7 +12,14 @@ import { useOpsAndonAlerts } from '@/hooks/useOpsAndonAlerts';
 import Image from 'next/image';
 import { isAbortError } from '@/lib/errorUtils';
 import { CATEGORY_MAP } from '@/lib/constants';
-import { canAccessRecepcionSupervisor, computeTargetMass, sanitizeDecimalInput } from '@/lib/ops/recepcionMassHelper';
+import {
+  canAccessRecepcionSupervisor,
+  computeTargetMass,
+  evaluateScaleAttempt,
+  isPartialSubmitBlockedByExcess,
+  matchesRecepcionSearch,
+  sanitizeDecimalInput,
+} from '@/lib/ops/recepcionMassHelper';
 import {
   addBogotaDays,
   formatBogotaDate,
@@ -80,6 +87,9 @@ interface Purchase {
     task_id?: string;
     provider_id?: string;
     pickup_dispatch_id?: string | null;
+    pickup_dispatch?: {
+        dispatch_code?: string | null;
+    } | null;
     provider?: {
         name: string;
     };
@@ -111,6 +121,7 @@ export default function ReceptionPage() {
 
     // Filter/Tab State
     const [activeTab, setActiveTab] = useState<'transport' | 'received'>('transport');
+    const [searchTerm, setSearchTerm] = useState('');
     const [targetDateLabel, setTargetDateLabel] = useState('');
 
     useEffect(() => {
@@ -248,6 +259,9 @@ export default function ReceptionPage() {
                     ),
                     provider:providers (
                         name
+                    ),
+                    pickup_dispatch:pickup_dispatches (
+                        dispatch_code
                     )
                 `)
                 .is('voided_at', null)
@@ -336,35 +350,20 @@ export default function ReceptionPage() {
         if (!selectedItem || !inputQty) return;
 
         const measured = parseFloat(inputQty);
+        if (!Number.isFinite(measured) || measured <= 0) return;
+
         // La "Verdad" es lo que recogió el transportador (si existe) o lo comprado, menos lo ya ingresado en parciales previos
         const totalExpected = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
         const expected = Math.max(0, parseFloat((totalExpected - alreadyEnteredQty).toFixed(4)));
 
-        // Tolerancia pequeña por decimales
-        const isValid = Math.abs(measured - expected) < 0.05 || measured > expected;
+        const evaluation = evaluateScaleAttempt(measured, expected, attemptCount);
 
         // Registrar intento
-        setAttemptHistory(prev => [...prev, { value: measured, status: isValid ? 'valid' : 'invalid' }]);
-
-        if (isValid) {
-            // Caso: Exacto o Exceso (Aceptable)
-            // Pasar a Calidad
-            setValidationMessage(null);
-            setAttemptCount(0); // Reset
-            // Aquí podríamos pasar directo a una vista de "Calidad",
-            // por ahora usamos un flag o estado visual en el modal
-            setValidationMessage('Cantidad Correcta. Verifique Calidad.');
-        } else {
-            // Caso: Déficit (Falta mercancía)
-            if (attemptCount === 0) {
-                setAttemptCount(1);
-                setValidationMessage('Diferencia detectada. Por favor, pese nuevamente.');
-                setInputQty(''); // Limpiar para obligar a re-escribir
-            } else {
-                // Segundo fallo: habilitar intento > 1 para confirmar parcial o rechazar
-                setAttemptCount((prev) => prev + 1);
-                setValidationMessage('Diferencia confirmada. Proceda con validación de excepción.');
-            }
+        setAttemptHistory(prev => [...prev, { value: measured, status: evaluation.attemptStatus }]);
+        setAttemptCount(evaluation.nextAttemptCount);
+        setValidationMessage(evaluation.message);
+        if (evaluation.shouldClearInput) {
+            setInputQty(''); // Limpiar para obligar a re-pesar
         }
     };
 
@@ -422,6 +421,11 @@ export default function ReceptionPage() {
                             : NaN;
                 if (!Number.isFinite(partialVal) || partialVal <= 0) {
                     showRecepcionToast('Ingresa el peso real medido en báscula antes de confirmar parcial.', 'error');
+                    setProcessing(false);
+                    return;
+                }
+                if (isPartialSubmitBlockedByExcess(partialVal, expected)) {
+                    showRecepcionToast('Un pesaje igual o superior al esperado no puede registrarse como entrega parcial. Pese nuevamente para validar exacto o excedente.', 'error');
                     setProcessing(false);
                     return;
                 }
@@ -734,6 +738,8 @@ export default function ReceptionPage() {
     });
 
     const visibleItems = permittedIncomingItems.filter(item => {
+        if (!matchesRecepcionSearch(item, searchTerm)) return false;
+
         // Special Filter: Rejecteds (Global)
         if (activeCategory === 'Rechazados') return item.status === 'received_rejected';
 
@@ -970,6 +976,71 @@ export default function ReceptionPage() {
                         {showFilterGrid ? <X size={16} /> : <LayoutGrid size={16} />}
                         <span className="hidden sm:inline">{activeCategory === 'Todas' ? 'Categorías' : activeCategory}</span>
                     </button>
+                </div>
+
+                {/* Buscador instantáneo por #ID, producto, proveedor o despacho REC-XXXX */}
+                <div style={{
+                    padding: '0 0.85rem 0.55rem',
+                    maxWidth: '960px',
+                    margin: '0 auto',
+                }}>
+                    <div style={{
+                        position: 'relative',
+                        display: 'flex',
+                        alignItems: 'center',
+                    }}>
+                        <Search
+                            size={16}
+                            style={{
+                                position: 'absolute',
+                                left: '0.85rem',
+                                color: 'var(--ops-text-muted)',
+                                pointerEvents: 'none',
+                            }}
+                        />
+                        <input
+                            type="text"
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            placeholder="Buscar #ID, producto, proveedor o REC-XXXX..."
+                            aria-label="Buscar recepción por ID, producto, proveedor o despacho"
+                            style={{
+                                width: '100%',
+                                minHeight: '44px',
+                                padding: '0.5rem 2.5rem 0.5rem 2.35rem',
+                                borderRadius: '11px',
+                                border: '1px solid var(--ops-border, #243247)',
+                                backgroundColor: 'var(--ops-chip-bg, #111927)',
+                                color: 'var(--ops-text)',
+                                fontSize: '0.85rem',
+                                fontWeight: 600,
+                                outline: 'none',
+                            }}
+                        />
+                        {searchTerm && (
+                            <button
+                                type="button"
+                                onClick={() => setSearchTerm('')}
+                                aria-label="Limpiar búsqueda"
+                                style={{
+                                    position: 'absolute',
+                                    right: '0.45rem',
+                                    minWidth: '34px',
+                                    minHeight: '34px',
+                                    borderRadius: '8px',
+                                    border: 'none',
+                                    backgroundColor: 'transparent',
+                                    color: 'var(--ops-text-muted)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                <X size={16} />
+                            </button>
+                        )}
+                    </div>
                 </div>
 
                 {showFilterGrid && (
@@ -1418,6 +1489,23 @@ export default function ReceptionPage() {
                                                         CAMIÓN EN RIESGO
                                                     </span>
                                                 )}
+                                                {item.pickup_dispatch?.dispatch_code && (
+                                                    <span style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '3px',
+                                                        padding: '0.15rem 0.5rem',
+                                                        borderRadius: '999px',
+                                                        backgroundColor: 'rgba(59, 130, 246, 0.14)',
+                                                        color: '#60A5FA',
+                                                        border: '1px solid rgba(59, 130, 246, 0.35)',
+                                                        fontSize: '0.65rem',
+                                                        fontWeight: 900,
+                                                        fontFamily: 'monospace',
+                                                    }}>
+                                                        <Truck size={11} /> {item.pickup_dispatch.dispatch_code}
+                                                    </span>
+                                                )}
                                                 {item.voucher_image_url && activeTab === 'received' && (
                                                     <button
                                                         onClick={(e) => {
@@ -1778,7 +1866,7 @@ export default function ReceptionPage() {
                                                     fontWeight: 800,
                                                 }}
                                             >
-                                                Ya ingresaron {alreadyEnteredQty.toFixed(2)} {selectedItem.product.unit_of_measure} previamente. Pesa solo el adicional (pendiente: {Math.max(0, (selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity) - alreadyEnteredQty).toFixed(2)}).
+                                                Ya ingresaron {alreadyEnteredQty.toFixed(2)} {selectedItem.product.unit_of_measure} previamente. Pesa únicamente el adicional.
                                             </div>
                                         )}
                                         <label style={{ display: 'block', fontWeight: 'bold', marginBottom: '0.5rem', color: 'var(--ops-text-muted)' }}>
@@ -1818,22 +1906,32 @@ export default function ReceptionPage() {
                                                     {validationMessage}
                                                 </div>
 
-                                                {/* Opción de Parcial Anticipado */}
-                                                <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', padding: '1rem', backgroundColor: 'rgba(245, 158, 11, 0.12)', borderRadius: '12px', border: '1px dashed #FCD34D' }}>
-                                                    <span style={{ fontSize: '0.85rem', color: '#F59E0B', fontWeight: 'bold' }}>¿Es una entrega parcial conocida?</span>
-                                                    <button
-                                                        onClick={() => handleSubmitResult('received_partial', 'Parcial confirmado por operador (Diferencia)')}
-                                                        style={{
-                                                            padding: '0.8rem 1.2rem', borderRadius: '8px',
-                                                            backgroundColor: '#F59E0B', color: 'white', border: 'none',
-                                                            fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem',
-                                                            boxShadow: '0 2px 4px rgba(245, 158, 11, 0.2)',
-                                                            display: 'inline-flex', alignItems: 'center', gap: '4px'
-                                                        }}
-                                                    >
-                                                        <AlertTriangle size={14} /> Confirmar como PARCIAL
-                                                    </button>
-                                                </div>
+                                                {/* Opción de Parcial Anticipado (oculta si el último intento fue excedente o >= esperado) */}
+                                                {(() => {
+                                                    const totalExp = selectedItem.picked_up_quantity || selectedItem.picked_quantity || selectedItem.quantity;
+                                                    const remExp = Math.max(0, parseFloat((totalExp - alreadyEnteredQty).toFixed(4)));
+                                                    const lastAttempt = attemptHistory.length > 0 ? attemptHistory[attemptHistory.length - 1].value : NaN;
+                                                    if (Number.isFinite(lastAttempt) && isPartialSubmitBlockedByExcess(lastAttempt, remExp)) {
+                                                        return null;
+                                                    }
+                                                    return (
+                                                        <div style={{ marginTop: '1rem', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.5rem', padding: '1rem', backgroundColor: 'rgba(245, 158, 11, 0.12)', borderRadius: '12px', border: '1px dashed #FCD34D' }}>
+                                                            <span style={{ fontSize: '0.85rem', color: '#F59E0B', fontWeight: 'bold' }}>¿Es una entrega parcial conocida?</span>
+                                                            <button
+                                                                onClick={() => handleSubmitResult('received_partial', 'Parcial confirmado por operador (Diferencia)')}
+                                                                style={{
+                                                                    padding: '0.8rem 1.2rem', borderRadius: '8px',
+                                                                    backgroundColor: '#F59E0B', color: 'white', border: 'none',
+                                                                    fontWeight: 'bold', cursor: 'pointer', fontSize: '0.95rem',
+                                                                    boxShadow: '0 2px 4px rgba(245, 158, 11, 0.2)',
+                                                                    display: 'inline-flex', alignItems: 'center', gap: '4px'
+                                                                }}
+                                                            >
+                                                                <AlertTriangle size={14} /> Confirmar como PARCIAL
+                                                            </button>
+                                                        </div>
+                                                    );
+                                                })()}
                                             </div>
                                         )}
 
@@ -1859,8 +1957,16 @@ export default function ReceptionPage() {
                                 ) : (
                                     // FASE 2: CALIDAD
                                     <div style={{ animation: 'fadeIn 0.3s' }}>
-                                        <div style={{ backgroundColor: 'rgba(16, 185, 129, 0.15)', color: '#10B981', padding: '1rem', borderRadius: '12px', fontWeight: 'bold', marginBottom: '2rem', textAlign: 'center' }}>
-                                            Cantidad Correcta
+                                        <div style={{
+                                            backgroundColor: validationMessage?.includes('Excedente') ? 'rgba(245, 158, 11, 0.15)' : 'rgba(16, 185, 129, 0.15)',
+                                            color: validationMessage?.includes('Excedente') ? '#F59E0B' : '#10B981',
+                                            padding: '1rem',
+                                            borderRadius: '12px',
+                                            fontWeight: 'bold',
+                                            marginBottom: '2rem',
+                                            textAlign: 'center',
+                                        }}>
+                                            {validationMessage || 'Cantidad Correcta'}
                                         </div>
 
                                         <h3 style={{ textAlign: 'center', marginBottom: '1rem', color: 'var(--ops-text)' }}>Validar Calidad</h3>

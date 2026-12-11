@@ -22267,3 +22267,31 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - Pruebas unitarias en `tests/orders/productAliasUtils.test.ts` validando `"Sandía"`/`"sandia"` → `"sandia"`, preservación de `"ñ"` (`"Piña"` → `"piña"` ≠ `"pina"`), y precedencia determinística `"sandia"` sobre `"sandía"`.
   - Limpieza de la llave `"sandía"` en `app_settings.ai_product_aliases` (PROD y Sandbox).
   - `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/orders/productAliasUtils.test.ts` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 609: Báscula Ciega sin Spoilers en Parciales, Doble Pesaje Simétrico en Excedentes y Buscador `REC-XXXX` en `/ops/recepcion`
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Enmienda Explícita al Contrato Previo:** Enmienda la sección `37.5.C.1` y el `Escenario 163`: se revoca la convalidación inmediata de excedentes en el 1er intento (`|| measured > expected`). Todo pesaje fuera de tolerancia (`|measured - expected| >= 0.05`), sea déficit o exceso, exige doble pesaje de confirmación.
+- **Contrato Técnico:**
+  1. **Cero Spoilers en Ingresos Parciales (`src/app/ops/recepcion/page.tsx`):**
+     - Cuando `alreadyEnteredQty > 0`, el banner de aviso informa únicamente lo ya ingresado (`Ya ingresaron X.XX <UOM> previamente. Pesa únicamente el adicional.`) y **prohíbe estrictamente** renderizar el saldo pendiente (`totalExpected - alreadyEnteredQty`) o `expected`.
+  2. **Doble Pesaje Simétrico & Guarda Anti-Corrupción (`src/lib/ops/recepcionMassHelper.ts` + `src/app/ops/recepcion/page.tsx`):**
+     - Tolerancia de exactitud: `|measured - expected| < 0.05` → avanza de inmediato a Fase 2 (Calidad) con `'Cantidad Correcta. Verifique Calidad.'`.
+     - **1er intento fuera de tolerancia** (`attemptCount === 0` y `|measured - expected| >= 0.05`): emite mensaje neutro sin revelar signo (`'Diferencia detectada. Por favor, pese nuevamente.'`), limpia `inputQty` e incrementa `attemptCount` a `1`.
+     - **2do intento (`attemptCount >= 1`):**
+       - Si `measured >= expected + 0.05` (excedente confirmado): conserva el 2do valor en `inputQty`, avanza a Fase 2 (Calidad) con mensaje `'Peso confirmado (Excedente). Verifique Calidad.'` (sin la palabra `'Diferencia'`) y al finalizar registra la discrepancia en `weight_discrepancies` (`pending_approval`) hacia `/ops/recepcion/supervisor`.
+       - Si `measured <= expected - 0.05` (déficit confirmado): habilita las opciones de excepción (`Recibir como PARCIAL` / `RECHAZAR TODO`).
+     - **Guarda en `handleSubmitResult('received_partial', ...)`:** Bloquea el registro de `received_partial` cuando `receivedQty >= expected - 0.05`, evitando que un excedente digitado en 1er intento pueda marcarse como parcial y corromper estado/discrepancias.
+  3. **Ergonomía en Tránsito (`REC-XXXX` + Buscador Único):**
+     - `fetchIncoming` amplía la consulta de `purchases` con `pickup_dispatch:pickup_dispatches(dispatch_code)` (manejando `null` de forma segura).
+     - Cada tarjeta renderiza el badge `REC-XXXX` cuando `pickup_dispatch?.dispatch_code` existe.
+     - La barra sticky superior incluye un buscador instantáneo único (con icono `Search` de `lucide-react` y botón limpiar `X`, altura `>= 44px`, cero emojis) que filtra `visibleItems` por `#accounting_id` (con o sin `#`), `product.name`, `provider.name` y `pickup_dispatch.dispatch_code` (`REC-XXXX`), sin alterar los contadores globales del HUD (`pendingCount`, `partialCount`, `successCount`, `rejectedCount`).
+- **Golden Cases:**
+  - `GC-609-1`: Compra con `alreadyEnteredQty > 0` no muestra cifra pendiente en el banner del modal.
+  - `GC-609-2`: Excedente en 1er intento (`expected = 40`, `measured = 42`) exige re-pesaje neutro y limpia `inputQty`; excedente en 2do intento (`42` o `43`) conserva el 2do valor, avanza a Calidad y crea 1 registro `pending_approval` en `weight_discrepancies`.
+  - `GC-609-3`: Intentar `received_partial` con `receivedQty >= expected - 0.05` es rechazado con toast claro y sin mutar BD.
+  - `GC-609-4`: Buscador filtra por `#ID`, producto, proveedor y `REC-XXXX` sin alterar contadores del HUD, y tarjetas con despacho muestran `REC-XXXX`.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/ops/recepcionScaleAndSearch.test.ts`.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`localhost:3015/ops/recepcion` y `/ops/recepcion/supervisor`) y certificación `/goldfish` Modo 2.

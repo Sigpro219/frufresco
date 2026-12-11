@@ -87,3 +87,107 @@ export function computeTargetMass(
   });
   return Math.round(norm.effectiveQty * 100) / 100;
 }
+
+export type ScaleAttemptOutcome =
+  | 'exact'
+  | 'reweigh_deficit'
+  | 'reweigh_excess'
+  | 'deficit_confirmed'
+  | 'excess_confirmed';
+
+export interface ScaleAttemptEvaluation {
+  outcome: ScaleAttemptOutcome;
+  attemptStatus: 'valid' | 'invalid';
+  nextAttemptCount: number;
+  shouldClearInput: boolean;
+  message: string;
+}
+
+/**
+ * Evalúa un pesaje ciego en báscula exigiendo doble pesaje simétrico tanto en déficit como en excedente (Escenario 609).
+ */
+export function evaluateScaleAttempt(
+  measured: number,
+  expected: number,
+  attemptCount: number
+): ScaleAttemptEvaluation {
+  const tolerance = 0.05;
+  if (Math.abs(measured - expected) < tolerance) {
+    return {
+      outcome: 'exact',
+      attemptStatus: 'valid',
+      nextAttemptCount: 0,
+      shouldClearInput: false,
+      message: 'Cantidad Correcta. Verifique Calidad.',
+    };
+  }
+
+  const isExcess = measured >= expected + tolerance;
+  if (attemptCount === 0) {
+    return {
+      outcome: isExcess ? 'reweigh_excess' : 'reweigh_deficit',
+      attemptStatus: 'invalid',
+      nextAttemptCount: 1,
+      shouldClearInput: true,
+      message: 'Diferencia detectada. Por favor, pese nuevamente.',
+    };
+  }
+
+  if (isExcess) {
+    return {
+      outcome: 'excess_confirmed',
+      attemptStatus: 'valid',
+      nextAttemptCount: attemptCount + 1,
+      shouldClearInput: false,
+      message: 'Peso confirmado (Excedente). Verifique Calidad.',
+    };
+  }
+
+  return {
+    outcome: 'deficit_confirmed',
+    attemptStatus: 'invalid',
+    nextAttemptCount: attemptCount + 1,
+    shouldClearInput: false,
+    message: 'Diferencia confirmada. Proceda con validación de excepción.',
+  };
+}
+
+/**
+ * Impide marcar una compra como received_partial si la cantidad ingresada no corresponde a un déficit real.
+ */
+export function isPartialSubmitBlockedByExcess(receivedQty: number, expected: number): boolean {
+  return receivedQty >= expected - 0.05;
+}
+
+export interface RecepcionSearchableItem {
+  product?: {
+    name?: string | null;
+    accounting_id?: number | string | null;
+  } | null;
+  provider?: {
+    name?: string | null;
+  } | null;
+  pickup_dispatch?: {
+    dispatch_code?: string | null;
+  } | null;
+}
+
+/**
+ * Filtra tarjetas de recepción por #ID contable, nombre de producto, proveedor o código REC-XXXX.
+ */
+export function matchesRecepcionSearch(item: RecepcionSearchableItem, rawQuery: string): boolean {
+  const query = String(rawQuery || '').trim().toLowerCase();
+  if (!query) return true;
+  const cleanIdQuery = query.startsWith('#') ? query.slice(1).trim() : query;
+  const accountingId = item.product?.accounting_id != null ? String(item.product.accounting_id).toLowerCase() : '';
+  const productName = String(item.product?.name || '').toLowerCase();
+  const providerName = String(item.provider?.name || '').toLowerCase();
+  const dispatchCode = String(item.pickup_dispatch?.dispatch_code || '').toLowerCase();
+
+  return (
+    (cleanIdQuery.length > 0 && accountingId.includes(cleanIdQuery)) ||
+    productName.includes(query) ||
+    providerName.includes(query) ||
+    dispatchCode.includes(query)
+  );
+}
