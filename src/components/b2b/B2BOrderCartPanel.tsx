@@ -1,0 +1,387 @@
+'use client';
+
+import React from 'react';
+import {
+    Package,
+    Trash2,
+    ShoppingCart,
+    Smile,
+    Clock,
+    HelpCircle,
+    Layers,
+    AlertTriangle,
+    CheckCircle2,
+    Zap,
+    History,
+    ArrowDownAZ,
+    Sparkles,
+    BookmarkCheck,
+} from 'lucide-react';
+import { THEME } from '@/lib/adminTheme';
+import { formatBogotaDate } from '@/lib/dateUtils';
+import { B2BOrderItem, formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
+
+interface B2BOrderCartPanelProps {
+    t: any;
+    locale: string;
+    orderItems: B2BOrderItem[];
+    displayedCartItems: B2BOrderItem[];
+    cartSortOrder: 'newest' | 'oldest' | 'alpha';
+    setCartSortOrder: (val: 'newest' | 'oldest' | 'alpha') => void;
+    historicalOrders: any[];
+    selectedHistoricalOrderId: string;
+    setSelectedHistoricalOrderId: (id: string) => void;
+    applyHistoricalOrderToCart: (ord: any) => void;
+    agreementPricesMap: Record<string, number>;
+    itemInputs: Record<string, string>;
+    setItemInputs: React.Dispatch<React.SetStateAction<Record<string, string>>>;
+    updateQuantity: (id: string, newQty: number) => void;
+    removeItem: (id: string) => void;
+    confirmClearCart: boolean;
+    handleClearOrder: () => void;
+    cartNotice: string | null;
+    canOrder: boolean;
+    isUnpricedNoAgreement: boolean;
+    submitting: boolean;
+    storeStatus: 'open' | 'vacation_preorder' | 'closed';
+    b2bCartSavedNotice: boolean;
+    handleSubmit: () => void;
+    setIsHelpModalOpen: (val: boolean) => void;
+    setSelectedCategory: (cat: string | null) => void;
+    activeProfile: any;
+    profile: any;
+}
+
+export default function B2BOrderCartPanel({
+    t,
+    locale,
+    orderItems,
+    displayedCartItems,
+    cartSortOrder,
+    setCartSortOrder,
+    historicalOrders,
+    selectedHistoricalOrderId,
+    setSelectedHistoricalOrderId,
+    applyHistoricalOrderToCart,
+    agreementPricesMap,
+    itemInputs,
+    setItemInputs,
+    updateQuantity,
+    removeItem,
+    confirmClearCart,
+    handleClearOrder,
+    cartNotice,
+    canOrder,
+    isUnpricedNoAgreement,
+    submitting,
+    storeStatus,
+    b2bCartSavedNotice,
+    handleSubmit,
+    setIsHelpModalOpen,
+    setSelectedCategory,
+    activeProfile,
+    profile,
+}: B2BOrderCartPanelProps) {
+    const activeItemsCount = orderItems.filter((i) => i.quantity > 0).length;
+    const totalSubtotal = orderItems.reduce(
+        (acc, i) => acc + Number(i.quantity || 0) * Number(i.unit_price ?? agreementPricesMap[i.product_id] ?? 0),
+        0
+    );
+    const isSubmitDisabled = !canOrder || isUnpricedNoAgreement || submitting || activeItemsCount === 0;
+
+    return (
+        <div className="b2b-cart-sidebar">
+            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, boxShadow: THEME.shadow.md, border: `1px solid ${THEME.colors.border}`, overflow: 'hidden' }}>
+                <div className="b2b-sticky-cart-header" style={{ backgroundColor: '#F8FAFC', padding: '0.55rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`, flexShrink: 0 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
+                        <h3 style={{ fontFamily: THEME.typography.fontFamilyMain, fontSize: '0.98rem', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '6px', color: THEME.colors.textMain }}>
+                            <ShoppingCart size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} /> {t.b2b.dashboard.cardTitle}
+                        </h3>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <button
+                                onClick={() => setIsHelpModalOpen(true)}
+                                title="¿Cómo funciona la autogestión de pedidos recurrentes?"
+                                style={{ padding: '0.35rem 0.55rem', borderRadius: THEME.radius.md, border: '1px solid #CBD5E1', background: '#F1F5F9', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: '800', transition: 'all 0.2s' }}
+                            >
+                                <HelpCircle size={15} strokeWidth={2.2} />
+                                <span>¿Cómo funciona?</span>
+                            </button>
+
+                            {orderItems.length > 0 && (
+                                <button
+                                    onClick={handleClearOrder}
+                                    title={confirmClearCart ? 'Haz clic de nuevo para confirmar' : 'Borrar todo el pedido y empezar de cero'}
+                                    style={{ padding: confirmClearCart ? '0.35rem 0.65rem' : '0.35rem 0.45rem', borderRadius: THEME.radius.md, border: confirmClearCart ? '1.5px solid #DC2626' : '1px solid #FCA5A5', background: confirmClearCart ? '#DC2626' : '#FEF2F2', color: confirmClearCart ? '#FFFFFF' : '#DC2626', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: '800', transition: 'all 0.2s' }}
+                                >
+                                    {confirmClearCart ? (
+                                        <>
+                                            <AlertTriangle size={13} strokeWidth={2.5} />
+                                            <span>¿Vaciar?</span>
+                                        </>
+                                    ) : (
+                                        <Trash2 size={15} strokeWidth={2} />
+                                    )}
+                                </button>
+                            )}
+                        </div>
+                    </div>
+
+                    {historicalOrders.length > 0 && (
+                        <div style={{ marginTop: '0.4rem', paddingTop: '0.4rem', borderTop: '1px solid #E2E8F0' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                <span style={{ fontSize: '0.7rem', fontWeight: '800', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
+                                    <Clock size={12} strokeWidth={2} /> Repetir Pedido:
+                                </span>
+                                <div style={{ display: 'flex', gap: '0.3rem', flex: 1, overflowX: 'auto' }}>
+                                    {historicalOrders.map((ord, idx) => {
+                                        const isSelected = selectedHistoricalOrderId === ord.id;
+                                        const dateStr = ord.created_at ? formatBogotaDate(ord.created_at, { day: 'numeric', month: 'short' }, '') : '';
+                                        return (
+                                            <button
+                                                key={ord.id}
+                                                onClick={() => {
+                                                    setSelectedHistoricalOrderId(ord.id);
+                                                    applyHistoricalOrderToCart(ord);
+                                                }}
+                                                style={{ flex: '1 0 auto', padding: '0.2rem 0.5rem', borderRadius: THEME.radius.md, border: isSelected ? '1.5px solid var(--primary)' : '1px solid #CBD5E1', backgroundColor: isSelected ? '#ECFDF5' : 'white', color: isSelected ? 'var(--primary)' : '#334155', cursor: 'pointer', textAlign: 'center', transition: 'all 0.2s', fontSize: '0.72rem', fontWeight: isSelected ? '800' : '600', display: 'flex', alignItems: 'center', gap: '4px' }}
+                                            >
+                                                <span style={{ fontFamily: 'monospace', fontWeight: '800' }}>
+                                                    #{ord.sequence_id || ord.sequence_number || historicalOrders.length - idx}
+                                                </span>
+                                                {dateStr && <span style={{ fontSize: '0.65rem', color: isSelected ? 'var(--primary)' : '#64748B' }}>({dateStr})</span>}
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            </div>
+                        </div>
+                    )}
+                </div>
+
+                {orderItems.length > 1 && (
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.35rem 1rem', backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0', fontSize: '0.7rem', flexShrink: 0 }}>
+                        <span style={{ fontWeight: '800', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <Layers size={13} style={{ color: 'var(--primary)' }} /> Ordenar insumos:
+                        </span>
+                        <div style={{ display: 'flex', gap: '4px' }}>
+                            {[
+                                { id: 'newest' as const, label: 'Último ingresado', title: 'Mostrar al inicio los insumos recién agregados al pedido', icon: <Zap size={11} strokeWidth={2.2} /> },
+                                { id: 'oldest' as const, label: 'Primero ingresado', title: 'Mostrar al inicio los primeros insumos agregados', icon: <History size={11} strokeWidth={2.2} /> },
+                                { id: 'alpha' as const, label: 'A-Z', title: 'Ordenar alfabéticamente de la A a la Z', icon: <ArrowDownAZ size={11} strokeWidth={2.2} /> },
+                            ].map((opt) => (
+                                <button
+                                    key={opt.id}
+                                    onClick={() => setCartSortOrder(opt.id)}
+                                    title={opt.title}
+                                    style={{ padding: '0.2rem 0.55rem', borderRadius: '6px', border: cartSortOrder === opt.id ? '1.5px solid var(--primary)' : '1px solid #CBD5E1', backgroundColor: cartSortOrder === opt.id ? 'var(--primary)' : 'white', color: cartSortOrder === opt.id ? 'white' : '#475569', fontSize: '0.68rem', fontWeight: cartSortOrder === opt.id ? '900' : '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', transition: 'all 0.15s ease' }}
+                                >
+                                    {opt.icon} {opt.label}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                )}
+
+                {orderItems.length > 0 ? (
+                    <div className="b2b-cart-items-wrapper" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
+                        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                            {displayedCartItems.map((item) => {
+                                const uPrice = Number(item.unit_price ?? agreementPricesMap[item.product_id] ?? 0);
+                                const itemSubtotal = item.quantity * uPrice;
+                                const pastPurchases = historicalOrders
+                                    .flatMap((o) => o.order_items || o.items || [])
+                                    .filter((i: any) => (i.product_id && i.product_id === item.product_id) || (i.product_name && i.product_name === item.product_name));
+                                const isNewItem = pastPurchases.length === 0;
+                                const totalQtyBought = pastPurchases.reduce((acc: number, curr: any) => acc + Number(curr.quantity || 0), 0);
+                                const avgQtyBought = pastPurchases.length > 0 ? totalQtyBought / pastPurchases.length : 0;
+                                const isUnusualQty = pastPurchases.length > 0 && item.quantity > avgQtyBought * 3.0;
+
+                                return (
+                                    <div key={item.id} className="cart-item-row" style={{ display: 'flex', gap: '0.6rem', padding: '0.5rem 1rem', borderBottom: '1px solid #F1F5F9', alignItems: 'center' }}>
+                                        <div style={{ width: '38px', height: '38px', backgroundColor: '#F1F5F9', borderRadius: '8px', overflow: 'hidden', flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                            {item.product_image ? (
+                                                <img src={item.product_image} alt={item.product_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                            ) : (
+                                                <Package size={16} color="#94A3B8" />
+                                            )}
+                                        </div>
+
+                                        <div style={{ flex: 1, minWidth: 0 }}>
+                                            <h4
+                                                title={locale === 'en' ? item.product_name_en || item.product_name : item.product_name}
+                                                style={{ fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '800', fontSize: '0.84rem', margin: 0, color: 'var(--text-main)', letterSpacing: '-0.01em', lineHeight: '1.2', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                                            >
+                                                {locale === 'en' ? item.product_name_en || item.product_name : item.product_name}
+                                            </h4>
+                                            {item.variant_label && (
+                                                <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '600', marginTop: '1px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                    {item.variant_label}
+                                                </span>
+                                            )}
+                                            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', alignItems: 'center', marginTop: '2px' }}>
+                                                <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600', fontVariantNumeric: 'tabular-nums' }}>
+                                                    ${formatB2BPrice(uPrice)} / {item.unit}
+                                                </span>
+                                                {isNewItem && (
+                                                    <span style={{ fontSize: '0.6rem', fontWeight: '800', color: '#6D28D9', backgroundColor: '#F3E8FF', padding: '1px 5px', borderRadius: '4px', border: '1px solid #DDD6FE', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+                                                        <Sparkles size={10} strokeWidth={2} /> Nuevo
+                                                    </span>
+                                                )}
+                                                {isUnusualQty && (
+                                                    <span style={{ fontSize: '0.6rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '1px 5px', borderRadius: '4px', border: '1px solid #FDE68A', display: 'inline-flex', alignItems: 'center', gap: '2px' }} title={`Promedio histórico: ~${avgQtyBought.toFixed(1)} ${item.unit}`}>
+                                                        <AlertTriangle size={10} strokeWidth={2} /> Inusual (~{Math.round(avgQtyBought)} {item.unit})
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexShrink: 0 }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.2rem', backgroundColor: '#F8FAFC', padding: '1px 3px', borderRadius: '7px', border: '1px solid #CBD5E1', flexShrink: 0 }}>
+                                                <button
+                                                    onClick={() => updateQuantity(item.id, Math.max(0, Math.round((item.quantity - 1) * 10) / 10))}
+                                                    style={{ width: '22px', height: '22px', borderRadius: '5px', border: 'none', backgroundColor: 'white', cursor: 'pointer', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s', fontWeight: '900', color: 'var(--text-main)', boxShadow: '0 1px 2px rgba(0,0,0,0.05)' }}
+                                                >
+                                                    −
+                                                </button>
+
+                                                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', padding: '0 2px' }}>
+                                                    <input
+                                                        type="text"
+                                                        inputMode="decimal"
+                                                        value={itemInputs[item.id] !== undefined ? itemInputs[item.id] : String(item.quantity).replace('.', ',')}
+                                                        onChange={(e) => {
+                                                            const val = e.target.value.replace(/[^0-9.,]/g, '').replace('.', ',');
+                                                            setItemInputs((prev) => ({ ...prev, [item.id]: val }));
+                                                            const num = parseFloat(val.replace(',', '.'));
+                                                            if (!isNaN(num) && num >= 0) {
+                                                                updateQuantity(item.id, num);
+                                                            }
+                                                        }}
+                                                        onBlur={() => {
+                                                            const currentStr = itemInputs[item.id] !== undefined ? itemInputs[item.id] : String(item.quantity).replace('.', ',');
+                                                            const num = parseFloat(currentStr.replace(',', '.')) || 0;
+                                                            updateQuantity(item.id, num);
+                                                            setItemInputs((prev) => {
+                                                                const copy = { ...prev };
+                                                                delete copy[item.id];
+                                                                return copy;
+                                                            });
+                                                        }}
+                                                        style={{ width: '38px', border: 'none', textAlign: 'center', fontWeight: '900', fontSize: '0.8rem', color: 'var(--primary)', fontFamily: 'var(--font-outfit), sans-serif', outline: 'none', backgroundColor: 'transparent' }}
+                                                    />
+                                                    <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#64748B', paddingRight: '2px' }}>{item.unit}</span>
+                                                </div>
+
+                                                <button
+                                                    onClick={() => updateQuantity(item.id, Math.round((item.quantity + 1) * 10) / 10)}
+                                                    style={{ width: '22px', height: '22px', borderRadius: '5px', border: 'none', backgroundColor: 'var(--primary)', color: 'white', cursor: 'pointer', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s', boxShadow: '0 1px 2px rgba(0,0,0,0.1)', fontWeight: '900' }}
+                                                >
+                                                    +
+                                                </button>
+                                            </div>
+
+                                            <span style={{ minWidth: '68px', textAlign: 'right', fontSize: '0.82rem', fontWeight: '900', color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
+                                                ${formatB2BPrice(itemSubtotal)}
+                                            </span>
+
+                                            <button
+                                                onClick={() => removeItem(item.id)}
+                                                style={{ background: 'none', border: 'none', color: '#EF4444', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                                                title={t.b2b.dashboard.remove}
+                                            >
+                                                <Trash2 size={15} strokeWidth={2} />
+                                            </button>
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <div style={{ flexShrink: 0, padding: '0.6rem 1rem', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <span style={{ fontSize: '0.85rem', fontWeight: '800', color: 'var(--text-main)' }}>
+                                Total Subtotal <span style={{ fontSize: '0.74rem', fontWeight: '700', color: '#64748B' }}>({activeItemsCount} insumos)</span>:
+                            </span>
+                            <span style={{ fontSize: '1.08rem', fontWeight: '900', color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
+                                ${formatB2BPrice(totalSubtotal)}
+                            </span>
+                        </div>
+
+                        <div style={{ flexShrink: 0, padding: '0 1rem 0.65rem', textAlign: 'center', backgroundColor: '#F8FAFC', borderRadius: `0 0 ${THEME.radius.lg} ${THEME.radius.lg}` }}>
+                            {activeItemsCount === 0 && (
+                                <p style={{ color: '#DC2626', fontSize: '0.8rem', fontWeight: '600', marginBottom: '0.75rem', backgroundColor: '#FEF2F2', padding: '0.5rem', borderRadius: '8px', border: '1px solid #FEE2E2', display: 'inline-block' }}>
+                                    {t.b2b.dashboard.minQtyWarning}
+                                </p>
+                            )}
+                            {cartNotice && (
+                                <div style={{ padding: '0.6rem 0.8rem', borderRadius: '10px', backgroundColor: '#FEF2F2', border: '1.5px solid #FCA5A5', color: '#991B1B', fontSize: '0.82rem', fontWeight: '700', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '6px', textAlign: 'left' }}>
+                                    <AlertTriangle size={16} style={{ flexShrink: 0, color: '#DC2626' }} />
+                                    <span>{cartNotice}</span>
+                                </div>
+                            )}
+                            <button
+                                onClick={handleSubmit}
+                                disabled={isSubmitDisabled}
+                                className="btn-premium"
+                                style={{ width: '100%', fontSize: '0.9rem', padding: '0.6rem 1rem', backgroundColor: isSubmitDisabled ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)', color: 'white', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', border: storeStatus === 'closed' ? '1px solid #F59E0B' : 'none', borderRadius: 'var(--radius-full)', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '900', boxShadow: '0 8px 16px rgba(26, 77, 46, 0.2)' }}
+                            >
+                                {submitting ? (
+                                    t.b2b.dashboard.submitting
+                                ) : storeStatus === 'closed' ? (
+                                    b2bCartSavedNotice ? (
+                                        <>
+                                            <CheckCircle2 size={18} strokeWidth={2.5} color="#34D399" /> Pedido Guardado para la Reapertura
+                                        </>
+                                    ) : (
+                                        <>
+                                            <BookmarkCheck size={18} strokeWidth={2.5} color="#FDE68A" /> Guardar mi Pedido para la Reapertura
+                                        </>
+                                    )
+                                ) : (
+                                    <>
+                                        <ShoppingCart size={18} strokeWidth={2.5} /> {t.b2b.dashboard.finishOrder}
+                                    </>
+                                )}
+                            </button>
+                        </div>
+                    </div>
+                ) : (
+                    <div style={{ padding: '4rem 2rem', textAlign: 'center' }}>
+                        <div style={{ backgroundColor: '#F3F4F6', width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
+                            <Package size={32} color="#94A3B8" />
+                        </div>
+                        <p style={{ fontSize: '0.95rem', color: 'var(--text-muted)', marginBottom: '1.5rem', fontWeight: '500' }}>
+                            {t.b2b.dashboard.emptyOrder}
+                        </p>
+                        <button onClick={() => setSelectedCategory('FR')} className="btn btn-primary" style={{ padding: '0.6rem 1.5rem', fontSize: '0.85rem' }}>
+                            {t.b2b.dashboard.exploreCatalog}
+                        </button>
+                    </div>
+                )}
+            </div>
+
+            <div style={{ marginTop: '0.55rem', backgroundColor: 'white', borderRadius: 'var(--radius-lg)', padding: '0.5rem 0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+                    <Smile size={16} color="var(--primary)" strokeWidth={2.5} style={{ flexShrink: 0 }} />
+                    <div style={{ minWidth: 0 }}>
+                        <h3 style={{ fontFamily: 'var(--font-outfit), sans-serif', fontSize: '0.82rem', fontWeight: '800', margin: 0, color: 'var(--text-main)' }}>
+                            {t.b2b.dashboard.specialReqTitle}
+                        </h3>
+                        <p title={t.b2b.dashboard.specialReqDesc} style={{ margin: 0, fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {t.b2b.dashboard.specialReqDesc}
+                        </p>
+                    </div>
+                </div>
+                <a
+                    href={`https://wa.me/573015421761?text=${encodeURIComponent(`Hola Servicio al Cliente (Investments Cortés SAS), requiero asistencia comercial para la cuenta ${activeProfile?.company_name || activeProfile?.contact_name || profile?.company_name || 'B2B'} en FruFresco.`)}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="btn-premium"
+                    style={{ backgroundColor: '#075e54', color: 'white', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem', fontWeight: '800', textDecoration: 'none', padding: '0.42rem 0.9rem', borderRadius: 'var(--radius-full)', fontSize: '0.74rem', fontFamily: 'var(--font-outfit), sans-serif', boxShadow: '0 2px 6px rgba(7, 94, 84, 0.15)', whiteSpace: 'nowrap', flexShrink: 0 }}
+                >
+                    {t.b2b.dashboard.whatsappBtn}
+                </a>
+            </div>
+        </div>
+    );
+}

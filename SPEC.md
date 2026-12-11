@@ -21788,17 +21788,32 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 595: Desmantelamiento Modular de `b2b/dashboard/page.tsx` en Subcomponentes `<= 600` Líneas (Zero-Drift Refactor)
-- **Estado del Contrato:** `⏸️ DIFERIDO POST-PUSH 594 (Pendiente parche de hooks, CSS y split de modales tras Veto Goldfish)`
-- **Objetivo:** Reducir el archivo monolito `src/app/b2b/dashboard/page.tsx` (~5.100 líneas) cumpliendo la regla `Thin UI <= 600 líneas` por vista/componente sin alterar ni una sola regla de negocio, props de API ni comportamiento visual del Escenario 594.
-- **Arquitectura de Extracción (`src/components/b2b/`):**
-  1. `src/components/b2b/B2BInvoicesTab.tsx` *(<= 250L — extrae bloque `activeTab === 'invoices'`)*
-  2. `src/components/b2b/B2BConsumptionTab.tsx` *(<= 600L — extrae bloque `activeTab === 'consumption'` incluyendo gráfica SVG y tabla Pareto)*
-  3. `src/components/b2b/B2BAgreementsTab.tsx` *(<= 450L — extrae bloque `activeTab === 'agreements'`)*
-  4. `src/components/b2b/B2BCratesTab.tsx` *(<= 450L — extrae bloque `activeTab === 'crates'` con `cratesInfo` y Kardex `asset_movements`)*
-  5. `src/components/b2b/B2BOrderCatalogPanel.tsx` + `src/components/b2b/B2BOrderCartPanel.tsx` *(<= 600L c/u — divide `activeTab === 'order'` entre catálogo/buscador/repetición histórica y carrito/fecha/botón `canOrder`)*
-  6. `src/components/b2b/B2BDashboardModals.tsx` *(<= 600L — extrae modales auxiliares: detalle factura, detalle acuerdo, ayuda, producto/calibres, resumen de pedido y solicitud de recogida de canastillas)*
-  7. `src/app/b2b/dashboard/page.tsx` *(orquestador liviano <= 600L que conserva estado compartido, fetches autenticados de Escenario 594 y renderizado condicional de tabs y modales)*
-- **Invariantes de Refactor (Cero Deriva):**
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Objetivo:** Reducir el archivo monolito `src/app/b2b/dashboard/page.tsx` (~5.116 líneas) cumpliendo estrictamente `<= 600 líneas` por archivo sin alterar ni una sola regla de negocio, props de API ni comportamiento visual del Escenario 594.
+- **Arquitectura de Extracción (`<= 600` líneas por archivo):**
+  1. **Tipos, Helpers & CSS:**
+     - `src/lib/b2b/b2bDashboardTypes.ts` *(34L <= 150L — `B2BOrderItem`, `B2BCratesInfo`, `B2BConsumptionKpis`, `formatB2BPrice`, `formatB2BQuantity`)*
+     - `src/app/b2b/dashboard/b2bDashboard.css` *(208L <= 250L — extrae `<style jsx global>` de `L4621–L4830`)*
+  2. **Custom Hooks (Estado, Fetches y Mutaciones):**
+     - `src/hooks/useB2BDashboardData.ts` *(535L <= 550L — `'use client';` + auth/membresías, `isStaffInspector`, `canOrder`, `agreements`, `invoices`, `consumption`, `cratesInfo`, `scarcityLockedMap`, `storeStatus`, `onSubmitCratePickup`)*
+     - `src/hooks/useB2BCatalogSearch.ts` *(270L — `'use client';` + búsqueda omnibox, fetch por categoría, `searchDropdownResults`, `handleSearchKeyDown`, `catalogSearchInputRef`, `searchItemRefs`)*
+     - `src/hooks/useB2BCartAndSearch.ts` *(490L <= 550L — `'use client';` + carrito `orderItems`, `displayedCartItems`, `confirmModalAdd`, `handleSubmit`, `handleFinalSubmit`, `firstOptionSelectRef`, `modalInputRef`, `modalConfirmBtnRef`, `modalCancelBtnRef`)*
+  3. **Pestañas & Subcomponentes Presentacionales (`src/components/b2b/`):**
+     - `src/components/b2b/B2BCatalogSearchBar.tsx` *(413L <= 600L — barra de búsqueda omnibox + dropdown con `catalogSearchInputRef` y `searchItemRefs` + categorías)*
+     - `src/components/b2b/B2BOrderCatalogPanel.tsx` *(373L <= 500L — catálogo por categoría, historial rápido y tarjetas de producto)*
+     - `src/components/b2b/B2BOrderCartPanel.tsx` *(387L <= 590L — carrito, alertas y botón protegido por `canOrder`)*
+     - `src/components/b2b/B2BInvoicesTab.tsx` *(246L <= 250L — historial de facturas/pedidos y botón PQRS)*
+     - `src/components/b2b/B2BConsumptionChart.tsx` *(297L <= 320L — gráfica SVG interactiva y KPIs de consumo)*
+     - `src/components/b2b/B2BConsumptionTab.tsx` *(290L <= 350L — filtros de rango y tabla Pareto sin `sku`)*
+     - `src/components/b2b/B2BAgreementsTab.tsx` *(414L <= 450L — acuerdos vigentes y tabla de precios)*
+     - `src/components/b2b/B2BCratesTab.tsx` *(226L <= 280L — KPIs con `cratesInfo` y Kardex `asset_movements`)*
+  4. **Modales Desacoplados (`src/components/b2b/`):**
+     - `src/components/b2b/B2BProductModal.tsx` *(383L <= 420L — calibres/presentaciones usando `firstOptionSelectRef`, `modalInputRef`, `modalConfirmBtnRef`, `modalCancelBtnRef`)*
+     - `src/components/b2b/B2BOrderSummaryModal.tsx` *(340L <= 420L — resumen final y confirmación `handleFinalSubmit`)*
+     - `src/components/b2b/B2BAuxModals.tsx` *(326L <= 380L — ayuda, solicitud de recogida vía callback `onSubmitCratePickup` sin `supabase` en JSX, más render de `B2BReportNoveltyModal`, detalle factura y detalle acuerdo)*
+  5. **Orquestador (`src/app/b2b/dashboard/page.tsx`):** *(577L <= 600L — conecta los hooks, renderiza header/selector contextual/cintillo solo lectura, pestaña activa y modales, importando `b2bDashboard.css`)*.
+- **Invariantes de Refactor & Atlas:**
   - Prohibido cambiar endpoints, payloads o permisos de `Escenario 594` (`canOrder`, `isStaffInspector`, `b2bMemberships`, `cratesInfo`, `POST /api/b2b/orders/create`).
   - Cero `sku` en UI, cero emojis (solo `lucide-react`), cero `new Date().toISOString().split('T')[0]`.
-  - Verificación obligatoria: `npx.cmd tsc --noEmit` (`EXIT 0`), `npm.cmd run audit:dates` (`0` violaciones) y verificación de conteo de líneas (`<= 600` líneas por componente nuevo/refactorizado).
+  - Actualizar `SYSTEM_ATLAS.md` mapeando `Escenario 594` y `Escenario 595` en el dominio B2B/Comercial.
+  - Verificación obligatoria: `npx.cmd tsc --noEmit` (`EXIT 0`), `npm.cmd run audit:dates` (`0` violaciones), conteo físico de líneas `<= 600` en todos los archivos nuevos/refactorizados, y smoke test en vivo en `localhost:3001`.

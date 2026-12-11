@@ -1,0 +1,208 @@
+.cart-container,
+.nav-mobile-actions a[href="/checkout"] {
+    display: none !important;
+}
+.b2b-dashboard-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 1.25rem;
+    width: 100%;
+    max-width: 1600px;
+    margin: 0 auto;
+}
+@media (max-width: 1023px) {
+    .b2b-dashboard-grid {
+        grid-template-columns: 1fr !important;
+    }
+    .b2b-focus-controls {
+        display: none !important;
+    }
+    .b2b-catalog-container,
+    .b2b-cart-sidebar {
+        min-width: 0;
+        width: 100%;
+    }
+}
+@media (max-width: 768px) {
+    .b2b-main-container {
+        padding: 0.5rem 0.65rem 1.25rem !important;
+    }
+    .b2b-dashboard-grid {
+        gap: 1rem !important;
+    }
+    .b2b-dashboard-main input,
+    .b2b-dashboard-main select,
+    .b2b-dashboard-main textarea {
+        font-size: 16px !important;
+    }
+    .b2b-search-dropdown {
+        width: min(340px, calc(100vw - 2.5rem)) !important;
+        max-width: calc(100vw - 2.5rem) !important;
+    }
+    .b2b-tab-navigation {
+        gap: 4px !important;
+        overflow-x: auto !important;
+        max-width: 100% !important;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+    }
+    .b2b-tab-navigation::-webkit-scrollbar {
+        display: none;
+    }
+    .b2b-tab-navigation button {
+        min-height: 44px !important;
+        padding: 0.5rem 0.75rem !important;
+        font-size: 0.8rem !important;
+    }
+    .b2b-tab-button {
+        padding: 0.5rem 0.25rem !important;
+    }
+    .b2b-tab-icon {
+        display: none !important;
+    }
+    .b2b-catalog-container {
+        max-height: 680px;
+        display: flex;
+        flex-direction: column;
+        overflow: visible;
+    }
+    .b2b-catalog-container > div:last-child {
+        flex: 1;
+        overflow-y: auto !important;
+    }
+    .b2b-cart-sidebar {
+        display: flex;
+        flex-direction: column;
+    }
+    .b2b-cart-sidebar > div:first-child {
+        max-height: 580px;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    .b2b-cart-items-wrapper {
+        flex: 1;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+    }
+    .b2b-cart-items-wrapper > div:first-child {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto !important;
+    }
+    /* Tablas Responsivas */
+    .b2b-responsive-card {
+        padding: 1rem !important;
+    }
+    .b2b-responsive-card table th, 
+    .b2b-responsive-card table td {
+        font-size: 0.75rem !important;
+        padding: 0.6rem 0.5rem !important;
+    }
+    .b2b-responsive-card table th {
+        font-weight: 800 !important;
+    }
+    .b2b-responsive-card table td button {
+        font-size: 0.75rem !important;
+    }
+    .b2b-responsive-card h2 {
+        font-size: 1.15rem !important;
+    }
+    .b2b-responsive-card p {
+        font-size: 0.8rem !important;
+    }
+}
+@media (min-width: 1024px) {
+    .b2b-dashboard-grid {
+        grid-template-columns: 1.5fr 1fr;
+        align-items: start;
+    }
+    /* Columna 1 (Catálogo) con altura adaptativa al Viewport */
+    .b2b-catalog-container {
+        height: calc(100dvh - 175px);
+        max-height: calc(100dvh - 175px);
+        min-height: 480px;
+        display: flex;
+        flex-direction: column;
+        overflow: visible;
+        position: relative;
+        box-sizing: border-box;
+    }
+    /* Cuerpo scrolleable de productos en Columna 1 (1) */
+    .b2b-catalog-container > div:last-child {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto !important;
+        padding: 0.85rem 1rem;
+    }
+    /* Contenedor de la Columna 2 (Carrito + Soporte) */
+    .b2b-cart-sidebar {
+        height: calc(100dvh - 175px);
+        max-height: calc(100dvh - 175px);
+        min-height: 480px;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        box-sizing: border-box;
+    }
+    /* Carrito con altura flexible y contenida */
+    .b2b-cart-sidebar > div:first-child {
+        flex: 1;
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+        position: relative;
+        box-sizing: border-box;
+    }
+    /* Sección compacta de Soporte WhatsApp */
+    .b2b-cart-sidebar > div:last-child {
+        height: auto;
+        min-height: 0;
+        margin-top: 0.55rem !important;
+        box-sizing: border-box;
+        flex-shrink: 0;
+    }
+    .b2b-sticky-catalog-header {
+        position: relative;
+        z-index: 100;
+        background-color: white;
+        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+        border-bottom: 1px solid var(--border);
+    }
+    .b2b-sticky-cart-header {
+        position: relative;
+        z-index: 10;
+        background-color: #F8FAFC;
+        border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+        border-bottom: 1px solid var(--border);
+    }
+}
+@media print {
+    body * {
+        visibility: hidden;
+    }
+    #printable-summary-modal, #printable-summary-modal * {
+        visibility: visible;
+    }
+    #printable-summary-modal {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        max-width: 100% !important;
+        box-shadow: none !important;
+        padding: 0 !important;
+        margin: 0 !important;
+        background: white !important;
+    }
+    .no-print, .btn {
+        display: none !important;
+    }
+     /* Force table scroll area to expand */
+    #printable-summary-modal > div:nth-child(2) {
+        overflow: visible !important;
+        border: none !important;
+    }
+}

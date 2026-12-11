@@ -1,0 +1,535 @@
+'use client';
+
+import { useRef, useEffect, useState, useMemo, useCallback } from 'react';
+import { useRouter } from 'next/navigation';
+import { useAuth } from '@/lib/authContext';
+import { supabase } from '@/lib/supabase';
+import { isAbortError } from '@/lib/errorUtils';
+import {
+    calculateStandardMinDeliveryDate,
+    isValidDeliveryDate,
+    parseStoreVacationConfig,
+    StoreVacationConfig,
+} from '@/lib/colombianHolidays';
+import { B2BConsumptionKpis, B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
+
+export type B2BTab = 'order' | 'invoices' | 'consumption' | 'agreements' | 'crates';
+
+export function useB2BDashboardData() {
+    const { user, profile, loading: authLoading } = useAuth();
+    const router = useRouter();
+
+    const isMounted = useRef(true);
+    useEffect(() => {
+        isMounted.current = true;
+        return () => { isMounted.current = false; };
+    }, []);
+
+    const [loading, setLoading] = useState(true);
+    const [activeTab, setActiveTab] = useState<B2BTab>('order');
+    const [deliveryDate, setDeliveryDate] = useState('');
+    const [minDeliveryDate, setMinDeliveryDate] = useState('');
+    const [storeStatus, setStoreStatus] = useState<'open' | 'vacation_preorder' | 'closed'>('open');
+    const [vacationConfig, setVacationConfig] = useState<StoreVacationConfig | null>(null);
+    const [allowSundays, setAllowSundays] = useState<boolean>(false);
+    const [allowHolidays, setAllowHolidays] = useState<boolean>(false);
+
+    const [simulatedClientId, setSimulatedClientId] = useState<string>('');
+    const [simulatedProfiles, setSimulatedProfiles] = useState<any[]>([]);
+    const [isStaffInspector, setIsStaffInspector] = useState<boolean>(false);
+    const [b2bMemberships, setB2bMemberships] = useState<any[]>([]);
+    const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+
+    const [agreementPricesMap, setAgreementPricesMap] = useState<Record<string, number>>({});
+    const [isUnpricedNoAgreement, setIsUnpricedNoAgreement] = useState<boolean>(false);
+    const [historicalOrders, setHistoricalOrders] = useState<any[]>([]);
+    const [selectedHistoricalOrderId, setSelectedHistoricalOrderId] = useState<string>('');
+    const [initialCartSeed, setInitialCartSeed] = useState<{
+        order: any | null;
+        pricesMap: Record<string, number>;
+        fallbackProducts: any[];
+    } | null>(null);
+
+    const [invoices, setInvoices] = useState<any[]>([]);
+    const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
+
+    const [consumptionData, setConsumptionData] = useState<any[]>([]);
+    const [isLoadingConsumption, setIsLoadingConsumption] = useState(false);
+    const [consumptionHistory, setConsumptionHistory] = useState<any[]>([]);
+    const [consumptionKpis, setConsumptionKpis] = useState<B2BConsumptionKpis>({
+        totalCop: 0,
+        totalKg: 0,
+        totalSavingsCop: 0,
+        avgPrice: 0,
+    });
+    const [consumptionTimeRange, setConsumptionTimeRange] = useState<'30days' | '3months' | 'all'>('all');
+    const [activeHoverPoint, setActiveHoverPoint] = useState<any | null>(null);
+
+    const [agreements, setAgreements] = useState<any[]>([]);
+    const [isLoadingAgreements, setIsLoadingAgreements] = useState(false);
+    const [agreementSearchTerm, setAgreementSearchTerm] = useState<string>('');
+
+    const [cratesInfo, setCratesInfo] = useState<B2BCratesInfo>({ crateBalance: 0, needsCrates: true });
+    const [crateMovements, setCrateMovements] = useState<any[]>([]);
+    const [isLoadingCrateMovements, setIsLoadingCrateMovements] = useState(false);
+    const [isPickupModalOpen, setIsPickupModalOpen] = useState(false);
+    const [pickupQuantity, setPickupQuantity] = useState<number>(1);
+    const [pickupNotes, setPickupNotes] = useState('');
+    const [isSubmittingPickup, setIsSubmittingPickup] = useState(false);
+
+    const [scarcityLockedMap, setScarcityLockedMap] = useState<
+        Record<string, { id: string; sku: string; name: string; disabledAt: string; message: string; disabledBy: string }>
+    >({});
+
+    useEffect(() => {
+        const fetchScarcity = async () => {
+            try {
+                const { data } = await supabase
+                    .from('app_settings')
+                    .select('value')
+                    .eq('key', 'scarcity_locked_skus')
+                    .limit(1);
+                if (data && data.length > 0 && data[0].value && isMounted.current) {
+                    setScarcityLockedMap(JSON.parse(data[0].value));
+                }
+            } catch (e) {
+                console.error('Error fetching scarcity_locked_skus in b2b dashboard:', e);
+            }
+        };
+        fetchScarcity();
+    }, []);
+
+    const activeMembership = useMemo(() => {
+        if (!b2bMemberships || b2bMemberships.length === 0) return null;
+        return b2bMemberships.find((m: any) => m.profile_id === simulatedClientId) || b2bMemberships[0];
+    }, [b2bMemberships, simulatedClientId]);
+
+    const activeProfile = useMemo(() => {
+        if (isStaffInspector) {
+            return simulatedProfiles.find((p) => p.id === simulatedClientId) || null;
+        }
+        if (activeMembership) {
+            return {
+                ...profile,
+                id: activeMembership.profile_id,
+                company_name: activeMembership.company_name,
+                nit: activeMembership.nit,
+                is_corporate_parent: activeMembership.is_corporate_parent,
+                parent_id: activeMembership.parent_id,
+            };
+        }
+        return profile;
+    }, [isStaffInspector, simulatedProfiles, simulatedClientId, activeMembership, profile]);
+
+    const canOrder = useMemo(() => {
+        if (isStaffInspector) return false;
+        if (activeMembership) return Boolean(activeMembership.can_order);
+        return profile?.role === 'b2b_client';
+    }, [isStaffInspector, activeMembership, profile?.role]);
+
+    const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+        const { data: { session } } = await supabase.auth.getSession();
+        const token = session?.access_token;
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    }, []);
+
+    useEffect(() => {
+        if (!user) return;
+        let cancelled = false;
+        const loadB2BContext = async () => {
+            try {
+                const headers = await getAuthHeaders();
+                const res = await fetch('/api/b2b/memberships?me=true', { headers });
+                if (!res.ok || cancelled) return;
+                const json = await res.json();
+                if (cancelled || !isMounted.current) return;
+
+                const staffFlag = Boolean(json.isStaffInspector);
+                const memberships: any[] = Array.isArray(json.memberships) ? json.memberships : [];
+                setIsStaffInspector(staffFlag);
+                setB2bMemberships(memberships);
+
+                if (staffFlag) {
+                    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+                    const inspectId = params?.get('inspectClientId') || '';
+                    const clientsRes = await fetch('/api/b2b/memberships', { headers });
+                    if (clientsRes.ok && isMounted.current) {
+                        const clientsJson = await clientsRes.json();
+                        const realClients: any[] = clientsJson.clients || [];
+                        setSimulatedProfiles(realClients);
+                        if (inspectId) {
+                            setSimulatedClientId(inspectId);
+                        } else if (realClients.length > 0 && !simulatedClientId) {
+                            setSimulatedClientId(realClients[0].id);
+                        }
+                    }
+                } else if (memberships.length > 0) {
+                    setSimulatedClientId(memberships[0].profile_id);
+                } else if (profile && profile.role !== 'b2b_client') {
+                    router.push('/');
+                }
+            } catch (e) {
+                console.warn('Error cargando contexto B2B:', e);
+            }
+        };
+        loadB2BContext();
+        return () => { cancelled = true; };
+    }, [user?.id, profile?.role]);
+
+    useEffect(() => {
+        if (!authLoading && !user) {
+            console.log('Acceso no autorizado: redirigiendo a login');
+            router.push('/login?redirect=/b2b/dashboard');
+        }
+    }, [authLoading, user, router]);
+
+    useEffect(() => {
+        const controller = new AbortController();
+
+        const calculateTime = async (signal?: AbortSignal) => {
+            try {
+                const { data: settingsData } = await supabase
+                    .from('app_settings')
+                    .select('key, value')
+                    .in('key', [
+                        'enable_cutoff_rules',
+                        'cutoff_hour_public',
+                        'allow_sunday_deliveries',
+                        'allow_holiday_deliveries',
+                        'store_status',
+                        'store_vacation_config',
+                    ])
+                    .abortSignal(signal as any);
+
+                if (!isMounted.current) return;
+
+                const cutoffEnabled = settingsData?.find((s) => s.key === 'enable_cutoff_rules')?.value !== 'false';
+                const cutoffHourRaw = settingsData?.find((s) => s.key === 'cutoff_hour_public')?.value;
+                const cutoffHour = cutoffHourRaw ? parseInt(cutoffHourRaw, 10) || 17 : 17;
+                const sundaysAllowed = settingsData?.find((s) => s.key === 'allow_sunday_deliveries')?.value === 'true';
+                const holidaysAllowed = settingsData?.find((s) => s.key === 'allow_holiday_deliveries')?.value === 'true';
+                const rawStatus = settingsData?.find((s) => s.key === 'store_status')?.value;
+                const parsedVac = parseStoreVacationConfig(settingsData?.find((s) => s.key === 'store_vacation_config')?.value);
+
+                setAllowSundays(sundaysAllowed);
+                setAllowHolidays(holidaysAllowed);
+                setVacationConfig(parsedVac);
+                if (rawStatus === 'closed' || rawStatus === 'vacation_preorder' || rawStatus === 'open') {
+                    setStoreStatus(rawStatus);
+                }
+
+                const minDateStr = calculateStandardMinDeliveryDate(
+                    cutoffEnabled,
+                    cutoffHour,
+                    sundaysAllowed,
+                    holidaysAllowed,
+                    parsedVac
+                );
+
+                if (isMounted.current) {
+                    setMinDeliveryDate(minDateStr);
+                    setDeliveryDate((prev) =>
+                        !prev || prev < minDateStr || !isValidDeliveryDate(prev, sundaysAllowed, holidaysAllowed, parsedVac).valid
+                            ? minDateStr
+                            : prev
+                    );
+                }
+            } catch (err) {
+                if (isAbortError(err)) return;
+                console.error('Error calculating time:', err);
+            }
+        };
+
+        calculateTime(controller.signal);
+        const timer = setInterval(() => calculateTime(controller.signal), 60000);
+        return () => {
+            clearInterval(timer);
+            controller.abort();
+        };
+    }, []);
+
+    useEffect(() => {
+        const controller = new AbortController();
+
+        const fetchInitialOrdersAndAgreement = async () => {
+            if (!user) return;
+
+            try {
+                const targetProfileId = activeProfile?.id || user.id;
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+
+                let pricesMap: Record<string, number> = {};
+                let noAgreementFlag = false;
+                if (targetProfileId) {
+                    try {
+                        const res = await fetch(
+                            `/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`
+                        );
+                        if (res.ok) {
+                            const json = await res.json();
+                            pricesMap = json.contractPrices || {};
+                            noAgreementFlag = Boolean(json.isUnpricedNoAgreement);
+                        } else {
+                            const fallbackRes = await fetch(
+                                `/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                                { headers: authHeaders }
+                            );
+                            if (fallbackRes.ok) {
+                                const fbJson = await fallbackRes.json();
+                                pricesMap = fbJson.pricesMap || {};
+                            }
+                        }
+                    } catch (e) {
+                        console.warn('API agreement fetch error:', e);
+                    }
+                }
+                if (isMounted.current) {
+                    setAgreementPricesMap(pricesMap);
+                    setIsUnpricedNoAgreement(noAgreementFlag);
+                }
+
+                let recentOrders: any[] = [];
+                if (targetProfileId) {
+                    try {
+                        const res = await fetch(
+                            `/api/b2b/orders?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                            { headers: authHeaders }
+                        );
+                        if (res.ok) {
+                            const json = await res.json();
+                            recentOrders = json.orders || [];
+                        }
+                    } catch (e) {
+                        console.warn('API orders fetch error:', e);
+                    }
+                }
+
+                if (recentOrders && recentOrders.length > 0 && isMounted.current) {
+                    setHistoricalOrders(recentOrders);
+                    const firstOrder = recentOrders[0];
+                    setSelectedHistoricalOrderId(firstOrder.id);
+                    setInitialCartSeed({ order: firstOrder, pricesMap, fallbackProducts: [] });
+                } else {
+                    const { data: topProducts } = await supabase
+                        .from('products')
+                        .select('id, name, name_en, unit_of_measure, image_url')
+                        .eq('is_active', true)
+                        .limit(10);
+
+                    if (topProducts && isMounted.current) {
+                        setInitialCartSeed({ order: null, pricesMap, fallbackProducts: topProducts });
+                    }
+                }
+
+                if (isMounted.current) setLoading(false);
+            } catch (err) {
+                if (isAbortError(err)) return;
+                console.error('Error fetching initial orders:', err);
+                if (isMounted.current) setLoading(false);
+            }
+        };
+
+        fetchInitialOrdersAndAgreement();
+        return () => controller.abort();
+    }, [user, activeProfile?.id]);
+
+    useEffect(() => {
+        if (activeTab !== 'invoices') return;
+        const fetchInvoices = async () => {
+            setIsLoadingInvoices(true);
+            try {
+                const targetProfileId = activeProfile?.id || user?.id;
+                if (!targetProfileId) {
+                    setIsLoadingInvoices(false);
+                    return;
+                }
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/invoices?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) setInvoices(json.invoices || []);
+                } else if (isMounted.current) {
+                    setInvoices([]);
+                }
+            } catch (err) {
+                console.error('Error fetching invoices:', err);
+            } finally {
+                if (isMounted.current) setIsLoadingInvoices(false);
+            }
+        };
+        fetchInvoices();
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+
+    useEffect(() => {
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (activeTab !== 'consumption' || !targetProfileId) return;
+        const fetchConsumption = async () => {
+            setIsLoadingConsumption(true);
+            try {
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(
+                    `/api/b2b/consumption?clientId=${encodeURIComponent(targetProfileId)}&timeRange=${consumptionTimeRange}${branchQuery}`,
+                    { headers: authHeaders }
+                );
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) {
+                        setConsumptionHistory(json.history || []);
+                        setConsumptionData(json.topProducts || []);
+                        setConsumptionKpis(json.kpis || { totalCop: 0, totalKg: 0, totalSavingsCop: 0, avgPrice: 0 });
+                    }
+                }
+            } catch (err) {
+                console.error('Error fetching consumption:', err);
+            } finally {
+                if (isMounted.current) setIsLoadingConsumption(false);
+            }
+        };
+        fetchConsumption();
+    }, [activeTab, activeProfile?.id, user?.id, consumptionTimeRange, selectedBranchId]);
+
+    useEffect(() => {
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (activeTab !== 'agreements' || !targetProfileId) return;
+        const fetchAgreements = async () => {
+            setIsLoadingAgreements(true);
+            try {
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) setAgreements(json.agreements || []);
+                } else if (isMounted.current) {
+                    setAgreements([]);
+                }
+            } catch (err) {
+                console.warn('[agreements] API error:', err);
+                if (isMounted.current) setAgreements([]);
+            } finally {
+                if (isMounted.current) setIsLoadingAgreements(false);
+            }
+        };
+        fetchAgreements();
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+
+    useEffect(() => {
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (activeTab !== 'crates' || !targetProfileId) return;
+        const fetchCrateMovements = async () => {
+            setIsLoadingCrateMovements(true);
+            try {
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/crates?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) {
+                        setCrateMovements(json.movements || []);
+                        setCratesInfo({
+                            crateBalance: Number(json.crateBalance || 0),
+                            needsCrates: json.needsCrates !== false,
+                        });
+                    }
+                }
+            } catch (err) {
+                console.error('Error en fetchCrateMovements:', err);
+            } finally {
+                if (isMounted.current) setIsLoadingCrateMovements(false);
+            }
+        };
+        fetchCrateMovements();
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+
+    const onSubmitCratePickup = useCallback(async () => {
+        setIsSubmittingPickup(true);
+        try {
+            const clientId = activeProfile?.id || user?.id;
+            const clientName = (activeProfile as any)?.company_name || (activeProfile as any)?.contact_name || 'Cliente B2B';
+
+            await supabase.from('customer_service_pqrs').insert({
+                client_id: clientId,
+                type: 'peticion',
+                category: 'logistica',
+                priority: pickupQuantity > 20 ? 'urgent' : 'medium',
+                subject: `[Logística] Recogida de ${pickupQuantity} Canastillas Vacías - ${clientName}`,
+                description: `El cliente solicita recolección de ${pickupQuantity} canastillas vacías en comodato.\nSaldo en custodia: ${cratesInfo.crateBalance} und.\nInstrucciones: ${pickupNotes || 'Sin instrucciones adicionales'}.\nDirección: ${(activeProfile as any)?.address || 'Sede principal'}.`,
+                status: 'pending',
+            });
+
+            (window as any).showToast?.(
+                `Solicitud radicada con éxito. Programaremos la recolección de las ${pickupQuantity} canastillas en tu próximo despacho.`,
+                'success'
+            );
+            setIsPickupModalOpen(false);
+            setPickupNotes('');
+        } catch (err: any) {
+            console.error('Error enviando solicitud de recogida:', err);
+            (window as any).showToast?.('Error al radicar solicitud: ' + (err.message || 'Intente nuevamente'), 'error');
+        } finally {
+            setIsSubmittingPickup(false);
+        }
+    }, [activeProfile, user?.id, pickupQuantity, pickupNotes, cratesInfo.crateBalance]);
+
+    return {
+        user,
+        profile,
+        authLoading,
+        loading,
+        activeTab,
+        setActiveTab,
+        deliveryDate,
+        setDeliveryDate,
+        minDeliveryDate,
+        storeStatus,
+        vacationConfig,
+        allowSundays,
+        allowHolidays,
+        simulatedClientId,
+        setSimulatedClientId,
+        simulatedProfiles,
+        isStaffInspector,
+        b2bMemberships,
+        selectedBranchId,
+        setSelectedBranchId,
+        activeMembership,
+        activeProfile,
+        canOrder,
+        getAuthHeaders,
+        agreementPricesMap,
+        isUnpricedNoAgreement,
+        historicalOrders,
+        selectedHistoricalOrderId,
+        setSelectedHistoricalOrderId,
+        initialCartSeed,
+        invoices,
+        isLoadingInvoices,
+        consumptionData,
+        isLoadingConsumption,
+        consumptionHistory,
+        consumptionKpis,
+        consumptionTimeRange,
+        setConsumptionTimeRange,
+        activeHoverPoint,
+        setActiveHoverPoint,
+        agreements,
+        isLoadingAgreements,
+        agreementSearchTerm,
+        setAgreementSearchTerm,
+        cratesInfo,
+        crateMovements,
+        isLoadingCrateMovements,
+        isPickupModalOpen,
+        setIsPickupModalOpen,
+        pickupQuantity,
+        setPickupQuantity,
+        pickupNotes,
+        setPickupNotes,
+        isSubmittingPickup,
+        onSubmitCratePickup,
+        scarcityLockedMap,
+    };
+}
