@@ -6,6 +6,7 @@ import { verifySessionAndPermission } from '@/lib/auth';
 import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { resolveInitialInventory } from '@/lib/inventory/resolveInitialInventory';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 type ShortageBody =
   | {
@@ -389,11 +390,7 @@ export async function POST(request: Request) {
       ok: true,
       status: nextStatus,
     });
-  } catch (err: any) {
-    console.error('[api/ops/compras/shortage] Error inesperado:', err);
-    return NextResponse.json(
-      { error: err?.message || 'Error interno procesando escasez' },
-      { status: 500 }
-    );
+  } catch (err: unknown) {
+    return captureApiFailure(err, '/api/ops/compras/shortage', { module: 'compras' });
   }
 }

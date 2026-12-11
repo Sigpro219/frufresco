@@ -1,4 +1,11 @@
+import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
+import {
+    buildTelemetryFingerprint,
+    extractTelemetryErrorDetails,
+    generateShortTraceCode,
+    sanitizeTelemetryPayload,
+} from './telemetryUtils';
 
 export type ServerBlackBoxSource = 'api' | 'ops';
 export type ServerBlackBoxSeverity = 'fatal' | 'error' | 'warning';
@@ -14,58 +21,43 @@ export interface ServerBlackBoxReportInput {
     metadata?: Record<string, unknown>;
 }
 
-const RECENT_SERVER_ERRORS = new Map<string, number>();
+const RECENT_SERVER_ERRORS = new Map<string, { timestamp: number; traceCode: string }>();
 const DEDUP_WINDOW_MS = 15_000;
-
-function extractServerErrorDetails(error: unknown): { message: string; stack: string | null } {
-    if (error instanceof Error) {
-        return {
-            message: error.message || error.name || 'Unknown Server Error',
-            stack: error.stack ? error.stack.slice(0, 4000) : null,
-        };
-    }
-    if (typeof error === 'object' && error !== null) {
-        const record = error as Record<string, unknown>;
-        const msg =
-            (typeof record.message === 'string' && record.message) ||
-            (typeof record.error_description === 'string' && record.error_description) ||
-            JSON.stringify(record).slice(0, 1000);
-        return {
-            message: msg,
-            stack: typeof record.stack === 'string' ? record.stack.slice(0, 4000) : null,
-        };
-    }
-    return {
-        message: String(error || 'Unknown Server Error').slice(0, 1000),
-        stack: null,
-    };
-}
 
 /**
  * Caja Negra Forense Server-Side ($0 Supabase native).
  * Registra fallos críticos de APIs en `public.system_telemetry_errors` sin lanzar excepciones.
+ * Retorna un traceCode corto legible en planta (ej. `GF-8492`).
  */
-export async function reportServerErrorToBlackBox(input: ServerBlackBoxReportInput): Promise<void> {
+export async function reportServerErrorToBlackBox(input: ServerBlackBoxReportInput): Promise<string> {
+    const fallbackCode = generateShortTraceCode();
     try {
-        const { message, stack } = extractServerErrorDetails(input.error);
+        const { message, stack } = extractTelemetryErrorDetails(input.error, 'Unknown Server Error');
+        const source = input.source || 'api';
         const route = input.route || 'server';
         const moduleName = input.module || 'unknown';
-        const dedupKey = `${moduleName}|${route}|${message.slice(0, 160)}`;
+        const fingerprint = buildTelemetryFingerprint(source, `${moduleName}|${route}`, message);
 
         const now = Date.now();
-        const lastSeen = RECENT_SERVER_ERRORS.get(dedupKey);
-        if (lastSeen && now - lastSeen < DEDUP_WINDOW_MS) {
-            return;
+        const lastSeen = RECENT_SERVER_ERRORS.get(fingerprint);
+        if (lastSeen && now - lastSeen.timestamp < DEDUP_WINDOW_MS) {
+            return lastSeen.traceCode;
         }
-        RECENT_SERVER_ERRORS.set(dedupKey, now);
+
+        const traceCode = fallbackCode;
+        RECENT_SERVER_ERRORS.set(fingerprint, { timestamp: now, traceCode });
         if (RECENT_SERVER_ERRORS.size > 100) {
             const firstKey = RECENT_SERVER_ERRORS.keys().next().value;
             if (firstKey) RECENT_SERVER_ERRORS.delete(firstKey);
         }
 
+        const sanitizedMeta = input.metadata
+            ? (sanitizeTelemetryPayload(input.metadata) as Record<string, unknown>)
+            : {};
+
         const admin = createAdminClient();
         const payload = {
-            source: input.source || 'api',
+            source,
             severity: input.severity || 'error',
             module: moduleName,
             route: route.slice(0, 300),
@@ -73,10 +65,15 @@ export async function reportServerErrorToBlackBox(input: ServerBlackBoxReportInp
             error_stack: stack,
             user_id: input.userId || null,
             user_role: input.userRole || null,
-            metadata: input.metadata || {},
+            metadata: {
+                ...sanitizedMeta,
+                traceCode,
+                fingerprint,
+            },
         };
 
         console.error('[GembaServerBlackBox]', {
+            traceCode,
             source: payload.source,
             severity: payload.severity,
             module: payload.module,
@@ -85,7 +82,44 @@ export async function reportServerErrorToBlackBox(input: ServerBlackBoxReportInp
         });
 
         await admin.from('system_telemetry_errors').insert(payload);
+        return traceCode;
     } catch {
         // Silencioso por contrato: la Caja Negra jamás debe tumbar una respuesta HTTP
+        return fallbackCode;
     }
+}
+
+/**
+ * Wrapper estándar para bloques catch de endpoints Next.js (/api/ops/*).
+ */
+export async function captureApiFailure(
+    err: unknown,
+    route: string,
+    context?: {
+        module?: string;
+        source?: ServerBlackBoxSource;
+        userId?: string | null;
+        userRole?: string | null;
+        payload?: unknown;
+    }
+) {
+    const traceCode = await reportServerErrorToBlackBox({
+        source: context?.source || 'ops',
+        severity: 'error',
+        module: context?.module || route,
+        route,
+        error: err,
+        userId: context?.userId,
+        userRole: context?.userRole,
+        metadata: context?.payload ? { payload: context.payload } : undefined,
+    });
+
+    const { message } = extractTelemetryErrorDetails(err, 'Ocurrió un fallo inesperado procesando la operación.');
+    return NextResponse.json(
+        {
+            error: message,
+            traceCode,
+        },
+        { status: 500 }
+    );
 }

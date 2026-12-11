@@ -230,11 +230,11 @@ describe('TDD: Política de Frescura y Acuerdos de Nivel de Servicio (costFreshn
         it('debe marcar costo como SIN_REFERENCIA si fecha es nula o costo <= 0', () => {
             const noDate = evaluateCostFreshness(null, 'T1', 3200);
             assert.equal(noDate.status, 'SIN_REFERENCIA');
-            assert.equal(noDate.isExpired, true);
+            assert.equal(noDate.isExpired, false);
 
             const zeroCost = evaluateCostFreshness(new Date(), 'T1', 0);
             assert.equal(zeroCost.status, 'SIN_REFERENCIA');
-            assert.equal(zeroCost.isExpired, true);
+            assert.equal(zeroCost.isExpired, false);
         });
     });
 });

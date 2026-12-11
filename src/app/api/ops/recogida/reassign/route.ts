@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { sendPickupDispatchPush, verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
 import { canReassignDispatchStatus } from '@/lib/ops/recogidaHelpers';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export async function POST(request: Request) {
   try {
@@ -90,9 +91,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, dispatch: updated, push: pushResult });
   } catch (err: unknown) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Error reasignando despacho' },
-      { status: 500 }
-    );
+    return captureApiFailure(err, '/api/ops/recogida/reassign', { module: 'recogida' });
   }
 }

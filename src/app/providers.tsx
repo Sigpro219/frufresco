@@ -6,6 +6,7 @@ import { useEffect } from 'react';
 import dynamic from 'next/dynamic';
 import { usePathname } from 'next/navigation';
 import { isAbortError } from '../lib/errorUtils';
+import { reportErrorToBlackBox } from '../lib/telemetry/gembaBlackBox';
 
 const APIProvider = dynamic(
     () => import('@vis.gl/react-google-maps').then((m) => m.APIProvider),
@@ -56,6 +57,16 @@ export function Providers({ children }: { children: React.ReactNode }) {
             return false;
         };
 
+        const isKnownBenignNoise = (error: unknown) => {
+            const msg = String((error as any)?.message || error || '').toLowerCase();
+            return (
+                msg.includes('failed to fetch') ||
+                msg.includes('maps.googleapis.com') ||
+                msg.includes('google maps javascript api') ||
+                msg.includes('resizeobserver loop')
+            );
+        };
+
         const onUnhandledRejection = (event: PromiseRejectionEvent) => {
             if (handleAuthError(event.reason)) {
                 event.preventDefault();
@@ -65,6 +76,15 @@ export function Providers({ children }: { children: React.ReactNode }) {
             if (handleAbortError(event.reason)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
+                return;
+            }
+            if (event.reason && !isKnownBenignNoise(event.reason)) {
+                reportErrorToBlackBox({
+                    source: 'client',
+                    severity: 'error',
+                    module: 'unhandledrejection',
+                    error: event.reason,
+                });
             }
         };
 
@@ -77,6 +97,17 @@ export function Providers({ children }: { children: React.ReactNode }) {
             if (handleAbortError(event.error) || handleAbortError(event.message)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
+                return;
+            }
+            const errPayload = event.error || event.message;
+            if (errPayload && !isKnownBenignNoise(errPayload)) {
+                reportErrorToBlackBox({
+                    source: 'client',
+                    severity: 'error',
+                    module: 'window-error',
+                    error: errPayload,
+                    metadata: event.filename ? { filename: event.filename, lineno: event.lineno } : undefined,
+                });
             }
         };
 

@@ -26,7 +26,8 @@ describe('Recogidas Rail Engine & RBAC Helpers (Escenario 562)', () => {
     assert.equal(isWarehouseCollaboratorRole('TESORERO'), false);
     assert.equal(isWarehouseCollaboratorRole('LIDER DE CARTERA'), false);
     assert.equal(isWarehouseCollaboratorRole('LIDER DE FACTURACION'), false);
-    assert.equal(isWarehouseCollaboratorRole('sys_admin'), false);
+    // Escenario 598: sys_admin habilitado para operar/auditar recogida en planta
+    assert.equal(isWarehouseCollaboratorRole('sys_admin'), true);
     assert.equal(isWarehouseCollaboratorRole('b2b_client'), false);
 
     // Usuario con otro cargo pero con permiso explícito ops.recogida sí entra

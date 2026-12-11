@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
 import { mergeWarehouseOperators } from '@/lib/ops/recogidaHelpers';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export async function GET(request: Request) {
   try {
@@ -34,7 +35,6 @@ export async function GET(request: Request) {
     const operators = mergeWarehouseOperators(collaborators || [], profiles || []);
     return NextResponse.json({ operators });
   } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : 'Error interno cargando operadores de bodega';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    return captureApiFailure(err, '/api/ops/recogida/operators', { module: 'recogida' });
   }
 }

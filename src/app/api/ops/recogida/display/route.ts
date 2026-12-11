@@ -5,6 +5,7 @@ import { verifySessionAndRole } from '@/lib/auth';
 import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
 import { verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
 import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 import {
   RecogidaPurchase,
   estimatePurchaseWeightKg,
@@ -249,10 +250,7 @@ export async function GET(request: Request) {
       }),
     });
   } catch (err: unknown) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Error consultando tablero de planta' },
-      { status: 500 }
-    );
+    return captureApiFailure(err, '/api/ops/recogida/display [GET]', { module: 'recogida' });
   }
 }
 
@@ -291,9 +289,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, token });
   } catch (err: unknown) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Error generando enlace de tablet' },
-      { status: 500 }
-    );
+    return captureApiFailure(err, '/api/ops/recogida/display [POST]', { module: 'recogida' });
   }
 }

@@ -1,0 +1,46 @@
+name: Delta CoreTech CI Gatekeeper
+
+on:
+  push:
+    branches: [main, liard]
+  pull_request:
+    branches: [main, liard]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-gate:
+    name: Poka-Yoke Static, BDD-Guard & Unit Suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 with NPM Cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install Dependencies (Clean CI)
+        run: npm ci --prefer-offline --no-audit
+
+      - name: Anti-Evasion Check (Git Conflict Markers)
+        run: |
+          if grep -rn "<<<<<<< HEAD" src/; then
+            echo "ERROR FATAL: Marcadores de conflicto Git detectados en src/"
+            exit 1
+          fi
+
+      - name: Step 1 - TypeScript Strict Compiler (tsc --noEmit)
+        run: npx tsc --noEmit
+
+      - name: Step 2 - Business Invariants & Bogota Date Guard
+        run: node scripts/bdd-guard.mjs
+
+      - name: Step 3 - Headless Unit Test Suite
+        run: npm test

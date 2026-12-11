@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { verifySessionAndRole } from '@/lib/auth';
 import { createAdminClient } from '@/lib/supabase';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export async function POST(request: Request) {
   try {
@@ -56,9 +57,6 @@ export async function POST(request: Request) {
 
     return NextResponse.json({ ok: true, dispatch: updated });
   } catch (err: unknown) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Error aceptando despacho' },
-      { status: 500 }
-    );
+    return captureApiFailure(err, '/api/ops/recogida/accept', { module: 'recogida' });
   }
 }

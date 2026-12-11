@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase';
 import { estimatePurchaseWeightKg } from '@/lib/ops/recogidaWaveEngine';
 import { mergePostponedNotes } from '@/lib/ops/recogidaHelpers';
 import { sendPickupDispatchPush, verifyRecogidaDispatcher } from '@/lib/ops/recogidaPush';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export async function POST(request: Request) {
   try {
@@ -119,9 +120,6 @@ export async function POST(request: Request) {
       push: pushResult,
     });
   } catch (err: unknown) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Error asignando paquete' },
-      { status: 500 }
-    );
+    return captureApiFailure(err, '/api/ops/recogida/assign', { module: 'recogida' });
   }
 }
