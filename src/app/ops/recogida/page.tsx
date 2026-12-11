@@ -1978,7 +1978,7 @@ export default function RecogidaPage() {
                   Nuevo Paquete Asignado
                 </div>
                 <div style={{ fontSize: '1.2rem', fontWeight: 900, fontVariantNumeric: 'tabular-nums' }}>
-                  {pendingMyDispatch.dispatch_code} · {pendingMyDispatch.total_estimated_kg} kg ({pendingMyDispatch.item_count} ítems)
+                  {pendingMyDispatch.dispatch_code} · {Math.round(Number(pendingMyDispatch.total_estimated_kg || 0) * 10) / 10} kg ({pendingMyDispatch.item_count} ítems)
                 </div>
               </div>
             </div>

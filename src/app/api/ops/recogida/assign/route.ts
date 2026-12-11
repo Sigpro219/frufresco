@@ -31,7 +31,7 @@ export async function POST(request: Request) {
 
     const { data: availablePurchases, error: fetchErr } = await admin
       .from('purchases')
-      .select('id, quantity, picked_up_quantity, purchase_unit, status, pickup_dispatch_id, notes')
+      .select('id, quantity, picked_up_quantity, purchase_unit, status, pickup_dispatch_id, notes, product:products(weight_kg)')
       .in('id', purchaseIds)
       .eq('status', 'pending_pickup')
       .is('pickup_dispatch_id', null)
@@ -51,8 +51,11 @@ export async function POST(request: Request) {
     const validIds = availablePurchases.map((p) => p.id);
     const totalEstimatedKg =
       Math.round(
-        availablePurchases.reduce((acc, p) => acc + estimatePurchaseWeightKg(p, false), 0) * 100
-      ) / 100;
+        availablePurchases.reduce((acc, p) => {
+          const prod = Array.isArray(p.product) ? p.product[0] : p.product;
+          return acc + estimatePurchaseWeightKg({ ...p, product: prod || null }, false);
+        }, 0) * 10
+      ) / 10;
     const itemCount = availablePurchases.length;
     const dispatchCode = `REC-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const tripId = crypto.randomUUID();
