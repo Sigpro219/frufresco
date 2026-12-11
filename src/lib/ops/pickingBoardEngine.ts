@@ -142,6 +142,7 @@ export interface CellProductRow {
     supplyStage?: SupplyStage | null;
     transitLabel?: string | null;
     andonStatus?: FidsAndonStatus;
+    isNegativeStock: boolean;
     isOutOfStock: boolean;
     isShortage: boolean;
     isPlazaShortage?: boolean;
@@ -198,6 +199,19 @@ export interface StockShortageItem {
     deficit: number;
 }
 
+export interface NegativeStockItem {
+    productId: string;
+    accountingId?: number | string | null;
+    name: string;
+    cellName: string;
+    unit: string;
+    currentStock: number;
+    pendingDemand: number;
+    andonStatus: FidsAndonStatus;
+    transitLabel?: string | null;
+    isComplete: boolean;
+}
+
 export interface QualityAlertItem {
     productId: string;
     productName: string;
@@ -216,6 +230,7 @@ export interface PickingBoardSnapshot {
     cells: CellSummary[];
     colorTeams: ColorTeamSummary[];
     relayRecommendations: RelayRecommendation[];
+    negativeStocks: NegativeStockItem[];
     stockShortages: StockShortageItem[];
     qualityAlerts: QualityAlertItem[];
     globalStats: {
@@ -736,6 +751,7 @@ export function computePickingBoardSnapshot(params: {
 
     // 4. Agrupar productos por célula canónica + detectar quiebres reales de stock (con conservación de masa padre-hijo y tránsito)
     const cellProdMap = new Map<string, CellProductRow[]>();
+    const negativeStocks: NegativeStockItem[] = [];
     const stockShortages: StockShortageItem[] = [];
     const productById = new Map<string, RawPickingProduct>();
 
@@ -835,7 +851,23 @@ export function computePickingBoardSnapshot(params: {
             andonStatus = 'RESPALDO_FAMILIA';
         }
 
+        const isNegativeStock = currentStock < 0;
         const isShortage = !isComplete && hasOwnOrFamilyDeficit && andonStatus !== 'EN_TRANSITO';
+
+        if (isNegativeStock) {
+            negativeStocks.push({
+                productId: prod.id,
+                accountingId: prod.accounting_id ?? null,
+                name: prod.name,
+                cellName,
+                unit: prod.unit_of_measure || 'Kg',
+                currentStock,
+                pendingDemand: pendingQty,
+                andonStatus,
+                transitLabel,
+                isComplete,
+            });
+        }
 
         if (isShortage) {
             stockShortages.push({
@@ -863,6 +895,7 @@ export function computePickingBoardSnapshot(params: {
             supplyStage: stageRes?.stage ?? null,
             transitLabel,
             andonStatus,
+            isNegativeStock,
             isOutOfStock,
             isShortage,
             isPlazaShortage,
@@ -1014,6 +1047,7 @@ export function computePickingBoardSnapshot(params: {
         }
     }
 
+    negativeStocks.sort((a, b) => a.currentStock - b.currentStock);
     stockShortages.sort((a, b) => b.deficit - a.deficit);
     qualityAlerts.sort((a, b) => (a.severity === b.severity ? 0 : a.severity === 'red' ? -1 : 1));
 
@@ -1030,6 +1064,7 @@ export function computePickingBoardSnapshot(params: {
         cells,
         colorTeams,
         relayRecommendations,
+        negativeStocks,
         stockShortages,
         qualityAlerts,
         globalStats: {

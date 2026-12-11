@@ -12935,8 +12935,8 @@ Para erradicar la dispersión, la pérdida de contexto entre sesiones y la apert
      - Los registros de `product_nicknames` (apodos y notas informales del cliente) existen **estrictamente como referencia visual informativa** en el modal de selección de producto (`<NOTA INFORMAL DEL CLIENTE (SIN ESTRUCTURAR)>`).
      - Queda terminantemente prohibido que las notas o apodos del cliente viajen automáticamente o de forma invisible al pedido o a la sábana física de alistamiento sin la intervención deliberada del operador.
      - Es potestad exclusiva de la persona que monta el pedido evaluar dicha referencia y, de manera consciente y excepcional, decidir si aplica una opción estructurada del catálogo o si digita la instrucción física en el campo **"Nota de Alistamiento (Excepcional)"** (`selected_options.nota_alistamiento`).
-  2. **Inmutabilidad y Pureza en Piso de Bodega (`alistamiento-print/page.tsx`):**
-     - La planilla física de alistamiento de bodega **NUNCA** consulta `product_nicknames` ni ejecuta resoluciones implícitas por su cuenta.
+  2. **Inmutabilidad y Pureza en Piso de Bodega (`alistamiento-print/page.tsx`) — *Enmendado por Escenario 607*:**
+     - *(Enmienda H9 / Escenario 607):* Para `preferred_options` estructuradas (ej. `Maduración: "Pintón"`), Alistamiento, Compras e Impresión de Compras comparten el helper único `resolveEffectiveSelectedOptions`, respetando siempre el opt-out explícito (`_preferred_applied: true` o clave presente en `selected_options`). Se mantiene intacta la prohibición de inyectar textos libres informales sin estructura.
      - El **Badge 2** (fondo pizarra `#F1F5F9`, borde `#94A3B8`, tipografía negrita `#0F172A`, 6.5pt) se renderiza **única y exclusivamente** si el ítem de la orden contiene una nota física formal (`selected_options.nota_alistamiento`) ingresada deliberadamente por el operador.
      - Si el operador no digitó nota excepcional de alistamiento, el Badge 2 permanece estrictamente vacío (`undefined`), erradicando ruidos en bodega y garantizando que el personal de piso solo reciba instrucciones validadas y aprobadas.
   3. **Aislamiento en Ingesta Masiva (`processRawImportItems`):**
@@ -22201,3 +22201,51 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias validando propagación de `DEFICIT` familiar (`Mango tommy` + `Mango tommy verde`) y estado `EN_TRANSITO` ámbar.
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd test` en `EXIT 0` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 606: Alerta Crítica de Inventario Negativo en Kardex (`/ops/picking/dashboard` FIDS & Torre KPIs)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Contexto:** Un saldo `inventory_stocks < 0` (ej. `Cilantro -13.5 Kg`) representa una anomalía crítica de Kardex (salida física sin entrada registrada o cruce padre-hijo) que nunca debe ocultarse ni suavizarse como `0 Kg` ni quedar tapada por `EN_TRANSITO` o `RESPALDO_FAMILIA`.
+- **Contrato Técnico:**
+  1. **Motor (`src/lib/ops/pickingBoardEngine.ts`):**
+     - `CellProductRow` incorpora `isNegativeStock: boolean` (`currentStock < 0`).
+     - Nueva interfaz exportada `NegativeStockItem` (`productId`, `accountingId?`, `name`, `cellName`, `unit`, `currentStock`, `pendingDemand`, `andonStatus`, `transitLabel?`, `isComplete`).
+     - `PickingBoardSnapshot` incorpora `negativeStocks: NegativeStockItem[]`, alimentado **siempre que `currentStock < 0`** (sin filtrar por `EN_TRANSITO`, `RESPALDO_FAMILIA` ni `isComplete`) y ordenado por `currentStock` ascendente (mayor descuadre primero).
+  2. **Tablero FIDS (`src/app/ops/picking/dashboard/components/PickingFidsView.tsx`):**
+     - **Prohibición de enmascaramiento:** Si `row.currentStock < 0`, la píldora muestra el saldo negativo real (`-13,5 Kg`, o `-13,5 Kg · Fam: X Kg` si aplica) — jamás `"0 Kg"`.
+     - **Coexistencia ortogonal:** `row.isNegativeStock` fuerza píldora de stock en rojo crítico e inserta el badge **`INV. NEGATIVO`** (ícono Lucide `AlertOctagon`, cero emojis) **sin suprimir** el badge ámbar `EN TRÁNSITO · {transitLabel}` cuando viene compra en camino.
+  3. **Torre KPIs (`src/app/ops/picking/dashboard/components/PickingKpisView.tsx`):**
+     - En `CUELLOS DE BOTELLA & BLOQUEOS`, renderiza `snapshot.negativeStocks` en rojo crítico (`AlertOctagon`, `#${accountingId}` si existe, etiqueta `KARDEX < 0`, y chip `EN TRÁNSITO` si aplica).
+     - Deduplica `snapshot.stockShortages` excluyendo los `productId` ya presentes en `snapshot.negativeStocks`, y suma `snapshot.negativeStocks.length` al contador del bloque y a la condición de estado vacío.
+- **Criterios de Aceptación:**
+  - Prueba unitaria en `tests/ops/pickingBoardAndon.test.ts` validando `isNegativeStock` y `negativeStocks` incluso cuando el producto está `EN_TRANSITO`.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd test` en `EXIT 0` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 607: Paridad Canónica de Preferencias de Cliente (`preferred_options`) entre Origen, Alistamiento y Compras (H9)
+- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto:** En la jornada `10/12`, `COLSUBSIDIO - PEÑALISA` tenía `product_nicknames.preferred_options = {"Maduración": "Pintón"}` para `#237 Fresa mediana`. La hoja de Alistamiento (`alistamiento-print`) consultaba `product_nicknames` en vivo y mostraba `36 Kg Pintón` (`15 + 20 + 1`), pero Compras (`ops/compras` `runConsolidation`) y su impreso (`purchases-print`) no consultaban `product_nicknames`, mientras los pedidos `#2978` y `#3034` ingresaron desde `EmailDraftsModule` con `selected_options = {}`, provocando que Compras consolidara `91 Kg` estándar + `1 Kg` pintón.
+- **Contrato Técnico (Enmienda explícita al Escenario 329 §2):**
+  1. **Fuente Única Compartida (`src/lib/procurement/nicknameOptions.ts`):**
+     - `fetchNicknamesMap(supabase, clientIds, productIds)`: consulta `product_nicknames` (`customer_id, product_id, picking_note, preferred_options`) filtrando por `customer_id IN clientIds` y `product_id IN productIds` (con chunking si > 250 IDs).
+     - `lookupNicknameException(nicknamesMap, profileId, parentId, productId)`: usa fallback estricto **por fila** (`nicknamesMap[profileId::productId] || nicknamesMap[parentId::productId]`), sin mezcla clave por clave entre sucursal y matriz.
+     - `resolveEffectiveSelectedOptions(rawOptions, exc)`:
+       - Si `rawOptions._preferred_applied === true`, respeta intacto `rawOptions` (lápida de opt-out: si el operador quitó `"Pintón"`, no se re-impone).
+       - De lo contrario, aplica `{ ...(exc?.preferred_options || {}), ...rawOptions }`, dando prioridad absoluta a cualquier clave explícita en `rawOptions` (incluyendo `"Maduración": "Maduro"`).
+       - Para `nota_alistamiento`, mantiene Escenario 474: solo inyecta `exc.picking_note` si `!Object.prototype.hasOwnProperty.call(merged, 'nota_alistamiento')` y no existe otra clave equivalente.
+  2. **Paridad 1:1 en Consumidores de Demanda:**
+     - `src/app/admin/orders/alistamiento-print/page.tsx`, `src/app/ops/compras/page.tsx` (`runConsolidation`, ampliando `ConsolidatedOrderItemRow` y la consulta de `orders` con `profile_id, profiles:profile_id(parent_id)`) y `src/app/admin/procurement/purchases-print/page.tsx` (ampliando su consulta de `orders` con `profile_id, profiles:profile_id(parent_id)`) utilizan exclusivamente `fetchNicknamesMap` + `lookupNicknameException` + `resolveEffectiveSelectedOptions` antes de llamar a `getCanonicalProcurementSpec` / `formatStructuredSpecification`.
+     - Si en `runConsolidation` una tarea existente de `procurement_tasks` queda con `total_requested = 0` pero conserva `total_purchased > 0`, el sistema emite advertencia visible en consola/toast de compras para evitar doble compra.
+  3. **Persistencia en Origen & Lápida Opt-Out:**
+     - `src/components/EmailDraftsModule.tsx`: al pre-poblar en modal de variantes o re-emparejar, fusiona `exc.preferred_options` **clave por clave faltante** (sin descartarlas cuando ya exista `Presentación` u otra clave) siempre que `opts._preferred_applied !== true`; en los flujos de inserción directa de `order_items` aplica `resolveEffectiveSelectedOptions` con `clientExceptions`; y al confirmar cambios en el modal de variantes marca `opts._preferred_applied = true` para persistir cualquier opt-out.
+     - `src/app/api/b2b/orders/create/route.ts`: consulta `product_nicknames` (`targetProfileId` + `parent_id`) y persiste `selected_options` resuelto con `resolveEffectiveSelectedOptions` al insertar `order_items`.
+- **Golden Cases:**
+  - `GC-H9-1`: Peñalisa (`#237`, `selected_options: {}`) + nickname `{"Maduración":"Pintón"}` → `{"Maduración":"Pintón"}` → `getCanonicalProcurementSpec` = `"Pintón"`.
+  - `GC-H9-2`: Ítem con `{"Maduración":"Maduro"}` explícito + nickname `{"Maduración":"Pintón"}` → preserva `"Maduro"` → `getCanonicalProcurementSpec` = `""`.
+  - `GC-H9-3`: Ítem editado por operador con `{"_preferred_applied": true}` (sin `Maduración`) + nickname `{"Maduración":"Pintón"}` → respeta opt-out, no re-inyecta `"Pintón"` → `getCanonicalProcurementSpec` = `""`.
+  - `GC-H9-4`: Sucursal con fila en `product_nicknames` sin `Maduración` (`{}`) y matriz con `{"Maduración":"Pintón"}` → fallback por fila toma la fila de sucursal → no hereda `"Pintón"` de matriz.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/procurement/nicknameOptions.test.ts` cubriendo `GC-H9-1`..`GC-H9-4`.
+  - `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/procurement/nicknameOptions.test.ts`, `npm.cmd run audit:dates:test`, `npm.cmd run audit:dates` y certificación `/goldfish` Modo 2.

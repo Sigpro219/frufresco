@@ -582,22 +582,95 @@ export function PickingKpisView({
                                 CUELLOS DE BOTELLA & BLOQUEOS
                             </h2>
                         </div>
-                        <span
-                            style={{
-                                fontSize: '0.78rem',
-                                fontWeight: 900,
-                                fontVariantNumeric: 'tabular-nums',
-                                color:
-                                    snapshot.stockShortages.length + snapshot.qualityAlerts.length > 0
-                                        ? 'var(--ops-badge-danger-text)'
-                                        : 'var(--ops-text-stock)',
-                            }}
-                        >
-                            {snapshot.stockShortages.length} stock · {snapshot.qualityAlerts.length} calidad
-                        </span>
+                    {(() => {
+                        const negStocks = snapshot.negativeStocks || [];
+                        const negIdSet = new Set(negStocks.map((n) => n.productId));
+                        const filteredShortages = snapshot.stockShortages.filter((s) => !negIdSet.has(s.productId));
+                        const totalIssues = negStocks.length + filteredShortages.length + snapshot.qualityAlerts.length;
+                        return (
+                            <>
+                                <span
+                                    style={{
+                                        fontSize: '0.78rem',
+                                        fontWeight: 900,
+                                        fontVariantNumeric: 'tabular-nums',
+                                        color:
+                                            totalIssues > 0
+                                                ? 'var(--ops-badge-danger-text)'
+                                                : 'var(--ops-text-stock)',
+                                    }}
+                                >
+                                    {negStocks.length > 0 ? `${negStocks.length} neg · ` : ''}
+                                    {filteredShortages.length} stock · {snapshot.qualityAlerts.length} calidad
+                                </span>
+                            </>
+                        );
+                    })()}
                     </div>
 
                     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px', overflowY: 'auto' }}>
+                        {(snapshot.negativeStocks || []).slice(0, 6).map((neg) => (
+                            <div
+                                key={`neg-${neg.productId}`}
+                                style={{
+                                    padding: '7px 10px',
+                                    borderRadius: '8px',
+                                    backgroundColor: 'rgba(153, 27, 27, 0.28)',
+                                    border: '1px solid #F87171',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    gap: '8px',
+                                    fontSize: '0.84rem',
+                                    fontWeight: 800,
+                                }}
+                            >
+                                <span
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        color: 'var(--ops-text)',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                    }}
+                                >
+                                    <AlertOctagon size={15} style={{ color: '#F87171', flexShrink: 0 }} />
+                                    {neg.accountingId != null ? `#${neg.accountingId} ` : ''}
+                                    {neg.name}
+                                </span>
+                                <span
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        flexShrink: 0,
+                                        fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                >
+                                    {neg.andonStatus === 'EN_TRANSITO' && (
+                                        <span
+                                            style={{
+                                                padding: '1px 5px',
+                                                borderRadius: '4px',
+                                                backgroundColor: 'rgba(245, 158, 11, 0.22)',
+                                                border: '1px solid rgba(245, 158, 11, 0.7)',
+                                                color: '#FCD34D',
+                                                fontSize: '0.68rem',
+                                                fontWeight: 900,
+                                            }}
+                                        >
+                                            EN TRÁNSITO
+                                        </span>
+                                    )}
+                                    <span style={{ color: '#FCA5A5', fontWeight: 900 }}>
+                                        KARDEX &lt; 0: {neg.currentStock.toLocaleString('es-CO')} {neg.unit}
+                                    </span>
+                                </span>
+                            </div>
+                        ))}
+
                         {snapshot.qualityAlerts.slice(0, 4).map((qa, idx) => (
                             <div
                                 key={`${qa.productId}-${qa.orderId}-${idx}`}
@@ -641,39 +714,44 @@ export function PickingKpisView({
                             </div>
                         ))}
 
-                        {snapshot.stockShortages.slice(0, 6).map((st) => (
-                            <div
-                                key={st.productId}
-                                style={{
-                                    padding: '7px 10px',
-                                    borderRadius: '8px',
-                                    backgroundColor: 'var(--ops-card-danger-bg)',
-                                    border: '1px solid var(--ops-card-danger-border)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: '8px',
-                                    fontSize: '0.84rem',
-                                    fontWeight: 800,
-                                }}
-                            >
-                                <span style={{ color: 'var(--ops-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {st.name}
-                                </span>
-                                <span
+                        {snapshot.stockShortages
+                            .filter((s) => !(snapshot.negativeStocks || []).some((n) => n.productId === s.productId))
+                            .slice(0, 6)
+                            .map((st) => (
+                                <div
+                                    key={st.productId}
                                     style={{
-                                        color: 'var(--ops-badge-danger-text)',
-                                        fontVariantNumeric: 'tabular-nums',
-                                        flexShrink: 0,
-                                        fontWeight: 900,
+                                        padding: '7px 10px',
+                                        borderRadius: '8px',
+                                        backgroundColor: 'var(--ops-card-danger-bg)',
+                                        border: '1px solid var(--ops-card-danger-border)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '8px',
+                                        fontSize: '0.84rem',
+                                        fontWeight: 800,
                                     }}
                                 >
-                                    Stock: {st.currentStock} / Pide: {st.pendingDemand} {st.unit}
-                                </span>
-                            </div>
-                        ))}
+                                    <span style={{ color: 'var(--ops-text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {st.name}
+                                    </span>
+                                    <span
+                                        style={{
+                                            color: 'var(--ops-badge-danger-text)',
+                                            fontVariantNumeric: 'tabular-nums',
+                                            flexShrink: 0,
+                                            fontWeight: 900,
+                                        }}
+                                    >
+                                        Stock: {st.currentStock} / Pide: {st.pendingDemand} {st.unit}
+                                    </span>
+                                </div>
+                            ))}
 
-                        {snapshot.stockShortages.length === 0 && snapshot.qualityAlerts.length === 0 && (
+                        {(snapshot.negativeStocks || []).length === 0 &&
+                            snapshot.stockShortages.length === 0 &&
+                            snapshot.qualityAlerts.length === 0 && (
                             <div
                                 style={{
                                     flex: 1,

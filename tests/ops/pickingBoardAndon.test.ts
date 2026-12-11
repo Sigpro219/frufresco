@@ -129,4 +129,53 @@ describe('Picking Board FIDS ANDON (Escenario 605)', () => {
     assert.equal(row?.transitLabel, 'EN MUELLE');
     assert.equal(row?.isShortage, false);
   });
+
+  it('detecta inventario negativo (Cilantro -13.5 Kg) en negativeStocks aun cuando está EN_TRANSITO', () => {
+    const snap = computePickingBoardSnapshot({
+      targetOpDate: '2026-12-11',
+      orders: [
+        {
+          id: 'ord-3',
+          status: 'picking',
+          order_items: [{ id: 'oi-4', product_id: 'prod-cilantro', quantity: 10, picked_quantity: 0, unit: 'Kg' }],
+        },
+      ],
+      products: [
+        {
+          id: 'prod-cilantro',
+          name: 'Cilantro',
+          accounting_id: 22,
+          category: 'HO',
+          buying_team: 'HOJAS',
+          unit_of_measure: 'Kg',
+          parent_id: null,
+          current_stock: -13.5,
+        },
+      ],
+      orderToTruck: new Map(),
+      teamConfig: DEFAULT_PICKING_TEAM_CONFIG,
+      purchases: [
+        {
+          id: 'pur-2',
+          product_id: 'prod-cilantro',
+          status: 'picked_up',
+          pickup_dispatch_id: 'disp-2',
+          notes: null,
+          voided_at: null,
+        },
+      ],
+      dispatchesById: {
+        'disp-2': { id: 'disp-2', status: 'delivered_awaiting_reception', assigned_to: null },
+      },
+    });
+
+    const row = snap.cells.flatMap((c) => c.products).find((r) => r.product.id === 'prod-cilantro');
+    assert.equal(row?.isNegativeStock, true);
+    assert.equal(row?.andonStatus, 'EN_TRANSITO');
+    assert.equal(snap.negativeStocks.length, 1);
+    assert.equal(snap.negativeStocks[0].productId, 'prod-cilantro');
+    assert.equal(snap.negativeStocks[0].accountingId, 22);
+    assert.equal(snap.negativeStocks[0].currentStock, -13.5);
+    assert.equal(snap.negativeStocks[0].andonStatus, 'EN_TRANSITO');
+  });
 });

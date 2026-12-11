@@ -570,7 +570,8 @@ export function PickingFidsView({
                             }
 
                             const { row } = item;
-                            const isDanger = row.hasRejection || row.isShortage;
+                            const isNegative = Boolean(row.isNegativeStock || row.currentStock < 0);
+                            const isDanger = row.hasRejection || row.isShortage || isNegative;
                             return (
                                 <tr key={item.key}>
                                     <td
@@ -622,12 +623,15 @@ export function PickingFidsView({
                                                 {(() => {
                                                     const st = row.andonStatus || (row.isShortage ? (row.isOutOfStock ? 'SIN_STOCK' : 'DEFICIT') : 'STOCK_OK');
                                                     const isTransit = st === 'EN_TRANSITO';
+                                                    const isNeg = Boolean(row.isNegativeStock || row.currentStock < 0);
                                                     const isDanger = st === 'SIN_STOCK' || st === 'DEFICIT' || st === 'ESCASO_EN_PLAZA' || st === 'RECHAZO_CALIDAD';
                                                     const unit = row.product.unit_of_measure || 'Kg';
                                                     const hasFamilyHint = row.currentStock <= 0 && (row.familyStock || 0) > 0;
+                                                    const stockFormatted = row.currentStock.toLocaleString('es-CO');
                                                     const stockText = hasFamilyHint
-                                                        ? `0 ${unit} · Fam: ${(row.familyStock || 0).toLocaleString('es-CO')} ${unit}`
-                                                        : `${row.currentStock.toLocaleString('es-CO')} ${unit}`;
+                                                        ? `${stockFormatted} ${unit} · Fam: ${(row.familyStock || 0).toLocaleString('es-CO')} ${unit}`
+                                                        : `${stockFormatted} ${unit}`;
+                                                    const pillIsRed = isNeg || (!isTransit && isDanger);
                                                     return (
                                                         <>
                                                             <span
@@ -637,27 +641,47 @@ export function PickingFidsView({
                                                                     fontSize: '0.72rem',
                                                                     fontWeight: 900,
                                                                     fontVariantNumeric: 'tabular-nums',
-                                                                    backgroundColor: isTransit
-                                                                        ? 'rgba(245, 158, 11, 0.16)'
-                                                                        : isDanger
-                                                                          ? 'var(--ops-card-danger-bg)'
+                                                                    backgroundColor: pillIsRed
+                                                                        ? 'var(--ops-card-danger-bg)'
+                                                                        : isTransit
+                                                                          ? 'rgba(245, 158, 11, 0.16)'
                                                                           : 'var(--ops-pill-done-bg)',
                                                                     border: `1px solid ${
-                                                                        isTransit
-                                                                            ? '#F59E0B'
-                                                                            : isDanger
-                                                                              ? 'var(--ops-card-danger-border)'
+                                                                        pillIsRed
+                                                                            ? 'var(--ops-card-danger-border)'
+                                                                            : isTransit
+                                                                              ? '#F59E0B'
                                                                               : 'var(--ops-primary)'
                                                                     }`,
-                                                                    color: isTransit
-                                                                        ? '#FCD34D'
-                                                                        : isDanger
-                                                                          ? 'var(--ops-badge-danger-text)'
+                                                                    color: pillIsRed
+                                                                        ? 'var(--ops-badge-danger-text)'
+                                                                        : isTransit
+                                                                          ? '#FCD34D'
                                                                           : 'var(--ops-text-stock)',
                                                                 }}
                                                             >
                                                                 {stockText}
                                                             </span>
+                                                            {isNeg && (
+                                                                <span
+                                                                    title="Anomalía crítica de Kardex: inventario negativo en bodega"
+                                                                    style={{
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: '3px',
+                                                                        padding: '2px 6px',
+                                                                        borderRadius: '4px',
+                                                                        backgroundColor: '#991B1B',
+                                                                        border: '1px solid #F87171',
+                                                                        color: '#FFFFFF',
+                                                                        fontSize: '0.66rem',
+                                                                        fontWeight: 900,
+                                                                        whiteSpace: 'nowrap',
+                                                                    }}
+                                                                >
+                                                                    <AlertOctagon size={11} /> INV. NEGATIVO
+                                                                </span>
+                                                            )}
                                                             {isTransit && (
                                                                 <span
                                                                     style={{
