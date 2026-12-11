@@ -1763,7 +1763,7 @@ export default function BillingDashboard() {
                             id, company_name, razon_social, nit, billing_nit, billing_razon_social, payment_days, iva_responsible, print_invoice, document_type, remission_with_prices, address, phone, role, parent_id, is_corporate_parent, preferred_payment_method, delivery_restrictions, logistics_data
                         ),
                         order_items (
-                            count
+                            id, unit_price
                         ),
                         billing_returns (
                             id, quantity_returned, status, reason, notes, source, calculated_amount, credit_note_number, reference_invoice_number, product_id,
@@ -4615,11 +4615,18 @@ export default function BillingDashboard() {
         }
     };
 
-    // Escenario 252: Memoria de Filtros para Pedidos Acumulados por Lote
+    // Helpers compartidos de validación Poka-Yoke y emisión atómica de lotes (Escenario 451 & 607)
+    const resolveOrderEffectiveNit = (o: any): string => {
+        const prof = o.profiles || {};
+        const parent = prof.parent_id ? parentProfilesMap.get(prof.parent_id) : null;
+        return (parent?.nit || prof.nit || prof.id || o.profile_id || '').toString().trim();
+    };
+
+    // Escenario 252 & 607: Memoria de Filtros para Pedidos Acumulados por Lote (por Casa Matriz / NIT efectivo)
     const filteredBatchAccumulatedOrders = useMemo(() => {
         let result = batchAccumulatedOrders;
         if (batchClientFilter !== 'all') {
-            result = result.filter(o => (o.profiles?.nit || o.profiles?.id) === batchClientFilter);
+            result = result.filter(o => resolveOrderEffectiveNit(o) === batchClientFilter);
         }
         if (batchStartDate) {
             result = result.filter(o => (o.delivery_date || o.created_at?.slice(0, 10)) >= batchStartDate);
@@ -4645,14 +4652,16 @@ export default function BillingDashboard() {
             ));
         }
         return result;
-    }, [batchAccumulatedOrders, batchClientFilter, batchStartDate, batchEndDate, billingSearchQuery]);
+    }, [batchAccumulatedOrders, batchClientFilter, batchStartDate, batchEndDate, billingSearchQuery, parentProfilesMap]);
 
     const batchClientsList = useMemo(() => {
         const map = new Map<string, { id: string; name: string; nit: string; count: number }>();
         batchAccumulatedOrders.forEach(o => {
-            const key = o.profiles?.nit || o.profiles?.id || 'sin_cliente';
-            const name = o.profiles?.company_name || o.profiles?.razon_social || 'Cliente sin nombre';
-            const nit = o.profiles?.nit || 'S/N';
+            const prof = o.profiles || {};
+            const parentProf = prof.parent_id ? parentProfilesMap.get(prof.parent_id) : null;
+            const key = resolveOrderEffectiveNit(o) || 'sin_cliente';
+            const name = parentProf?.company_name || parentProf?.razon_social || prof.company_name || prof.razon_social || 'Cliente sin nombre';
+            const nit = parentProf?.nit || prof.nit || 'S/N';
             if (!map.has(key)) {
                 map.set(key, { id: key, name, nit, count: 1 });
             } else {
@@ -4660,7 +4669,7 @@ export default function BillingDashboard() {
             }
         });
         return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
-    }, [batchAccumulatedOrders]);
+    }, [batchAccumulatedOrders, parentProfilesMap]);
 
     // Acciones para Acumulados por Lote (Escenario 252)
     const handleAccumulateOrdersForBatch = async (targetOrderIds: string[]) => {
@@ -4772,13 +4781,6 @@ export default function BillingDashboard() {
         }
     };
 
-    // Helpers compartidos de validación Poka-Yoke y emisión atómica de lotes (Escenario 451)
-    const resolveOrderEffectiveNit = (o: any): string => {
-        const prof = o.profiles || {};
-        const parent = prof.parent_id ? parentProfilesMap.get(prof.parent_id) : null;
-        return (parent?.nit || prof.nit || prof.id || o.profile_id || '').toString().trim();
-    };
-
     const validateBatchOrdersPokaYoke = (selected: any[], isUnified: boolean): boolean => {
         if (isUnified && selected.length < 2) {
             showToast({
@@ -4813,34 +4815,6 @@ export default function BillingDashboard() {
             }
         }
 
-        const hasUnpriced = selected.some(o =>
-            o.admin_notes?.includes('DESPACHADO SIN PRECIO') ||
-            o.admin_notes?.includes('SE DESPACHÓ SIN PRECIO') ||
-            (o.logistics_data?.is_off_agreement_split && !o.logistics_data?.off_agreement_priced) ||
-            Number(o.total || 0) <= 0
-        );
-        if (hasUnpriced) {
-            showToast({
-                type: 'warning',
-                title: 'Remisiones con Ítems en $0',
-                message: 'No es posible facturar pedidos en $0 o sin tarifa comercial. El área Comercial debe asignar el precio previamente.'
-            });
-            return false;
-        }
-
-        const hasOpenPqrs = selected.some(o => {
-            const pqrsList = o.customer_service_pqrs || [];
-            return pqrsList.some((p: any) => p.status && !['resolved', 'closed', 'rejected', 'cancelled'].includes(String(p.status).toLowerCase()));
-        });
-        if (hasOpenPqrs) {
-            showToast({
-                type: 'warning',
-                title: 'PQRS Abierta Detectada',
-                message: 'Uno o más pedidos tienen una PQRS abierta. Resuelve la novedad antes de emitir factura.'
-            });
-            return false;
-        }
-
         const hasGiftOrRep = selected.some(o => {
             const rep = getOrderReplacementInfo(o);
             const parentProf = o.profiles?.parent_id ? parentProfilesMap.get(o.profiles.parent_id) : null;
@@ -4861,6 +4835,33 @@ export default function BillingDashboard() {
                 type: 'warning',
                 title: 'Obsequio o Reposición SAC',
                 message: 'Las reposiciones de garantía y remisiones obsequio no son facturables como venta.'
+            });
+            return false;
+        }
+
+        const unpricedOrders = selected.filter(o =>
+            isOrderUnpricedOffAgreement(o, parentProfilesMap) || Number(o.total || 0) <= 0
+        );
+        if (unpricedOrders.length > 0) {
+            const sampleIds = unpricedOrders.slice(0, 5).map(o => getFriendlyOrderId(o)).join(', ');
+            const extraCount = unpricedOrders.length > 5 ? ` (+${unpricedOrders.length - 5} más)` : '';
+            showToast({
+                type: 'warning',
+                title: 'Remisiones con Ítems en $0',
+                message: `No es posible facturar pedidos en $0 o sin tarifa comercial (${sampleIds}${extraCount}). El área Comercial debe asignar el precio previamente.`
+            });
+            return false;
+        }
+
+        const hasOpenPqrs = selected.some(o => {
+            const pqrsList = o.customer_service_pqrs || [];
+            return pqrsList.some((p: any) => p.status && !['resolved', 'closed', 'rejected', 'cancelled'].includes(String(p.status).toLowerCase()));
+        });
+        if (hasOpenPqrs) {
+            showToast({
+                type: 'warning',
+                title: 'PQRS Abierta Detectada',
+                message: 'Uno o más pedidos tienen una PQRS abierta. Resuelve la novedad antes de emitir factura.'
             });
             return false;
         }

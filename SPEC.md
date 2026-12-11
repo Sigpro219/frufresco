@@ -22109,6 +22109,30 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 607: Blindaje Anti-Falso-Positivo `$0` en Unificación por Lote y Filtro por Casa Matriz (`/admin/commercial/billing`)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Problema del Gemba:**
+  1. En `validateBatchOrdersPokaYoke` (`src/app/admin/commercial/billing/page.tsx:4805-4818`), la unificación de remisiones verifica manualmente `admin_notes?.includes('DESPACHADO SIN PRECIO')`, `is_off_agreement_split && !off_agreement_priced` y `Number(o.total || 0) <= 0`, provocando **falsos positivos de bloqueo `$0`** en remisiones ya valorizadas por Comercial (`total > 0`) que conservaron el texto residual en `admin_notes` o `logistics_data`; además el toast no informa qué número de remisión (`REM-XXXX`) disparó el bloqueo y corre antes de `hasGiftOrRep`.
+  2. En **Pedidos Acumulados por Lote**, `allUnbilledOrders` (`L1765`) solo trae `order_items(count)` (dejando ciego a `isOrderUnpricedOffAgreement`), y `filteredBatchAccumulatedOrders` (`L4622`) + `batchClientsList` (`L4650-4663`) agrupan por `o.profiles?.nit || o.profiles?.id` en lugar de usar `resolveOrderEffectiveNit(o)` y la **Casa Matriz** (`parentProfilesMap`).
+- **Contrato Técnico (`src/app/admin/commercial/billing/page.tsx`):**
+  1. **Select completo de `unit_price` en Lotes (`allUnbilledOrders`, `L1765`):**
+     - Cambiar `order_items ( count )` por `order_items ( id, unit_price )` para que `isOrderUnpricedOffAgreement` evalúe ítems reales sin falsos positivos ni falsos negativos.
+  2. **Orden TDZ-Safe de `resolveOrderEffectiveNit` + Filtro de Lotes por Casa Matriz (`L4619-4663`):**
+     - Mover la declaración de `resolveOrderEffectiveNit` **antes** de `filteredBatchAccumulatedOrders` (por encima de `L4619`) para evitar `ReferenceError` por TDZ en el `useMemo`.
+     - En `filteredBatchAccumulatedOrders` (`L4622`), filtrar usando `resolveOrderEffectiveNit(o) === batchClientFilter` (incluyendo `parentProfilesMap` en dependencias).
+     - En `batchClientsList` (`L4650-4663`), usar `const key = resolveOrderEffectiveNit(o) || 'sin_cliente'`, resolver el nombre de la Casa Matriz (`parentProf?.company_name || parentProf?.razon_social || prof?.company_name || prof?.razon_social || 'Cliente sin nombre'`, buscando `parentProf = prof?.parent_id ? parentProfilesMap.get(prof.parent_id) : null`) y `nit = parentProf?.nit || prof?.nit || 'S/N'` (incluyendo `parentProfilesMap` en dependencias).
+  3. **Guarda Canónica `$0` con Trazabilidad de Remisión (`validateBatchOrdersPokaYoke`, `L4805-4858`):**
+     - Evaluar **`hasGiftOrRep` ANTES** que la validación de `$0` (para que obsequios/reposiciones en `$0` muestren su alerta específica y no la de falta de tarifa).
+     - Reemplazar la condición manual de `hasUnpriced` por:
+       `const unpricedOrders = selected.filter(o => isOrderUnpricedOffAgreement(o, parentProfilesMap) || Number(o.total || 0) <= 0);`
+     - Si `unpricedOrders.length > 0`, mostrar en el toast la lista exacta de remisiones culpables (`unpricedOrders.slice(0, 5).map(o => getFriendlyOrderId(o)).join(', ')` + sufijo si hay más).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Remisiones con `total > 0` ya valorizadas por Comercial (sin ítems en `$0`, aunque conserven `'DESPACHADO SIN PRECIO'` residual en `admin_notes` o `is_off_agreement_split`) pasan `validateBatchOrdersPokaYoke` al unificar; obsequios/reposiciones en `$0` disparan su alerta específica; y si hay una remisión real en `$0`, el toast lista su `REM-XXXX`.
+  - **GC-2:** El selector `Cliente:` en **Pedidos Acumulados por Lote** agrupa todas las sedes bajo su **Casa Matriz / NIT efectivo** (`resolveOrderEffectiveNit`) sin TDZ (`ReferenceError`), coincidiendo 1:1 con `"Unificar en 1 Sola Factura"`.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
 ### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
 - **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
@@ -22536,3 +22560,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
        - **Compuerta de Odómetro con Contexto:** al iniciar salida de un camión aún no despachado (`planning | loading | rectified`), muestra el **último kilometraje registrado** y valida `nuevoKm >= current_odometer` antes de abrir `/ops/driver/route/[id]`; para rutas ya `in_transit`, permite entrar directo a `/ops/driver/route-map/[id]` sin bloquear la supervisión.
      - Preserva intactos `route/[id]`, `route-map/[id]`, `delivery/[id]`, `ActivityLog` y `<RedBoxDrawerButton stage="transporte" floating />` (`RED_BOX_UI_FROZEN = true`).
 - **Golden Cases:** `GC-615-1` (ítem `red` en picking = `100%` en rectificación + badges de sobrepeso/observación/rechazo), `GC-615-2` (`loading` al `100%` suma en `LISTOS RECTIFICAR` y filtro `Pendientes`), `GC-615-3` (RCA fiel en modal + `billing_returns`/`customer_service_pqrs`), `GC-615-4` (`/ops/driver` muestra flota activa `America/Bogota` sin bloqueo ciego previo), `GC-615-5` (continuidad `rectified → route/[id] → route-map/[id] → delivery/[id] → /ops/devoluciones`).
+
+### Escenario 616: Puente Real Driver → Devoluciones (`billing_returns`), Kardex 1x Opción A en `reconcile/route.ts` y Paridad Rectificación/Flota
+- **Fecha:** 2026-12-11
+- **Estado:** 🟡 EN PROGRESO
+- **Contexto:** Las pruebas E2E en Sandbox (`NHP287`, `WFW369`, `WLS083`) detectaron que las devoluciones parciales del conductor en `delivery/[id]` no garantizaban inserción previa en `billing_returns` ni validaban `DV > 0`, `reconcile/route.ts` seguía llamando `rpc('handle_inventory_movement')` (2x), `rectificacion/[routeId]` flasheaba `SIN PLACA` y `/ops/driver` ocultaba rutas activas con `delivery_date` de hace 2 días (`WLS083`).
+- **Contratos y Reglas:**
+  1. **Puente Atómico Driver → `/ops/devoluciones` ([`delivery/[id]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/driver/delivery/%5Bid%5D/page.tsx)):**
+     - Si `hasNovedad && !isTotalCancellation && partialReturns.length === 0`, bloquea el cierre exigiendo ingresar `DV > 0` en al menos un producto.
+     - Solicita confirmación POD también en devoluciones parciales cuando no hay foto ni firma.
+     - Inserta `delivery_events`, `billing_returns` (poblando `defect_category_l1`, `defect_subtype_l2`, `imputed_responsible`; y si hay `23505` sobre `dedup_key` pendiente, actualiza `quantity_returned` y `reason`) y `customer_service_pqrs` **antes** de marcar `route_stops` / `orders` / `routes` como `delivered` / `completed`.
+  2. **Kardex 1x Opción A + Familia 612 en [`reconcile/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/devoluciones/reconcile/route.ts):**
+     - Reemplaza las 3 llamadas `admin.rpc('handle_inventory_movement')` (`Col O` `route_return`, `Col O2` `return_shortage`, `Col Q` `waste_damage`) por `INSERT` directo en `inventory_movements` (1x vía `trigger_update_inventory_stock`), manteniendo `status_from`/`status_to` compatibles con `InventoryDailyBalanceTab.tsx` (Candado `477 §1`).
+     - Resuelve raíz física y conversión UOM multi-salto mediante `resolveFamilyRoot` + `convertQtyToFamilyRoot` (`src/lib/inventory/productFamilyHierarchy.ts`, Escenario 612).
+  3. **Paridad UI en [`/ops/rectificacion`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/page.tsx), [`[routeId]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/%5BrouteId%5D/page.tsx) y [`/ops/driver`](file:///c:/Projects/frufresco/src/app/ops/driver/page.tsx):**
+     - En `[routeId]/page.tsx`, renderiza estado de carga limpio mientras `loading === true` (cero flash `SIN PLACA`).
+     - En `rectificacion/page.tsx`, desambigua visualmente el avance por unidades (`picking_pct% uds`) y por pedidos (`ready_orders / total_orders ped`).
+     - En `ops/driver/page.tsx`, alinea la ventana `America/Bogota` a `addBogotaDays(opTargetDate, -2)` y mantiene visibles rutas activas `rectified` / `in_transit` para paridad con `/ops/rectificacion` (`WLS083`).
+- **Golden Cases:** `GC-616-1` (devolución parcial `DV > 0` crea `billing_returns` con RCA antes de cerrar parada), `GC-616-2` (`devolucion_parcial` con `DV = 0` bloquea cierre), `GC-616-3` (`reconcile/route.ts` inserta 1x en `inventory_movements` sobre raíz familiar 612 sin `handle_inventory_movement`), `GC-616-4` (`[routeId]` sin flash `SIN PLACA`), `GC-616-5` (`WLS083` visible en `/ops/driver`).
