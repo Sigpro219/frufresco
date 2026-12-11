@@ -147,9 +147,8 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 const transitCutoffIso = `${addBogotaDays(resolvedDate, -2)}T00:00:00-05:00`;
                 const purchasesPromise = supabase
                     .from('purchases')
-                    .select('id, product_id, status, pickup_dispatch_id, notes, voided_at, received_closed_at')
+                    .select('id, product_id, status, pickup_dispatch_id, notes, voided_at')
                     .is('voided_at', null)
-                    .is('received_closed_at', null)
                     .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'receiving'])
                     .gte('created_at', transitCutoffIso)
                     .abortSignal(signal as AbortSignal);

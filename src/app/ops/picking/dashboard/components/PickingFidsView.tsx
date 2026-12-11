@@ -753,7 +753,7 @@ export function PickingFidsView({
                     flexShrink: 0,
                     backgroundColor: 'var(--ops-hud-bg)',
                     borderTop: '1px solid var(--ops-border)',
-                    padding: '0 175px 0 16px',
+                    padding: '0 230px 0 16px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
