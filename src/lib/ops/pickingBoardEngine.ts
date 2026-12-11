@@ -4,7 +4,10 @@ import type { ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 import { resolveCanonicalConversion } from '@/lib/orders/unitConversionEngine';
 import {
     resolveFamilyStockSummary,
+    resolveFamilyRoot,
+    convertQtyToFamilyRoot,
     type FamilyCatalogProduct,
+    type FamilyHierarchyProduct,
 } from '@/lib/inventory/familyStockResolver';
 import {
     classifySupplyStage,
@@ -72,6 +75,8 @@ export interface RawPickingProduct {
     unit_of_measure: string;
     accounting_id?: number | string | null;
     parent_id?: string | null;
+    weight_kg?: number | null;
+    web_conversion_factor?: number | null;
     min_inventory_level?: number | null;
     current_stock?: number;
 }
@@ -755,13 +760,25 @@ export function computePickingBoardSnapshot(params: {
     const stockShortages: StockShortageItem[] = [];
     const productById = new Map<string, RawPickingProduct>();
 
+    const familyCatalogMap = new Map<string, FamilyHierarchyProduct>();
+    for (const fc of familyCatalog) {
+        if (fc?.id) familyCatalogMap.set(fc.id, fc);
+    }
+    for (const p of products) {
+        if (p?.id && !familyCatalogMap.has(p.id)) {
+            familyCatalogMap.set(p.id, p);
+        }
+    }
+
     const familyPendingMap = new Map<string, number>();
     for (const prod of products) {
         const pa = prodAgg.get(prod.id);
         if (!pa || pa.ordered <= 0) continue;
         const pendingQty = Math.max(0, pa.ordered - pa.cappedPicked);
-        const famRootId = prod.parent_id || prod.id;
-        familyPendingMap.set(famRootId, (familyPendingMap.get(famRootId) || 0) + pendingQty);
+        const resolved = resolveFamilyRoot(prod.id, familyCatalogMap);
+        const conv = convertQtyToFamilyRoot(pendingQty, prod, resolved.rootProduct);
+        const famRootId = conv.blocked ? prod.id : resolved.rootId;
+        familyPendingMap.set(famRootId, (familyPendingMap.get(famRootId) || 0) + conv.qty);
     }
 
     for (const prod of products) {
@@ -781,12 +798,15 @@ export function computePickingBoardSnapshot(params: {
                           accounting_id: prod.accounting_id,
                           parent_id: prod.parent_id,
                           unit_of_measure: prod.unit_of_measure,
+                          weight_kg: prod.weight_kg,
+                          web_conversion_factor: prod.web_conversion_factor,
                       },
                       allFamilyProducts: familyCatalog,
                       stockMap,
                   })
                 : null;
-        const famRootId = prod.parent_id || prod.id;
+        const resolvedProd = resolveFamilyRoot(prod.id, familyCatalogMap);
+        const famRootId = resolvedProd.rootId;
         const familyStock = famSummary ? Number(famSummary.familyStock || 0) : currentStock;
         const familyPendingQty = familyPendingMap.get(famRootId) ?? pendingQty;
         const isFamilyShortage = famSummary != null && familyStock < familyPendingQty;

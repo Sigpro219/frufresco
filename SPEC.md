@@ -22331,3 +22331,77 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias en `tests/ops/pickingEngine.cockpit.test.ts`.
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`localhost:3015/ops/picking`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 612: Motor Determinístico de Familia Padre-Hijo y Paridad Kardex (Compras, Recepción, Picking, Tablero TV e Impresiones)
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Numeración & Evidencia de BD Viva:** Se asigna `Escenario 612` (preservando `Escenario 611` para la vista consolidada `Por Producto` de Fase 2 del Cockpit). La verdad verificada de la BD viva previa a este contrato reside archivada en `supabase/snapshots/20261211_live_inventory_triggers_snapshot.sql`, confirmando que `inventory_movements.trg_update_inventory_stock` (`AFTER INSERT/UPDATE/DELETE`) actualiza `inventory_stocks` sobre `(product_id, warehouse_id, status)` y aplica efecto `0` en `inventory_stocks` cuando `status_from IS NULL AND status_to IS NULL`; asimismo confirma que `handle_order_item_deletion()` (idéntico en Producción y Sandbox) elimina por `reference_type = 'order_item' AND reference_id = OLD.id`, por lo que al borrar un `order_item` hijo, `trg_update_inventory_stock` (`AFTER DELETE`) revierte automáticamente el movimiento exacto sobre `rootId` sin requerir cambios en ese trigger.
+- **Censo Paginado Real del Catálogo (Sandbox, `1,380` SKUs):** `1,036` con `parent_id = null`, `114` auto-referenciados (`parent_id = id`, ej. `#211 Aguacate`, `#1 Acelga`), `230` hijos reales (`parent_id <> id`), `0` padres rotos, `2` cadenas de 2 niveles (`#1064 Papa r-12 segundas` y `#1496 Papa r-12 richy bulto x 50 kg` → `#165 Papa r-12 richy` → `#152 Papa r-12 lavada`), y `4` hijos con UOM distinta al padre (`#921`, `#1021`, `#1428`, `#1020`).
+- **Enmiendas Explícitas al Contrato Previo:**
+  1. **Enmienda a `SPEC §8.2 Regla 1` (L1645-1646):** Se reemplaza la fórmula `-(picked_quantity * web_conversion_factor)` por la fórmula UOM-aware del presente escenario, inmune a auto-referencias (`parent_id = id`) y a `web_conversion_factor` sucios en hijos `Kg → Kg` (ej. `#985`).
+  2. **Enmienda a `Escenario 496 §2` (L18426-18427):** Se amplía `getFamilyRootId` a resolución recursiva (hasta `5` niveles) manteniendo inmunidad `parent_id !== id`, y se unifica la normalización UOM eliminando la suma cruda de `Lb` como `Kg` 1:1 en `normalizeFamilyBaseUnit`.
+  3. **Enmienda a `Escenario 605 §1` (L22188):** `familyPendingMap` en `pickingBoardEngine.ts` adopta `resolveFamilyRoot` y convierte demanda a UOM de la raíz.
+  4. **Revocación de la conclusión de `Escenario 582 RED-PICK-06` (L21368):** Se declara formalmente que `trigger_deduct_picking` y `trg_update_inventory_stock` SÍ existen en BD viva y quedan versionados en `supabase/migrations/`.
+  5. **Enmienda Acotada al Candado `477 §1` (L17749-17756):** Se autoriza el efecto heredado en `purchases-print`, `contingency-print` y `alistamiento-print` exclusivamente a través de `procurementNettingEngine.ts` y `familyStockResolver.ts` sin modificar el código UI congelado de esas páginas; dado que `purchases-print/page.tsx:124` (`catalogRes`) omite `weight_kg` mientras `L99/L176` sí lo incluyen en `it.products` (y ni `ops/compras` ni `purchases-print` seleccionan `web_conversion_factor` en `catalogRes`), `procurementNettingEngine.ts` **DEBE fusionar** `weight_kg: catalogProducts[pId]?.weight_kg ?? it.products?.weight_kg`, garantizando paridad 1:1 entre `/ops/compras` y `purchases-print` sin editar archivos bajo candado. Asimismo, `alistamiento-print/page.tsx` conserva su fetch de 1 nivel bajo candado sin edición de UI.
+- **Divergencia Aceptada con la Sábana (`InventoryDailyBalanceTab.tsx` bajo Candado `477 §1`):**
+  - `InventoryDailyBalanceTab.tsx` permanece estrictamente `READ-ONLY` (anidación a `1` nivel, sin factor cross-UOM). Se acepta explícitamente que en las `2` cadenas de 2 niveles (`#1064`, `#1496`) y `4` hijos cross-UOM la Sábana anida a 1 nivel, y que los registros de sobrepeso `waste_weighing` (Col P) se atribuyen al Padre raíz.
+- **Contrato Técnico:**
+  1. **Motor Determinístico Único (`src/lib/inventory/productFamilyHierarchy.ts`, puro, `$0`):**
+     - **`resolveFamilyRoot(productId, catalogById, maxDepth = 5)`:** Sigue `parent_id` con guarda anti-ciclos (`visited Set`). Se detiene si `parent_id` es `null`, si `parent_id === currentId` (inmunidad a los `114` self-parents), si el padre no existe en catálogo (evita error de FK), o al alcanzar `maxDepth = 5`. Retorna `{ rootId, rootProduct, isSelfParent, isChild, depth }`.
+     - **Tabla Cerrada de Sinónimos UOM (`normalizeFamilyUom` en TS y SQL `normalize_family_uom()`):**
+       - `'KG'`: `kg`, `kilo`, `kilos`, `kilogramo`, `kilogramos`
+       - `'LB'`: `lb`, `libra`, `libras`
+       - `'G'`: `g`, `gr`, `gramo`, `gramos`
+       - `'UN'`: cualquier otra unidad discreta (`unidad`, `unidades`, `paquete 250 gramos`, `paquete 500 gramos`, `caja`, `bulto`, `atado`, `docena`, `bandeja`, `bolsa`, `canastilla`, `cubeta`, etc.).
+     - **Regla Determinística de Factor (`resolveToRootUnitFactor(child, root)`):**
+       1. Si `child.id === root.id` (raíz o self-parent): factor `1`.
+       2. Si `norm(child) === norm(root)` (ej. `'kg'` vs `'Kilo'` → ambos `'KG'`): factor `1` (ignora `web_conversion_factor = 0.5` sucio en `#985`).
+       3. Conversiones métricas exactas (`GEMINI.md §3`): `LB -> KG = 0.5`, `KG -> LB = 2.0`, `G -> KG = 0.001`, `KG -> G = 1000`, `G -> LB = 0.002`, `LB -> G = 500`.
+       4. Si `norm(child) === 'UN'` y `norm(root) === 'KG'`: precedencia explícita **`weight_kg` primero** (`COALESCE(NULLIF(weight_kg, 0), NULLIF(web_conversion_factor, 0), fallback_paquete_o_1)`), respaldada por el catálogo real (`#921`: `weight_kg=50`, `#1021`: `weight_kg=0.25` vs `wf=0.5` sucio, `#1020`: `weight_kg=0.5` vs `wf=1` sucio, `#1428`: `weight_kg=0.13` vs `wf=0.125`); si tanto `weight_kg` como `web_conversion_factor` son `null` o `<= 0`, se infiere `0.25` para `paquete 250 gramos` y `0.5` para `paquete 500 gramos` antes del fallback final `1.0` (con paridad en TS y SQL).
+       5. Si `norm(root) !== 'KG'` y `norm(child) !== norm(root)` (ej. raíz en `'UN'` e hijo en `'KG'`, o `Paquete 250/500 gramos` bajo `'LB'`/`'G'`): retorna `{ factor: null, blocked: true }`; ni TS ni SQL inventan factor ni redirigen al padre (mantienen el cálculo/movimiento en el nodo actual con marca `[SIN_FACTOR_CROSS_UOM]`).
+     - **`convertQtyToFamilyRoot(qty, child, root)`:** Retorna `{ qty: number; factor: number | null; blocked: boolean; targetProductId: string }`. Cuando `blocked === false`, retorna `{ qty: Math.round(qty * factor * 100) / 100, factor, blocked: false, targetProductId: root.id }`; cuando `blocked === true`, retorna `{ qty: Math.round(qty * 100) / 100, factor: null, blocked: true, targetProductId: child.id }`.
+  2. **Dueño Único del Stock `available` en Picking (Cero Doble Descuento):**
+     - `handle_picking_inventory_deduction()` (`trigger_deduct_picking`) es el **único dueño** de descontar y revertir `inventory_stocks.status = 'available'`.
+     - En `src/hooks/usePickingCockpitData.ts`:
+       - El sobrepeso (`waste_weighing` / `sandbox_waste_weighing`) se inserta dirigido a `rootId` (cantidad convertida con `convertQtyToFamilyRoot`) y estrictamente con **`status_from: null, status_to: null`**, preservando trazabilidad en Col P de la Sábana sin volver a restar de `available` en `trg_update_inventory_stock`.
+       - El rechazo (`quality_status === 'red'`, `order_picking` / `sandbox_order_picking`) se dirige a `rootId` por la cantidad pedida convertida con `status_from: null, status_to: 'in_process'`; la limpieza idempotente previa de los 6 `reference_type` revierte `in_process` vía `trg_update_inventory_stock` (`AFTER DELETE`).
+  3. **Tabla de Transiciones `quality_status × Δpicked` en `handle_picking_inventory_deduction()`:**
+     - Cálculo efectivo:
+       - `v_old_effective := CASE WHEN COALESCE(OLD.quality_status, 'green') = 'red' THEN 0 ELSE COALESCE(OLD.picked_quantity, 0) END;`
+       - `v_new_effective := CASE WHEN COALESCE(NEW.quality_status, 'green') = 'red' THEN 0 ELSE COALESCE(NEW.picked_quantity, 0) END;`
+       - `diff := v_new_effective - v_old_effective;`
+     - Matriz cerrada:
+       | Transición (`OLD` → `NEW`) | `diff` | Movimiento en `inventory_movements` (`available`, sobre `rootId`) |
+       | :--- | :---: | :--- |
+       | `green/yellow (0)` → `green/yellow (10)` | `+10` | `exit`, `-(10 * factor)` |
+       | `green/yellow (10)` → `green/yellow (12)` | `+2` | `exit`, `-(2 * factor)` |
+       | `green/yellow (10)` → `green/yellow (10)` (re-guardado) | `0` | Ninguno |
+       | `green/yellow (10)` → `red (10 o 0)` | `-10` | `exit`, `+(10 * factor)` (reversa a `available`) |
+       | `red (10)` → `green/yellow (10)` | `+10` | `exit`, `-(10 * factor)` |
+       | `red (0)` → `red (5)` | `0` | Ninguno |
+     - Bodega determinística: `SELECT id INTO default_warehouse_id FROM warehouses ORDER BY id ASC LIMIT 1;`.
+     - Contexto de ejecución: `SECURITY DEFINER SET search_path = public` para operar bajo RLS del rol picker.
+     - Nota de movimiento: `'Fraccionamiento (Hijo: #' || COALESCE(v_child_accounting_id::text, NEW.product_id::text) || ')'` solo cuando `v_root_id <> NEW.product_id`; si es raíz o self-parent, `'Salida automática picking'`.
+  4. **Alcance Cerrado de Archivos y Forma de Salida del Neteo (Fase 2):**
+     - Nuevo motor: `src/lib/inventory/productFamilyHierarchy.ts`.
+     - Consumidores directos: `src/lib/inventory/familyStockResolver.ts`, `src/lib/procurement/procurementNettingEngine.ts` (fusiona `weight_kg: catalogProducts[pId]?.weight_kg ?? it.products?.weight_kg`; mantiene las filas hijas en su estructura de salida para compatibilidad con `row_type` de `purchases-print`, convirtiendo su demanda a la UOM raíz antes de netear contra el stock familiar y emitiendo `CompiledNettingItem.unit` en la UOM normalizada de la raíz — `'KG'` cuando la raíz es `Kg` — siempre que `!blocked && factor !== 1`, evitando imprimir `100 UN` para una demanda de `100 KG`), `src/lib/ops/recepcionMassHelper.ts` (`computeTargetMass` delega al motor), `src/lib/ops/pickingBoardEngine.ts`, `src/hooks/usePickingCockpitData.ts` y `src/hooks/usePickingBoardData.ts` (estos dos últimos amplían su query de `familyCatalog` para seleccionar `weight_kg, web_conversion_factor` y cargar ancestros multi-nivel hasta `5` saltos), `src/app/ops/compras/page.tsx`, `src/app/ops/recepcion/page.tsx`. Otros consumidores (`ordersCopilotTools.ts`, `ordersCopilotAnalyticsTools.ts`, `truckRiskServerLoader.ts`, `api/ops/devoluciones/reconcile/route.ts`, `ops/recepcion/supervisor/page.tsx`, `SupervisorDonationsSubmodule.tsx`) heredan el comportamiento vía `familyStockResolver.ts` y `recepcionMassHelper.ts`.
+     - Migración SQL de lógica (14 dígitos): `supabase/migrations/YYYYMMDDHHMMSS_escenario_612_family_root_picking_deduction.sql`.
+     - **Migración separada de reparación de datos (Fase 3, bajo aprobación explícita del CTO):** Compensación auditada de saldos históricos en hijos reales (`#985 -20`, `#1504 -400` y auditoría en Producción) usando `reference_type = 'family_hierarchy_reconciliation'` y regla de corte para ítems pickeados antes del despliegue.
+- **Golden Cases (`GC-612-1` a `GC-612-13`):**
+  - `GC-612-1`: `#985 Aguacate institucional` (`Kg`, `wf=0.5`) pickea `20` → raíz `#211 -20 Kg`, `#985 Δ0`, nota `'Fraccionamiento (Hijo: #985)'`.
+  - `GC-612-2`: `#211` self-parent (`parent_id = id`, `wf=0.5`) pickea `10` → `#211 -10`, nota `'Salida automática picking'`, profundidad `0`.
+  - `GC-612-3`: `#921 Papa pastusa bulto x 50 kg` (`Unidad`, `weight_kg=50`) pickea `2` → `#150 -100 Kg`.
+  - `GC-612-4`: `#1428 Arandano jumbo` (`Unidad`, `weight_kg=0.13`, `wf=0.125`) y `#1021` (`Paquete 250 gramos`, `weight_kg=0.25`, `wf=0.5`) aplican precedencia `weight_kg` (`0.13` y `0.25`) hacia `#90` y `#24`.
+  - `GC-612-5`: Hijo en `Lb` bajo raíz `Kg`, pick `4` → raíz `-2 Kg` (`Libra = 0.5 Kg`, `GEMINI.md §3`).
+  - `GC-612-6`: Sinónimos UOM (`'kg'` bajo `'Kilo'`) → factor `1`.
+  - `GC-612-7`: Padre inexistente en catálogo → se detiene en el último ancestro existente sin error de FK y sin abortar `UPDATE` de `order_items`.
+  - `GC-612-8`: Ciclo `A -> B -> A` y cadena `> 5` saltos cortan sin bucle infinito; cadena real de 2 niveles (`#1064 -> #165 -> #152`) resuelve a `#152`.
+  - `GC-612-9`: Sobrepeso (`10` pedido, `12` pickeado) → salida neta en `available` de la raíz = `-12` (no `-14`), y `waste_weighing` registra `2` con `status_from: null, status_to: null`.
+  - `GC-612-10`: Re-guardar el mismo pesaje `3` veces seguidas → stock `available` de la raíz sin cambios después del primero.
+  - `GC-612-11`: Transiciones `green (10) -> red (10)`, `red (10) -> green (10)` y `red (0) -> red (5)` ejecutan exactamente las reversas/salidas de la tabla de transiciones.
+  - `GC-612-12`: Raíz en `UN` con hijo en `KG` retorna bloqueado (`[SIN_FACTOR_CROSS_UOM]`) sin inventar factor.
+  - `GC-612-13`: Paridad Compras: `/ops/compras` vs `purchases-print` con la misma demanda familiar arrojan los mismos `Kg`.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/inventory/productFamilyHierarchy.test.ts` + smoke SQL en Sandbox.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test` y certificación `/goldfish` Modo 2.

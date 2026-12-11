@@ -1,8 +1,32 @@
 /**
- * Escenario 496: Visibilidad No-Invasiva de Stock Familiar en Alistamiento (Impreso + OPS Digital).
- * Consolida stock por familia (parent_id || id) con homogeneidad estricta de unidad base.
- * Informativo puro: jamás muta available_stock, DT-17, picked_quantity ni inventory_movements.
+ * Escenario 496 + Escenario 612: Visibilidad No-Invasiva de Stock Familiar en Alistamiento.
+ * Consolida stock por familia usando productFamilyHierarchy (resolución multi-nivel,
+ * inmunidad self-parent y conversión UOM determinística sin sumar Lb como Kg 1:1).
  */
+
+import {
+    normalizeFamilyUom,
+    resolveFamilyRoot,
+    resolveToRootUnitFactor,
+    convertQtyToFamilyRoot,
+    type FamilyUomBucket,
+    type FamilyHierarchyProduct,
+    type ResolvedFamilyRoot,
+    type RootUnitFactorResult,
+    type ConvertToRootResult,
+} from './productFamilyHierarchy';
+
+export {
+    normalizeFamilyUom,
+    resolveFamilyRoot,
+    resolveToRootUnitFactor,
+    convertQtyToFamilyRoot,
+    type FamilyUomBucket,
+    type FamilyHierarchyProduct,
+    type ResolvedFamilyRoot,
+    type RootUnitFactorResult,
+    type ConvertToRootResult,
+};
 
 export interface FamilyCatalogProduct {
     id: string;
@@ -10,6 +34,8 @@ export interface FamilyCatalogProduct {
     accounting_id?: number | string | null;
     parent_id?: string | null;
     unit_of_measure?: string | null;
+    weight_kg?: number | null;
+    web_conversion_factor?: number | null;
 }
 
 export interface FamilySiblingStock {
@@ -57,7 +83,17 @@ export function resolveFamilyStockSummary(params: {
     stockMap: Record<string, number>;
 }): FamilyStockSummary {
     const { product, allFamilyProducts, stockMap } = params;
-    const familyRootId = getFamilyRootId(product);
+    const catalogMap = new Map<string, FamilyCatalogProduct>();
+    for (const member of allFamilyProducts || []) {
+        if (member?.id) catalogMap.set(member.id, member);
+    }
+    if (product?.id && !catalogMap.has(product.id)) {
+        catalogMap.set(product.id, product);
+    }
+
+    const resolvedTarget = resolveFamilyRoot(product.id, catalogMap);
+    const familyRootId = resolvedTarget.rootId;
+    const rootProduct = resolvedTarget.rootProduct || product;
     const targetUnit = normalizeFamilyBaseUnit(product.unit_of_measure);
     const ownStock = Number(stockMap[product.id] || 0);
 
@@ -69,10 +105,17 @@ export function resolveFamilyStockSummary(params: {
         if (!member?.id || seenIds.has(member.id)) continue;
         seenIds.add(member.id);
 
-        if (getFamilyRootId(member) !== familyRootId) continue;
-        if (normalizeFamilyBaseUnit(member.unit_of_measure) !== targetUnit) continue;
+        if (resolveFamilyRoot(member.id, catalogMap).rootId !== familyRootId) continue;
 
-        const memberStock = Number(stockMap[member.id] || 0);
+        const factorToTarget = resolveToRootUnitFactor(member, product);
+        if (factorToTarget.blocked || factorToTarget.factor === null) {
+            const factorToRoot = resolveToRootUnitFactor(member, rootProduct);
+            if (factorToRoot.blocked || factorToRoot.factor === null) continue;
+            if (normalizeFamilyBaseUnit(member.unit_of_measure) !== targetUnit) continue;
+        }
+
+        const effectiveFactor = !factorToTarget.blocked && factorToTarget.factor !== null ? factorToTarget.factor : 1;
+        const memberStock = Number(stockMap[member.id] || 0) * effectiveFactor;
         if (memberStock > 0) {
             familyStockRaw += memberStock;
             if (member.id !== product.id) {

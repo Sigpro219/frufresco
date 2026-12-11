@@ -255,6 +255,7 @@ export default function ReceptionPage() {
                         image_url,
                         parent_id,
                         weight_kg,
+                        web_conversion_factor,
                         accounting_id
                     ),
                     provider:providers (
@@ -565,10 +566,10 @@ export default function ReceptionPage() {
             }
 
             // 2. Inventory Integration via handle_inventory_movement (siempre p_status_from: '' en 'entry')
-            const hasParent = Boolean(selectedItem.product?.parent_id);
-            const targetProductId = selectedItem.product?.parent_id || selectedItem.product_id;
+            const hasParent = Boolean(selectedItem.product?.parent_id && selectedItem.product.parent_id !== selectedItem.product_id);
+            const targetProductId = hasParent ? selectedItem.product.parent_id! : selectedItem.product_id;
             const toTargetMass = (qty: number) =>
-                computeTargetMass(qty, selectedItem.product, selectedItem.variant_label);
+                computeTargetMass(qty, { ...selectedItem.product, id: selectedItem.product_id }, selectedItem.variant_label);
             const originTag = hasParent
                 ? ` [Origen hijo ${selectedItem.product?.accounting_id ? `#${selectedItem.product.accounting_id} ` : ''}${selectedItem.product?.name || ''}]`
                 : '';

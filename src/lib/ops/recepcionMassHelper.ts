@@ -1,12 +1,15 @@
 import { normalizeDemandToKg } from '@/lib/procurement/procurementNettingEngine';
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { checkUserPermission } from '@/lib/authContext';
+import { normalizeFamilyUom, resolveToRootUnitFactor } from '@/lib/inventory/productFamilyHierarchy';
 
 export interface TargetMassProduct {
+  id?: string | null;
   parent_id?: string | null;
   unit_of_measure?: string | null;
   parent_unit_of_measure?: string | null;
   weight_kg?: number | null;
+  web_conversion_factor?: number | null;
 }
 
 const SUPERVISOR_ALLOWED_ROLES = new Set([
@@ -66,10 +69,29 @@ export function computeTargetMass(
   product?: TargetMassProduct | null,
   variantLabel?: string | null
 ): number {
-  if (!product?.parent_id) return qty;
+  if (!product?.parent_id || (product.id && product.parent_id === product.id)) return qty;
   const childUom = (product.unit_of_measure || '').trim();
   const parentUom = (product.parent_unit_of_measure || '').trim();
-  if (parentUom && childUom.toLowerCase() !== parentUom.toLowerCase()) {
+  const childBucket = normalizeFamilyUom(childUom);
+  const parentBucket = normalizeFamilyUom(parentUom);
+
+  if (parentUom && childBucket !== parentBucket) {
+    const res = resolveToRootUnitFactor(
+      {
+        id: product.id || 'child',
+        parent_id: product.parent_id,
+        unit_of_measure: childUom,
+        weight_kg: product.weight_kg,
+        web_conversion_factor: product.web_conversion_factor,
+      },
+      {
+        id: product.parent_id,
+        unit_of_measure: parentUom,
+      }
+    );
+    if (!res.blocked && res.factor !== null) {
+      return Math.round(qty * res.factor * 100) / 100;
+    }
     const massKg = computeLineWeightKg({
       quantity: qty,
       billingUnit: childUom,

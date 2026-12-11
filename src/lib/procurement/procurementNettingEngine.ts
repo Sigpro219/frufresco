@@ -18,6 +18,12 @@
 
 import { isRedundantAttribute, getCoherentDualUnitMeta } from '@/lib/orderUtils';
 import { compareChildProducts } from '@/lib/productHierarchyUtils';
+import {
+    resolveFamilyRoot,
+    convertQtyToFamilyRoot,
+    normalizeFamilyUom,
+    type FamilyHierarchyProduct,
+} from '@/lib/inventory/productFamilyHierarchy';
 
 export interface ProductCatalogMeta {
     id: string;
@@ -27,6 +33,7 @@ export interface ProductCatalogMeta {
     purchase_sublist?: string | null;
     min_inventory_level?: number | string | null;
     weight_kg?: number | null;
+    web_conversion_factor?: number | null;
     accounting_id?: number | string | null;
 }
 
@@ -50,6 +57,7 @@ export interface NettingOrderItem {
         purchase_sublist?: string | null;
         min_inventory_level?: number | string | null;
         weight_kg?: number | null;
+        web_conversion_factor?: number | null;
         accounting_id?: number | string | null;
     } | null;
 }
@@ -334,11 +342,42 @@ export function calculateProcurementNetting(params: {
     const mermaFactor = options.mermaFactor !== undefined ? options.mermaFactor : 0.0;
     const applySafetyStock = options.applySafetyStock !== undefined ? options.applySafetyStock : true;
 
+    // 0. Índice unificado de catálogo fusionando weight_kg/web_conversion_factor desde it.products (paridad purchases-print)
+    const hierarchyCatalog: Record<string, FamilyHierarchyProduct> = {};
+    Object.values(catalogProducts || {}).forEach((cp) => {
+        if (!cp?.id) return;
+        hierarchyCatalog[cp.id] = {
+            id: cp.id,
+            name: cp.name,
+            accounting_id: cp.accounting_id ?? null,
+            parent_id: cp.parent_id ?? null,
+            unit_of_measure: cp.unit_of_measure ?? null,
+            weight_kg: cp.weight_kg ?? null,
+            web_conversion_factor: cp.web_conversion_factor ?? null,
+        };
+    });
+    items.forEach((it) => {
+        const pId = it.product_id || it.products?.id;
+        if (!pId) return;
+        const existing = hierarchyCatalog[pId];
+        const itemProd = it.products;
+        hierarchyCatalog[pId] = {
+            id: pId,
+            name: existing?.name || itemProd?.name || it.product_name || it.nickname || 'Producto Desconocido',
+            accounting_id: existing?.accounting_id ?? itemProd?.accounting_id ?? it.accounting_id ?? null,
+            parent_id: existing?.parent_id ?? itemProd?.parent_id ?? null,
+            unit_of_measure: existing?.unit_of_measure ?? itemProd?.unit_of_measure ?? null,
+            weight_kg: existing?.weight_kg ?? itemProd?.weight_kg ?? null,
+            web_conversion_factor: existing?.web_conversion_factor ?? itemProd?.web_conversion_factor ?? null,
+        };
+    });
+
     // 1. Agregar demanda por producto y especificación canónica unificada
     const aggregatedMap: Record<string, {
         product_id: string;
         product_name: string;
         parent_id?: string | null;
+        family_root_id: string;
         sublist: string;
         unit: string;
         canonical_spec: string;
@@ -352,24 +391,50 @@ export function calculateProcurementNetting(params: {
         const pId = it.product_id || it.products?.id;
         if (!pId) return;
 
-        const prodCatalog = catalogProducts[pId] || it.products;
-        const pName = prodCatalog?.name || it.product_name || it.nickname || 'Producto Desconocido';
-        const sublist = (prodCatalog?.purchase_sublist || 'GENERAL CORABASTOS').toUpperCase().trim();
-        const parentId = prodCatalog?.parent_id || null;
-        const isChildSku = Boolean(parentId) && parentId !== pId;
-        const minInv = isChildSku ? 0 : (prodCatalog?.min_inventory_level ? parseFloat(String(prodCatalog.min_inventory_level)) : 0);
+        const baseCatalog = catalogProducts[pId] || it.products;
+        const mergedCatalog: ProductCatalogMeta = {
+            id: pId,
+            name: baseCatalog?.name || it.product_name || it.nickname || 'Producto Desconocido',
+            parent_id: baseCatalog?.parent_id ?? it.products?.parent_id ?? null,
+            unit_of_measure: baseCatalog?.unit_of_measure ?? it.products?.unit_of_measure ?? null,
+            purchase_sublist: baseCatalog?.purchase_sublist ?? it.products?.purchase_sublist ?? null,
+            min_inventory_level: baseCatalog?.min_inventory_level ?? it.products?.min_inventory_level ?? null,
+            weight_kg: catalogProducts[pId]?.weight_kg ?? it.products?.weight_kg ?? null,
+            web_conversion_factor: catalogProducts[pId]?.web_conversion_factor ?? it.products?.web_conversion_factor ?? null,
+            accounting_id: baseCatalog?.accounting_id ?? it.products?.accounting_id ?? it.accounting_id ?? null,
+        };
+        const pName = mergedCatalog.name;
+        const sublist = (mergedCatalog.purchase_sublist || 'GENERAL CORABASTOS').toUpperCase().trim();
+        const resolved = resolveFamilyRoot(pId, hierarchyCatalog);
+        const parentId = mergedCatalog.parent_id || null;
+        const isChildSku = resolved.isChild;
+        const minInv = isChildSku ? 0 : (mergedCatalog.min_inventory_level ? parseFloat(String(mergedCatalog.min_inventory_level)) : 0);
 
         const norm = normalizeDemandToKg({
             quantity: Number(it.quantity) || 0,
             rawUnit: it.unit,
-            productUom: prodCatalog?.unit_of_measure,
+            productUom: mergedCatalog.unit_of_measure,
             selectedOptions: it.selected_options,
             variantLabel: it.variant_label,
-            productWeightKg: prodCatalog?.weight_kg
+            productWeightKg: mergedCatalog.weight_kg
         });
 
         // Garantizar que la unidad de compra provenga SI O SI de la unidad de medida maestra del catálogo
-        const purchaseUnit = resolvePurchaseUnit(prodCatalog?.unit_of_measure, norm.unitStr);
+        let purchaseUnit = resolvePurchaseUnit(mergedCatalog.unit_of_measure, norm.unitStr);
+        let demandInFamilyUnit = norm.effectiveQty;
+
+        if (isChildSku && resolved.rootProduct) {
+            const childForFactor: FamilyHierarchyProduct = {
+                ...mergedCatalog,
+                unit_of_measure: norm.unitStr === 'KG' ? 'Kg' : mergedCatalog.unit_of_measure,
+            };
+            const conv = convertQtyToFamilyRoot(norm.effectiveQty, childForFactor, resolved.rootProduct);
+            if (!conv.blocked && conv.factor !== null && conv.factor !== 1) {
+                demandInFamilyUnit = conv.qty;
+                const rootBucket = normalizeFamilyUom(resolved.rootProduct.unit_of_measure);
+                purchaseUnit = rootBucket === 'KG' ? 'KG' : resolvePurchaseUnit(resolved.rootProduct.unit_of_measure, rootBucket);
+            }
+        }
 
         // Extraer especificación canónica (unifica órdenes con las mismas características y omite calibre unitario para compras en KG)
         const canonicalSpec = getCanonicalProcurementSpec({
@@ -377,7 +442,7 @@ export function calculateProcurementNetting(params: {
             variant_label: it.variant_label,
             nickname: it.nickname,
             product_name: pName,
-            product: prodCatalog || { name: pName },
+            product: mergedCatalog || { name: pName },
             purchase_unit: purchaseUnit
         });
 
@@ -388,36 +453,37 @@ export function calculateProcurementNetting(params: {
                 product_id: pId,
                 product_name: pName,
                 parent_id: parentId,
+                family_root_id: resolved.rootId,
                 sublist,
                 unit: purchaseUnit,
                 canonical_spec: canonicalSpec,
                 raw_demand_kg: 0,
                 min_inventory_level: minInv,
                 order_count: 0,
-                accounting_id: prodCatalog?.accounting_id ?? it.accounting_id ?? null
+                accounting_id: mergedCatalog.accounting_id ?? null
             };
         }
 
-        aggregatedMap[groupKey].raw_demand_kg += norm.effectiveQty;
+        aggregatedMap[groupKey].raw_demand_kg += demandInFamilyUnit;
         aggregatedMap[groupKey].order_count += 1;
     });
 
     const aggregatedList = Object.values(aggregatedMap);
     if (aggregatedList.length === 0) return [];
 
-    // 2. Mapeo de nombres de familias padre
+    // 2. Mapeo de nombres de familias padre (usando raíz multi-nivel)
     const parentMap: Record<string, string> = {};
     aggregatedList.forEach(agg => {
-        if (agg.parent_id) {
-            const parentProd = catalogProducts[agg.parent_id];
-            if (parentProd?.name) parentMap[agg.parent_id] = parentProd.name;
+        if (agg.family_root_id && agg.family_root_id !== agg.product_id) {
+            const rootProd = hierarchyCatalog[agg.family_root_id];
+            if (rootProd?.name) parentMap[agg.family_root_id] = rootProd.name;
         }
     });
 
-    // 3. Agrupar por familia (parent_id || product_id) para consumo secuencial de inventario
+    // 3. Agrupar por familia raíz (resolveFamilyRoot) para consumo secuencial de inventario
     const familyGroups: Record<string, typeof aggregatedList> = {};
     aggregatedList.forEach(item => {
-        const familyKey = item.parent_id || item.product_id;
+        const familyKey = item.family_root_id || item.product_id;
         if (!familyGroups[familyKey]) familyGroups[familyKey] = [];
         familyGroups[familyKey].push(item);
     });
@@ -436,24 +502,34 @@ export function calculateProcurementNetting(params: {
             return compareChildProducts({ name: a.product_name }, { name: b.product_name });
         });
 
-        // Stock disponible para toda la familia
+        // Stock disponible para toda la familia (miembros + raíz efectiva)
         let totalFamilyStock = 0;
         const accountedPids = new Set<string>();
+        const rootProd = hierarchyCatalog[familyKey] ?? null;
         familyItems.forEach(fi => {
             if (!accountedPids.has(fi.product_id)) {
-                totalFamilyStock += (stockRemaining[fi.product_id] || 0);
+                const rawMemberStock = stockRemaining[fi.product_id] || 0;
+                const memberMeta = hierarchyCatalog[fi.product_id];
+                if (memberMeta && rootProd && fi.product_id !== familyKey) {
+                    const convStock = convertQtyToFamilyRoot(rawMemberStock, memberMeta, rootProd);
+                    totalFamilyStock += (!convStock.blocked && convStock.factor !== null) ? convStock.qty : rawMemberStock;
+                } else {
+                    totalFamilyStock += rawMemberStock;
+                }
                 accountedPids.add(fi.product_id);
             }
         });
-        if (familyItems[0]?.parent_id && !accountedPids.has(familyItems[0].parent_id)) {
-            totalFamilyStock += (stockRemaining[familyItems[0].parent_id] || 0);
-            accountedPids.add(familyItems[0].parent_id);
+        if (!accountedPids.has(familyKey)) {
+            totalFamilyStock += (stockRemaining[familyKey] || 0);
+            accountedPids.add(familyKey);
         }
 
         let runningStock = totalFamilyStock;
 
         familyItems.forEach((fi, idx) => {
-            const parentName = fi.parent_id ? (parentMap[fi.parent_id] || fi.product_name) : fi.product_name;
+            const parentName = (fi.family_root_id && fi.family_root_id !== fi.product_id)
+                ? (parentMap[fi.family_root_id] || fi.product_name)
+                : fi.product_name;
             const requested = Math.round(fi.raw_demand_kg * 100) / 100;
 
             // Stock de seguridad: exclusivo del SKU Padre / Raíz (jamás de hijos)

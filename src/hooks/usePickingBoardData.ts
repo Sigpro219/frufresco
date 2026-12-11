@@ -126,7 +126,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
                               .from('products')
                               .select(
                                   `
-                                  id, name, category, buying_team, unit_of_measure, accounting_id, parent_id, min_inventory_level,
+                                  id, name, category, buying_team, unit_of_measure, accounting_id, parent_id, weight_kg, web_conversion_factor, min_inventory_level,
                                   inventory_stocks (quantity, status)
                               `
                               )
@@ -193,6 +193,8 @@ export function usePickingBoardData(explicitDate?: string | null) {
                         unit_of_measure: p.unit_of_measure,
                         accounting_id: p.accounting_id,
                         parent_id: p.parent_id,
+                        weight_kg: p.weight_kg,
+                        web_conversion_factor: p.web_conversion_factor,
                         min_inventory_level: p.min_inventory_level,
                         current_stock: currentStock,
                     };
@@ -209,23 +211,45 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 if (familyRootIds.length > 0) {
                     const { data: famRows } = await supabase
                         .from('products')
-                        .select('id, name, accounting_id, parent_id, unit_of_measure, inventory_stocks(quantity, status)')
+                        .select('id, name, accounting_id, parent_id, unit_of_measure, weight_kg, web_conversion_factor, inventory_stocks(quantity, status)')
                         .eq('is_active', true)
                         .or(`id.in.(${familyRootIds.join(',')}),parent_id.in.(${familyRootIds.join(',')})`);
-                    nextFamilyCatalog = ((famRows || []) as any[]).map((fr) => {
+                    const famSeen = new Set<string>();
+                    const pushFamRow = (fr: any) => {
+                        if (!fr?.id || famSeen.has(fr.id)) return;
+                        famSeen.add(fr.id);
                         const st =
                             (fr.inventory_stocks as any[])
                                 ?.filter((s) => s.status === 'available')
                                 .reduce((sum, s) => sum + (Number(s.quantity) || 0), 0) || 0;
                         nextStockMap[fr.id] = st;
-                        return {
+                        nextFamilyCatalog.push({
                             id: fr.id,
                             name: fr.name,
                             accounting_id: fr.accounting_id,
                             parent_id: fr.parent_id,
                             unit_of_measure: fr.unit_of_measure || 'Kg',
-                        };
-                    });
+                            weight_kg: fr.weight_kg,
+                            web_conversion_factor: fr.web_conversion_factor,
+                        });
+                    };
+                    ((famRows || []) as any[]).forEach(pushFamRow);
+                    for (let hop = 0; hop < 4; hop++) {
+                        const missingAncestors = Array.from(
+                            new Set(
+                                nextFamilyCatalog
+                                    .map((p) => p.parent_id)
+                                    .filter((pid): pid is string => Boolean(pid) && !famSeen.has(pid!))
+                            )
+                        );
+                        if (missingAncestors.length === 0) break;
+                        const { data: ancRows } = await supabase
+                            .from('products')
+                            .select('id, name, accounting_id, parent_id, unit_of_measure, weight_kg, web_conversion_factor, inventory_stocks(quantity, status)')
+                            .in('id', missingAncestors);
+                        if (!ancRows || ancRows.length === 0) break;
+                        (ancRows as any[]).forEach(pushFamRow);
+                    }
                 }
 
                 const settingsRows = ((teamConfigRes as any)?.data || []) as { key: string; value: string }[];

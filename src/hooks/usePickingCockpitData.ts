@@ -14,7 +14,10 @@ import { buildSpecialAttentionByProfileMap, type SpecialClientAttentionState } f
 import {
     getFamilyRootId,
     resolveFamilyStockSummary,
+    resolveFamilyRoot,
+    convertQtyToFamilyRoot,
     type FamilyCatalogProduct,
+    type FamilyHierarchyProduct,
     type FamilyStockSummary,
 } from '@/lib/inventory/familyStockResolver';
 import { isSandboxMode } from '@/lib/sandboxGuard';
@@ -120,6 +123,7 @@ export function usePickingCockpitData(params: {
     const [relayRecommendations, setRelayRecommendations] = useState<RelayRecommendation[]>([]);
     const [toasts, setToasts] = useState<CockpitToast[]>([]);
     const [pickedAtSupported, setPickedAtSupported] = useState(true);
+    const familyCatalogMapRef = useRef<Map<string, FamilyHierarchyProduct>>(new Map());
 
     const pushToast = useCallback((message: string, tone: CockpitToast['tone'] = 'success') => {
         const id = Date.now() + Math.floor(Math.random() * 1000);
@@ -186,7 +190,7 @@ export function usePickingCockpitData(params: {
                     order_items (
                         id, product_id, quantity, picked_quantity, unit, selected_options,
                         quality_status, quality_notes, nickname, variant_label${includePickedAt ? ', picked_at' : ''},
-                        products (id, name, category, unit_of_measure, buying_team, accounting_id, parent_id)
+                        products (id, name, category, unit_of_measure, buying_team, accounting_id, parent_id, weight_kg, web_conversion_factor)
                     )
                 `;
 
@@ -299,7 +303,7 @@ export function usePickingCockpitData(params: {
                     familyRootIds.length > 0
                         ? supabase
                               .from('products')
-                              .select('id, name, accounting_id, parent_id, unit_of_measure')
+                              .select('id, name, accounting_id, parent_id, unit_of_measure, weight_kg, web_conversion_factor')
                               .eq('is_active', true)
                               .or(`id.in.(${familyRootIds.join(',')}),parent_id.in.(${familyRootIds.join(',')})`)
                         : Promise.resolve({ data: [], error: null }),
@@ -350,6 +354,40 @@ export function usePickingCockpitData(params: {
                 }
 
                 const familyCatalog = ((famRes as any)?.data || []) as FamilyCatalogProduct[];
+                const nextFamilyMap = new Map<string, FamilyHierarchyProduct>();
+                familyCatalog.forEach((fc) => {
+                    if (fc?.id) nextFamilyMap.set(fc.id, fc);
+                });
+                ordersList.forEach((o) => {
+                    (o.order_items || []).forEach((it: any) => {
+                        const prod = Array.isArray(it.products) ? it.products[0] : it.products;
+                        if (prod?.id && !nextFamilyMap.has(prod.id)) {
+                            nextFamilyMap.set(prod.id, prod);
+                        }
+                    });
+                });
+                for (let hop = 0; hop < 4; hop++) {
+                    const missingAncestors = Array.from(
+                        new Set(
+                            Array.from(nextFamilyMap.values())
+                                .map((p) => p.parent_id)
+                                .filter((pid): pid is string => Boolean(pid) && !nextFamilyMap.has(pid!))
+                        )
+                    );
+                    if (missingAncestors.length === 0) break;
+                    const { data: ancRows } = await supabase
+                        .from('products')
+                        .select('id, name, accounting_id, parent_id, unit_of_measure, weight_kg, web_conversion_factor')
+                        .in('id', missingAncestors);
+                    if (!ancRows || ancRows.length === 0) break;
+                    for (const ar of ancRows as FamilyCatalogProduct[]) {
+                        if (ar?.id && !nextFamilyMap.has(ar.id)) {
+                            nextFamilyMap.set(ar.id, ar);
+                            familyCatalog.push(ar);
+                        }
+                    }
+                }
+                familyCatalogMapRef.current = nextFamilyMap;
 
                 const nickMap = new Map<string, string>();
                 ((nickRes as any)?.data || []).forEach((n: any) => {
@@ -742,20 +780,31 @@ export function usePickingCockpitData(params: {
                     const { data: wh, error: whErr } = await supabase
                         .from('warehouses')
                         .select('id')
+                        .order('id', { ascending: true })
                         .limit(1)
                         .maybeSingle();
                     if (whErr) throw whErr;
                     if (!wh?.id) throw new Error('No se encontró bodega activa para registrar Kardex.');
 
+                    const prodNode: FamilyHierarchyProduct = familyCatalogMapRef.current.get(item.productId) || {
+                        id: item.productId,
+                        name: item.productName,
+                        accounting_id: item.accountingId,
+                        unit_of_measure: item.productUnit,
+                    };
+                    const resolvedRoot = resolveFamilyRoot(item.productId, familyCatalogMapRef.current);
+
                     if (qualityStatus === 'red') {
+                        const convRed = convertQtyToFamilyRoot(item.quantity, prodNode, resolvedRoot.rootProduct);
                         const { error: insErr } = await supabase.from('inventory_movements').insert([
                             {
-                                product_id: item.productId,
+                                product_id: convRed.targetProductId,
                                 warehouse_id: wh.id,
-                                quantity: -item.quantity,
+                                quantity: -convRed.qty,
                                 type: 'adjustment',
+                                status_from: null,
                                 status_to: 'in_process',
-                                notes: `Rechazo por calidad en alistamiento (${item.branchName})${nextNotes ? `: ${nextNotes}` : ''}`,
+                                notes: `Rechazo por calidad en alistamiento (${item.branchName})${convRed.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}${nextNotes ? `: ${nextNotes}` : ''}`,
                                 reference_type: isSandbox ? 'sandbox_order_picking' : 'order_picking',
                                 reference_id: item.id,
                                 created_at: opCreatedAt,
@@ -765,14 +814,16 @@ export function usePickingCockpitData(params: {
                     } else {
                         const delta = Number((pickedQuantity - item.quantity).toFixed(2));
                         if (delta > 0) {
+                            const convDelta = convertQtyToFamilyRoot(delta, prodNode, resolvedRoot.rootProduct);
                             const { error: insErr } = await supabase.from('inventory_movements').insert([
                                 {
-                                    product_id: item.productId,
+                                    product_id: convDelta.targetProductId,
                                     warehouse_id: wh.id,
-                                    quantity: -delta,
+                                    quantity: -convDelta.qty,
                                     type: 'exit',
-                                    status_to: 'available',
-                                    notes: `[EXCEDENTE BÁSCULA COCKPIT] ${item.productName} (+${delta} ${item.remisionUnit})`,
+                                    status_from: null,
+                                    status_to: null,
+                                    notes: `[EXCEDENTE BÁSCULA COCKPIT] ${item.productName} (+${delta} ${item.remisionUnit})${convDelta.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}`,
                                     reference_type: isSandbox ? 'sandbox_waste_weighing' : 'waste_weighing',
                                     reference_id: item.id,
                                     created_at: opCreatedAt,

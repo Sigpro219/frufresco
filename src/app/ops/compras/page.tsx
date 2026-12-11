@@ -661,7 +661,7 @@ export default function ProcurementPage() {
         const [productsRes, resolvedInv, purchasesRes, noveltiesRes, shortageNovsRes] = await Promise.all([
           supabase
             .from("products")
-            .select("id, name, parent_id, min_inventory_level, category, purchase_sublist, unit_of_measure, weight_kg, accounting_id")
+            .select("id, name, parent_id, min_inventory_level, category, purchase_sublist, unit_of_measure, weight_kg, web_conversion_factor, accounting_id")
             .in("id", productIds)
             .abortSignal(signal as any),
           resolveInitialInventory({ supabase, targetDate }),
@@ -703,7 +703,7 @@ export default function ProcurementPage() {
         }, {});
 
         // Fetch parent names & catalog siblings for Escenario 495 parity
-        const parentIds = Array.from(new Set((products || []).map(p => p.parent_id).filter(Boolean)));
+        const parentIds = Array.from(new Set((products || []).map(p => (p.parent_id && p.parent_id !== p.id) ? p.parent_id : null).filter(Boolean)));
         let parentMap: Record<string, string> = {};
         if (parentIds.length > 0) {
           const { data: parentProducts } = await supabase
@@ -727,7 +727,7 @@ export default function ProcurementPage() {
         if (familyRootIds.length > 0) {
           const { data: familyCatalogRows } = await supabase
             .from("products")
-            .select("id, name, parent_id, min_inventory_level, category, purchase_sublist, unit_of_measure, weight_kg, accounting_id")
+            .select("id, name, parent_id, min_inventory_level, category, purchase_sublist, unit_of_measure, weight_kg, web_conversion_factor, accounting_id")
             .or(`id.in.(${familyRootIds.join(",")}),parent_id.in.(${familyRootIds.join(",")})`)
             .abortSignal(signal as any);
 
