@@ -1133,7 +1133,7 @@ const ClientSearchCombobox = React.memo(function ClientSearchCombobox({
 
   const filteredClients = useMemo(() => {
     if (!query || query.trim().length < 2) {
-      return profiles.filter(c => !parentMatrixIds.has(c.id)).slice(0, 15);
+      return profiles.filter(c => c.is_active !== false && !parentMatrixIds.has(c.id)).slice(0, 15);
     }
     const cleanQuery = (query || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
     const queryTokens = cleanQuery.split(/\s+/).filter(Boolean);
@@ -1150,7 +1150,7 @@ const ClientSearchCombobox = React.memo(function ClientSearchCombobox({
       }
     });
 
-    const deliverableClients = profiles.filter(c => !parentMatrixIds.has(c.id));
+    const deliverableClients = profiles.filter(c => c.is_active !== false && !parentMatrixIds.has(c.id));
     const scoredResults: { client: any; score: number }[] = [];
 
     deliverableClients.forEach(c => {
@@ -1374,6 +1374,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   const [conversions, setConversions] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDraft, setSelectedDraft] = useState<any>(null);
+  const selectedDraftRef = useRef<any>(null);
+  useEffect(() => {
+    selectedDraftRef.current = selectedDraft;
+  }, [selectedDraft]);
   const [draftCoordinates, setDraftCoordinates] = useState<{lat: number, lng: number} | null>(null);
   const matchCacheRef = useRef<Record<string, any>>({});
   const searchQueryCacheRef = useRef<Map<string, any[]>>(new Map());
@@ -4130,6 +4134,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           }
           if (realtimeDebounceRef.current) clearTimeout(realtimeDebounceRef.current);
           realtimeDebounceRef.current = setTimeout(() => {
+            if (selectedDraftRef.current) return;
             fetchDrafts(true);
           }, 450);
         }
@@ -4353,6 +4358,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       const { data } = await supabase
         .from('profiles')
         .select('id, company_name, contact_name, address, nit, role, phone, logistics_data, city, municipality, department, pricing_model_id, parent_id, is_corporate_parent, allow_off_agreement_purchases, override_parent_off_agreement, is_active')
+        .in('role', ['b2b_client', 'b2c_client', 'client'])
         .order('company_name', { ascending: true });
       if (data) setProfiles(data);
     } catch (e) {

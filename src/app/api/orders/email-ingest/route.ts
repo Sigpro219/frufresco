@@ -1342,6 +1342,7 @@ export async function POST(req: Request) {
       const { data: profilesByNit, error: nitError } = await supabaseAdmin
         .from('profiles')
         .select('id, company_name, contact_name, role, is_active, address, phone, nit')
+        .in('role', ['b2b_client', 'b2c_client', 'client'])
         .in('nit', uniqueNits);
 
       if (nitError) {
@@ -1364,7 +1365,8 @@ export async function POST(req: Request) {
       console.log(`[Email Ingest] Searching client by phone: ${cleanExtractedPhone}`);
       const { data: profilesByPhone, error: phoneError } = await supabaseAdmin
         .from('profiles')
-        .select('id, company_name, contact_name, role, is_active, address, phone, nit');
+        .select('id, company_name, contact_name, role, is_active, address, phone, nit')
+        .in('role', ['b2b_client', 'b2c_client', 'client']);
 
       if (phoneError) {
         console.error('[Email Ingest] Error listing profiles for phone matching:', phoneError);
@@ -1389,6 +1391,7 @@ export async function POST(req: Request) {
       const { data: profilesByEmail, error: emailError } = await supabaseAdmin
         .from('profiles')
         .select('id, company_name, contact_name, role, is_active, address, phone, nit, email, logistics_data')
+        .in('role', ['b2b_client', 'b2c_client', 'client'])
         .or(`email.ilike.${senderEmail},logistics_data->>billing_email.ilike.${senderEmail},logistics_data->>contact_email.ilike.${senderEmail}`);
 
       if (emailError) {
@@ -1459,7 +1462,8 @@ export async function POST(req: Request) {
       console.log(`[Email Ingest] Attempting global fuzzy name match for: "${detectedNameForFuzzy}"`);
       const { data: allProfiles, error: allProfilesError } = await supabaseAdmin
         .from('profiles')
-        .select('id, company_name, contact_name, role, is_active, address, phone, nit');
+        .select('id, company_name, contact_name, role, is_active, address, phone, nit')
+        .in('role', ['b2b_client', 'b2c_client', 'client']);
       
       if (!allProfilesError && allProfiles) {
         // Excluir inactivos y evitar auto-match con el NIT propio de FruFresco/Investments Cortes (901393217) salvo remitente interno

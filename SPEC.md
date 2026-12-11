@@ -316,6 +316,12 @@ Para conciliar la identidad comercial ante el mercado, la inmutabilidad tributar
   - Tabla `mail`: Soporte de `scheduled_at` para respeto del buffer de gracia de 2 minutos.
 - **Criterio de Aceptación:** Cumplido. Cero bucles en recepción; cliente recibe remisión formal con buffer de 2 minutos y diff cromático en correcciones.
 
+#### Aislamiento de Perfiles de Cliente y Protección Realtime en Bandeja de Correos (`EmailDraftsModule` + `email-ingest`)
+- **Regla de Aislamiento de Roles (Anti-Match con Staff/Pruebas):** Tanto el matcher automático en servidor (`src/app/api/orders/email-ingest/route.ts`: búsqueda por NIT, teléfono, email y fuzzy match) como `fetchProfiles()` en `src/components/EmailDraftsModule.tsx` deben restringir `profiles` exclusivamente a roles comerciales (`role IN ('b2b_client', 'b2c_client', 'client')`). Queda prohibido que cuentas internas (`admin`, `sys_admin`, `driver`, `LIDER DE INVENTARIO`, etc.) participen en el matching automático o aparezcan en el selector de clientes.
+- **Preservación de Flujo de Inactivos:** `fetchProfiles()` conserva perfiles con `is_active = false` dentro de esos roles comerciales para preservar el flujo de desbloqueo (`showInactiveUnlockModal`) en borradores ya vinculados, mientras `ClientSearchCombobox` filtra `is_active !== false` para impedir asignar clientes inactivos en selecciones nuevas.
+- **Protección Realtime en Edición Abierta:** En `EmailDraftsModule.tsx`, el canal `realtime-drafts` debe consultar `selectedDraftRef.current` antes de ejecutar `fetchDrafts(true)` para evitar refrescos en segundo plano mientras el operador edita o guarda un borrador.
+- **Golden Case (`#2711`, 2026-12-03):** Un correo de `Holiday Inn Express Bogota Calle 94` (`dmanagerhiex94@oxohotel.com`) jamás debe hacer match ni permitir asignación a un perfil interno o de pruebas (`LIDER DE INVENTARIO`), sino quedar limitado exclusivamente a clientes B2B/B2C válidos.
+
 ### ⏳ DEUDA TÉCNICA 17: Modernización de Marcadores de Georreferenciación Google Maps (`google.maps.Marker` ➔ `AdvancedMarkerElement` / `<AdvancedMarker>`)
 - **Diagnóstico Operativo:**
   1. En febrero de 2024, Google Maps Platform marcó la clase tradicional `google.maps.Marker` como obsoleta (*deprecated*), recomendando la migración progresiva hacia `google.maps.marker.AdvancedMarkerElement` y el componente `<AdvancedMarker>` de `@vis.gl/react-google-maps`.
@@ -21936,7 +21942,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 598 (Solicitud 10): Reporte Interactivo & Excel Estructurado de `Venta Nómina (Col N)` para Conciliación de Descuentos
-- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Enmendado para /goldfish)`
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Problema del Gemba:**
   - En `src/components/InventoryUnifiedDashboard.tsx`, la tarjeta `Ventas a Nómina (Col N)` (`L1875`) únicamente muestra totales agregados y no es interactiva; ninguna pestaña de Inventario muestra en pantalla el detalle por colaborador para conciliar descuentos con Nómina.
   - Además, `handleExportExecutiveReports('payroll')` (`L1124`) exporta `m.notes` como texto crudo sin separar la columna `Colaborador`, sin agrupar totales por empleado, y usa `p?.id` sin `#accounting_id`.
@@ -21964,3 +21970,59 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Al hacer clic en la tarjeta `Ventas a Nómina (Col N)` del Dashboard Directivo, se abre el modal con el resumen agrupado por colaborador y el detalle de movimientos coincidiendo 1:1 con el total de la tarjeta.
   - **GC-2:** El botón de descarga genera `FruFresco_Descuentos_Nomina_<timeRange>_<fecha>.xlsx` con las 2 hojas (`Resumen_Colaboradores` y `Detalle_Nomina`) y columna `Colaborador` limpia.
   - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 599 (Solicitud 11): Tercera Columna de Venta Adicional Digitable (`Col M2: Vta. No Remis.`) para Pedidos Adjuntos Manuales
+- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Enmendado para /goldfish)`
+- **Problema del Gemba:**
+  - Actualmente la Sábana de Inventarios solo cuenta con 2 columnas de adicionales: `Col M (Vta. Adicional)` y `Col N (Vta. Nómina)`. Algunos pedidos no se remisionan en sistema sino que se adjuntan manualmente a la remisión física, y no existe columna dedicada digitable para registrarlos sin contaminar `Col M` ni `Col N`.
+- **Contrato Técnico:**
+  1. **Constante & Etiqueta (`src/lib/constants.ts`):**
+     - Agregar `ADDITIONAL_UNREMISSIONED_SALE: 'additional_unremissioned_sale'` en `INVENTORY_MOVEMENT_SUBTYPES`.
+     - Agregar entrada `additional_unremissioned_sale` en `INVENTORY_SUBTYPE_LABELS` (`{ label: 'Venta Adic. No Remisionada', icon: 'FilePlus2', requiresPhoto: false, operation: 'subtract' }`).
+  2. **Nueva Columna `M2` en Sábana (`src/components/InventoryDailyBalanceTab.tsx`):**
+     - **Definición, Orden & Migración `localStorage`:** Agregar `'M2'` en `COLUMN_METADATA` (`letter: 'M2'`, `title: 'Venta Adic. No Remisionada'`, `shortName: 'Vta. No Remis.'`, `sign: '(-)'`, `block: 'EXCEPCIONES (-)'`, `color: '#A855F7'`) e insertarla entre `'M'` y `'N'` en `DEFAULT_COLUMN_ORDER`. En el inicializador de `columnOrder` (`frufresco_inventory_col_order`, L412+), migrar órdenes guardados insertando `'M2'` después de `'M'` si aún no existe.
+     - **Modelo de Fila (`InventoryDailyRow`):** Agregar `colM2_unremissionedSales: number`.
+     - **Agregación & Fórmula de Masa (`Col S`):**
+       - Sumar `movements` con `reference_type === INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE` (y `sandbox_additional_unremissioned_sale` en modo Sandbox) en `m2_unremissionedSales`.
+       - Incluir `- m2_unremissionedSales` en `calculatedStock` (`Col S`) y actualizar `COLUMN_METADATA.S.formula` (`... - M - M2 - N ...`).
+       - Consolidar `colM2_unremissionedSales` en filas padre (`row.colM2_unremissionedSales + children.reduce(...)`), filtro `"Con Mov."`, `getNumericColValue` / `matchNumericFilter` / ordenamiento (`case 'M2'`), totales (`totalM2`), `kpis.salidas`, y `unremissionedSales: r.colM2_unremissionedSales` en `snapshotItems` dentro de `handleOfficialClosing`.
+     - **Edición Inline, Navegación & Persistencia (`persistCellChange`, `EDITABLE_COLUMNS`, `getRowColumnValue`):**
+       - Incluir `'M2'` en `editableSet` de `EDITABLE_COLUMNS` y en el `switch` de `getRowColumnValue`.
+       - En `persistCellChange` (`L3037+`), al editar `'M2'`, persistir movimiento `type: 'exit'` con `reference_type: isSandbox ? 'sandbox_additional_unremissioned_sale' : INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE`.
+     - **Render:** Renderizar celda editable `M2` vía `renderEditableCell(key, row.productId, 'M2', row.colM2_unremissionedSales, ...)`.
+  3. **Exportación Excel (`src/lib/inventory/officialExcelExport.ts` + `handleExportOfficialExcel` en `InventoryDailyBalanceTab.tsx`):**
+     - Agregar `colM2_unremissionedSales: number` en `ExcelExportRowSource`, agregar la columna `Vta. No Remis.` después de `Venta Adicional` en encabezados y filas de `buildOfficialExcelExportData`, y actualizar el corrimiento de columnas Excel de 26 (`A1:Z`) a 27 (`A1:AA`) junto con sus fórmulas y anchos (`ws['!cols']`, `ws['!ref']`, `U→V`, `W→X`, `X→Y`, `Y→Z`, `Z→AA` en `officialExcelExport.ts` y `handleExportOfficialExcel`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** La Sábana muestra la columna `M2 (Vta. No Remis.)` ubicada entre `Col M` y `Col N`, editable en Modo Edición y persistida bajo `additional_unremissioned_sale` (`sandbox_additional_unremissioned_sale` en Sandbox).
+  - **GC-2:** Digitar `X` unidades/kg en `Col M2` descuenta exactamente `X` de `Col S (Cálculo Final)` y consolida en filas padre, totales y Excel exportado.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
+- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
+  1. Ausencia de sanitización recursiva de secretos/PII (`password`, `token`, `secret`, `apikey`, `authorization`, `cookie`, `base64`) y truncamiento de payloads largos (`> 400` chars) antes de persistir `metadata`.
+  2. Ausencia de código de referencia corto legible en planta (`#GF-XXXX`) y de huella lógica (`fingerprint`) en los registros de error.
+  3. Falta de captura global de excepciones no manejadas (`window.error` y `unhandledrejection`) en `src/app/providers.tsx` y cobertura nula en los endpoints operativos de Recogida/Compras (`/api/ops/recogida/*`, `/api/ops/compras/shortage`).
+- **Contrato Técnico:**
+  1. **Utilidades Compartidas Zero-Leak (`src/lib/telemetry/telemetryUtils.ts`):**
+     - `sanitizeTelemetryPayload(input, depth)`: enmascara recursivamente claves sensibles (`/password|pass|token|secret|apikey|authorization|cookie|imagebase64|filebase64/i` → `'[REDACTED_SECRET]'`) y trunca strings `> 400` chars.
+     - `generateShortTraceCode()`: genera código legible en planta (`GF-XXXX`, excluyendo `0/O` y `1/I`).
+     - `extractTelemetryErrorDetails(error)` y `buildTelemetryFingerprint(source, route, message)`: helper único reutilizado por cliente (`gembaBlackBox.ts`) y servidor (`serverBlackBox.ts`) sin duplicación.
+  2. **Cliente & Servidor (`gembaBlackBox.ts` y `serverBlackBox.ts`):**
+     - `reportErrorToBlackBox(...)` retorna `string` (`traceCode`, e.g. `GF-XXXX`), aplica deduplicación con ventana de enfriamiento (`60_000 ms` en cliente, `15_000 ms` en servidor), sanitiza `metadata` y persiste `traceCode` + `fingerprint` dentro de `metadata` en `public.system_telemetry_errors` sin alterar el esquema SQL ni bloquear la UI.
+     - `reportServerErrorToBlackBox(...)` retorna `Promise<string>` (`traceCode`), sanitiza `metadata` y registra `traceCode` + `fingerprint` tanto en `console.error('[GembaServerBlackBox]', ...)` como en `public.system_telemetry_errors`.
+     - `captureApiFailure(err, route, context)` en `serverBlackBox.ts`: helper estándar para bloques `catch` de endpoints Next.js que reporta a la Caja Negra y responde `{ error, traceCode, message }` con HTTP `500`.
+  3. **Captura Global & UI (`src/app/providers.tsx` + `src/app/global-error.tsx`):**
+     - `Providers` (`src/app/providers.tsx`) captura `unhandledrejection` y `error` no silenciados (excluyendo `AbortError`, `Auth/JWT` ya manejados y ruido conocido de Google Maps/offline) enviándolos a `reportErrorToBlackBox({ source: 'client', severity: 'error', module: 'global-listener', ... })`.
+     - `GlobalError` (`src/app/global-error.tsx`) muestra al operario el `traceCode` generado (`Reporte código #GF-XXXX`) para trazabilidad inmediata.
+  4. **Cobertura en Endpoints Críticos `/api/ops/`:**
+     - Envolver `catch (err)` en `/api/ops/recogida/accept`, `/api/ops/recogida/assign`, `/api/ops/recogida/reassign`, `/api/ops/recogida/operators`, `/api/ops/recogida/display` y `/api/ops/compras/shortage` con `captureApiFailure(...)`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `sanitizeTelemetryPayload({ password: '123', token: 'abc', nested: { apiKey: 'xyz', note: 'ok' } })` enmascara `password`, `token` y `apiKey` como `'[REDACTED_SECRET]'` conservando `note: 'ok'`.
+  - **GC-2:** `reportErrorToBlackBox` y `reportServerErrorToBlackBox` devuelven un `traceCode` con formato `/^GF-[2-9A-HJ-NP-Z]{4}$/` y no lanzan excepciones aunque Supabase falle.
+  - **GC-3:** Un error simulado en un endpoint `/api/ops/*` o en Sandbox escribe en `public.system_telemetry_errors` con `traceCode` y `fingerprint` en `metadata`.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
