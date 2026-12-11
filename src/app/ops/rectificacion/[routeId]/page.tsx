@@ -609,6 +609,14 @@ export default function RouteRectificationDetailPage() {
     const isFullyValidated = totalStops > 0 && validatedCount === totalStops;
     const totalShortagesCount = allShortages.length;
 
+    if (loading) {
+        return (
+            <div style={{ minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text-muted)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '2rem', fontWeight: '800' }}>
+                Cargando detalles de ruta...
+            </div>
+        );
+    }
+
     return (
         <div style={{ minHeight: '100vh', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)', paddingBottom: '160px' }}>
             {/* Header Flotante */}

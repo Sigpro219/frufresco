@@ -2,7 +2,11 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { verifySessionAndRole } from '@/lib/auth';
 import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
-import { computeTargetMass } from '@/lib/ops/recepcionMassHelper';
+import {
+  resolveFamilyRoot,
+  convertQtyToFamilyRoot,
+  type FamilyHierarchyProduct,
+} from '@/lib/inventory/productFamilyHierarchy';
 import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -191,22 +195,37 @@ export async function POST(request: Request) {
       existingReturnRecord = brRow;
     }
 
-    // Resolver producto padre + conversión UOM
-    const { data: prodRow, error: prodErr } = await admin
-      .from('products')
-      .select('id, name, accounting_id, unit_of_measure, weight_kg, parent_id')
-      .eq('id', productId)
-      .maybeSingle();
-    if (prodErr) throw prodErr;
+    // Resolver producto raíz familiar (hasta 5 saltos) + conversión UOM Escenario 612
+    const catalogMap = new Map<string, FamilyHierarchyProduct>();
+    let pageFrom = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data: prodPage, error: prodPageErr } = await admin
+        .from('products')
+        .select('id, name, accounting_id, unit_of_measure, weight_kg, web_conversion_factor, parent_id')
+        .range(pageFrom, pageFrom + pageSize - 1);
+      if (prodPageErr) throw prodPageErr;
+      if (!prodPage || prodPage.length === 0) break;
+      for (const row of prodPage) {
+        catalogMap.set(row.id, row as FamilyHierarchyProduct);
+      }
+      if (prodPage.length < pageSize) break;
+      pageFrom += pageSize;
+    }
+
+    const prodRow = catalogMap.get(productId);
     if (!prodRow) {
       return NextResponse.json({ error: 'Producto no encontrado' }, { status: 404 });
     }
 
-    const targetProductId = prodRow.parent_id || prodRow.id;
-    const toTargetMass = (qty: number) => computeTargetMass(qty, prodRow);
-    const originTag = prodRow.parent_id
-      ? ` [Origen hijo ${prodRow.accounting_id ? `#${prodRow.accounting_id} ` : ''}${prodRow.name}]`
-      : '';
+    const resolvedRoot = resolveFamilyRoot(productId, catalogMap);
+    const targetProductId = resolvedRoot.rootId;
+    const toTargetMass = (qty: number) =>
+      convertQtyToFamilyRoot(qty, prodRow, resolvedRoot.rootProduct).qty;
+    const originTag =
+      targetProductId !== prodRow.id
+        ? ` [Origen hijo ${prodRow.accounting_id ? `#${prodRow.accounting_id} ` : ''}${prodRow.name}]`
+        : '';
 
     const numShortageColO2 = parseFloat(Math.max(0, numReported - numReceived).toFixed(3));
     const numApprovedNetReentry = parseFloat(Math.max(0, numReceived - numWaste).toFixed(3));
@@ -226,51 +245,51 @@ export async function POST(request: Request) {
       order_ref: orderReferenceText,
     };
 
-    // 2a. Col O: DEVOLUCIONES (+) -> handle_inventory_movement entry
-    const { error: colOErr } = await admin.rpc('handle_inventory_movement', {
-      p_product_id: targetProductId,
-      p_warehouse_id: resolvedWarehouseId,
-      p_quantity: Math.abs(targetReported),
-      p_type: 'entry',
-      p_status_from: '',
-      p_status_to: 'available',
-      p_notes: `[DEVOLUCIÓN RUTA D+1 -> COL O (+${numReported})] ${orderReferenceText} | Recibido físico: ${numReceived} | Apto neto: +${numApprovedNetReentry}${originTag}${inspectorNotes ? ` | Nota: ${inspectorNotes}` : ''} [DT13_META: ${JSON.stringify(metaPayload)}]`,
-      p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.ROUTE_RETURN,
-      p_reference_id: orderId || null,
-      p_created_at: timestampIso,
+    // 2a. Col O: DEVOLUCIONES (+) -> INSERT directo 1x (trg_update_inventory_stock)
+    const { error: colOErr } = await admin.from('inventory_movements').insert({
+      product_id: targetProductId,
+      warehouse_id: resolvedWarehouseId,
+      quantity: Math.abs(targetReported),
+      type: 'entry',
+      status_from: '',
+      status_to: 'available',
+      notes: `[DEVOLUCIÓN RUTA D+1 -> COL O (+${numReported})] ${orderReferenceText} | Recibido físico: ${numReceived} | Apto neto: +${numApprovedNetReentry}${originTag}${inspectorNotes ? ` | Nota: ${inspectorNotes}` : ''} [DT13_META: ${JSON.stringify(metaPayload)}]`,
+      reference_type: INVENTORY_MOVEMENT_SUBTYPES.ROUTE_RETURN,
+      reference_id: orderId || null,
+      created_at: timestampIso,
     });
     if (colOErr) throw colOErr;
 
-    // 2b. Col O2: FALTANTE DE DEVOLUCIONES (-) -> exit
+    // 2b. Col O2: FALTANTE DE DEVOLUCIONES (-) -> INSERT directo 1x
     if (targetShortage > 0) {
-      const { error: colO2Err } = await admin.rpc('handle_inventory_movement', {
-        p_product_id: targetProductId,
-        p_warehouse_id: resolvedWarehouseId,
-        p_quantity: Math.abs(targetShortage),
-        p_type: 'exit',
-        p_status_from: 'available',
-        p_status_to: '',
-        p_notes: `[FALTANTE DEVOLUCIÓN CAMIÓN -> COL O2 (-${numShortageColO2})] Reportado: ${numReported} vs Recibido: ${numReceived} (${orderReferenceText})${originTag}`,
-        p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.RETURN_SHORTAGE,
-        p_reference_id: orderId || null,
-        p_created_at: timestampIso,
+      const { error: colO2Err } = await admin.from('inventory_movements').insert({
+        product_id: targetProductId,
+        warehouse_id: resolvedWarehouseId,
+        quantity: Math.abs(targetShortage),
+        type: 'exit',
+        status_from: 'available',
+        status_to: '',
+        notes: `[FALTANTE DEVOLUCIÓN CAMIÓN -> COL O2 (-${numShortageColO2})] Reportado: ${numReported} vs Recibido: ${numReceived} (${orderReferenceText})${originTag}`,
+        reference_type: INVENTORY_MOVEMENT_SUBTYPES.RETURN_SHORTAGE,
+        reference_id: orderId || null,
+        created_at: timestampIso,
       });
       if (colO2Err) throw colO2Err;
     }
 
-    // 2c. Col Q: AVERÍA / DESPERDICIO (-) -> exit
+    // 2c. Col Q: AVERÍA / DESPERDICIO (-) -> INSERT directo 1x
     if (targetWaste > 0) {
-      const { error: colQErr } = await admin.rpc('handle_inventory_movement', {
-        p_product_id: targetProductId,
-        p_warehouse_id: resolvedWarehouseId,
-        p_quantity: Math.abs(targetWaste),
-        p_type: 'exit',
-        p_status_from: 'available',
-        p_status_to: '',
-        p_notes: `[AVERÍA EN DEVOLUCIÓN POST-CIERRE -> COL Q (-${numWaste})] Producto no apto al revisar retorno (${orderReferenceText})${originTag}`,
-        p_reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
-        p_reference_id: orderId || null,
-        p_created_at: timestampIso,
+      const { error: colQErr } = await admin.from('inventory_movements').insert({
+        product_id: targetProductId,
+        warehouse_id: resolvedWarehouseId,
+        quantity: Math.abs(targetWaste),
+        type: 'exit',
+        status_from: 'available',
+        status_to: '',
+        notes: `[AVERÍA EN DEVOLUCIÓN POST-CIERRE -> COL Q (-${numWaste})] Producto no apto al revisar retorno (${orderReferenceText})${originTag}`,
+        reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
+        reference_id: orderId || null,
+        created_at: timestampIso,
       });
       if (colQErr) throw colQErr;
     }

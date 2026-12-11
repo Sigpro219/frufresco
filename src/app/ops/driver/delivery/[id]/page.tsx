@@ -294,7 +294,18 @@ export default function DeliveryConfirmationPage() {
     };
 
     const handleFinalize = async (skipNoPhotoCheck = false) => {
-        if (!skipNoPhotoCheck && !evidenceUrl && !signatureDataUrl && !hasNovedad) {
+        const isTotalCancellation = hasNovedad && TOTAL_CANCELLATION_REASONS.includes(novedadReason);
+        const partialReturns = items.filter(i => i.returned_qty > 0);
+
+        if (hasNovedad && !isTotalCancellation && partialReturns.length === 0) {
+            setFeedbackBanner({
+                type: 'error',
+                text: 'Debes ingresar DV > 0 en al menos un producto para reportar devolución parcial.'
+            });
+            return;
+        }
+
+        if (!skipNoPhotoCheck && !evidenceUrl && !signatureDataUrl) {
             setShowNoPhotoConfirm(true);
             return;
         }
@@ -305,66 +316,14 @@ export default function DeliveryConfirmationPage() {
 
             const activeShift = await fetchActiveShiftClient();
             const isMirrorMode = activeShift?.mode === 'manual_mirror';
-            const isTotalCancellation = hasNovedad && TOTAL_CANCELLATION_REASONS.includes(novedadReason);
 
             let finalSignatureUrl: string | null = null;
             if (signatureDataUrl) {
                 finalSignatureUrl = await uploadSignatureBlob(signatureDataUrl);
             }
 
-            // 1. Update stop status + POD evidence (foto y firma en todas las entregas)
-            const isContraEntrega = stop?.orders?.payment_method === 'contra_entrega';
-            const finalCollectedAmount = (isContraEntrega && !isTotalCancellation) 
-                ? (collectedAmount === '' ? 0 : collectedAmount) 
-                : 0;
-            const finalCollectedMethod = (isContraEntrega && !isTotalCancellation) 
-                ? collectedMethod 
-                : 'none';
-
-            const { error: stopUpdErr } = await supabase.from('route_stops').update({
-                status: isTotalCancellation ? 'failed' : 'delivered',
-                completion_time: new Date().toISOString(),
-                collected_amount: finalCollectedAmount,
-                collected_method: finalCollectedMethod,
-                pod_photo_url: evidenceUrl || null,
-                pod_signature_url: finalSignatureUrl,
-            }).eq('id', id);
-            if (stopUpdErr) throw stopUpdErr;
-
-            // En Modo Espejo (manual_mirror), no mutamos orders.status ni duplicamos novedades/Kardex sobre lo que ya procesa el flujo manual
-            if (!isMirrorMode && stop?.orders?.id) {
-                // Nunca pasar a 'cancelled' en cancelación en puerta porque borraría Col H Ventas y descuadraría FAC-IMP; se mantiene 'delivered' con novedad/devolución
-                const { error: orderStatusErr } = await supabase
-                    .from('orders')
-                    .update({ status: 'delivered' })
-                    .eq('id', stop.orders.id);
-                if (orderStatusErr) throw orderStatusErr;
-            }
-
-            // Check if this was the last pending stop on this route to complete the route
-            const { data: remainingStops, error: remStopsErr } = await supabase
-                .from('route_stops')
-                .select('id, status')
-                .eq('route_id', stop.route_id);
-            if (remStopsErr) throw remStopsErr;
-
-            const hasPending = remainingStops?.some(s => s.id !== id && (s.status === 'pending' || s.status === 'arrived'));
-            if (!hasPending) {
-                const { error: routeDoneErr } = await supabase
-                    .from('routes')
-                    .update({ status: 'completed' })
-                    .eq('id', stop.route_id);
-                if (routeDoneErr) throw routeDoneErr;
-            }
-
-            if (isMirrorMode) {
-                setFeedbackBanner({ type: 'success', text: 'Entrega validada en Modo Espejo (sin duplicar asientos manuales).' });
-                router.push(`/ops/driver/route-map/${stop.route_id}`);
-                return;
-            }
-
-            // 2. Record Events (Modo Digital Nativo; Col O se registra una sola vez en /ops/devoluciones al descargar en muelle)
-            if (isTotalCancellation) {
+            // 1. Registrar primero novedades, billing_returns y PQRs (antes de cerrar parada/ruta)
+            if (!isMirrorMode && isTotalCancellation) {
                 const { error: cancelEvErr } = await supabase.from('delivery_events').insert({
                     stop_id: id,
                     order_id: stop.orders.id,
@@ -378,6 +337,7 @@ export default function DeliveryConfirmationPage() {
                     for (const item of items) {
                         const qtyRet = item.picked_quantity ?? item.quantity;
                         if (qtyRet <= 0) continue;
+                        const dedupKey = `driver_${stop.orders.id}_${item.product_id}`;
                         const brPayload: Record<string, any> = {
                             order_id: stop.orders.id,
                             product_id: item.product_id,
@@ -386,7 +346,10 @@ export default function DeliveryConfirmationPage() {
                             photo_url: evidenceUrl,
                             status: 'pending_review',
                             source: 'driver_app',
-                            dedup_key: `driver_${stop.orders.id}_${item.product_id}`
+                            dedup_key: dedupKey,
+                            defect_category_l1: 'comercial_cliente',
+                            defect_subtype_l2: 'sobrestock_cliente',
+                            imputed_responsible: 'cliente',
                         };
                         const { error: brErr } = await supabase.from('billing_returns').insert(brPayload);
                         if (brErr && brErr.code !== '23505') {
@@ -428,9 +391,8 @@ export default function DeliveryConfirmationPage() {
                     });
                     if (pqrCancelErr) throw pqrCancelErr;
                 }
-            } else if (hasNovedad) {
+            } else if (!isMirrorMode && hasNovedad) {
                 const isReplacement = stop.orders?.origin_source === 'customer_service' || (stop.orders?.admin_notes || '').includes('REPOSICIÓN');
-                const partialReturns = items.filter(i => i.returned_qty > 0);
                 for (const item of partialReturns) {
                     const { error: partEvErr } = await supabase.from('delivery_events').insert({
                         stop_id: id,
@@ -441,6 +403,7 @@ export default function DeliveryConfirmationPage() {
                     });
                     if (partEvErr) throw partEvErr;
 
+                    const dedupKey = `driver_${stop.orders.id}_${item.product_id}`;
                     const brPayload: Record<string, any> = {
                         order_id: stop.orders.id,
                         product_id: item.product_id,
@@ -449,11 +412,30 @@ export default function DeliveryConfirmationPage() {
                         photo_url: item.return_evidence_url || evidenceUrl,
                         status: 'pending_review',
                         source: 'driver_app',
-                        dedup_key: `driver_${stop.orders.id}_${item.product_id}`
+                        dedup_key: dedupKey,
+                        defect_category_l1: 'dano_mecanico',
+                        defect_subtype_l2: 'golpe_magulladura',
+                        imputed_responsible: 'transporte',
                     };
                     const { error: brErr } = await supabase.from('billing_returns').insert(brPayload);
-                    if (brErr && brErr.code !== '23505') {
-                        throw brErr;
+                    if (brErr) {
+                        if (brErr.code === '23505') {
+                            const { error: brUpdErr } = await supabase
+                                .from('billing_returns')
+                                .update({
+                                    quantity_returned: item.returned_qty,
+                                    reason: brPayload.reason,
+                                    photo_url: brPayload.photo_url,
+                                    defect_category_l1: brPayload.defect_category_l1,
+                                    defect_subtype_l2: brPayload.defect_subtype_l2,
+                                    imputed_responsible: brPayload.imputed_responsible,
+                                })
+                                .eq('dedup_key', dedupKey)
+                                .in('status', ['pending_review', 'approved']);
+                            if (brUpdErr) throw brUpdErr;
+                        } else {
+                            throw brErr;
+                        }
                     }
                 }
 
@@ -497,6 +479,54 @@ export default function DeliveryConfirmationPage() {
                         if (pqrPartErr) throw pqrPartErr;
                     }
                 }
+            }
+
+            // 2. Actualizar parada, pedido y cierre de ruta solo después de persistir novedades/retornos
+            const isContraEntrega = stop?.orders?.payment_method === 'contra_entrega';
+            const finalCollectedAmount = (isContraEntrega && !isTotalCancellation)
+                ? (collectedAmount === '' ? 0 : collectedAmount)
+                : 0;
+            const finalCollectedMethod = (isContraEntrega && !isTotalCancellation)
+                ? collectedMethod
+                : 'none';
+
+            const { error: stopUpdErr } = await supabase.from('route_stops').update({
+                status: isTotalCancellation ? 'failed' : 'delivered',
+                completion_time: new Date().toISOString(),
+                collected_amount: finalCollectedAmount,
+                collected_method: finalCollectedMethod,
+                pod_photo_url: evidenceUrl || null,
+                pod_signature_url: finalSignatureUrl,
+            }).eq('id', id);
+            if (stopUpdErr) throw stopUpdErr;
+
+            if (!isMirrorMode && stop?.orders?.id) {
+                const { error: orderStatusErr } = await supabase
+                    .from('orders')
+                    .update({ status: 'delivered' })
+                    .eq('id', stop.orders.id);
+                if (orderStatusErr) throw orderStatusErr;
+            }
+
+            const { data: remainingStops, error: remStopsErr } = await supabase
+                .from('route_stops')
+                .select('id, status')
+                .eq('route_id', stop.route_id);
+            if (remStopsErr) throw remStopsErr;
+
+            const hasPending = remainingStops?.some(s => s.id !== id && (s.status === 'pending' || s.status === 'arrived'));
+            if (!hasPending) {
+                const { error: routeDoneErr } = await supabase
+                    .from('routes')
+                    .update({ status: 'completed' })
+                    .eq('id', stop.route_id);
+                if (routeDoneErr) throw routeDoneErr;
+            }
+
+            if (isMirrorMode) {
+                setFeedbackBanner({ type: 'success', text: 'Entrega validada en Modo Espejo (sin duplicar asientos manuales).' });
+                router.push(`/ops/driver/route-map/${stop.route_id}`);
+                return;
             }
 
             // 3. Inventory Integration (Returns ya registrados canónicamente arriba como 'route_return' hacia Columna O)

@@ -131,8 +131,8 @@ export default function DriverDashboard() {
     const fetchFleetRoutes = useCallback(async () => {
         try {
             setLoading(true);
-            const yesterdayDate = addBogotaDays(opTargetDate, -1);
-            const cutoffCreatedIso = getBogotaDayRangeUtcIso(addBogotaDays(opTargetDate, -2)).startUtcIso;
+            const windowStartDate = addBogotaDays(opTargetDate, -2);
+            const cutoffCreatedIso = getBogotaDayRangeUtcIso(windowStartDate).startUtcIso;
 
             const [fleetRes, routesRes] = await Promise.all([
                 supabase
@@ -188,9 +188,10 @@ export default function DriverDashboard() {
 
             const activeRoutes: DriverRouteCard[] = (routesRes.data || [])
                 .filter((r: any) => {
+                    if (r.status === 'rectified' || r.status === 'in_transit') return true;
                     const stops = Array.isArray(r.route_stops) ? r.route_stops : [];
                     if (stops.length > 0) {
-                        return stops.some((s: any) => !s?.orders?.delivery_date || s.orders.delivery_date >= yesterdayDate);
+                        return stops.some((s: any) => !s?.orders?.delivery_date || s.orders.delivery_date >= windowStartDate);
                     }
                     return !r.created_at || r.created_at >= cutoffCreatedIso;
                 })

@@ -22563,7 +22563,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ### Escenario 616: Puente Real Driver → Devoluciones (`billing_returns`), Kardex 1x Opción A en `reconcile/route.ts` y Paridad Rectificación/Flota
 - **Fecha:** 2026-12-11
-- **Estado:** 🟡 EN PROGRESO
+- **Estado:** 🟢 CERTIFICADO
 - **Contexto:** Las pruebas E2E en Sandbox (`NHP287`, `WFW369`, `WLS083`) detectaron que las devoluciones parciales del conductor en `delivery/[id]` no garantizaban inserción previa en `billing_returns` ni validaban `DV > 0`, `reconcile/route.ts` seguía llamando `rpc('handle_inventory_movement')` (2x), `rectificacion/[routeId]` flasheaba `SIN PLACA` y `/ops/driver` ocultaba rutas activas con `delivery_date` de hace 2 días (`WLS083`).
 - **Contratos y Reglas:**
   1. **Puente Atómico Driver → `/ops/devoluciones` ([`delivery/[id]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/driver/delivery/%5Bid%5D/page.tsx)):**

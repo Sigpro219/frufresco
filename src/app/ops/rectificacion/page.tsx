@@ -380,11 +380,11 @@ export default function RectificacionListPage() {
                                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.75rem', fontWeight: '800', marginBottom: '4px' }}>
                                             <span style={{ color: 'var(--ops-text-muted)' }}>Progreso de Alistamiento:</span>
                                             <span style={{ color: isCompleted ? '#10B981' : isPickingIncomplete ? '#60A5FA' : 'var(--ops-primary)' }}>
-                                                {route.ready_orders} / {route.total_orders} ({pct}%)
+                                                {route.picking_pct}% uds · {route.ready_orders} / {route.total_orders} ped
                                             </span>
                                         </div>
                                         <div style={{ height: '8px', width: '100%', backgroundColor: 'var(--ops-border)', borderRadius: '4px', overflow: 'hidden' }}>
-                                            <div style={{ height: '100%', width: `${pct}%`, backgroundColor: isCompleted ? '#10B981' : isPickingIncomplete ? '#3B82F6' : 'var(--ops-primary)', borderRadius: '4px', transition: 'width 0.3s' }} />
+                                            <div style={{ height: '100%', width: `${isCompleted ? 100 : route.picking_pct}%`, backgroundColor: isCompleted ? '#10B981' : isPickingIncomplete ? '#3B82F6' : 'var(--ops-primary)', borderRadius: '4px', transition: 'width 0.3s' }} />
                                         </div>
                                     </div>
                                 </div>
