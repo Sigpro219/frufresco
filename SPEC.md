@@ -22001,6 +22001,40 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 601 (Solicitud 12): Columna Calculada `VT (Venta Total)` y Cálculo de Inventario `Col S` sobre Venta Total
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Problema del Gemba:**
+  - Actualmente la Sábana muestra las ventas disgregadas en 5 columnas (`H: Venta Kg`, `J: Peso Und`, `M: Vta. Adicional`, `M2: Vta. No Remis.`, `N: Vta. Nómina`), obligando a sumar mentalmente las salidas de venta antes de compararlas contra `Compras (Col G)` y el resto de ajustes.
+- **Contrato Técnico:**
+  1. **Nueva Columna Calculada `VT` (Solo Lectura) en `src/components/InventoryDailyBalanceTab.tsx`:**
+     - **Modelo de Fila (`InventoryDailyRow`):** Agregar `colVT_totalSales: number`.
+     - **Definición, Orden & Migración `localStorage`:**
+       - Agregar `'VT'` en `COLUMN_METADATA`: `{ letter: 'VT', title: 'Venta Total', shortName: 'Venta Total', sign: '(-)', block: 'EXCEPCIONES (-)', formula: 'VT = H + J + M + M2 + N', effect: 'Suma consolidada de todas las ventas (Kg + Peso Und + Adicional + No Remis. + Nómina) (-)', color: '#38BDF8', borderRight: '2px solid #334155' }` (y mover el `borderRight` de `N` hacia `VT` en `COLUMN_METADATA` y en la celda JSX de `N`).
+       - Insertar `'VT'` entre `'N'` y `'O'` en `DEFAULT_COLUMN_ORDER`, y en el inicializador de `localStorage` (`frufresco_inventory_col_order`, L410+) migrar órdenes guardados insertando `'VT'` justo después de `'N'` si aún no existe.
+     - **Fórmula de Masa & Consolidación:**
+       - En `dailyRows`: calcular `const vt_totalSales = h_salesKg + j_weightSalesUnits + m_additionalSales + m2_unremissionedSales + n_employeeSales;`.
+       - Calcular `Col S (calculatedStock)` directamente usando `vt_totalSales`:
+         `const calculatedStock = initialStock + f_corrections + g_purchases - vt_totalSales - k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;`
+       - Actualizar `COLUMN_METADATA.S.formula` a `'S = E + F + G - VT - K + L + O - O2 - P - Q - R - X'`.
+       - Consolidar en filas padre (`colVT_totalSales: row.colVT_totalSales + children.reduce((s, c) => s + c.colVT_totalSales, 0)`), filtro `"Con Mov."` (`(r.colVT_totalSales || 0) > 0.001`), `getColSortValue` (`case 'VT'`), `matchNumericFilter` (`case 'VT'`), `getRowColumnValue` (`case 'VT'`), `columnTotals.totalVT`, y `totalSales: r.colVT_totalSales` en `snapshotItems` de `handleOfficialClosing`.
+       - **Solo Lectura:** NO incluir `'VT'` en `EDITABLE_COLUMNS` (`editableSet`); renderizar celda de solo lectura vía `renderEditableCell(key, row.productId, 'VT', row.colVT_totalSales, ..., 2, true)` en `borderRight: '2px solid #E2E8F0'`.
+  2. **Exportación Excel (`src/lib/inventory/officialExcelExport.ts` + `handleExportOfficialExcel` en `InventoryDailyBalanceTab.tsx` + `tests/inventory/officialExcelExport.test.ts`):**
+     - Agregar `colVT_totalSales: number` en `ExcelExportRowSource` y `'Venta Total': number` después de `'Venta adicional empleado'` en `OfficialExcelRowData` / `buildBaseRowPayload`.
+     - Con la inserción de `'Venta Total'` en la columna Excel **`Q`** (28 columnas totales: `A1:AB`), actualizar `OfficialExcelRowCells` con fórmula nativa para `Q` (`Q${rNum} = I${rNum}+K${rNum}+N${rNum}+O${rNum}+P${rNum}`), y correr +1 las columnas siguientes:
+       - `V → W` (`Inventario calculado`, con fórmula `F+G+H-Q-L+M+R-S-T-U-V-AB`)
+       - `W → X` (`Inventario agregado bodega`)
+       - `X → Y` (`Inventario en bodega`)
+       - `Y → Z` (`Faltantes`)
+       - `Z → AA` (`Sobrantes`)
+       - `AA → AB` (`Banco de alimentos`)
+     - Actualizar `formulaCols` (`F..AB`), `ws['!ref'] = A1:AB${totalRow}` y `ws['!cols']` (28 entradas) en `handleExportOfficialExcel`, más `tests/inventory/officialExcelExport.test.ts` cubriendo la fórmula nativa de `Q` (`Venta Total`) y `W` (`Inventario calculado`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `Col VT (Venta Total)` aparece entre `Col N` y `Col O` como columna de solo lectura mostrando `H + J + M + M2 + N`, y `Col S` descuenta exactamente `- VT`.
+  - **GC-2:** El Excel oficial exporta 28 columnas (`A1:AB`) con fórmula nativa en `Q` (`Venta Total`) y `W` (`Inventario calculado` usando `-Q`).
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y `npx.cmd tsx --test tests/inventory/officialExcelExport.test.ts` PASS.
+
+---
+
 ### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
 - **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
@@ -22015,9 +22049,9 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   2. **Cliente & Servidor (`gembaBlackBox.ts` y `serverBlackBox.ts`):**
      - `reportErrorToBlackBox(...)` retorna `string` (`traceCode`, e.g. `GF-XXXX`), aplica deduplicación con ventana de enfriamiento (`60_000 ms` en cliente, `15_000 ms` en servidor), sanitiza `metadata` y persiste `traceCode` + `fingerprint` dentro de `metadata` en `public.system_telemetry_errors` sin alterar el esquema SQL ni bloquear la UI.
      - `reportServerErrorToBlackBox(...)` retorna `Promise<string>` (`traceCode`), sanitiza `metadata` y registra `traceCode` + `fingerprint` tanto en `console.error('[GembaServerBlackBox]', ...)` como en `public.system_telemetry_errors`.
-     - `captureApiFailure(err, route, context)` en `serverBlackBox.ts`: helper estándar para bloques `catch` de endpoints Next.js que reporta a la Caja Negra y responde `{ error, traceCode, message }` con HTTP `500`.
+     - `captureApiFailure(err, route, context)` en `serverBlackBox.ts`: helper estándar para bloques `catch` de endpoints Next.js que reporta a la Caja Negra y responde `{ error, traceCode }` con HTTP `500`.
   3. **Captura Global & UI (`src/app/providers.tsx` + `src/app/global-error.tsx`):**
-     - `Providers` (`src/app/providers.tsx`) captura `unhandledrejection` y `error` no silenciados (excluyendo `AbortError`, `Auth/JWT` ya manejados y ruido conocido de Google Maps/offline) enviándolos a `reportErrorToBlackBox({ source: 'client', severity: 'error', module: 'global-listener', ... })`.
+     - `Providers` (`src/app/providers.tsx`) captura `unhandledrejection` y `error` no silenciados (excluyendo `AbortError`, `Auth/JWT` ya manejados y ruido conocido de Google Maps/offline) enviándolos a `reportErrorToBlackBox({ source: 'client', severity: 'error', module: 'unhandledrejection' | 'window-error', ... })`.
      - `GlobalError` (`src/app/global-error.tsx`) muestra al operario el `traceCode` generado (`Reporte código #GF-XXXX`) para trazabilidad inmediata.
   4. **Cobertura en Endpoints Críticos `/api/ops/`:**
      - Envolver `catch (err)` en `/api/ops/recogida/accept`, `/api/ops/recogida/assign`, `/api/ops/recogida/reassign`, `/api/ops/recogida/operators`, `/api/ops/recogida/display` y `/api/ops/compras/shortage` con `captureApiFailure(...)`.
@@ -22026,3 +22060,33 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** `reportErrorToBlackBox` y `reportServerErrorToBlackBox` devuelven un `traceCode` con formato `/^GF-[2-9A-HJ-NP-Z]{4}$/` y no lanzan excepciones aunque Supabase falle.
   - **GC-3:** Un error simulado en un endpoint `/api/ops/*` o en Sandbox escribe en `public.system_telemetry_errors` con `traceCode` y `fingerprint` en `metadata`.
   - **GC-4:** `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 602: Banco de Pruebas de 4 Capas & Gatekeeper CI/CD (`REF-CICD-GITHUB-ACTIONS-GATEKEEPER`)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Contexto:** Tras la auditoría en frío de Goldfish sobre el estado de `package.json`, `tests/` y `.github/workflows/`, se formaliza el Banco de Pruebas de 4 Capas (`$0` en APIs, `< 45s` en CI sin secretos de producción) saneando los tests con drift detectados (`recogidaRailEngine.test.ts:29` y `commercial-engines.test.ts:233,237`).
+- **Contrato Técnico:**
+  1. **Capa 1 — Fusible Matemático & Invariantes (`scripts/bdd-guard.mjs`):**
+     - Script Node ESM ejecutable sin secretos ni conexión a Supabase (`EXIT 0` solo si todas las aserciones pasan):
+       - **Unidades físicas:** `Lb = 0.5 kg`, `Kg = 1.0 kg`.
+       - **Conservación de masa e Inventario:** `calculated = initial + entries - sales - wasteDamage - wasteCleaning`, `Faltantes = max(0, calculated - physical)`, `Sobrantes = max(0, physical - calculated)` (agnóstico al corrimiento de columnas del Escenario 601).
+       - **NIC 2 Costo Promedio Ponderado:** ante stock previo `<= 0`, adopta el costo entrante sin `NaN` ni negativos.
+       - **Netting & Caja Doble:** `netToBuy = max(0, familyDemand + parentSafety + childSafety - familyStock)`, exclusión de `pending_acceptance` y cálculo de sobregiro negativo.
+       - **Soberanía horaria `America/Bogota`:** ejecuta `audit-bogota-dates.mjs --test` y escaneo en `src/`.
+  2. **Capa 2 — Golden Suite de Motores Headless (`scripts/run-unit-tests.mjs` + `npm test`):**
+     - `tsx` fijado en `devDependencies` de `package.json`.
+     - `scripts/run-unit-tests.mjs` descubre recursivamente `tests/**/*.test.ts` (incluyendo raíz `tests/*.test.ts` en cualquier OS/shell) **excluyendo** `tests/e2e/ai/` (separado en `npm run test:ai`) y scripts `.e2e.mjs` de Sandbox (`npm run test:ops:e2e`).
+     - **Saneamiento de drift existente:**
+       - `tests/recogida/recogidaRailEngine.test.ts`: alinear `isWarehouseCollaboratorRole('sys_admin')` a `true` (conforme a Escenario 598).
+       - `tests/commercial/commercial-engines.test.ts`: alinear `evaluateCostFreshness(null, 'T1', 3200).isExpired` y `(new Date(), 'T1', 0).isExpired` a `false` (`SIN_REFERENCIA`, conforme a `src/lib/commercial/costFreshnessPolicy.ts:140-154`).
+     - **Nueva cobertura Escenario 599 (`tests/telemetry/gembaBlackBox.test.ts`):** sanitización recursiva de secretos (`[REDACTED_SECRET]`), truncamiento `> 400` chars, formato `^GF-[2-9A-HJ-NP-Z]{4}$`, fingerprint determinista y `reportErrorToBlackBox` tolerante a fallos.
+  3. **Capa 3 — Gatekeeper CI/CD en GitHub Actions (`.github/workflows/ci-gatekeeper.yml`):**
+     - Trigger en `push` y `pull_request` sobre `main` y `liard`, con `concurrency.cancel-in-progress: true`.
+     - Pasos sin secretos: checkout → Node 20 (`cache: 'npm'`) → `npm ci --prefer-offline --no-audit` → anti-conflictos (`<<<<<<< HEAD` en `src/`) → `npx tsc --noEmit` → `node scripts/bdd-guard.mjs` → `npm test`.
+  4. **Capa 4 — Smoke E2E en Sandbox (Bajo Demanda):**
+     - `npm run test:ops:e2e` exclusivamente contra `http://localhost:3015` (`.env.sandbox`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `node scripts/bdd-guard.mjs` termina con `EXIT 0` en `< 5s`.
+  - **GC-2:** `npm test` (`node scripts/run-unit-tests.mjs`) ejecuta todas las suites unitarias headless (incluyendo `tests/telemetry/gembaBlackBox.test.ts`, `tests/recogida/recogidaRailEngine.test.ts` y `tests/commercial/commercial-engines.test.ts`) con **0 fallos**.
+  - **GC-3:** `npx.cmd tsc --noEmit` termina con `EXIT 0` y `.github/workflows/ci-gatekeeper.yml` existe en disco válido para `main` y `liard`.
