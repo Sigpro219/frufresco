@@ -27,6 +27,7 @@ import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeli
 import { getBogotaWeekdayShort } from '@/lib/orders/bogotaDateParser';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { fetchPendingDraftsComplete, fetchDraftsByStatusPage, fetchDraftTabCounts, searchOrderDraftsServer, detectPoSubjectMismatch, type DraftTabCounts } from '@/lib/orders/draftInboxQuery';
+import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
 import {
     matchItemsToTextLines,
     matchItemsToExcelRows,
@@ -2456,9 +2457,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     const validOptionNames = new Set((freshProduct.options_config || []).map((o: any) => o.name.toLowerCase()));
     
     const exc = clientExceptions.find(e => e.product_id === freshProduct.id);
-    if (Object.keys(opts).length === 0 && exc?.preferred_options && typeof exc.preferred_options === 'object') {
+    if (opts._preferred_applied !== true && exc?.preferred_options && typeof exc.preferred_options === 'object') {
       Object.entries(exc.preferred_options).forEach(([k, v]) => {
-        if (v && validOptionNames.has(k.toLowerCase())) opts[k] = String(v);
+        if (v && validOptionNames.has(k.toLowerCase()) && opts[k] === undefined) opts[k] = String(v);
       });
     }
     if (opts.nota_alistamiento === undefined && exc?.picking_note && typeof exc.picking_note === 'string' && exc.picking_note.trim()) {
@@ -2546,6 +2547,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           isManuallyEditedQty: true,
           selected_options: {
             ...selectedOptions,
+            _preferred_applied: true,
             _original_qty: dual.originalQty,
             _original_unit: dual.originalUnit,
             _unit_weight_gr: dual.unitWeightGr,
@@ -2566,7 +2568,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         conversion_factor: 1,
         _conversionApplied: true,
         isManuallyEditedQty: true,
-        selected_options: selectedOptions,
+        selected_options: {
+          ...selectedOptions,
+          _preferred_applied: true,
+        },
         isConfirmed: true
       };
     }));
@@ -3617,11 +3622,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       }
     });
 
-    // Pre-populate structured preferred options and punctual picking_note if exist
+    // Pre-populate structured preferred options and punctual picking_note if exist (sin descartar si ya hay Presentación)
     const exc = clientExceptions.find(e => e.product_id === freshProduct.id);
-    if (Object.keys(opts).filter(k => !k.startsWith('_') && k !== 'nota_alistamiento').length === 0 && exc?.preferred_options && typeof exc.preferred_options === 'object') {
+    if (opts._preferred_applied !== true && exc?.preferred_options && typeof exc.preferred_options === 'object') {
       Object.entries(exc.preferred_options).forEach(([k, v]) => {
-        if (v && validOptionNames.has(k.toLowerCase())) opts[k] = String(v);
+        if (v && validOptionNames.has(k.toLowerCase()) && opts[k] === undefined) opts[k] = String(v);
       });
     }
     if (opts.nota_alistamiento === undefined && exc?.picking_note && typeof exc.picking_note === 'string' && exc.picking_note.trim()) {
@@ -6389,7 +6394,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                   productWeightKg: prod.weight_kg
                 });
 
-                const enrichedOptions = { ...(item.selected_options || {}) };
+                const exc = clientExceptions.find(e => e.product_id === prod.id);
+                const enrichedOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
                 if (!enrichedOptions._physical_instruction) {
                   const resolvedInst = resolvePhysicalInstruction({
                     quantity: qtyNum,
@@ -6917,7 +6923,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             });
             totalWeight += lineWeightKg;
 
-            const enrichedOptions = { ...(item.selected_options || {}) };
+            const exc = clientExceptions.find(e => e.product_id === prod.id);
+            const enrichedOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
             const effectiveVariantLabel = item.variant_label || item.observations || null;
             if (!enrichedOptions._physical_instruction) {
               const resolvedInst = resolvePhysicalInstruction({

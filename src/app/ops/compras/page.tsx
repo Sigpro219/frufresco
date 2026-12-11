@@ -11,6 +11,11 @@ import { reportErrorToBlackBox } from "@/lib/telemetry/gembaBlackBox";
 import { REVERSE_CATEGORY_MAP, DEFAULT_CUTOFF_HOUR, LAUNCHED_OPERATIONAL_STATUSES, PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import { getStructuredSpecKey } from '@/lib/orderUtils';
 import { getCanonicalProcurementSpec, normalizeDemandToKg, calculateProcurementNetting, type NettingOrderItem } from '@/lib/procurement/procurementNettingEngine';
+import {
+  fetchNicknamesMap,
+  lookupNicknameException,
+  resolveEffectiveSelectedOptions,
+} from '@/lib/procurement/nicknameOptions';
 import { formatBogotaDate, getBogotaDateString, parseBogotaDate, addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { resolveInitialInventory } from '@/lib/inventory/resolveInitialInventory';
@@ -176,6 +181,10 @@ interface ConsolidatedOrderItemRow {
   orders: {
     delivery_date: string;
     status: string;
+    profile_id?: string | null;
+    profiles?: {
+      parent_id?: string | null;
+    } | null;
   } | null;
 }
 
@@ -1079,7 +1088,7 @@ export default function ProcurementPage() {
                       nickname,
                       selected_options,
                       products(id, name, unit_of_measure, weight_kg, parent_id, min_inventory_level),
-                      orders!inner(delivery_date, status)
+                      orders!inner(delivery_date, status, profile_id, profiles:profile_id(parent_id))
                   `,
           )
           .gte("orders.delivery_date", todayBogota)
@@ -1094,6 +1103,13 @@ export default function ProcurementPage() {
         return { hasChanges: false, syncedDates: [] };
       }
 
+      const nicknameClientIds = (items || []).flatMap((item) => [
+        item.orders?.profile_id,
+        item.orders?.profiles?.parent_id,
+      ]);
+      const nicknameProductIds = (items || []).map((item) => item.product_id);
+      const nicknamesMap = await fetchNicknamesMap(supabase, nicknameClientIds, nicknameProductIds);
+
       // 2. Agrupar por producto, variante canónica Y FECHA (si items está vacío, continúa para limpiar orphanTasks)
       const totals: Record<
         string,
@@ -1107,8 +1123,15 @@ export default function ProcurementPage() {
       > = {};
       (items || []).forEach((item: ConsolidatedOrderItemRow) => {
         const pName = item.products?.name || item.nickname || '';
+        const exc = lookupNicknameException(
+          nicknamesMap,
+          item.orders?.profile_id,
+          item.orders?.profiles?.parent_id,
+          item.product_id
+        );
+        const effectiveOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
         const canonicalVariant = getCanonicalProcurementSpec({
-          selected_options: item.selected_options,
+          selected_options: effectiveOptions,
           variant_label: item.variant_label,
           nickname: item.nickname,
           product_name: pName,
@@ -1119,7 +1142,7 @@ export default function ProcurementPage() {
           quantity: Number(item.quantity) || 0,
           rawUnit: item.unit,
           productUom: item.products?.unit_of_measure,
-          selectedOptions: item.selected_options,
+          selectedOptions: effectiveOptions,
           variantLabel: item.variant_label,
           productWeightKg: item.products?.weight_kg
         });
@@ -1140,7 +1163,7 @@ export default function ProcurementPage() {
       const syncedDates = Array.from(new Set([targetDate, addBogotaDays(todayBogota, 1), ...Object.values(totals).map(t => t.delivery_date)])).filter(Boolean);
       const { data: existingTasks } = await supabase
         .from("procurement_tasks")
-        .select("id, product_id, variant_label, delivery_date, total_requested, unit")
+        .select("id, product_id, variant_label, delivery_date, total_requested, total_purchased, unit")
         .gte("delivery_date", todayBogota)
         .abortSignal(signal as any);
 
@@ -1191,6 +1214,13 @@ export default function ProcurementPage() {
 
       if (orphanTasks.length > 0) {
         hasChanges = true;
+        const purchasedOrphans = orphanTasks.filter((o: any) => Number(o.total_purchased || 0) > 0);
+        if (purchasedOrphans.length > 0) {
+          console.warn(
+            "[runConsolidation] Tareas cuya demanda migró de variante conservan compras previas (total_purchased > 0):",
+            purchasedOrphans.map((o: any) => ({ id: o.id, product_id: o.product_id, variant_label: o.variant_label, total_purchased: o.total_purchased }))
+          );
+        }
         const orphanIds = orphanTasks.map((o: any) => o.id);
         await supabase.from("procurement_tasks").update({ total_requested: 0 }).in("id", orphanIds);
       }

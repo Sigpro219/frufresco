@@ -3,6 +3,11 @@ import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import {
+    fetchNicknamesMap,
+    lookupNicknameException,
+    resolveEffectiveSelectedOptions,
+} from '@/lib/procurement/nicknameOptions';
 
 export const dynamic = 'force-dynamic';
 
@@ -68,7 +73,7 @@ export async function POST(request: Request) {
                 .in('id', productIds),
             supabaseAdmin
                 .from('profiles')
-                .select('id, address, address_main, company_name')
+                .select('id, parent_id, address, address_main, company_name')
                 .eq('id', targetProfileId)
                 .maybeSingle(),
         ]);
@@ -117,6 +122,11 @@ export async function POST(request: Request) {
         }
 
         const shippingAddr = targetProfile?.address || targetProfile?.address_main || 'Dirección registrada';
+        const nicknamesMap = await fetchNicknamesMap(
+            supabaseAdmin,
+            [targetProfileId, targetProfile?.parent_id],
+            items.map(i => i.product_id)
+        );
         const noteParts = ['[ORIGIN: web_b2b]'];
         if (purchaseOrderNumber) noteParts.push(`OC: ${purchaseOrderNumber}`);
         if (specialNotesInput) noteParts.push(specialNotesInput);
@@ -155,15 +165,25 @@ export async function POST(request: Request) {
                 throw new Error(orderErr?.message || 'Error creando orden');
             }
 
-            const rowsToInsert = orderItemsList.map(it => ({
-                order_id: createdOrder.id,
-                product_id: it.product_id,
-                quantity: Number(it.quantity),
-                unit: it.unit || 'Kg',
-                unit_price: it.unit_price,
-                variant_label: it.variant_label || null,
-                nickname: it.variant_label || null,
-            }));
+            const rowsToInsert = orderItemsList.map(it => {
+                const exc = lookupNicknameException(
+                    nicknamesMap,
+                    targetProfileId,
+                    targetProfile?.parent_id,
+                    it.product_id
+                );
+                const effectiveOptions = resolveEffectiveSelectedOptions((it as any).selected_options, exc);
+                return {
+                    order_id: createdOrder.id,
+                    product_id: it.product_id,
+                    quantity: Number(it.quantity),
+                    unit: it.unit || 'Kg',
+                    unit_price: it.unit_price,
+                    variant_label: it.variant_label || null,
+                    nickname: it.variant_label || null,
+                    ...(Object.keys(effectiveOptions).length > 0 ? { selected_options: effectiveOptions } : {}),
+                };
+            });
 
             const { error: itemsErr } = await supabaseAdmin.from('order_items').insert(rowsToInsert);
             if (itemsErr) {

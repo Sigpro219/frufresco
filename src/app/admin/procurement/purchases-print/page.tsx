@@ -13,6 +13,11 @@ import { calculateProcurementNetting, NettingOrderItem } from '@/lib/procurement
 import { compareFamilyProducts } from '@/lib/productHierarchyUtils';
 import { exportRelacionDocumentosWithPicker } from '@/lib/exportRelacionDocumentosExcel';
 import { resolveInitialInventory, type InventorySourceKind } from '@/lib/inventory/resolveInitialInventory';
+import {
+    fetchNicknamesMap,
+    lookupNicknameException,
+    resolveEffectiveSelectedOptions,
+} from '@/lib/procurement/nicknameOptions';
 
 
 
@@ -87,7 +92,8 @@ export default function PurchasesPrintPage() {
             let ordersQuery = supabase
                 .from('orders')
                 .select(`
-                    id, delivery_date, status,
+                    id, delivery_date, status, profile_id,
+                    profiles:profile_id(parent_id),
                     order_items(
                         id, order_id, product_id, quantity, unit, selected_options, variant_label,
                         products(id, name, unit_of_measure, purchase_sublist, weight_kg, parent_id, min_inventory_level, accounting_id)
@@ -131,11 +137,30 @@ export default function PurchasesPrintPage() {
             const ordersWithItems = ordersRes.data || [];
             const rawTasks = tasksRes.data || [];
 
-            // Recopilar items para el motor canónico de neteo
+            const nicknameClientIds = ordersWithItems.flatMap((ord: any) => [
+                ord.profile_id,
+                ord.profiles?.parent_id,
+            ]);
+            const nicknameProductIds = ordersWithItems.flatMap((ord: any) =>
+                (ord.order_items || []).map((it: any) => it.product_id)
+            );
+            const nicknamesMap = await fetchNicknamesMap(supabase, nicknameClientIds, nicknameProductIds);
+
+            // Recopilar items para el motor canónico de neteo con opciones efectivas de cliente
             const itemsForNetting: NettingOrderItem[] = [];
             ordersWithItems.forEach((ord: any) => {
                 (ord.order_items || []).forEach((it: any) => {
-                    itemsForNetting.push(it);
+                    const exc = lookupNicknameException(
+                        nicknamesMap,
+                        ord.profile_id,
+                        ord.profiles?.parent_id,
+                        it.product_id
+                    );
+                    const effectiveOptions = resolveEffectiveSelectedOptions(it.selected_options, exc);
+                    itemsForNetting.push({
+                        ...it,
+                        selected_options: effectiveOptions,
+                    });
                 });
             });
 

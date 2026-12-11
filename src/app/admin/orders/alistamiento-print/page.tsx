@@ -14,6 +14,12 @@ import { buildSpecialAttentionByProfileMap, SpecialAttentionState } from '@/lib/
 import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { resolveInitialInventory, type InventorySourceKind } from '@/lib/inventory/resolveInitialInventory';
 import {
+    fetchNicknamesMap,
+    lookupNicknameException,
+    resolveEffectiveSelectedOptions,
+    type NicknamesMap,
+} from '@/lib/procurement/nicknameOptions';
+import {
     getFamilyRootId,
     resolveFamilyStockSummary,
     normalizeFamilyBaseUnit,
@@ -521,19 +527,17 @@ export default function AlistamientoSabanaPrintPage() {
                 ]).filter(Boolean)
             )) as string[];
 
-            const nicknamesMap: Record<string, { picking_note?: string | null; preferred_options?: Record<string, any> | null }> = {};
-            if (allNicknameClientIds.length > 0) {
-                const { data: nicknameRows } = await supabase
-                    .from('product_nicknames')
-                    .select('customer_id, product_id, picking_note, preferred_options')
-                    .in('customer_id', allNicknameClientIds);
+            const allNicknameProductIds = Array.from(new Set(
+                (rawOrders || []).flatMap((o: any) =>
+                    (o.order_items || []).map((it: any) => it.product_id || it.products?.id)
+                ).filter(Boolean)
+            )) as string[];
 
-                (nicknameRows || []).forEach((row: any) => {
-                    if (row.customer_id && row.product_id) {
-                        nicknamesMap[`${row.customer_id}::${row.product_id}`] = row;
-                    }
-                });
-            }
+            const nicknamesMap: NicknamesMap = await fetchNicknamesMap(
+                supabase,
+                allNicknameClientIds,
+                allNicknameProductIds
+            );
 
             // Recolectar familyRootIds únicos para mapear Familia y detectar hermanos solo-stock (Escenario 496)
             const familyRootIdSet = new Set<string>();
@@ -608,25 +612,8 @@ export default function AlistamientoSabanaPrintPage() {
                 (o.order_items || []).forEach((it: any) => {
                     if (!Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0) return;
                     const resolvedProdId = it.product_id || it.products?.id;
-                    const exc = (pid && resolvedProdId ? nicknamesMap[`${pid}::${resolvedProdId}`] : undefined)
-                        || (parentPid && resolvedProdId ? nicknamesMap[`${parentPid}::${resolvedProdId}`] : undefined);
-
-                    const mergedOpts: Record<string, any> = {
-                        ...(exc?.preferred_options && typeof exc.preferred_options === 'object' ? exc.preferred_options : {}),
-                        ...(it.selected_options && typeof it.selected_options === 'object' ? it.selected_options : {})
-                    };
-                    const hasExplicitNotaKey = Object.prototype.hasOwnProperty.call(mergedOpts, 'nota_alistamiento');
-                    if (!hasExplicitNotaKey && exc?.picking_note && typeof exc.picking_note === 'string' && exc.picking_note.trim()) {
-                        const hasPicking =
-                            mergedOpts.nota_alistamiento ||
-                            mergedOpts['Nota alistamiento'] ||
-                            mergedOpts['Nota de alistamiento'] ||
-                            mergedOpts.picking_note ||
-                            mergedOpts.nota_picking;
-                        if (!hasPicking) {
-                            mergedOpts.nota_alistamiento = exc.picking_note.trim();
-                        }
-                    }
+                    const exc = lookupNicknameException(nicknamesMap, pid, parentPid, resolvedProdId);
+                    const mergedOpts = resolveEffectiveSelectedOptions(it.selected_options, exc);
 
                     parsedItems.push({
                         id: it.id,
