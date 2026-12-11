@@ -48,6 +48,13 @@ export async function POST(req: Request) {
     if (!items || !Array.isArray(items) || items.length === 0) {
       return NextResponse.json({ error: 'La orden debe contener al menos un producto' }, { status: 400 });
     }
+    const zeroQtyItem = items.find((it: any) => !Number.isFinite(Number(it.quantity)) || Number(it.quantity) <= 0);
+    if (zeroQtyItem) {
+      return NextResponse.json(
+        { error: `Cantidad inválida (<= 0) en "${zeroQtyItem.name || zeroQtyItem.product_name || 'producto'}". Todas las líneas deben ser mayores a 0.` },
+        { status: 400 }
+      );
+    }
 
     // 1. Fetch client details to ensure profile exists
     const { data: profile, error: profileErr } = await supabaseAdmin

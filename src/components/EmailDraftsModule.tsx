@@ -50,17 +50,31 @@ import {
 const findBlockingUnitReviewItem = (items: any[], catalog: any[]) => {
   for (const it of items) {
     if (it.isDeleted || it.isMetadata) continue;
+    const qty = Number(it.quantity ?? 0);
+    if (!Number.isFinite(qty) || qty <= 0) {
+      return { item: it, reason: 'zero_qty' as const };
+    }
     if (it.needsUnitReview && !it.unitReviewConfirmed) {
       return { item: it, reason: 'needs_review' as const };
     }
     const prod = catalog.find(p => p.id === it.matched_product_id);
-    const qty = Number(it.quantity ?? 0);
     const unit = it.unit || prod?.unit_of_measure;
     if (isSubPhysicalKgOrderLine(qty, unit, prod?.category) && !it.unitReviewConfirmed && !it.isManuallyEditedQty) {
       return { item: it, reason: 'sub_physical' as const };
     }
   }
   return null;
+};
+
+const formatBlockingUnitReviewMessage = (blocking: NonNullable<ReturnType<typeof findBlockingUnitReviewItem>>) => {
+  const itemName = blocking.item.name || blocking.item.originalName || 'producto';
+  if (blocking.reason === 'zero_qty') {
+    return `Cantidad inválida (<= 0) en "${itemName}". Ingresa una cantidad mayor a 0 o elimina la línea antes de aprobar.`;
+  }
+  if (blocking.reason === 'needs_review') {
+    return `Confirma la unidad (G vs Kg) en "${itemName}" antes de aprobar.`;
+  }
+  return `Cantidad sub-física (${blocking.item.quantity} Kg) en "${itemName}". Confirma o corrige antes de aprobar.`;
 };
 
 const getChannelBadge = (source: string) => {
@@ -4283,12 +4297,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
     const blockingReview = findBlockingUnitReviewItem(editableItems, products);
     if (blockingReview) {
-      showToast(
-        blockingReview.reason === 'needs_review'
-          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
-          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
-        'error'
-      );
+      showToast(formatBlockingUnitReviewMessage(blockingReview), 'error');
       return;
     }
 
@@ -6227,12 +6236,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
     const blockingReview = findBlockingUnitReviewItem(editableItems, products);
     if (blockingReview) {
-      showToast(
-        blockingReview.reason === 'needs_review'
-          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
-          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
-        'error'
-      );
+      showToast(formatBlockingUnitReviewMessage(blockingReview), 'error');
       return;
     }
 
@@ -6647,12 +6651,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
     const blockingReview = findBlockingUnitReviewItem(editableItems, products);
     if (blockingReview) {
-      showToast(
-        blockingReview.reason === 'needs_review'
-          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
-          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
-        'error'
-      );
+      showToast(formatBlockingUnitReviewMessage(blockingReview), 'error');
       return;
     }
 
