@@ -17729,6 +17729,12 @@ export const STOREFRONT_CRATE_PRODUCT_ID = 'c13cfedc-c803-495b-9b9d-71a54d472aa3
   5. **Blindaje Pre-Persistencia y Ventana de Mínimos (`Escenario 458` & `getSafeProductMinSaleKg`):** Se bloquea el registro de conversiones cíclicas/contradictorias en `product_conversions` cuando `normalizeCanonicalUnit(from_unit) === normalizeCanonicalUnit(to_unit)` con `factor !== 1`, y `getSafeProductMinSaleKg` permite cantidades fraccionarias hasta `0.01 Kg` para aromáticas y `Tomate cherry` (restringiendo mínimos `>= 1.5 Kg` únicamente a frutas/hortalizas enteras pesadas).
   6. **Paridad de Cubicaje (`computeLineWeightKg`) y Persistencia Canónica de `order_items.unit`:** Todo cálculo de `total_weight_kg` (borradores de correo, creación manual/Excel/IA, split A/B y Torre de Control `loading`) delega en `computeLineWeightKg`: si la unidad de facturación del producto (`product.unit_of_measure`) o de la línea es `Kg`, el peso físico es `1:1` igual a `quantity` (impidiendo multiplicar `Kg × weight_kg`); si la unidad de facturación es `Lb` aplica `0.5`; y solo multiplica por `products.weight_kg` para unidades discretas. Al insertar o editar en `order_items`, `unit` persiste la unidad canónica de facturación del producto (`product.unit_of_measure`), viajando la presentación física original exclusivamente en `selected_options` (`_original_unit`, `_original_qty`, `_physical_instruction`).
   7. **Regresión Obligatoria (`scripts/test-unit-conversion-golden.ts`):** Suite Golden Dataset de 16 escenarios (`TC-1` a `TC-16`) ejecutada localmente contra `unitConversionEngine.ts` con `16/16` aciertos obligatorios.
+  8. **Blindaje Gramos → Kilo & Piso Mínimo Físico (`H8` — `tests/orders/gramsToKgSafety.test.ts`):**
+     - **Presentación `1000` en nombre (`G`/`GR`/`GRS`/`GRAMOS` + producto `Kg`):** Si el texto del documento indica empaque de kilo (`INSTITUCIONAL 1000`, `INST 1000`, `X1000`, `COLSUBSIDIO 1000`, `GRANEL 1000`), convierte automáticamente con `factor = 1` sin alerta (`60 → 60 Kg`, `0.3 → 0.3 Kg`).
+     - **Ambigüedad Human-in-the-Loop (`needsUnitReview`):** Si trae `G` con otra presentación (`CANASTA 500`, `250`, `X 120`, `50`), cantidad decimal (`0.4 G`), entero `< 50` (`25 GRS`), redondeo a `0 Kg` (`0.3 → 0`), o resultado `< 0.25 Kg` (y si `< 0.10 Kg` en categoría distinta a `HO`, sugiere `× 1` por defecto en lugar de gramos), exige confirmación de 1 clic del operador (`[×1]` `[×pack]` `[÷1000]`) y bloquea la aprobación mientras queden filas sin confirmar.
+     - **Escudo Físico al Aprobar (`isSubPhysicalKgOrderLine`):** Bloquea aprobar cualquier ítem en `Kg` con `quantity <= 0` o `0 < quantity < 0.05 Kg` en categorías distintas a `HO` si no ha sido confirmado manualmente.
+     - **Paridad Total:** Aplica de forma idéntica en `EmailDraftsModule` (hidratación, re-emparejamiento y fusión), `orders/create` (carga de documentos) y `/api/orders/reparse-draft`.
+     - **Golden Cases (H8):** (1) `PAPA CRIOLLA INSTITUCIONAL 1000`, `60 G` → `60 Kg` auto (idéntico tras re-emparejar); (2) `YERBABUENA INST 1000` / `AJI DULCE INST X 1000`, `0.3 G` → `0.3 Kg` auto (nunca `0`); (3) `Cebollin`, `300 gr` → `0.3 Kg` auto; `NARANJA`, `40000 GRS` → `40 Kg` auto; (4) `TOMATE CHERRY CANASTA 500`, `70 G` → `70 Kg` por defecto + `needsUnitReview = true` (opción `35 Kg` y `0.07 Kg`); (5) `APIO X1000`, `2 GRAMOS` → `2 Kg` auto; `ZUQUINI VERDE`, `25 GRS` → `25 Kg` por defecto + `needsUnitReview = true`.
 
 ---
 
@@ -22130,3 +22136,20 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** `node scripts/bdd-guard.mjs` termina con `EXIT 0` en `< 5s`.
   - **GC-2:** `npm test` (`node scripts/run-unit-tests.mjs`) ejecuta todas las suites unitarias headless (incluyendo `tests/telemetry/gembaBlackBox.test.ts`, `tests/recogida/recogidaRailEngine.test.ts` y `tests/commercial/commercial-engines.test.ts`) con **0 fallos**.
   - **GC-3:** `npx.cmd tsc --noEmit` termina con `EXIT 0` y `.github/workflows/ci-gatekeeper.yml` existe en disco válido para `main` y `liard`.
+
+---
+
+### Escenario 603: Pulido UX Post-Estrés en `/ops/recogida` (Sticky Shell, Badge Parcial y Feedback Instantáneo)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Contexto:** Tras la prueba de estrés en vivo sobre Sandbox (`/ops/recogida` con `26` compras nuevas y `4` despachos reales `REC-1D3E`, `REC-7975`, `REC-5F40`, `REC-AE03`), se identificaron 3 fricciones UX no bloqueantes que se consagran y corrigen antes de pasar a `/ops/recepcion`:
+- **Contrato Técnico:**
+  1. **Despeje de Cabecera Sticky (`Mi Viaje` y `RecogidaDispatchPanel`):**
+     - El rail izquierdo de despacho en desktop (`.recogida-dispatch-rail`) mantiene `top: 244px` (`max-height: calc(100vh - 260px)`) para despejar por completo `.ops-recogida-sticky-shell`.
+     - Al cambiar entre pestañas (`dispatch` / `my_trip` / `queue`), la vista se posiciona en el tope (`scrollTo` `0`) evitando recortes sobre la tarjeta `CARGA EN ZORRITO`.
+  2. **Visibilidad Explícita de Recogidas Parciales (`Parcial X/Y`):**
+     - En `Mi Viaje`, todo ítem cargado con `picked_up_quantity < quantity` muestra el ratio `${picked_up_quantity} / ${quantity} ${unidad}` y un badge ámbar `Parcial` (Lucide `AlertTriangle`, cero emojis) en lugar de `Cargado`.
+     - En *Despachos en curso* (`RecogidaDispatchPanel`), todo despacho con al menos un ítem parcial (`partial_pickup` o `picked_up_quantity < quantity`) exhibe un badge `Parcial (${count})`.
+  3. **Feedback Optimista Post-Mutación:**
+     - `handleReassignDispatch` actualiza el operador asignado en memoria de forma inmediata tras el `200 OK` antes de revalidar con `fetchRecogidaData(true)`, y `handleDeliverTripToWarehouse` espera la actualización de estado antes de liberar el indicador de envío.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs` y `npm.cmd test` terminan con `EXIT 0`.

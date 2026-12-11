@@ -97,6 +97,11 @@ export default function RecogidaPage() {
   const [config, setConfig] = useState<RecogidaConfig>(DEFAULT_RECOGIDA_CONFIG);
   const [activeTab, setActiveTab] = useState<'queue' | 'my_trip' | 'dispatch'>('my_trip');
   const hasAutoInitTabRef = useRef(false);
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    }
+  }, [activeTab]);
   const [viewFilter, setViewFilter] = useState<'pending' | 'all'>('pending');
   const [selectedPurchase, setSelectedPurchase] = useState<RecogidaPurchase | null>(null);
   const [postponeTarget, setPostponeTarget] = useState<RecogidaPurchase | null>(null);
@@ -961,8 +966,27 @@ export default function RecogidaPage() {
       }
 
       if (typeof navigator !== 'undefined') navigator.vibrate?.(60);
+      const deliveredIdSet = new Set(scopedLoaded.map((item) => item.id));
+      const deliveredDispatchIdSet = new Set(deliveredDispatchIds);
+      setPurchases((prev) =>
+        prev.map((p) => {
+          if (!deliveredIdSet.has(p.id)) return p;
+          const isPartial = Number(p.picked_up_quantity || 0) < Number(p.quantity || 0);
+          return { ...p, status: isPartial ? 'partial_pickup' : 'picked_up' };
+        })
+      );
+      if (deliveredDispatchIdSet.size > 0) {
+        setDispatches((prev) =>
+          prev.map((d) =>
+            deliveredDispatchIdSet.has(d.id)
+              ? { ...d, status: 'delivered_awaiting_reception', delivered_at: new Date().toISOString() }
+              : d
+          )
+        );
+      }
       showToast(`Viaje entregado en bodega (${scopedLoadedKg} kg · ${scopedLoaded.length} ítems).`);
       setActiveTab(canDispatch && myTripPurchases.length === scopedItems.length ? 'dispatch' : 'my_trip');
+      if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'auto' });
       await fetchRecogidaData(true);
     } catch (err: unknown) {
       showToast(err instanceof Error ? err.message : 'Error entregando viaje en bodega', 'error');
@@ -1041,6 +1065,22 @@ export default function RecogidaPage() {
         showToast(json?.error || 'Error reasignando paquete.', 'error');
         return;
       }
+      const updatedOperatorName =
+        json?.dispatch?.assigned_to_name ||
+        onlineOperators.find((op) => op.user_id === targetUserId)?.display_name ||
+        fallbackOperators.find((op) => op.id === targetUserId)?.display_name ||
+        undefined;
+      setDispatches((prev) =>
+        prev.map((d) =>
+          d.id === dispatchId
+            ? {
+                ...d,
+                assigned_to: targetUserId,
+                ...(updatedOperatorName ? { assigned_to_name: updatedOperatorName } : {}),
+              }
+            : d
+        )
+      );
       showToast(`Paquete ${json?.dispatch?.dispatch_code || ''} reasignado.`);
       await fetchRecogidaData(true);
     } catch (err) {
@@ -1717,14 +1757,57 @@ export default function RecogidaPage() {
                                 </div>
 
                                 <div style={{ textAlign: 'right' }}>
-                                  <div style={{ fontSize: '1.15rem', fontWeight: 900, color: 'var(--ops-primary)', fontVariantNumeric: 'tabular-nums' }}>
-                                    {isLoaded ? item.picked_up_quantity : item.quantity} {item.purchase_unit || 'Kg'}
-                                  </div>
-                                  {isLoaded && (
-                                    <span style={{ fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-stock)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                      <CheckCircle2 size={12} /> Cargado
-                                    </span>
-                                  )}
+                                  {(() => {
+                                    const pickedQty = Number(item.picked_up_quantity ?? 0);
+                                    const boughtQty = Number(item.quantity ?? 0);
+                                    const isPartialLoaded = isLoaded && pickedQty > 0 && pickedQty < boughtQty;
+                                    const unitLabel = item.purchase_unit || 'Kg';
+                                    return (
+                                      <>
+                                        <div
+                                          style={{
+                                            fontSize: '1.15rem',
+                                            fontWeight: 900,
+                                            color: isPartialLoaded ? '#F59E0B' : 'var(--ops-primary)',
+                                            fontVariantNumeric: 'tabular-nums',
+                                          }}
+                                        >
+                                          {isPartialLoaded
+                                            ? `${pickedQty} / ${boughtQty} ${unitLabel}`
+                                            : `${isLoaded ? pickedQty : boughtQty} ${unitLabel}`}
+                                        </div>
+                                        {isPartialLoaded ? (
+                                          <span
+                                            style={{
+                                              fontSize: '0.72rem',
+                                              fontWeight: 800,
+                                              color: 'var(--ops-pill-partial-text, #D97706)',
+                                              display: 'inline-flex',
+                                              alignItems: 'center',
+                                              gap: '3px',
+                                            }}
+                                          >
+                                            <AlertTriangle size={12} /> Parcial
+                                          </span>
+                                        ) : (
+                                          isLoaded && (
+                                            <span
+                                              style={{
+                                                fontSize: '0.72rem',
+                                                fontWeight: 800,
+                                                color: 'var(--ops-text-stock)',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '3px',
+                                              }}
+                                            >
+                                              <CheckCircle2 size={12} /> Cargado
+                                            </span>
+                                          )
+                                        )}
+                                      </>
+                                    );
+                                  })()}
                                 </div>
                               </div>
 

@@ -411,8 +411,8 @@ export default function RecogidaDispatchPanel({
           }
           .recogida-dispatch-rail {
             position: sticky;
-            top: 224px;
-            max-height: calc(100vh - 240px);
+            top: 244px;
+            max-height: calc(100vh - 260px);
             overflow-y: auto;
             padding-right: 2px;
           }
@@ -1251,8 +1251,35 @@ export default function RecogidaDispatchPanel({
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                  <div style={{ fontWeight: 900, fontSize: '0.9rem', color: 'var(--ops-text)', fontVariantNumeric: 'tabular-nums' }}>
-                    {d.dispatch_code} · {opName} · {liveCount} ítems ({liveKg} kg)
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontWeight: 900, fontSize: '0.9rem', color: 'var(--ops-text)', fontVariantNumeric: 'tabular-nums' }}>
+                      {d.dispatch_code} · {opName} · {liveCount} ítems ({liveKg} kg)
+                    </span>
+                    {(() => {
+                      const partialItemsCount = (dispatchItemsById.get(d.id) || []).filter(
+                        (p) =>
+                          p.status === 'partial_pickup' ||
+                          (p.pickup_loaded_at != null && Number(p.picked_up_quantity || 0) < Number(p.quantity || 0))
+                      ).length;
+                      if (partialItemsCount === 0) return null;
+                      return (
+                        <span
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            padding: '0.15rem 0.5rem',
+                            borderRadius: '999px',
+                            fontSize: '0.7rem',
+                            fontWeight: 900,
+                            backgroundColor: 'var(--ops-pill-partial-bg)',
+                            color: 'var(--ops-pill-partial-text)',
+                          }}
+                        >
+                          <AlertTriangle size={11} /> Parcial ({partialItemsCount})
+                        </span>
+                      );
+                    })()}
                   </div>
                   <span
                     style={{
