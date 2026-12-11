@@ -177,6 +177,10 @@ export interface InventoryDailyRow {
     colF_corrections: number;
     // G: Compra del día (+)
     colG_purchases: number;
+    // G2: Devoluciones en Compra con descuento en facturación (-)
+    colG2_purchaseReturns: number;
+    // GR: Compra Real (= G - G2)
+    colGR_realPurchases: number;
     // H: Venta del día KG (-)
     colH_salesKg: number;
     colH_salesNotes?: string[];
@@ -248,7 +252,7 @@ interface InventoryDailyBalanceTabProps {
 }
 
 export const DEFAULT_COLUMN_ORDER = [
-    'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
+    'E', 'F', 'G', 'G2', 'GR', 'H', 'I', 'K', 'L', 'M', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
 ];
 
 export const OVERSCROLL_BUFFER_COLS = ['_B1', '_B2', '_B3', '_B4', '_B5', '_B6', '_B7', '_B8'] as const;
@@ -269,7 +273,9 @@ export const COLUMN_METADATA: Record<string, {
 }> = {
     E: { letter: 'E', title: 'Inventario Inicial', shortName: 'Inv. Inicial', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Heredado del Inventario de Bodega / Conteo Físico de la jornada anterior. Solo Lectura (+)', color: '#34D399' },
     F: { letter: 'F', title: 'Corrección', shortName: 'Corrección', sign: '(±)', block: 'ENTRADAS (±)', effect: 'Ajuste manual operativo de descuadre o ingreso extemporáneo (±)', color: '#34D399' },
-    G: { letter: 'G', title: 'Compras', shortName: 'Compras', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Compras plaza Corabastos o recepción de proveedores (+)', color: '#34D399', borderRight: '2px solid #334155' },
+    G: { letter: 'G', title: 'Compras', shortName: 'Compras', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Compras plaza Corabastos o recepción de proveedores (+)', color: '#34D399' },
+    G2: { letter: 'G2', title: 'Dev. Compra (Desc. Factura)', shortName: 'Dev. Compra', sign: '(-)', block: 'ENTRADAS (±)', effect: 'Devoluciones a proveedor con descuento en facturación (-)', color: '#F87171' },
+    GR: { letter: 'GR', title: 'Compra Real', shortName: 'Compra Real', sign: '(=)', block: 'ENTRADAS (+)', formula: 'GR = G - G2', effect: 'Compra neta real tras descontar devoluciones con descuento en facturación (+)', color: '#34D399', borderRight: '2px solid #334155' },
     H: { letter: 'H', title: 'Venta (Kg)', shortName: 'Venta (Kg)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas a clientes en kilogramos puros (-)', color: '#60A5FA' },
     I: { letter: 'I', title: 'Venta (Und)', shortName: 'Venta (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas en unidades con peso en Kg deducido (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
     J: { letter: 'J', title: 'Peso (Und)', shortName: 'Peso (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Kilogramos equivalentes de productos vendidos por unidad (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
@@ -284,7 +290,7 @@ export const COLUMN_METADATA: Record<string, {
     P: { letter: 'P', title: 'Merma Pesada', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Merma por merma de peso, calibración o humedad (-)', color: '#FBBF24' },
     Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Daño, maduración o pérdida en selección (-)', color: '#F87171' },
     R: { letter: 'R', title: 'Basura', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte total no aprovechable (-)', color: '#FBBF24', borderRight: '2px solid #334155' },
-    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + G - VT - K + L + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
+    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + GR - VT - K + L + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
     T: { letter: 'T', title: 'Conteo Físico', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Inventario físico real contado en bodega al cierre de jornada', color: '#34D399', borderRight: '2px solid #334155' },
     U: { letter: 'U', title: 'Inventario Bodega', shortName: 'Inv. Bodega', sign: '(= T)', block: 'CIERRE & BODEGA', formula: 'U = T', effect: 'Unificado 1:1 con Conteo Físico (Col T) — SDD DT-19', color: '#F8FAFC', borderRight: '2px solid #334155' },
     V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'V = Max(0, S - T)', effect: 'Descuadre en contra: Falta producto físico respecto al calculado (-)', color: '#F87171' },
@@ -419,6 +425,16 @@ export default function InventoryDailyBalanceTab({
                             const mIdx = filtered.indexOf('M');
                             if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'M2');
                             else filtered.push('M2');
+                        }
+                        if (!filtered.includes('G2')) {
+                            const gIdx = filtered.indexOf('G');
+                            if (gIdx !== -1) filtered.splice(gIdx + 1, 0, 'G2');
+                            else filtered.push('G2');
+                        }
+                        if (!filtered.includes('GR')) {
+                            const g2Idx = filtered.indexOf('G2');
+                            if (g2Idx !== -1) filtered.splice(g2Idx + 1, 0, 'GR');
+                            else filtered.push('GR');
                         }
                         if (!filtered.includes('VT')) {
                             const nIdx = filtered.indexOf('N');
@@ -1612,6 +1628,7 @@ interface CommittedSaleData {
             // Suma de movimientos del día
             let f_corrections = 0;
             let g_purchases = 0;
+            let g2_purchaseReturns = 0;
             let h_salesKg = 0;
             const h_salesNotes: string[] = [];
             let i_salesUnits = 0;
@@ -1690,6 +1707,10 @@ interface CommittedSaleData {
                     if ((m.notes || '').includes('AJUSTE AUTORIZADO') || (m.notes || '').includes('CONCILIACION_REEMPLAZO_OPS')) {
                         hasManualOrSheetPurchaseOverride = true;
                     }
+                }
+                // G2: Devoluciones en Compra con descuento en facturación (-)
+                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT}`)) {
+                    g2_purchaseReturns += rawQty;
                 }
                 // H: Venta del día KG (-) & I/J: Venta UN — Evitar doble descuento 2x cuando committedSalesMap ya leyó orders/order_items
                 else if (m.type === 'exit' && ((ref === 'order_item' && !salesLoadError && salesLoaded && committedSalesMap.size === 0) || ref === 'sale' || ref === 'dispatch')) {
@@ -1817,12 +1838,15 @@ interface CommittedSaleData {
                 ? previousClosingMap[p.id]
                 : 0;
 
+            // GR: Compra Real (=) = G - G2
+            const gr_realPurchases = g_purchases - g2_purchaseReturns;
+
             // VT: Venta Total (-) = H + J + M + M2 + N
             const vt_totalSales = h_salesKg + j_weightSalesUnits + m_additionalSales + m2_unremissionedSales + n_employeeSales;
 
-            // S: Inventario Calculado (SDD DT-17 & DT-19 + Escenario 601 sobre VT)
-            // S = E + F + G - VT - K + L + O - O2 - P - Q - R - X
-            const calculatedStock = initialStock + f_corrections + g_purchases - vt_totalSales - k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
+            // S: Inventario Calculado (SDD DT-17 & DT-19 + Escenario 601/602 sobre GR y VT)
+            // S = E + F + GR - VT - K + L + O - O2 - P - Q - R - X
+            const calculatedStock = initialStock + f_corrections + gr_realPurchases - vt_totalSales - k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
 
             // U: Unificado 1:1 con Conteo Físico T (SDD DT-19: Col U suprimida en UI, nunca hereda Cálculo S)
             const bodegaPost10 = physicalCount !== null ? physicalCount : 0;
@@ -1858,6 +1882,8 @@ interface CommittedSaleData {
                 colE_initialStock: initialStock,
                 colF_corrections: f_corrections,
                 colG_purchases: g_purchases,
+                colG2_purchaseReturns: g2_purchaseReturns,
+                colGR_realPurchases: gr_realPurchases,
                 colH_salesKg: h_salesKg,
                 colH_salesNotes: h_salesNotes,
                 colI_salesUnits: i_salesUnits,
@@ -1959,6 +1985,8 @@ interface CommittedSaleData {
                 colE_initialStock: row.colE_initialStock + children.reduce((s, c) => s + c.colE_initialStock, 0),
                 colF_corrections: row.colF_corrections + children.reduce((s, c) => s + c.colF_corrections, 0),
                 colG_purchases: row.colG_purchases + children.reduce((s, c) => s + c.colG_purchases, 0),
+                colG2_purchaseReturns: row.colG2_purchaseReturns + children.reduce((s, c) => s + c.colG2_purchaseReturns, 0),
+                colGR_realPurchases: row.colGR_realPurchases + children.reduce((s, c) => s + c.colGR_realPurchases, 0),
                 colH_salesKg: row.colH_salesKg + children.reduce((s, c) => s + c.colH_salesKg, 0),
                 colH_salesNotes: Array.from(new Set([
                     ...(row.colH_salesNotes || []),
@@ -2096,6 +2124,8 @@ interface CommittedSaleData {
             (r.colE_initialStock || 0) > 0.001 ||
             Math.abs(r.colF_corrections || 0) > 0.001 ||
             (r.colG_purchases || 0) > 0.001 ||
+            (r.colG2_purchaseReturns || 0) > 0.001 ||
+            Math.abs(r.colGR_realPurchases || 0) > 0.001 ||
             (r.colH_salesKg || 0) > 0.001 ||
             (r.colI_salesUnits || 0) > 0.001 ||
             (r.colJ_weightSalesUnits || 0) > 0.001 ||
@@ -2276,6 +2306,8 @@ interface CommittedSaleData {
                 case 'E': return row.colE_initialStock;
                 case 'F': return row.colF_corrections;
                 case 'G': return row.colG_purchases;
+                case 'G2': return row.colG2_purchaseReturns;
+                case 'GR': return row.colGR_realPurchases;
                 case 'H': return row.colH_salesKg;
                 case 'I': return row.colJ_weightSalesUnits > 0 ? row.colJ_weightSalesUnits : row.colI_salesUnits;
                 case 'J': return row.colJ_weightSalesUnits;
@@ -2345,6 +2377,8 @@ interface CommittedSaleData {
                         case 'E': return matchNumericFilter(row.colE_initialStock, filterStr);
                         case 'F': return matchNumericFilter(row.colF_corrections, filterStr);
                         case 'G': return matchNumericFilter(row.colG_purchases, filterStr);
+                        case 'G2': return matchNumericFilter(row.colG2_purchaseReturns, filterStr);
+                        case 'GR': return matchNumericFilter(row.colGR_realPurchases, filterStr);
                         case 'H': return matchNumericFilter(row.colH_salesKg, filterStr);
                         case 'I': return matchNumericFilter(row.colJ_weightSalesUnits > 0 ? row.colJ_weightSalesUnits : row.colI_salesUnits, filterStr);
                         case 'J': return matchNumericFilter(row.colJ_weightSalesUnits, filterStr);
@@ -2480,7 +2514,7 @@ interface CommittedSaleData {
 
     // Columnas editables en orden visual activo para navegación Excel (Flechas / Enter / Tab) — Excluye columnas de solo lectura (E, H, I, J, O, S, V, W)
     const EDITABLE_COLUMNS = useMemo(() => {
-        const editableSet = new Set(['F', 'G', 'K', 'L', 'M', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
+        const editableSet = new Set(['F', 'G', 'G2', 'K', 'L', 'M', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
         return columnOrder.filter(col => editableSet.has(col));
     }, [columnOrder]);
 
@@ -2488,6 +2522,8 @@ interface CommittedSaleData {
         switch (colKey) {
             case 'F': return row.colF_corrections;
             case 'G': return row.colG_purchases;
+            case 'G2': return row.colG2_purchaseReturns;
+            case 'GR': return row.colGR_realPurchases;
             case 'H': return row.colH_salesKg;
             case 'I': return row.colI_salesUnits;
             case 'J': return row.colJ_weightSalesUnits;
@@ -2583,7 +2619,7 @@ interface CommittedSaleData {
 
         filteredFamilies.forEach(f => {
             const r = f.isParent ? f.consolidated : f.parent;
-            const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colG_purchases + r.colL_unshipped + r.colO_returns;
+            const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colGR_realPurchases + r.colL_unshipped + r.colO_returns;
             const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colK_shortage + r.colM_additionalSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
 
             totalEntradas += entradas;
@@ -2631,6 +2667,8 @@ interface CommittedSaleData {
             totalE: list.reduce((acc, r) => acc + (r.colE_initialStock || 0), 0),
             totalF: list.reduce((acc, r) => acc + (r.colF_corrections || 0), 0),
             totalG: list.reduce((acc, r) => acc + (r.colG_purchases || 0), 0),
+            totalG2: list.reduce((acc, r) => acc + (r.colG2_purchaseReturns || 0), 0),
+            totalGR: list.reduce((acc, r) => acc + (r.colGR_realPurchases || 0), 0),
             totalH: list.reduce((acc, r) => acc + (r.colH_salesKg || 0), 0),
             totalI: list.reduce((acc, r) => acc + (r.colJ_weightSalesUnits || 0), 0),
             totalJ: list.reduce((acc, r) => acc + (r.colJ_weightSalesUnits || 0), 0),
@@ -2719,6 +2757,8 @@ interface CommittedSaleData {
                     initialStock: r.colE_initialStock,
                     corrections: r.colF_corrections,
                     purchases: r.colG_purchases,
+                    purchaseReturns: r.colG2_purchaseReturns,
+                    realPurchases: r.colGR_realPurchases,
                     salesKg: r.colH_salesKg,
                     salesUnits: r.colI_salesUnits,
                     weightSalesUnits: r.colJ_weightSalesUnits,
@@ -2916,18 +2956,19 @@ interface CommittedSaleData {
             for (let i = 0; i < rowCells.length; i++) {
                 const rNum = i + 2; // Fila 1 es cabecera (1-indexed)
                 const cells = rowCells[i];
-                ws[`Q${rNum}`] = cells.Q;
-                ws[`W${rNum}`] = cells.W;
+                ws[`J${rNum}`] = cells.J;
+                ws[`S${rNum}`] = cells.S;
                 ws[`Y${rNum}`] = cells.Y;
-                ws[`Z${rNum}`] = cells.Z;
                 ws[`AA${rNum}`] = cells.AA;
+                ws[`AB${rNum}`] = cells.AB;
+                ws[`AC${rNum}`] = cells.AC;
             }
 
             // Agregar Fila de Totales Matemáticos al pie
             const lastDataRow = rowsForExcel.length + 1;
             const totalRow = lastDataRow + 1;
 
-            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB'];
+            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD'];
             ws[`E${totalRow}`] = { t: 's', v: 'TOTALES GENERALES:' };
             formulaCols.forEach(c => {
                 ws[`${c}${totalRow}`] = {
@@ -2937,7 +2978,7 @@ interface CommittedSaleData {
             });
 
             // Actualizar rango !ref
-            ws['!ref'] = `A1:AB${totalRow}`;
+            ws['!ref'] = `A1:AD${totalRow}`;
 
             // Anchos de columna optimizados
             ws['!cols'] = [
@@ -2949,26 +2990,28 @@ interface CommittedSaleData {
                 { wch: 16 }, // F Inicial
                 { wch: 18 }, // G Corrección
                 { wch: 15 }, // H Compras
-                { wch: 16 }, // I Venta KG
-                { wch: 15 }, // J Venta UN
-                { wch: 15 }, // K Peso UN
-                { wch: 15 }, // L Escaso
-                { wch: 17 }, // M Sin Enviar
-                { wch: 18 }, // N Venta Adic Cliente
-                { wch: 18 }, // O Vta. No Remis.
-                { wch: 18 }, // P Venta Adic Empleado
-                { wch: 16 }, // Q Venta Total
-                { wch: 14 }, // R Devoluciones
-                { wch: 22 }, // S Faltante de devoluciones
-                { wch: 12 }, // T Pesada
-                { wch: 14 }, // U Desperdicio
-                { wch: 12 }, // V Basura
-                { wch: 18 }, // W Calculado
-                { wch: 20 }, // X Agregado Bodega
-                { wch: 20 }, // Y Inventario en bodega
-                { wch: 14 }, // Z Faltantes
-                { wch: 14 }, // AA Sobrantes
-                { wch: 16 }  // AB Banco Alimentos
+                { wch: 18 }, // I Dev. Compra (Desc. Fact.)
+                { wch: 16 }, // J Compra Real
+                { wch: 16 }, // K Venta KG
+                { wch: 15 }, // L Venta UN
+                { wch: 15 }, // M Peso UN
+                { wch: 15 }, // N Escaso
+                { wch: 17 }, // O Sin Enviar
+                { wch: 18 }, // P Venta Adic Cliente
+                { wch: 18 }, // Q Vta. No Remis.
+                { wch: 18 }, // R Venta Adic Empleado
+                { wch: 16 }, // S Venta Total
+                { wch: 14 }, // T Devoluciones
+                { wch: 22 }, // U Faltante de devoluciones
+                { wch: 12 }, // V Pesada
+                { wch: 14 }, // W Desperdicio
+                { wch: 12 }, // X Basura
+                { wch: 18 }, // Y Calculado
+                { wch: 20 }, // Z Agregado Bodega
+                { wch: 20 }, // AA Inventario en bodega
+                { wch: 14 }, // AB Faltantes
+                { wch: 14 }, // AC Sobrantes
+                { wch: 16 }  // AD Banco Alimentos
             ];
 
             const wb = XLSX.utils.book_new();
@@ -3120,6 +3163,11 @@ interface CommittedSaleData {
                 movType = 'entry';
                 refType = 'purchase_reception';
                 qty = newVal;
+            } else if (colKey === 'G2') {
+                movType = 'exit';
+                refType = INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT;
+                qty = -newVal;
+                noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna G2 (Dev. Compra Desc. Factura): ${formatNumber(newVal, 2)}${formulaAudit}`;
             } else if (colKey === 'H' || colKey === 'J') {
                 movType = 'exit';
                 refType = 'order_item';
@@ -4123,7 +4171,9 @@ interface CommittedSaleData {
                             color: row.colF_corrections > 0 ? '#059669' : row.colF_corrections < 0 ? '#DC2626' : '#94A3B8',
                             borderBottom: cellBorderBottom
                         }, 2),
-                        G: (colIdx) => renderEditableCell(key, row.productId, 'G', row.colG_purchases, { ...getColStyle('G', colIdx), padding: '6px 8px', textAlign: 'right', fontWeight: isParent ? '800' : '700', color: row.colG_purchases > 0 ? '#0F172A' : '#94A3B8', borderRight: '2px solid #E2E8F0', borderBottom: cellBorderBottom }, 2),
+                        G: (colIdx) => renderEditableCell(key, row.productId, 'G', row.colG_purchases, { ...getColStyle('G', colIdx), padding: '6px 8px', textAlign: 'right', fontWeight: isParent ? '800' : '700', color: row.colG_purchases > 0 ? '#0F172A' : '#94A3B8', borderBottom: cellBorderBottom }, 2),
+                        G2: (colIdx) => renderEditableCell(key, row.productId, 'G2', row.colG2_purchaseReturns, { ...getColStyle('G2', colIdx), padding: '6px 8px', textAlign: 'right', fontWeight: isParent ? '800' : (row.colG2_purchaseReturns > 0 ? '700' : '400'), color: row.colG2_purchaseReturns > 0 ? '#DC2626' : '#94A3B8', borderBottom: cellBorderBottom }, 2),
+                        GR: (colIdx) => renderEditableCell(key, row.productId, 'GR', row.colGR_realPurchases, { ...getColStyle('GR', colIdx), padding: '6px 8px', textAlign: 'right', fontWeight: '800', color: row.colGR_realPurchases > 0 ? '#059669' : '#94A3B8', borderRight: '2px solid #E2E8F0', borderBottom: cellBorderBottom }, 2, true),
                         H: (colIdx) => renderEditableCell(
                             key, 
                             row.productId, 

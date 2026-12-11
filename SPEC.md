@@ -22035,6 +22035,46 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 602 (Solicitud 13 — Opción A): Devoluciones en Compras con Descuento en Facturación (`Col G2`) y Columna Calculada `Compra Real (Col GR)`
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Problema del Gemba:**
+  - En `Col G (Compras)` solo se registran las entradas recibidas; no existe columna para relacionar devoluciones a proveedor con descuento en facturación ni columna neta de `Compra Real`, obligando a ajustar manualmente antes del cierre.
+- **Contrato Técnico:**
+  1. **Constante & Etiqueta (`src/lib/constants.ts`):**
+     - Agregar `PURCHASE_RETURN_DISCOUNT: 'purchase_return_discount'` en `INVENTORY_MOVEMENT_SUBTYPES`.
+     - Agregar `purchase_return_discount: { label: 'Devolución Compra (Desc. Factura)', icon: 'Undo2', requiresPhoto: false, operation: 'subtract' }` en `INVENTORY_SUBTYPE_LABELS`.
+  2. **Nuevas Columnas `G2` (Digitable) y `GR` (Solo Lectura) en `src/components/InventoryDailyBalanceTab.tsx`:**
+     - **Modelo (`InventoryDailyRow`):** Agregar `colG2_purchaseReturns: number` y `colGR_realPurchases: number`.
+     - **Definición, Orden & Migración `localStorage`:**
+       - En `COLUMN_METADATA`: quitar `borderRight` de `G`, agregar `G2` (`letter: 'G2'`, `title: 'Dev. Compra (Desc. Factura)'`, `shortName: 'Dev. Compra'`, `sign: '(-)'`, `block: 'ENTRADAS (±)'`, `color: '#F87171'`) y `GR` (`letter: 'GR'`, `title: 'Compra Real'`, `shortName: 'Compra Real'`, `sign: '(=)'`, `block: 'ENTRADAS (+)'`, `formula: 'GR = G - G2'`, `color: '#34D399'`, `borderRight: '2px solid #334155'`).
+       - Insertar `'G2', 'GR'` inmediatamente después de `'G'` en `DEFAULT_COLUMN_ORDER` y migrar `localStorage` (`frufresco_inventory_col_order`, L410+) insertando `'G2'` y `'GR'` después de `'G'` si no existen.
+       - Actualizar `COLUMN_METADATA.S.formula` a `'S = E + F + GR - VT - K + L + O - O2 - P - Q - R - X'`.
+     - **Agregación & Fórmula de Masa (`dailyRows`):**
+       - Sumar `movements` con `reference_type === INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT` (y `sandbox_purchase_return_discount` en Sandbox) en `g2_purchaseReturns`.
+       - Calcular `const gr_realPurchases = g_purchases - g2_purchaseReturns;` y en `calculatedStock` (`Col S`) usar `+ gr_realPurchases` en lugar de `+ g_purchases`.
+       - Consolidar `colG2_purchaseReturns` y `colGR_realPurchases` en filas padre, incluir en `hasRowMovement`, `getColSortValue`, `matchNumericFilter`, `getRowColumnValue`, `kpis.totalEntradas` (usando `r.colGR_realPurchases`), `columnTotals` (`totalG2`, `totalGR`) y `snapshotItems` (`purchaseReturns: r.colG2_purchaseReturns`, `realPurchases: r.colGR_realPurchases`).
+     - **Edición Inline & Render:**
+       - Incluir `'G2'` en `EDITABLE_COLUMNS` (`editableSet`), NO incluir `'GR'`.
+       - En `persistCellChange`: para `colKey === 'G2'`, persistir `movType = 'exit'`, `refType = INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT`, `qty = -newVal`.
+       - En JSX: quitar `borderRight` de celda `G`, renderizar celda editable `G2` y celda solo lectura `GR` con `borderRight: '2px solid #E2E8F0'`.
+  3. **Exportación Excel 30 Columnas `A1:AD` (`src/lib/inventory/officialExcelExport.ts` + `handleExportOfficialExcel` + `tests/inventory/officialExcelExport.test.ts`):**
+     - Agregar `colG2_purchaseReturns: number` y `colGR_realPurchases: number` en `ExcelExportRowSource`.
+     - En `OfficialExcelRowData` / `buildBaseRowPayload`, insertar `'Dev. Compra (Desc. Fact.)'` y `'Compra Real'` inmediatamente después de `'Compra del día'` (`H`), desplazando +2 todas las columnas siguientes (`I→K` Venta KG ... `AB→AD` Banco de alimentos).
+     - Actualizar `OfficialExcelRowCells` con fórmulas nativas para:
+       - `J` (`Compra Real`): `H${rNum}-I${rNum}`
+       - `S` (`Venta Total`): `K${rNum}+M${rNum}+P${rNum}+Q${rNum}+R${rNum}`
+       - `Y` (`Inventario calculado`): `F${rNum}+G${rNum}+J${rNum}-S${rNum}-N${rNum}+O${rNum}+T${rNum}-U${rNum}-V${rNum}-W${rNum}-X${rNum}-AD${rNum}`
+       - `AA` (`Inventario en bodega`): `Z${rNum}` (o fórmula `IF(OR(ISBLANK(Z...), ...))` en presentaciones)
+       - `AB` (`Faltantes`): `IF(Z${rNum}<Y${rNum}, Y${rNum}-Z${rNum}, 0)`
+       - `AC` (`Sobrantes`): `IF(Z${rNum}>Y${rNum}, Z${rNum}-Y${rNum}, 0)`
+     - En `handleExportOfficialExcel`, inyectar `J, S, Y, AA, AB, AC`, actualizar `formulaCols` (`F..AD`), `ws['!ref'] = A1:AD${totalRow}` y `ws['!cols']` (30 entradas), y actualizar `tests/inventory/officialExcelExport.test.ts`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `Col G2 (Dev. Compra)` es editable entre `G` y `GR`; `Col GR (Compra Real)` muestra `G - G2` en solo lectura y `Col S` usa `+ GR`.
+  - **GC-2:** El Excel oficial exporta 30 columnas (`A1:AD`) con fórmulas nativas en `J` (`Compra Real = H-I`), `S` (`Venta Total`) e `Y` (`Inventario calculado` usando `+J-S`).
+  - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y `npx.cmd tsx --test tests/inventory/officialExcelExport.test.ts` PASS.
+
+---
+
 ### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
 - **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
