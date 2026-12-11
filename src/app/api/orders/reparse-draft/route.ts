@@ -311,7 +311,7 @@ Responde ÚNICAMENTE en JSON válido con el siguiente esquema:
       const to = from + pageSize - 1;
       const { data: chunk } = await supabase
         .from('products')
-        .select('id, name, accounting_id, sku, unit_of_measure, weight_kg, options_config')
+        .select('id, name, category, accounting_id, sku, unit_of_measure, weight_kg, options_config')
         .eq('is_active', true)
         .range(from, to);
       if (chunk && chunk.length > 0) {
@@ -378,6 +378,10 @@ Responde ÚNICAMENTE en JSON válido con el siguiente esquema:
         conversion_factor: 1,
         unit: conv.billingUnit,
         _conversionApplied: true,
+        needsUnitReview: Boolean(conv.needsUnitReview),
+        unitReviewReason: conv.unitReviewReason || null,
+        reviewPackWeightKg: conv.reviewPackWeightKg ?? null,
+        unitReviewConfirmed: false,
         matched_product_id: matchedProd ? matchedProd.id : null,
         confidenceScore: matchResult.confidenceScore,
         confidence: matchResult.confidence,

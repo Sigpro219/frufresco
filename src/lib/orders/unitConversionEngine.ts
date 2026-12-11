@@ -203,6 +203,7 @@ export interface ProductConversionRow {
 export interface ProductLikeForConversion {
   id?: string;
   name?: string | null;
+  category?: string | null;
   unit_of_measure?: string | null;
   weight_kg?: number | string | null;
   web_unit?: string | null;
@@ -232,6 +233,27 @@ export interface UnitConversionResult {
   conversionApplied: true;
   sanitizedPoisonedLibra: boolean;
   reason: string;
+  needsUnitReview?: boolean;
+  unitReviewReason?: string | null;
+  reviewPackWeightKg?: number | null;
+}
+
+const PACK_1000_DOC_RE = /(?:^|[\s.])(?:X\s*)?1000\s*(?:G|GR|GRS|GRAMOS)?\s*$/i;
+const PACK_1000_TOKEN_RE = /\b(?:INST|INSTIT|INSTI|INSTITUCIONAL|COLSUBS|COLSUBSIDIO|GRANEL)\b[\s.\-_]*(?:X\s*)?1000\b|\bX\s*1000\b/i;
+const AMBIGUOUS_PACK_NUM_RE = /(?:^|[\s.])(?:CANASTA|PAQ|PAQUETE|BANDEJA|BOLSA|CAJA|X)?\s*(500|250|120|50)\s*(?:G|GR|GRS|GRAMOS)?\s*$/i;
+
+/**
+ * Escudo físico de piso mínimo en Kg: bloquea 0 Kg o cantidades sub-físicas (< 0.05 Kg)
+ * fuera de hierbas/brotes ('HO').
+ */
+export function isSubPhysicalKgOrderLine(
+  qty: number,
+  unit?: string | null,
+  category?: string | null
+): boolean {
+  if (!isKgUnitName(unit)) return false;
+  if (!Number.isFinite(qty) || qty <= 0) return true;
+  return qty < 0.05 && String(category || '').trim().toUpperCase() !== 'HO';
 }
 
 function findDbConversion(
@@ -295,6 +317,8 @@ export function resolveCanonicalConversion(input: UnitConversionInput): UnitConv
       conversionApplied: true,
       sanitizedPoisonedLibra: false,
       reason: isManuallyEditedQty ? 'manual_edit_preserved' : 'already_normalized_idempotent',
+      needsUnitReview: false,
+      unitReviewReason: null,
     };
   }
 
@@ -352,17 +376,102 @@ export function resolveCanonicalConversion(input: UnitConversionInput): UnitConv
 
   // Regla 3: Unidad explícita del documento es Gramos
   if (docUnitNorm === 'g' && isBillingKg) {
-    const factor = 0.001;
+    const cleanedNameForPack = stripPluNoise(rawName || '');
+    const isPack1000 = PACK_1000_DOC_RE.test(cleanedNameForPack) || PACK_1000_TOKEN_RE.test(cleanedNameForPack);
+
+    // 3a. Presentación explícita de 1000g (= 1 Kg, ej. Colsubsidio INSTITUCIONAL 1000, APIO X1000)
+    if (isPack1000) {
+      return {
+        billingQty: parseFloat(cleanQty.toFixed(3)),
+        billingUnit,
+        originalQty: cleanQty,
+        originalUnit: 'g',
+        rawDocumentUnit: effectiveRawDocUnit,
+        factor: 1,
+        conversionApplied: true,
+        sanitizedPoisonedLibra,
+        reason: 'explicit_grams_pack_1000_to_kg',
+        needsUnitReview: false,
+        unitReviewReason: null,
+      };
+    }
+
+    // 3b. Otra presentación explícita en el nombre (CANASTA 500, 250, X 120, 50) -> por defecto x1 + revisión
+    const explicitPackKg = extractPackWeightKgFromText(cleanedNameForPack);
+    const ambPackMatch = cleanedNameForPack.match(AMBIGUOUS_PACK_NUM_RE);
+    const detectedPackKg = explicitPackKg !== null && explicitPackKg > 0 && explicitPackKg !== 1
+      ? explicitPackKg
+      : ambPackMatch
+      ? parseFloat((parseInt(ambPackMatch[1], 10) / 1000).toFixed(3))
+      : null;
+
+    if (detectedPackKg !== null && detectedPackKg > 0 && detectedPackKg !== 1) {
+      return {
+        billingQty: parseFloat(cleanQty.toFixed(3)),
+        billingUnit,
+        originalQty: cleanQty,
+        originalUnit: 'g',
+        rawDocumentUnit: effectiveRawDocUnit,
+        factor: 1,
+        conversionApplied: true,
+        sanitizedPoisonedLibra,
+        reason: 'explicit_grams_ambiguous_pack',
+        needsUnitReview: true,
+        unitReviewReason: 'pack_ambiguity_with_grams',
+        reviewPackWeightKg: detectedPackKg,
+      };
+    }
+
+    // 3c. Sin presentación: decimal o entero < 50 -> probable Kg mal etiquetado como G -> x1 + revisión
+    if (!Number.isInteger(cleanQty) || (cleanQty > 0 && cleanQty < 50)) {
+      return {
+        billingQty: parseFloat(cleanQty.toFixed(3)),
+        billingUnit,
+        originalQty: cleanQty,
+        originalUnit: 'g',
+        rawDocumentUnit: effectiveRawDocUnit,
+        factor: 1,
+        conversionApplied: true,
+        sanitizedPoisonedLibra,
+        reason: 'explicit_grams_small_or_decimal_review',
+        needsUnitReview: true,
+        unitReviewReason: 'small_or_decimal_grams_ambiguity',
+      };
+    }
+
+    const gramsToKg = parseFloat((cleanQty * 0.001).toFixed(3));
+    const prodCat = String(product?.category || '').trim().toUpperCase();
+
+    // 3d. Nunca redondear a 0 ni aceptar < 0.10 Kg en productos no-HO por defecto
+    if ((cleanQty > 0 && gramsToKg <= 0) || (gramsToKg < 0.10 && prodCat !== 'HO')) {
+      return {
+        billingQty: parseFloat(cleanQty.toFixed(3)),
+        billingUnit,
+        originalQty: cleanQty,
+        originalUnit: 'g',
+        rawDocumentUnit: effectiveRawDocUnit,
+        factor: 1,
+        conversionApplied: true,
+        sanitizedPoisonedLibra,
+        reason: gramsToKg <= 0 ? 'zero_grams_rounding_prevented' : 'subphysical_kg_with_grams',
+        needsUnitReview: true,
+        unitReviewReason: gramsToKg <= 0 ? 'zero_grams_rounding_prevented' : 'subphysical_kg_with_grams',
+      };
+    }
+
+    const needsLowReview = gramsToKg < 0.25;
     return {
-      billingQty: parseFloat((cleanQty * factor).toFixed(3)),
+      billingQty: gramsToKg,
       billingUnit,
       originalQty: cleanQty,
       originalUnit: 'g',
       rawDocumentUnit: effectiveRawDocUnit,
-      factor,
+      factor: 0.001,
       conversionApplied: true,
       sanitizedPoisonedLibra,
       reason: 'explicit_grams_to_kg',
+      needsUnitReview: needsLowReview,
+      unitReviewReason: needsLowReview ? 'low_grams_kg_review' : null,
     };
   }
 

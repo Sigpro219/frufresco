@@ -29,6 +29,7 @@ import {
     extractPackWeightKgFromText,
     normalizeCanonicalUnit,
     isKgUnitName,
+    isSubPhysicalKgOrderLine,
     hasExplicitLibraWord,
     hasWholeWord
 } from '@/lib/orders/unitConversionEngine';
@@ -1564,7 +1565,7 @@ function CreateOrderContent() {
             // 2. Productos
             const { data: prods, error: errorProds } = await supabase
                 .from('products')
-                .select('id, accounting_id, sku, name, unit_of_measure, image_url, options_config, weight_kg, web_unit, web_conversion_factor, iva_rate')
+                .select('id, accounting_id, sku, name, category, unit_of_measure, image_url, options_config, weight_kg, web_unit, web_conversion_factor, iva_rate')
                 .eq('is_active', true)
                 .order('name');
 
@@ -2714,6 +2715,7 @@ function CreateOrderContent() {
         setStagedItems(prev => prev.map((item) => {
             if (item.id === stagedItemId) {
                 let resolvedQty = qty !== undefined ? qty : item.quantity;
+                let resolvedConv: any = null;
                 if (qty === undefined && !item.isManuallyEditedQty) {
                     const productChanged = item.suggestedProduct?.id !== product.id;
                     const shouldSkipReconvert = !productChanged && Boolean(item._conversionApplied);
@@ -2738,6 +2740,7 @@ function CreateOrderContent() {
                             alreadyNormalized: false,
                             isManuallyEditedQty: false
                         });
+                        resolvedConv = conv;
                         resolvedQty = conv.billingQty;
                     }
                 }
@@ -2749,6 +2752,10 @@ function CreateOrderContent() {
                     originalQty: resolvedQty,
                     conversion_factor: 1,
                     _conversionApplied: true,
+                    needsUnitReview: item.isManuallyEditedQty ? false : (resolvedConv ? Boolean(resolvedConv.needsUnitReview) : Boolean(item.needsUnitReview)),
+                    unitReviewReason: item.isManuallyEditedQty ? null : (resolvedConv ? (resolvedConv.unitReviewReason || null) : (item.unitReviewReason || null)),
+                    reviewPackWeightKg: item.isManuallyEditedQty ? null : (resolvedConv ? (resolvedConv.reviewPackWeightKg ?? null) : (item.reviewPackWeightKg ?? null)),
+                    unitReviewConfirmed: Boolean(item.isManuallyEditedQty || item.unitReviewConfirmed),
                     quantity: resolvedQty,
                     variant_label: resolvedVariantLabel,
                     selected_options: resolvedOptions,
@@ -3757,6 +3764,9 @@ function CreateOrderContent() {
                     originalUnit: match?.unit_of_measure || 'Kg',
                     conversion_factor: 1,
                     _conversionApplied: Boolean(match),
+                    needsUnitReview: Boolean(conv?.needsUnitReview),
+                    unitReviewReason: conv?.unitReviewReason || null,
+                    reviewPackWeightKg: conv?.reviewPackWeightKg ?? null,
                     suggestedProduct: match || null,
                     substitutedFromProduct: (subProduct && rawMatch) ? rawMatch : undefined,
                     confidence: matchResult.confidence,
@@ -4114,6 +4124,11 @@ function CreateOrderContent() {
         const unassigned = stagedItems.filter(i => !i.suggestedProduct);
         if (unassigned.length > 0) {
             showToast(`Hay ${unassigned.length} producto(s) sin homologar en el catálogo. Asígnalos o elimínalos antes de crear el pedido directamente.`, 'error');
+            return;
+        }
+        const pendingReviewStaged = stagedItems.find(i => i.needsUnitReview && !i.unitReviewConfirmed);
+        if (pendingReviewStaged) {
+            showToast(`Confirma la unidad (G vs Kg) en "${pendingReviewStaged.suggestedProduct?.name || pendingReviewStaged.originalName}" antes de crear el pedido.`, 'error');
             return;
         }
 
@@ -4602,6 +4617,11 @@ function CreateOrderContent() {
         if (clientType === 'B2B') {
             if (!selectedClient) {
                 showToast('Debes seleccionar o buscar la empresa cliente en el sistema antes de confirmar la importación.', 'error');
+                return;
+            }
+            const pendingReviewImport = stagedItems.find(i => i.needsUnitReview && !i.unitReviewConfirmed);
+            if (pendingReviewImport) {
+                showToast(`Confirma la unidad (G vs Kg) en "${pendingReviewImport.suggestedProduct?.name || pendingReviewImport.originalName}" antes de confirmar la importación.`, 'error');
                 return;
             }
             if (!allowOffAgreementPurchases && !isGiftRemissionClient && orderNature !== 'replacement' && agreementProductIds.size > 0) {
@@ -5158,6 +5178,14 @@ function CreateOrderContent() {
         });
         if (zeroQtyCartItem) {
             return showToast(`Cantidad inválida en "${zeroQtyCartItem.product.name}": debe ser mayor a 0.`, 'error');
+        }
+        const subPhysicalCartItem = cart.find(item => {
+            const q = parseFloat(String(item.qty ?? '').replace(',', '.'));
+            const prodCat = item.product?.category || products.find(p => p.id === item.product?.id)?.category;
+            return isSubPhysicalKgOrderLine(q, item.product?.unit_of_measure || item.originalUnit, prodCat);
+        });
+        if (subPhysicalCartItem) {
+            return showToast(`Cantidad sub-física en "${subPhysicalCartItem.product.name}" (${subPhysicalCartItem.qty} Kg). Confirma o corrige antes de crear el pedido.`, 'error');
         }
 
         // SDD Escenario 312 / 332 / 479: Permitir guardado a $0 COP en Clientes B2B (Tarifa Pendiente / Remisión Fuera de Acuerdo) y Reposiciones/Obsequios
@@ -12063,6 +12091,26 @@ ${primaryAdminNotes}`.trim();
                                         <div style={{ fontStyle: 'italic', color: '#64748B', fontWeight: '600', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={stagedItem.originalName}>
                                             &quot;{stagedItem.originalName}&quot;
                                         </div>
+                                        {stagedItem.needsUnitReview && !stagedItem.unitReviewConfirmed && (() => {
+                                            const docQ = parseFloat(String(stagedItem.originalQtyInFile ?? stagedItem.quantity ?? 0).replace(',', '.')) || 0;
+                                            const opt1 = parseFloat(docQ.toFixed(3));
+                                            const optPack = stagedItem.reviewPackWeightKg ? parseFloat((docQ * Number(stagedItem.reviewPackWeightKg)).toFixed(3)) : null;
+                                            const optG = parseFloat((docQ * 0.001).toFixed(3));
+                                            const confirmStagedDecision = (chosen: number) => {
+                                                setStagedItems(prev => prev.map(si => si.id === stagedItem.id ? { ...si, quantity: chosen, originalQty: chosen, isManuallyEditedQty: true, unitReviewConfirmed: true, needsUnitReview: false } : si));
+                                            };
+                                            return (
+                                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '6px' }}>
+                                                    <button type="button" onClick={() => confirmStagedDecision(opt1)} style={{ padding: '2px 6px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: '#FEF3C7', color: '#92400E', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>{opt1} Kg</button>
+                                                    {optPack !== null && optPack > 0 && optPack !== opt1 && (
+                                                        <button type="button" onClick={() => confirmStagedDecision(optPack)} style={{ padding: '2px 6px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: 'white', color: '#92400E', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>{optPack} Kg</button>
+                                                    )}
+                                                    {optG > 0 && optG !== opt1 && (
+                                                        <button type="button" onClick={() => confirmStagedDecision(optG)} style={{ padding: '2px 6px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: 'white', color: '#92400E', fontWeight: '800', fontSize: '0.72rem', cursor: 'pointer' }}>{optG} Kg</button>
+                                                    )}
+                                                </div>
+                                            );
+                                        })()}
                                     </div>
                                 )}
                             </div>

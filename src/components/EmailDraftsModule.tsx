@@ -43,8 +43,25 @@ import {
     resolveCanonicalConversion,
     computeLineWeightKg,
     getSafeProductMinSaleKg,
-    extractPackWeightKgFromText
+    extractPackWeightKgFromText,
+    isSubPhysicalKgOrderLine
 } from '@/lib/orders/unitConversionEngine';
+
+const findBlockingUnitReviewItem = (items: any[], catalog: any[]) => {
+  for (const it of items) {
+    if (it.isDeleted || it.isMetadata) continue;
+    if (it.needsUnitReview && !it.unitReviewConfirmed) {
+      return { item: it, reason: 'needs_review' as const };
+    }
+    const prod = catalog.find(p => p.id === it.matched_product_id);
+    const qty = Number(it.quantity ?? 0);
+    const unit = it.unit || prod?.unit_of_measure;
+    if (isSubPhysicalKgOrderLine(qty, unit, prod?.category) && !it.unitReviewConfirmed && !it.isManuallyEditedQty) {
+      return { item: it, reason: 'sub_physical' as const };
+    }
+  }
+  return null;
+};
 
 const getChannelBadge = (source: string) => {
     switch (source) {
@@ -1755,6 +1772,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     conversion_factor: 1,
     _conversionApplied: true,
     isManuallyEditedQty: Boolean(itm.isManuallyEditedQty),
+    needsUnitReview: Boolean(itm.needsUnitReview),
+    unitReviewConfirmed: Boolean(itm.unitReviewConfirmed),
+    unitReviewReason: itm.unitReviewReason || null,
+    reviewPackWeightKg: itm.reviewPackWeightKg ?? null,
     matched_product_id: itm.matched_product_id,
     observations: itm.observations,
     selected_options: itm.selected_options,
@@ -2635,6 +2656,12 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     newEdits[resolvedIdx].unit = conv.billingUnit;
     newEdits[resolvedIdx].quantity = conv.billingQty;
     newEdits[resolvedIdx]._conversionApplied = true;
+    newEdits[resolvedIdx].needsUnitReview = Boolean(conv.needsUnitReview);
+    newEdits[resolvedIdx].unitReviewReason = conv.unitReviewReason || null;
+    newEdits[resolvedIdx].reviewPackWeightKg = conv.reviewPackWeightKg ?? null;
+    if (!newEdits[resolvedIdx].isManuallyEditedQty) {
+      newEdits[resolvedIdx].unitReviewConfirmed = false;
+    }
     
     const autoSelectedOptions: Record<string, string> = {};
     const rawOriginalName = newEdits[resolvedIdx].originalName || '';
@@ -2770,6 +2797,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
       const sumQty = parseFloat((existingQty + currentQty).toFixed(3));
       const billingUnit = resolvedProduct?.unit_of_measure || newEdits[dupIdx].unit || 'Kg';
+      const dupNeedsReview = Boolean(newEdits[dupIdx].needsUnitReview && !newEdits[dupIdx].unitReviewConfirmed);
+      const currNeedsReview = Boolean(newEdits[currIdx].needsUnitReview && !newEdits[currIdx].unitReviewConfirmed);
+      const mergedNeedsReview = dupNeedsReview || currNeedsReview;
 
       newEdits[dupIdx] = {
         ...newEdits[dupIdx],
@@ -2779,7 +2809,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         originalUnit: billingUnit,
         conversion_factor: 1,
         _conversionApplied: true,
-        isManuallyEditedQty: true,
+        isManuallyEditedQty: !mergedNeedsReview,
+        needsUnitReview: mergedNeedsReview,
+        unitReviewConfirmed: !mergedNeedsReview,
+        unitReviewReason: mergedNeedsReview ? (newEdits[dupIdx].unitReviewReason || newEdits[currIdx].unitReviewReason || null) : null,
+        reviewPackWeightKg: mergedNeedsReview ? (newEdits[dupIdx].reviewPackWeightKg ?? newEdits[currIdx].reviewPackWeightKg ?? null) : null,
         isConfirmed: true,
         observations: newEdits[currIdx].observations
           ? [newEdits[dupIdx].observations, newEdits[currIdx].observations].filter(Boolean).join(' | ')
@@ -4247,6 +4281,16 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       showToast('Debe mapear todos los productos antes de aprobar la orden.', 'error');
       return;
     }
+    const blockingReview = findBlockingUnitReviewItem(editableItems, products);
+    if (blockingReview) {
+      showToast(
+        blockingReview.reason === 'needs_review'
+          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
+          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
+        'error'
+      );
+      return;
+    }
 
     setSaving(true);
     try {
@@ -5283,6 +5327,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             originalUnit: baseUnitForBadge,
             _conversionApplied: Boolean(prod),
             isManuallyEditedQty: Boolean(item.isManuallyEditedQty),
+            unitReviewConfirmed: Boolean(item.unitReviewConfirmed),
+            needsUnitReview: item.unitReviewConfirmed ? false : Boolean(conv.needsUnitReview || item.needsUnitReview),
+            unitReviewReason: conv.unitReviewReason || item.unitReviewReason || null,
+            reviewPackWeightKg: conv.reviewPackWeightKg ?? item.reviewPackWeightKg ?? null,
             originalMatchedProductId: matchedId,
             matched_product_id: matchedId,
             isConfirmed: item.isConfirmed || Boolean(item.matched_product_id),
@@ -6177,6 +6225,16 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       showToast('Error: Existen productos sin emparejar. Por favor, asocia todos los productos a nuestro catálogo o elimínalos.', 'error');
       return;
     }
+    const blockingReview = findBlockingUnitReviewItem(editableItems, products);
+    if (blockingReview) {
+      showToast(
+        blockingReview.reason === 'needs_review'
+          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
+          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
+        'error'
+      );
+      return;
+    }
 
     const metadataForValidations = getDraftMetadata(selectedDraft);
     
@@ -6585,6 +6643,16 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     const hasUnmatchedProducts = editableItems.some(item => !item.isDeleted && !item.isMetadata && !item.matched_product_id);
     if (hasUnmatchedProducts) {
       showToast('Error: Existen productos sin emparejar. Por favor, asocia todos los productos a nuestro catálogo o elimínalos.', 'error');
+      return;
+    }
+    const blockingReview = findBlockingUnitReviewItem(editableItems, products);
+    if (blockingReview) {
+      showToast(
+        blockingReview.reason === 'needs_review'
+          ? `Confirma la unidad (G vs Kg) en "${blockingReview.item.name || blockingReview.item.originalName}" antes de aprobar.`
+          : `Cantidad sub-física (${blockingReview.item.quantity} Kg) en "${blockingReview.item.name || blockingReview.item.originalName}". Confirma o corrige antes de aprobar.`,
+        'error'
+      );
       return;
     }
 
@@ -11428,7 +11496,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                           unit: syncUnit,
                                           conversion_factor: 1,
                                           _conversionApplied: true,
-                                          isManuallyEditedQty: true
+                                          isManuallyEditedQty: true,
+                                          unitReviewConfirmed: true,
+                                          needsUnitReview: false
                                         }
                                       : it
                                   ));
@@ -11456,7 +11526,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                             unit: syncUnit,
                                             conversion_factor: 1,
                                             _conversionApplied: true,
-                                            isManuallyEditedQty: true
+                                            isManuallyEditedQty: true,
+                                            unitReviewConfirmed: true,
+                                            needsUnitReview: false
                                           }
                                         : it
                                     ));
@@ -11481,7 +11553,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                             unit: syncUnit,
                                             conversion_factor: 1,
                                             _conversionApplied: true,
-                                            isManuallyEditedQty: true
+                                            isManuallyEditedQty: true,
+                                            unitReviewConfirmed: true,
+                                            needsUnitReview: false
                                           }
                                         : it
                                     ));
@@ -11512,6 +11586,52 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                   transition: 'all 0.15s ease'
                                 }}
                               />
+                              {item.needsUnitReview && !item.unitReviewConfirmed && !isApprovedDraft && (() => {
+                                const docQtyNum = parseFloat(String(item.originalQuantity ?? item.quantity ?? 0).replace(',', '.')) || 0;
+                                const optFullKg = parseFloat(docQtyNum.toFixed(3));
+                                const optPackKg = item.reviewPackWeightKg ? parseFloat((docQtyNum * Number(item.reviewPackWeightKg)).toFixed(3)) : null;
+                                const optGramsKg = parseFloat((docQtyNum * 0.001).toFixed(3));
+                                const applyUnitDecision = (chosenQty: number) => {
+                                  const syncUnit = matchedProd?.unit_of_measure || item.unit || 'Kg';
+                                  setEditableItems(prev => prev.map((it, k) =>
+                                    (item.id ? it.id === item.id : k === origIdx)
+                                      ? {
+                                          ...it,
+                                          quantity_text: undefined,
+                                          quantity: chosenQty,
+                                          originalQuantity: chosenQty,
+                                          originalUnit: syncUnit,
+                                          unit: syncUnit,
+                                          conversion_factor: 1,
+                                          _conversionApplied: true,
+                                          isManuallyEditedQty: true,
+                                          unitReviewConfirmed: true,
+                                          needsUnitReview: false,
+                                        }
+                                      : it
+                                  ));
+                                };
+                                return (
+                                  <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px', marginTop: '4px', padding: '4px 6px', borderRadius: '6px', backgroundColor: '#FFFBEB', border: '1px solid #F59E0B', fontSize: '0.70rem', color: '#92400E', maxWidth: '210px' }}>
+                                    <span style={{ fontWeight: '800', width: '100%' }}>
+                                      Doc: {docQtyNum} {item.rawDocumentUnit || item.originalUnit || 'G'} — ¿Confirmar?
+                                    </span>
+                                    <button type="button" onClick={() => applyUnitDecision(optFullKg)} style={{ padding: '2px 5px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: '#FEF3C7', color: '#92400E', fontWeight: '800', cursor: 'pointer' }}>
+                                      {optFullKg} Kg
+                                    </button>
+                                    {optPackKg !== null && optPackKg > 0 && optPackKg !== optFullKg && (
+                                      <button type="button" onClick={() => applyUnitDecision(optPackKg)} style={{ padding: '2px 5px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: 'white', color: '#92400E', fontWeight: '800', cursor: 'pointer' }}>
+                                        {optPackKg} Kg
+                                      </button>
+                                    )}
+                                    {optGramsKg > 0 && optGramsKg !== optFullKg && (
+                                      <button type="button" onClick={() => applyUnitDecision(optGramsKg)} style={{ padding: '2px 5px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: 'white', color: '#92400E', fontWeight: '800', cursor: 'pointer' }}>
+                                        {optGramsKg} Kg
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
 
                               {/* Unit & Unit Price Display */}
                               {(() => {
