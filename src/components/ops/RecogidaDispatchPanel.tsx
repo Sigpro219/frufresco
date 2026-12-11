@@ -28,6 +28,7 @@ import {
   estimatePurchaseWeightKg,
   resolveBodegaAndPuesto,
   parseBuyerFromNotes,
+  sortPurchasesByPhysicalRoute,
 } from '@/lib/ops/recogidaWaveEngine';
 import {
   canReassignDispatchStatus,
@@ -76,6 +77,7 @@ interface RecogidaDispatchPanelProps {
   reassigningId: string | null;
   onAssignPackage: (purchaseIds: string[], targetUserId: string) => Promise<boolean>;
   onReassignDispatch: (dispatchId: string, targetUserId: string) => Promise<void>;
+  cartCapacityKg?: number;
   urgentSeverityByProduct?: Map<string, 'red' | 'amber'>;
 }
 
@@ -118,6 +120,7 @@ export default function RecogidaDispatchPanel({
   reassigningId,
   onAssignPackage,
   onReassignDispatch,
+  cartCapacityKg = 200,
   urgentSeverityByProduct,
 }: RecogidaDispatchPanelProps) {
   const [groups, setGroups] = useState<DraftGroup[]>([]);
@@ -226,13 +229,16 @@ export default function RecogidaDispatchPanel({
   }, [allShiftPurchases, availablePurchases]);
 
   const sortedFilteredUngrouped = useMemo(() => {
-    const q = purchaseSearch.trim().toLowerCase();
-    const filtered = q
+    const rawQ = purchaseSearch.trim().toLowerCase();
+    const qNoHash = rawQ.startsWith('#') ? rawQ.slice(1).trim() : rawQ;
+    const filtered = rawQ
       ? ungroupedPurchases.filter((item) => {
           const loc = resolveBodegaAndPuesto(item);
           const buyerName = parseBuyerFromNotes(item.notes);
-          const hay = `${item.product?.accounting_id || ''} ${item.product?.name || ''} ${loc.bodegaLabel} ${loc.puestoLabel} ${item.provider?.name || ''} ${buyerName || ''} ${item.variant_label || ''} ${item.quality_notes || ''}`.toLowerCase();
-          return hay.includes(q);
+          const acct = item.product?.accounting_id != null ? String(item.product.accounting_id) : '';
+          const acctTag = acct ? `#${acct}` : '';
+          const hay = `${acctTag} ${acct} ${item.product?.name || ''} ${loc.bodegaLabel} ${loc.puestoLabel} ${item.provider?.name || ''} ${buyerName || ''} ${item.variant_label || ''} ${item.quality_notes || ''}`.toLowerCase();
+          return hay.includes(rawQ) || (qNoHash.length > 0 && hay.includes(qNoHash));
         })
       : [...ungroupedPurchases];
 
@@ -334,6 +340,7 @@ export default function RecogidaDispatchPanel({
   };
 
   const handleSuggestByBodega = () => {
+    const capKg = Math.max(20, Number(cartCapacityKg) || 200);
     const byBodega = new Map<string, RecogidaPurchase[]>();
     for (const p of ungroupedPurchases) {
       const loc = resolveBodegaAndPuesto(p);
@@ -344,14 +351,37 @@ export default function RecogidaDispatchPanel({
 
     const suggested: DraftGroup[] = [];
     let idx = validGroups.length + 1;
-    for (const [, list] of byBodega.entries()) {
-      if (list.length === 0) continue;
-      suggested.push({
-        id: `grp-${Date.now()}-${idx}`,
-        name: `Grupo ${idx}`,
-        itemIds: list.map((c) => c.id),
+    const nowStamp = Date.now();
+    for (const [, rawList] of byBodega.entries()) {
+      if (rawList.length === 0) continue;
+      const ordered = sortPurchasesByPhysicalRoute(rawList);
+      const bodegaLabel = resolveBodegaAndPuesto(ordered[0]).bodegaLabel;
+      const chunks: RecogidaPurchase[][] = [];
+      let currentChunk: RecogidaPurchase[] = [];
+      let currentKg = 0;
+
+      for (const item of ordered) {
+        const itemKg = estimatePurchaseWeightKg(item, false);
+        if (currentChunk.length > 0 && currentKg + itemKg > capKg) {
+          chunks.push(currentChunk);
+          currentChunk = [item];
+          currentKg = itemKg;
+        } else {
+          currentChunk.push(item);
+          currentKg += itemKg;
+        }
+      }
+      if (currentChunk.length > 0) chunks.push(currentChunk);
+
+      chunks.forEach((chunk, chunkIdx) => {
+        const suffix = chunks.length > 1 ? ` (${chunkIdx + 1}/${chunks.length})` : '';
+        suggested.push({
+          id: `grp-${nowStamp}-${idx}`,
+          name: `${bodegaLabel}${suffix}`,
+          itemIds: chunk.map((c) => c.id),
+        });
+        idx++;
       });
-      idx++;
     }
 
     if (suggested.length > 0) {
@@ -1226,12 +1256,11 @@ export default function RecogidaDispatchPanel({
             const canReassign = canReassignDispatchStatus(d.status);
             const activeItems = dispatchItemsById.get(d.id) || [];
             const liveCount = activeItems.length > 0 ? activeItems.length : d.item_count;
-            const liveKg =
+            const rawLiveKg =
               activeItems.length > 0
-                ? Math.round(
-                    activeItems.reduce((acc, it) => acc + estimatePurchaseWeightKg(it, true), 0) * 100
-                  ) / 100
-                : d.total_estimated_kg;
+                ? activeItems.reduce((acc, it) => acc + estimatePurchaseWeightKg(it, true), 0)
+                : Number(d.total_estimated_kg || 0);
+            const liveKg = Math.round(rawLiveKg * 10) / 10;
 
             return (
               <div

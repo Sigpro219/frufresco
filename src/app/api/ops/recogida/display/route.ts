@@ -128,6 +128,7 @@ export async function GET(request: Request) {
           name,
           accounting_id,
           unit_of_measure,
+          weight_kg,
           category
         ),
         provider:providers (

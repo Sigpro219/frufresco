@@ -93,6 +93,26 @@ describe('Recogidas Rail Engine & RBAC Helpers (Escenario 562)', () => {
       false
     );
     assert.equal(kgFromLb, 5);
+
+    const kgFromUnWithWeight = estimatePurchaseWeightKg(
+      {
+        quantity: 1,
+        purchase_unit: 'UN',
+        product: { weight_kg: 50 },
+      },
+      false
+    );
+    assert.equal(kgFromUnWithWeight, 50);
+
+    const kgFromUnFallback = estimatePurchaseWeightKg(
+      {
+        quantity: 10,
+        purchase_unit: 'UN',
+        product: { weight_kg: null },
+      },
+      false
+    );
+    assert.equal(kgFromUnFallback, 5);
   });
 
   it('construye filtro de continuidad 17:00 COT acotado a 48h + despachos activos (Escenario 580)', () => {

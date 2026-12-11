@@ -234,6 +234,7 @@ export default function RecogidaPage() {
             name,
             accounting_id,
             unit_of_measure,
+            weight_kg,
             category,
             image_url
           ),
@@ -456,11 +457,17 @@ export default function RecogidaPage() {
     return buildPickupWaves(allowedPurchases, config, { nowMs: Date.now() });
   }, [allowedPurchases, config]);
 
+  const isFreeWaveTrip = useMemo(
+    () => Boolean(myActiveTripId) && !myTripPurchases.some((p) => Boolean(p.pickup_dispatch_id)),
+    [myActiveTripId, myTripPurchases]
+  );
+
   const nearbyStepInItems = useMemo(() => {
+    if (!isFreeWaveTrip) return [];
     return findNearbyStepInPurchases(allowedPurchases, myTripPurchases, config, {
       nowMs: Date.now(),
     });
-  }, [allowedPurchases, myTripPurchases, config]);
+  }, [isFreeWaveTrip, allowedPurchases, myTripPurchases, config]);
 
   const inRouteCount = useMemo(
     () =>
@@ -1397,6 +1404,7 @@ export default function RecogidaPage() {
             reassigningId={reassigningId}
             onAssignPackage={handleAssignPackage}
             onReassignDispatch={handleReassignDispatch}
+            cartCapacityKg={config.cart_capacity_kg}
             urgentSeverityByProduct={urgentSeverityByProduct}
           />
         ) : activeTab === 'queue' && canDispatch ? (

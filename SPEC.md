@@ -22153,3 +22153,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - `handleReassignDispatch` actualiza el operador asignado en memoria de forma inmediata tras el `200 OK` antes de revalidar con `fetchRecogidaData(true)`, y `handleDeliverTripToWarehouse` espera la actualización de estado antes de liberar el indicador de envío.
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs` y `npm.cmd test` terminan con `EXIT 0`.
+
+---
+
+### Escenario 604: Blindaje Operativo Post-Estrés en `/ops/recogida` (Capacidad Zorrito, Peso `UN`/`weight_kg`, `#ID`, Redondeo y `DE PASO`)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Contrato Técnico:**
+  1. **Partición por Capacidad en `Sugerir Grupos por Bodega` (`RecogidaDispatchPanelProps.cartCapacityKg`):**
+     - `src/app/ops/recogida/page.tsx` pasa `cartCapacityKg={config.cart_capacity_kg}` (`200` por defecto) a `<RecogidaDispatchPanel />`.
+     - `handleSuggestByBodega` ordena los ítems de cada `bodegaKey` con `sortPurchasesByPhysicalRoute` y los particiona en grupos cuya suma estimada no supere `cartCapacityKg` (si un único ítem excede `cartCapacityKg`, forma su propio grupo unitario). Si una bodega genera `N > 1` grupos, se etiquetan `Bodega X (1/N)` ... `Bodega X (N/N)`.
+  2. **Normalización `#ID` en Buscador (`RecogidaDispatchPanel.tsx`):**
+     - `purchaseSearch` indexa `#${item.product.accounting_id}` junto con el resto de campos y hace strip de `#` inicial al comparar, garantizando coincidencia tanto para `#663` como para `663`.
+  3. **Peso Físico Real para `UN` / `Unidad` y `products.weight_kg` (`recogidaWaveEngine.ts`, `page.tsx`, `display/route.ts`):**
+     - `RecogidaPurchase.product` y las consultas a `products` en `page.tsx` y `api/ops/recogida/display/route.ts` incluyen `weight_kg?: number | null`.
+     - `estimatePurchaseWeightKg` reconoce `'un'`, `'ud'`, `'uds'` dentro de la familia `Unidad` (`unidad` / `unidades` / `und` / `un` / `ud` / `uds`).
+     - Para dicha familia `Unidad`, prioriza `Number(purchase.product?.weight_kg) > 0` (ej. `1 UN` de bulto `weight_kg = 50` $\rightarrow$ `50 kg`) y usa `0.5 kg` únicamente como fallback cuando `weight_kg` es nulo o `<= 0`.
+  4. **Estándar Único de Redondeo en UI (1 decimal):**
+     - Todas las vistas visibles en `/ops/recogida` (`CARGA EN ZORRITO`, totales de sección, borradores de grupo y tarjetas de *Despachos en curso* `liveKg`) formatean el peso en `kg` redondeado a **1 decimal** (`Math.round(kg * 10) / 10`).
+  5. **Restricción de `DE PASO EN TU RUTA (+ SUMAR A MI VIAJE)`:**
+     - `nearbyStepInItems` y el banner `DE PASO EN TU RUTA` solo se habilitan para olas libres (`Boolean(myActiveTripId) && !myTripPurchases.some((p) => Boolean(p.pickup_dispatch_id))`), quedando ocultos en paquetes asignados por supervisor.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/recogida/` verificando `'un'` con `weight_kg = 50`, `'un'` sin `weight_kg` (`0.5`), y redondeo.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd test` en `EXIT 0` y certificación `/goldfish` Modo 2.

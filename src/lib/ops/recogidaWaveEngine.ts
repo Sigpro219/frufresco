@@ -41,6 +41,7 @@ export interface RecogidaPurchase {
     name?: string | null;
     accounting_id?: string | number | null;
     unit_of_measure?: string | null;
+    weight_kg?: number | null;
     category?: string | null;
     image_url?: string | null;
   } | null;
@@ -97,7 +98,7 @@ export function parseRecogidaConfig(rawValue: string | null | undefined): Recogi
 }
 
 export function estimatePurchaseWeightKg(
-  purchase: Pick<RecogidaPurchase, 'quantity' | 'picked_up_quantity' | 'purchase_unit'>,
+  purchase: Pick<RecogidaPurchase, 'quantity' | 'picked_up_quantity' | 'purchase_unit' | 'product'>,
   usePickedUp = false
 ): number {
   const rawQty = usePickedUp
@@ -123,8 +124,9 @@ export function estimatePurchaseWeightKg(
     factor = 0.5;
   } else if (u.includes('250')) {
     factor = 0.25;
-  } else if (u === 'unidad' || u === 'unidades' || u === 'und') {
-    factor = 0.5;
+  } else if (u === 'unidad' || u === 'unidades' || u === 'und' || u === 'un' || u === 'ud' || u === 'uds') {
+    const productWeight = Number(purchase.product?.weight_kg ?? 0);
+    factor = Number.isFinite(productWeight) && productWeight > 0 ? productWeight : 0.5;
   }
 
   return Math.round(rawQty * factor * 100) / 100;
