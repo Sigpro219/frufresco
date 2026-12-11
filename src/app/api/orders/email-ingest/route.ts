@@ -13,6 +13,7 @@ const getSupabaseAdmin = () => {
 };
 
 import { fetchGeminiExtraction, resolveClientProfile, findBestProductMatch, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
+import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { hasExplicitLibraWord, isKgUnitName } from '@/lib/orders/unitConversionEngine';
 import { buildBogotaCalendarContext, hasExplicitNumericDate, resolveExplicitRelativeDeliveryDate, stripQuotedEmailHistory } from '@/lib/orders/bogotaDateParser';
 import { getBogotaDateString } from '@/lib/dateUtils';
@@ -2135,7 +2136,8 @@ export async function POST(req: Request) {
         let aliases: Record<string, string> = {};
         if (aliasRecord?.value) {
           try {
-            aliases = typeof aliasRecord.value === 'string' ? JSON.parse(aliasRecord.value) : aliasRecord.value;
+            const rawAliases = typeof aliasRecord.value === 'string' ? JSON.parse(aliasRecord.value) : aliasRecord.value;
+            aliases = normalizeAliasesMap(rawAliases);
           } catch (e) {
             console.error('[Email Inbound] Failed to parse aliases:', e);
           }
@@ -2174,7 +2176,7 @@ export async function POST(req: Request) {
           const searchName = item.originalName || item.name || '';
           
           if (searchName) {
-            const cleanSearch = searchName.toLowerCase().trim();
+            const cleanSearch = normalizeAliasKey(searchName);
             const aliasProductId = aliases[cleanSearch];
             let matchedProduct = null;
 

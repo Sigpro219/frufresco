@@ -21,6 +21,7 @@ import PdfCanvasViewer from './PdfCanvasViewer';
 import { generateOrderConfirmationHtml, generateOrderConfirmationText } from '@/lib/emailTemplates';
 import { isValidPurchaseOrderCode } from '@/lib/orderDuplicates';
 import { getFriendlyOrderId, buildDualUnitMetadata, resolvePhysicalInstruction, resolveProductCharacteristicsBadges, isRedundantAttribute } from '@/lib/orderUtils';
+import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { isSpreadsheetFile, parseSpreadsheetWorkbook } from '@/lib/spreadsheets';
 import { useAuth } from '@/lib/authContext';
 import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, parseStoreVacationConfig } from '@/lib/colombianHolidays';
@@ -4954,7 +4955,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     try {
       const { data } = await supabase.from('app_settings').select('value').eq('key', 'ai_product_aliases').single();
       if (data && data.value) {
-        setAliases(typeof data.value === 'string' ? JSON.parse(data.value) : data.value);
+        const rawAliases = typeof data.value === 'string' ? JSON.parse(data.value) : data.value;
+        setAliases(normalizeAliasesMap(rawAliases));
       }
     } catch (e) {
       console.error('Error fetching aliases', e);
@@ -5795,7 +5797,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   const findMatchedProduct = useCallback((originalName: string) => {
     if (!originalName) return null;
 
-    const cleanName = originalName.toLowerCase().trim();
+    const cleanName = normalizeAliasKey(originalName);
     if (matchCacheRef.current[cleanName] !== undefined) {
       return matchCacheRef.current[cleanName];
     }
@@ -6476,7 +6478,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           // E. Guardar nuevos aliases/mapeos
           const newAliases: Record<string, string> = {};
           editableItems.filter(item => !item.isDeleted).forEach(item => {
-            const originalText = item.originalName?.toLowerCase()?.trim();
+            const originalText = normalizeAliasKey(item.originalName || '');
             if (originalText && item.matched_product_id) {
               if (aliases[originalText] !== item.matched_product_id) {
                 newAliases[originalText] = item.matched_product_id;
@@ -6484,11 +6486,14 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             }
           });
           if (Object.keys(newAliases).length > 0) {
-            await fetch('/api/orders/aliases', {
+            const aliasRes = await fetch('/api/orders/aliases', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ newAliases })
             });
+            if (aliasRes.ok) {
+              setAliases(prev => ({ ...prev, ...newAliases }));
+            }
           }
 
           // F. Actualizar borrador
@@ -6685,7 +6690,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     // 1. Prepare new aliases to save
     const newAliases: Record<string, string> = {};
     editableItems.filter(item => !item.isDeleted).forEach(item => {
-      const originalText = item.originalName?.toLowerCase()?.trim();
+      const originalText = normalizeAliasKey(item.originalName || '');
       if (originalText && item.matched_product_id) {
         // Solo guardamos si no estaba en la memoria o si cambió
         if (aliases[originalText] !== item.matched_product_id) {
@@ -6697,11 +6702,14 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     try {
       // 2. Save aliases via our new API
       if (Object.keys(newAliases).length > 0) {
-        await fetch('/api/orders/aliases', {
+        const aliasRes = await fetch('/api/orders/aliases', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ newAliases })
         });
+        if (aliasRes.ok) {
+          setAliases(prev => ({ ...prev, ...newAliases }));
+        }
       }
 
       // 3. Update the draft's extracted_items to include our manual edits

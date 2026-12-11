@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 
 export async function POST(request: Request) {
   try {
@@ -21,15 +22,24 @@ export async function POST(request: Request) {
       .eq('key', 'ai_product_aliases')
       .single();
 
-    let mergedAliases = {};
+    let rawExisting: Record<string, string> = {};
     if (!readError && existingData?.value) {
       try {
-        mergedAliases = typeof existingData.value === 'string' ? JSON.parse(existingData.value) : existingData.value;
+        rawExisting = typeof existingData.value === 'string' ? JSON.parse(existingData.value) : existingData.value;
       } catch (e) {}
     }
 
-    // Merge
-    mergedAliases = { ...mergedAliases, ...newAliases };
+    const normalizedExisting = normalizeAliasesMap(rawExisting);
+    const normalizedNew: Record<string, string> = {};
+    for (const [k, v] of Object.entries(newAliases as Record<string, string>)) {
+      const normKey = normalizeAliasKey(k);
+      if (normKey && v) {
+        normalizedNew[normKey] = v;
+      }
+    }
+
+    // Merge (explicit operator updates override existing)
+    const mergedAliases = { ...normalizedExisting, ...normalizedNew };
 
     // Upsert
     const { error: upsertError } = await supabaseAdmin

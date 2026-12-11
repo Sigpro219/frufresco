@@ -22249,3 +22249,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias en `tests/procurement/nicknameOptions.test.ts` cubriendo `GC-H9-1`..`GC-H9-4`.
   - `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/procurement/nicknameOptions.test.ts`, `npm.cmd run audit:dates:test`, `npm.cmd run audit:dates` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 608: Normalización Determinística de Llaves de `ai_product_aliases` sin Colisión de `ñ`
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Contexto:** En el pedido `#3060` (`HOTEL CALLE 97 S.A.S`, `10/12`), el correo solicitaba `Sandía 12 kl`, pero `app_settings.ai_product_aliases` contenía dos llaves distintas por tilde (`"sandia"` → `#288 Patilla` y `"sandía"` → `#320 Patilla baby`), provocando el despacho de `Patilla baby` en vez de `Patilla`.
+- **Contrato Técnico:**
+  1. **Helper Único Compartido (`src/lib/orders/productAliasUtils.ts`):**
+     - `normalizeAliasKey(text: string): string`: convierte a minúsculas, recorta bordes, colapsa espacios múltiples y remueve únicamente diacríticos vocálicos (`áàäâ`→`a`, `éèëê`→`e`, `íìïî`→`i`, `óòöô`→`o`, `úùüû`→`u`), **preservando la `ñ`** para evitar colisiones semánticas (`piña`/`pina`, `caña`/`cana`, `ñame`/`name`).
+     - `normalizeAliasesMap(raw: Record<string, string>): Record<string, string>`: normaliza llaves de lectura con precedencia determinística: primero preserva las llaves ya exactamente normalizadas (`k === normalizeAliasKey(k)`) y solo rellena desde llaves con tildes cuando la llave normalizada aún no existe.
+  2. **Consumidores Conectados (exclusivamente `ai_product_aliases`, sin alterar `product_nicknames` ni `order-parser-engine.ts`):**
+     - `src/app/api/orders/aliases/route.ts`: normaliza `existingData.value` con `normalizeAliasesMap` y normaliza cada llave entrante de `newAliases` con `normalizeAliasKey` antes del merge (en escritura prevalece el aprendizaje explícito del operador).
+     - `src/components/EmailDraftsModule.tsx`: usa `normalizeAliasesMap` en `fetchAliases`, `normalizeAliasKey` en `findMatchedProduct` (tanto para `matchCacheRef` como para `aliases[key]`) y al construir `newAliases` al aprobar/guardar borrador, actualizando `setAliases` en memoria tras guardar.
+     - `src/app/api/orders/email-ingest/route.ts`: usa `normalizeAliasesMap` y `normalizeAliasKey` al resolver alias en el HTML de confirmación.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/orders/productAliasUtils.test.ts` validando `"Sandía"`/`"sandia"` → `"sandia"`, preservación de `"ñ"` (`"Piña"` → `"piña"` ≠ `"pina"`), y precedencia determinística `"sandia"` sobre `"sandía"`.
+  - Limpieza de la llave `"sandía"` en `app_settings.ai_product_aliases` (PROD y Sandbox).
+  - `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/orders/productAliasUtils.test.ts` y certificación `/goldfish` Modo 2.
