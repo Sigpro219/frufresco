@@ -1,10 +1,11 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { Calendar, CheckCircle2, Layers, Monitor, RefreshCw } from 'lucide-react';
+import { Calendar, CheckCircle2, Layers, Monitor, RefreshCw, Users } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
-import { OPERATIONAL_CELLS } from '@/lib/ops/operationalCells';
+import { ALL_CANONICAL_CELLS, TEAM_COLOR_PALETTE } from '@/lib/ops/pickingBoardEngine';
+import { normalizeOperationalCell } from '@/lib/ops/operationalCells';
 import OpsMobileHudBar from '@/components/ops/OpsMobileHudBar';
 import OpsMenuSheet, { type OpsMenuAction } from '@/components/ops/OpsMenuSheet';
 import OpsAndonStrip from '@/components/ops/OpsAndonStrip';
@@ -12,6 +13,7 @@ import { useOpsAndonAlerts } from '@/hooks/useOpsAndonAlerts';
 import {
     usePickingCockpitData,
     type CockpitItem,
+    type CockpitTeamFilter,
     type CockpitTrayKey,
 } from '@/hooks/usePickingCockpitData';
 import PickingTrayList from './components/PickingTrayList';
@@ -19,10 +21,13 @@ import PickingConfirmPanel from './components/PickingConfirmPanel';
 import PickingAdjustDrawer from './components/PickingAdjustDrawer';
 import TruckRiskStrip from './components/TruckRiskStrip';
 
+const TEAM_STORAGE_KEY = 'picking_cockpit_team_v1';
+
 export default function PickingCockpitPage() {
     const router = useRouter();
     const { profile } = useAuth();
 
+    const [selectedTeam, setSelectedTeam] = useState<CockpitTeamFilter>('TODOS');
     const [selectedCell, setSelectedCell] = useState<string>('TODAS');
     const [activeTray, setActiveTray] = useState<CockpitTrayKey>('ready');
     const [searchQuery, setSearchQuery] = useState('');
@@ -30,12 +35,35 @@ export default function PickingCockpitPage() {
     const [drawerItem, setDrawerItem] = useState<CockpitItem | null>(null);
     const [menuOpen, setMenuOpen] = useState(false);
 
+    useEffect(() => {
+        try {
+            const saved = window.localStorage.getItem(TEAM_STORAGE_KEY) as CockpitTeamFilter | null;
+            if (saved) setSelectedTeam(saved);
+        } catch {
+            // ignore storage errors
+        }
+    }, []);
+
+    const handleSelectTeam = (team: CockpitTeamFilter) => {
+        setSelectedTeam(team);
+        setSelectedCell('TODAS');
+        try {
+            window.localStorage.setItem(TEAM_STORAGE_KEY, team);
+        } catch {
+            // ignore storage errors
+        }
+    };
+
     const {
         targetOpDate,
         setTargetOpDate,
         loading,
         savingId,
         visibleItems,
+        colorTeams,
+        truckOrder,
+        unassignedCells,
+        isCellAllowed,
         truckRiskReport,
         relayRecommendations,
         toasts,
@@ -45,7 +73,31 @@ export default function PickingCockpitPage() {
         userCustomPermissions: profile?.custom_permissions || [],
         userRole: String(profile?.role || '').toLowerCase(),
         selectedCell,
+        selectedTeam,
     });
+
+    const allowedTeams = useMemo(() => {
+        return colorTeams.filter((t) => {
+            const teamCells = [...t.primaryCells, ...t.supportCells];
+            return teamCells.some((c) => isCellAllowed(normalizeOperationalCell(c)));
+        });
+    }, [colorTeams, isCellAllowed]);
+
+    const allowedUnassignedCells = useMemo(() => {
+        return unassignedCells.filter((c) => isCellAllowed(normalizeOperationalCell(c)));
+    }, [unassignedCells, isCellAllowed]);
+
+    useEffect(() => {
+        if (colorTeams.length === 0 || selectedTeam === 'TODOS') return;
+        if (selectedTeam === 'SIN_EQUIPO') {
+            if (allowedUnassignedCells.length === 0) handleSelectTeam('TODOS');
+            return;
+        }
+        const match = allowedTeams.find((t) => t.colorKey === selectedTeam);
+        if (!match || match.status === 'IDLE') {
+            handleSelectTeam('TODOS');
+        }
+    }, [colorTeams, allowedTeams, allowedUnassignedCells, selectedTeam]);
 
     const {
         alerts: andonAlerts,
@@ -68,7 +120,7 @@ export default function PickingCockpitPage() {
 
     const filteredItems = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
-        const base = visibleItems.filter((it) => {
+        return visibleItems.filter((it) => {
             if (it.tray !== activeTray) return false;
             if (!q) return true;
             return (
@@ -79,15 +131,7 @@ export default function PickingCockpitPage() {
                 it.truckKey.toLowerCase().includes(q)
             );
         });
-        if (urgentSeverityByProduct.size === 0) return base;
-        return [...base].sort((a, b) => {
-            const sevA = urgentSeverityByProduct.get(a.productId);
-            const sevB = urgentSeverityByProduct.get(b.productId);
-            const scoreA = sevA === 'red' ? 0 : sevA === 'amber' ? 1 : 2;
-            const scoreB = sevB === 'red' ? 0 : sevB === 'amber' ? 1 : 2;
-            return scoreA - scoreB;
-        });
-    }, [visibleItems, activeTray, searchQuery, urgentSeverityByProduct]);
+    }, [visibleItems, activeTray, searchQuery]);
 
     const selectedItem = useMemo(() => {
         if (filteredItems.length === 0) return null;
@@ -156,7 +200,13 @@ export default function PickingCockpitPage() {
             `}</style>
 
             <OpsMobileHudBar
-                primaryLabel={selectedCell === 'TODAS' ? 'COCKPIT' : selectedCell.replace('ALISTAMIENTO ', '')}
+                primaryLabel={
+                    selectedTeam === 'TODOS'
+                        ? (selectedCell === 'TODAS' ? 'COCKPIT' : selectedCell.replace('ALISTAMIENTO ', ''))
+                        : selectedTeam === 'SIN_EQUIPO'
+                          ? 'SIN EQUIPO'
+                          : (allowedTeams.find((t) => t.colorKey === selectedTeam)?.label || 'EQUIPO').toUpperCase()
+                }
                 primaryValue={`${trayCounts.ready} listos`}
                 primaryAccent={trayCounts.missing > 0 ? 'amber' : 'green'}
                 secondaryTelemetry={`${trayCounts.missing} sin stock`}
@@ -205,6 +255,109 @@ export default function PickingCockpitPage() {
                     </div>
                 ) : (
                     <>
+                        {/* Barra de Equipos (espejo de datos del Tablero Aeropuerto) */}
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                flexWrap: 'wrap',
+                                gap: '0.45rem',
+                                paddingBottom: '0.65rem',
+                                marginBottom: '0.35rem',
+                            }}
+                        >
+                            <button
+                                type="button"
+                                onClick={() => handleSelectTeam('TODOS')}
+                                style={{
+                                    minHeight: '42px',
+                                    padding: '0.35rem 0.85rem',
+                                    borderRadius: '999px',
+                                    border: selectedTeam === 'TODOS' ? '2px solid var(--ops-accent, #10B981)' : '1px solid var(--ops-border)',
+                                    backgroundColor: selectedTeam === 'TODOS' ? 'rgba(16,185,129,0.16)' : 'var(--ops-surface)',
+                                    color: 'var(--ops-text)',
+                                    fontSize: '0.8rem',
+                                    fontWeight: 900,
+                                    whiteSpace: 'nowrap',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.4rem',
+                                }}
+                            >
+                                <Users size={14} /> Todos
+                            </button>
+                            {allowedTeams.map((team) => {
+                                const pal = TEAM_COLOR_PALETTE[team.colorKey];
+                                const isActive = selectedTeam === team.colorKey;
+                                return (
+                                    <button
+                                        key={team.colorKey}
+                                        type="button"
+                                        onClick={() => handleSelectTeam(team.colorKey)}
+                                        style={{
+                                            minHeight: '42px',
+                                            padding: '0.35rem 0.85rem',
+                                            borderRadius: '999px',
+                                            border: isActive ? `2px solid ${pal.accent}` : '1px solid var(--ops-border)',
+                                            backgroundColor: isActive ? pal.softBg : 'var(--ops-surface)',
+                                            color: isActive ? pal.badgeText : 'var(--ops-text)',
+                                            fontSize: '0.8rem',
+                                            fontWeight: 900,
+                                            whiteSpace: 'nowrap',
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.45rem',
+                                            fontVariantNumeric: 'tabular-nums',
+                                        }}
+                                    >
+                                        <span
+                                            style={{
+                                                width: '9px',
+                                                height: '9px',
+                                                borderRadius: '999px',
+                                                backgroundColor: pal.accent,
+                                                flexShrink: 0,
+                                            }}
+                                        />
+                                        <span>{team.label}</span>
+                                        <span
+                                            style={{
+                                                padding: '0.1rem 0.42rem',
+                                                borderRadius: '999px',
+                                                backgroundColor: isActive ? pal.accent : 'var(--ops-bg)',
+                                                color: isActive ? '#0F172A' : 'var(--ops-text-muted)',
+                                                fontSize: '0.72rem',
+                                                fontWeight: 900,
+                                            }}
+                                        >
+                                            {team.percent}%
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                            {allowedUnassignedCells.length > 0 && (
+                                <button
+                                    type="button"
+                                    onClick={() => handleSelectTeam('SIN_EQUIPO')}
+                                    style={{
+                                        minHeight: '42px',
+                                        padding: '0.35rem 0.85rem',
+                                        borderRadius: '999px',
+                                        border: selectedTeam === 'SIN_EQUIPO' ? '2px solid #F59E0B' : '1px solid var(--ops-border)',
+                                        backgroundColor: selectedTeam === 'SIN_EQUIPO' ? 'rgba(245,158,11,0.16)' : 'var(--ops-surface)',
+                                        color: 'var(--ops-text)',
+                                        fontSize: '0.8rem',
+                                        fontWeight: 900,
+                                        whiteSpace: 'nowrap',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    Sin Equipo ({allowedUnassignedCells.length})
+                                </button>
+                            )}
+                        </div>
                         <OpsAndonStrip
                             alerts={andonAlerts}
                             onResolveOrSnooze={resolveOrSnoozeAndon}
@@ -227,6 +380,7 @@ export default function PickingCockpitPage() {
                             onSearchChange={setSearchQuery}
                             counts={trayCounts}
                             items={filteredItems}
+                            truckOrder={truckOrder}
                             selectedItemId={selectedItem?.id || null}
                             onSelectItem={(it) => setSelectedItemId(it.id)}
                             relayRecommendations={relayRecommendations}
@@ -264,7 +418,7 @@ export default function PickingCockpitPage() {
                             <span>Célula Operativa</span>
                         </div>
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-                            {['TODAS', ...OPERATIONAL_CELLS].map((cell) => {
+                            {['TODAS', ...ALL_CANONICAL_CELLS].map((cell) => {
                                 const active = selectedCell === cell;
                                 return (
                                     <button

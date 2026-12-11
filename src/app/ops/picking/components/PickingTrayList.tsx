@@ -1,10 +1,13 @@
 'use client';
 
-import React from 'react';
-import { AlertTriangle, CheckCircle2, Clock, Package, Search, Truck, Users } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Clock, Package, Search, Truck, Users } from 'lucide-react';
 import type { CockpitItem, CockpitTrayKey } from '@/hooks/usePickingCockpitData';
-import type { RelayRecommendation } from '@/lib/ops/pickingBoardEngine';
-import { UNASSIGNED_TRUCK_KEY } from '@/lib/ops/pickingBoardEngine';
+import {
+    groupCockpitItemsByTruck,
+    UNASSIGNED_TRUCK_KEY,
+    type RelayRecommendation,
+} from '@/lib/ops/pickingBoardEngine';
 
 interface PickingTrayListProps {
     activeTray: CockpitTrayKey;
@@ -13,6 +16,7 @@ interface PickingTrayListProps {
     onSearchChange: (q: string) => void;
     counts: { ready: number; missing: number; completed: number };
     items: CockpitItem[];
+    truckOrder?: string[];
     selectedItemId: string | null;
     onSelectItem: (item: CockpitItem) => void;
     relayRecommendations: RelayRecommendation[];
@@ -26,16 +30,209 @@ export default function PickingTrayList({
     onSearchChange,
     counts,
     items,
+    truckOrder = [],
     selectedItemId,
     onSelectItem,
     relayRecommendations,
     urgentSeverityByProduct,
 }: PickingTrayListProps) {
+    const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
+
     const trays: { key: CockpitTrayKey; label: string; count: number; accent: string }[] = [
         { key: 'ready', label: 'Listos', count: counts.ready, accent: 'var(--ops-success, #10B981)' },
         { key: 'missing', label: 'Sin stock', count: counts.missing, accent: 'var(--ops-warning, #F59E0B)' },
-        { key: 'completed', label: 'Listos ✓', count: counts.completed, accent: 'var(--ops-info, #3B82F6)' },
+        { key: 'completed', label: 'Completados', count: counts.completed, accent: 'var(--ops-info, #3B82F6)' },
     ];
+
+    const truckGroups = useMemo(() => {
+        if (activeTray !== 'ready') return [];
+        const groups = groupCockpitItemsByTruck(items, truckOrder);
+        if (!urgentSeverityByProduct || urgentSeverityByProduct.size === 0) return groups;
+        return groups.map((g) => ({
+            ...g,
+            items: [...g.items].sort((a, b) => {
+                const sevA = urgentSeverityByProduct.get(a.productId);
+                const sevB = urgentSeverityByProduct.get(b.productId);
+                const scoreA = sevA === 'red' ? 0 : sevA === 'amber' ? 1 : 2;
+                const scoreB = sevB === 'red' ? 0 : sevB === 'amber' ? 1 : 2;
+                return scoreA - scoreB;
+            }),
+        }));
+    }, [activeTray, items, truckOrder, urgentSeverityByProduct]);
+
+    const renderItemCard = (item: CockpitItem) => {
+        const isSelected = item.id === selectedItemId;
+        const isUnassigned = item.truckKey === UNASSIGNED_TRUCK_KEY;
+        return (
+            <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectItem(item)}
+                style={{
+                    textAlign: 'left',
+                    width: '100%',
+                    minHeight: '64px',
+                    borderRadius: '14px',
+                    padding: '0.75rem 0.9rem',
+                    border: isSelected
+                        ? '2px solid var(--ops-accent, #10B981)'
+                        : '1px solid var(--ops-border)',
+                    backgroundColor: isSelected ? 'var(--ops-card-pending-bg)' : 'var(--ops-surface)',
+                    color: 'var(--ops-text)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '0.35rem',
+                    opacity: item.isComplete ? 0.72 : 1,
+                }}
+            >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
+                        <span
+                            style={{
+                                padding: '0.15rem 0.5rem',
+                                borderRadius: '8px',
+                                backgroundColor: isUnassigned
+                                    ? 'var(--ops-bg)'
+                                    : 'var(--ops-info-soft, rgba(59,130,246,0.16))',
+                                color: isUnassigned ? 'var(--ops-text-muted)' : 'var(--ops-info, #3B82F6)',
+                                fontSize: '0.74rem',
+                                fontWeight: 800,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '0.25rem',
+                                fontVariantNumeric: 'tabular-nums',
+                            }}
+                        >
+                            {isUnassigned ? <Truck size={12} /> : <Clock size={12} />}
+                            {isUnassigned
+                                ? 'SIN CAMIÓN'
+                                : `${item.departureTime || 'Camión'} · ${item.truckKey.split(' ')[0]}`}
+                        </span>
+                        <span
+                            style={{
+                                padding: '0.15rem 0.45rem',
+                                borderRadius: '8px',
+                                backgroundColor: 'var(--ops-bg)',
+                                color: 'var(--ops-text)',
+                                border: '1px solid var(--ops-border)',
+                                fontSize: '0.76rem',
+                                fontWeight: 900,
+                            }}
+                        >
+                            Bahía {item.spaceLabel}
+                        </span>
+                        <span style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--ops-text-muted)' }}>
+                            [{item.clientType}]
+                        </span>
+                        {urgentSeverityByProduct?.has(item.productId) && (
+                            <span
+                                style={{
+                                    padding: '0.14rem 0.45rem',
+                                    borderRadius: '999px',
+                                    backgroundColor:
+                                        urgentSeverityByProduct.get(item.productId) === 'red'
+                                            ? 'var(--ops-card-danger-bg)'
+                                            : 'var(--ops-card-partial-bg)',
+                                    color:
+                                        urgentSeverityByProduct.get(item.productId) === 'red'
+                                            ? 'var(--ops-badge-danger-text)'
+                                            : 'var(--ops-badge-warn-text)',
+                                    border:
+                                        urgentSeverityByProduct.get(item.productId) === 'red'
+                                            ? '1px solid var(--ops-badge-danger-text)'
+                                            : '1px solid var(--ops-badge-warn-text)',
+                                    fontSize: '0.68rem',
+                                    fontWeight: 900,
+                                }}
+                            >
+                                CAMIÓN EN RIESGO
+                            </span>
+                        )}
+                    </div>
+                    <span
+                        style={{
+                            fontSize: '0.95rem',
+                            fontWeight: 900,
+                            fontVariantNumeric: 'tabular-nums',
+                            color: 'var(--ops-text)',
+                            whiteSpace: 'nowrap',
+                        }}
+                    >
+                        {item.quantity} {item.remisionUnit}
+                    </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <Package size={15} style={{ flexShrink: 0, color: 'var(--ops-text-muted)' }} />
+                        <span>
+                            {item.accountingId ? `#${item.accountingId} ` : ''}
+                            {item.productName}
+                        </span>
+                    </div>
+                    {item.isComplete && <CheckCircle2 size={17} style={{ color: 'var(--ops-success, #10B981)', flexShrink: 0 }} />}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--ops-text-muted)' }}>
+                        {item.branchName}
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
+                        {item.usesFamilyStock && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-warning-soft, rgba(245,158,11,0.16))',
+                                    color: 'var(--ops-warning, #D97706)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 800,
+                                }}
+                            >
+                                Usar stock familia
+                            </span>
+                        )}
+                        {item.plazaShortage && (
+                            <span
+                                style={{
+                                    padding: '0.1rem 0.45rem',
+                                    borderRadius: '6px',
+                                    backgroundColor: 'var(--ops-danger-soft, rgba(239,68,68,0.16))',
+                                    color: 'var(--ops-danger, #EF4444)',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 800,
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '0.2rem',
+                                }}
+                            >
+                                <AlertTriangle size={11} /> ESCASO EN PLAZA
+                            </span>
+                        )}
+                        {item.supplyStage && !item.plazaShortage && (() => {
+                            const isInTransit = ['EN_MUELLE', 'EN_RUTA', 'SIN_RECOGER'].includes(item.supplyStage.stage);
+                            return (
+                                <span
+                                    style={{
+                                        padding: '0.1rem 0.45rem',
+                                        borderRadius: '6px',
+                                        backgroundColor: isInTransit ? 'var(--ops-card-partial-bg)' : 'rgba(148, 163, 184, 0.14)',
+                                        border: isInTransit ? '1px solid var(--ops-card-partial-border)' : '1px solid rgba(148, 163, 184, 0.35)',
+                                        color: isInTransit ? 'var(--ops-badge-warn-text, #D97706)' : '#94A3B8',
+                                        fontSize: '0.72rem',
+                                        fontWeight: 800,
+                                    }}
+                                >
+                                    {isInTransit ? `EN TRÁNSITO · ${item.supplyStage.label}` : `SIN STOCK · ${item.supplyStage.label}`} · {item.supplyStage.responsible}
+                                </span>
+                            );
+                        })()}
+                    </div>
+                </div>
+            </button>
+        );
+    };
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', height: '100%' }}>
@@ -57,7 +254,9 @@ export default function PickingTrayList({
                 >
                     <Users size={16} style={{ flexShrink: 0, color: 'var(--ops-warning, #F59E0B)' }} />
                     <span>
-                        Sugerencia de relevo (TV): Equipo {relayRecommendations[0].freeTeamLabel} libre → apoyar{' '}
+                        Sugerencia de relevo (TV): {relayRecommendations[0].freeTeamLabel.startsWith('Equipo')
+                            ? relayRecommendations[0].freeTeamLabel
+                            : `Equipo ${relayRecommendations[0].freeTeamLabel}`} libre — apoyar{' '}
                         {relayRecommendations[0].targetCell} (solo lectura; confirmar en TV)
                     </span>
                 </div>
@@ -139,7 +338,7 @@ export default function PickingTrayList({
                 />
             </div>
 
-            {/* Lista de tarjetas */}
+            {/* Lista de tarjetas (agrupada por Oleadas de Camión en Listos) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', overflowY: 'auto', flex: 1 }}>
                 {items.length === 0 ? (
                     <div
@@ -155,180 +354,80 @@ export default function PickingTrayList({
                     >
                         Sin ítems en esta bandeja para los filtros actuales.
                     </div>
-                ) : (
-                    items.map((item) => {
-                        const isSelected = item.id === selectedItemId;
-                        const isUnassigned = item.truckKey === UNASSIGNED_TRUCK_KEY;
+                ) : activeTray === 'ready' ? (
+                    truckGroups.map((group, idx) => {
+                        const isUnassigned = group.truckKey === UNASSIGNED_TRUCK_KEY;
+                        const first = group.items[0];
+                        const placa = isUnassigned ? 'SIN CAMIÓN' : group.truckKey.split(' ')[0];
+                        const depTime = first?.departureTime || '';
+                        const hasRisk = Boolean(
+                            urgentSeverityByProduct && group.items.some((it) => urgentSeverityByProduct.has(it.productId))
+                        );
+                        const defaultExpanded = idx === 0 || searchQuery.trim().length > 0;
+                        const isExpanded =
+                            collapsedOverrides[group.truckKey] !== undefined
+                                ? !collapsedOverrides[group.truckKey]
+                                : defaultExpanded;
                         return (
-                            <button
-                                key={item.id}
-                                type="button"
-                                onClick={() => onSelectItem(item)}
-                                style={{
-                                    textAlign: 'left',
-                                    width: '100%',
-                                    minHeight: '64px',
-                                    borderRadius: '14px',
-                                    padding: '0.75rem 0.9rem',
-                                    border: isSelected
-                                        ? '2px solid var(--ops-accent, #10B981)'
-                                        : '1px solid var(--ops-border)',
-                                    backgroundColor: isSelected ? 'var(--ops-card-pending-bg)' : 'var(--ops-surface)',
-                                    color: 'var(--ops-text)',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    flexDirection: 'column',
-                                    gap: '0.35rem',
-                                    opacity: item.isComplete ? 0.72 : 1,
-                                }}
-                            >
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap' }}>
-                                        <span
-                                            style={{
-                                                padding: '0.15rem 0.5rem',
-                                                borderRadius: '8px',
-                                                backgroundColor: isUnassigned
-                                                    ? 'var(--ops-bg)'
-                                                    : 'var(--ops-info-soft, rgba(59,130,246,0.16))',
-                                                color: isUnassigned ? 'var(--ops-text-muted)' : 'var(--ops-info, #3B82F6)',
-                                                fontSize: '0.74rem',
-                                                fontWeight: 800,
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '0.25rem',
-                                                fontVariantNumeric: 'tabular-nums',
-                                            }}
-                                        >
-                                            {isUnassigned ? <Truck size={12} /> : <Clock size={12} />}
+                            <div key={group.truckKey} style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setCollapsedOverrides((prev) => ({
+                                            ...prev,
+                                            [group.truckKey]: isExpanded,
+                                        }))
+                                    }
+                                    style={{
+                                        width: '100%',
+                                        minHeight: '42px',
+                                        padding: '0.45rem 0.75rem',
+                                        borderRadius: '11px',
+                                        border: idx === 0 && !isUnassigned
+                                            ? '1.5px solid var(--ops-accent, #10B981)'
+                                            : '1px solid var(--ops-border)',
+                                        backgroundColor: idx === 0 && !isUnassigned
+                                            ? 'rgba(16, 185, 129, 0.12)'
+                                            : 'var(--ops-chip-bg, #111927)',
+                                        color: 'var(--ops-text)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.5rem',
+                                        cursor: 'pointer',
+                                        fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', textAlign: 'left' }}>
+                                        {isExpanded ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+                                        {isUnassigned ? <Truck size={14} /> : <Clock size={14} style={{ color: 'var(--ops-accent, #10B981)' }} />}
+                                        <span style={{ fontSize: '0.8rem', fontWeight: 900 }}>
                                             {isUnassigned
-                                                ? 'SIN CAMIÓN'
-                                                : `${item.departureTime || 'Camión'} · ${item.truckKey.split(' ')[0]}`}
+                                                ? `SIN CAMIÓN — ${group.items.length} pendientes`
+                                                : `${idx + 1}° SALIDA${depTime ? ` · ${depTime}` : ''} · ${placa} — ${group.items.length} pendientes`}
                                         </span>
-                                        <span
-                                            style={{
-                                                padding: '0.15rem 0.45rem',
-                                                borderRadius: '8px',
-                                                backgroundColor: 'var(--ops-bg)',
-                                                color: 'var(--ops-text)',
-                                                border: '1px solid var(--ops-border)',
-                                                fontSize: '0.76rem',
-                                                fontWeight: 900,
-                                            }}
-                                        >
-                                            Bahía {item.spaceLabel}
-                                        </span>
-                                        <span style={{ fontSize: '0.76rem', fontWeight: 800, color: 'var(--ops-text-muted)' }}>
-                                            [{item.clientType}]
-                                        </span>
-                                        {urgentSeverityByProduct?.has(item.productId) && (
+                                        {hasRisk && (
                                             <span
                                                 style={{
-                                                    padding: '0.14rem 0.45rem',
+                                                    padding: '0.1rem 0.4rem',
                                                     borderRadius: '999px',
-                                                    backgroundColor:
-                                                        urgentSeverityByProduct.get(item.productId) === 'red'
-                                                            ? 'var(--ops-card-danger-bg)'
-                                                            : 'var(--ops-card-partial-bg)',
-                                                    color:
-                                                        urgentSeverityByProduct.get(item.productId) === 'red'
-                                                            ? 'var(--ops-badge-danger-text)'
-                                                            : 'var(--ops-badge-warn-text)',
-                                                    border:
-                                                        urgentSeverityByProduct.get(item.productId) === 'red'
-                                                            ? '1px solid var(--ops-badge-danger-text)'
-                                                            : '1px solid var(--ops-badge-warn-text)',
-                                                    fontSize: '0.68rem',
+                                                    backgroundColor: 'var(--ops-card-danger-bg)',
+                                                    color: 'var(--ops-badge-danger-text)',
+                                                    fontSize: '0.66rem',
                                                     fontWeight: 900,
                                                 }}
                                             >
-                                                CAMIÓN EN RIESGO
+                                                RIESGO
                                             </span>
                                         )}
                                     </div>
-                                    <span
-                                        style={{
-                                            fontSize: '0.95rem',
-                                            fontWeight: 900,
-                                            fontVariantNumeric: 'tabular-nums',
-                                            color: 'var(--ops-text)',
-                                            whiteSpace: 'nowrap',
-                                        }}
-                                    >
-                                        {item.quantity} {item.remisionUnit}
-                                    </span>
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
-                                    <div style={{ fontWeight: 800, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                        <Package size={15} style={{ flexShrink: 0, color: 'var(--ops-text-muted)' }} />
-                                        <span>
-                                            {item.accountingId ? `#${item.accountingId} ` : ''}
-                                            {item.productName}
-                                        </span>
-                                    </div>
-                                    {item.isComplete && <CheckCircle2 size={17} style={{ color: 'var(--ops-success, #10B981)', flexShrink: 0 }} />}
-                                </div>
-
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-                                    <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--ops-text-muted)' }}>
-                                        {item.branchName}
-                                    </span>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap' }}>
-                                        {item.usesFamilyStock && (
-                                            <span
-                                                style={{
-                                                    padding: '0.1rem 0.45rem',
-                                                    borderRadius: '6px',
-                                                    backgroundColor: 'var(--ops-warning-soft, rgba(245,158,11,0.16))',
-                                                    color: 'var(--ops-warning, #D97706)',
-                                                    fontSize: '0.72rem',
-                                                    fontWeight: 800,
-                                                }}
-                                            >
-                                                Usar stock familia
-                                            </span>
-                                        )}
-                                        {item.plazaShortage && (
-                                            <span
-                                                style={{
-                                                    padding: '0.1rem 0.45rem',
-                                                    borderRadius: '6px',
-                                                    backgroundColor: 'var(--ops-danger-soft, rgba(239,68,68,0.16))',
-                                                    color: 'var(--ops-danger, #EF4444)',
-                                                    fontSize: '0.72rem',
-                                                    fontWeight: 800,
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '0.2rem',
-                                                }}
-                                            >
-                                                <AlertTriangle size={11} /> ESCASO EN PLAZA
-                                            </span>
-                                        )}
-                                        {item.supplyStage && !item.plazaShortage && (() => {
-                                            const isInTransit = ['EN_MUELLE', 'EN_RUTA', 'SIN_RECOGER'].includes(item.supplyStage.stage);
-                                            return (
-                                                <span
-                                                    style={{
-                                                        padding: '0.1rem 0.45rem',
-                                                        borderRadius: '6px',
-                                                        backgroundColor: isInTransit ? 'var(--ops-card-partial-bg)' : 'rgba(148, 163, 184, 0.14)',
-                                                        border: isInTransit ? '1px solid var(--ops-card-partial-border)' : '1px solid rgba(148, 163, 184, 0.35)',
-                                                        color: isInTransit ? 'var(--ops-badge-warn-text, #D97706)' : '#94A3B8',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: 800,
-                                                    }}
-                                                >
-                                                    {isInTransit ? `EN TRÁNSITO · ${item.supplyStage.label}` : `SIN STOCK · ${item.supplyStage.label}`} · {item.supplyStage.responsible}
-                                                </span>
-                                            );
-                                        })()}
-                                    </div>
-                                </div>
-                            </button>
+                                </button>
+                                {isExpanded && group.items.map(renderItemCard)}
+                            </div>
                         );
                     })
+                ) : (
+                    items.map(renderItemCard)
                 )}
             </div>
         </div>

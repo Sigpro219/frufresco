@@ -196,8 +196,8 @@ export default function TruckRiskStrip({ report, onTriggerManualAndon }: TruckRi
                                                         cursor: 'pointer',
                                                     }}
                                                 >
-                                                    <BellRing size={11} />
-                                                    <span>{sentKeys[`${t.routeId}::${b.productId}`] ? 'Andon ✓' : 'Andon'}</span>
+                                                    {sentKeys[`${t.routeId}::${b.productId}`] ? <CheckCircle2 size={11} /> : <BellRing size={11} />}
+                                                    <span>Andon</span>
                                                 </button>
                                             )}
                                         </div>

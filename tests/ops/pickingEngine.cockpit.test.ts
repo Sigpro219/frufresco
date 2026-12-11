@@ -4,6 +4,7 @@ import {
     buildOrderToTruckMap,
     computePickingBoardSnapshot,
     DEFAULT_PICKING_TEAM_CONFIG,
+    groupCockpitItemsByTruck,
     normalizeTimeHHMM,
     parseBogotaDepartureMs,
     UNASSIGNED_TRUCK_KEY,
@@ -328,5 +329,67 @@ describe('Escenario 582: Cockpit Tablet, Motor Riesgo Casio & Tableros TV', () =
         assert.equal(naranjaRow.plazaShortageReason, 'Escasa en Corabastos');
 
         assert.equal(snap.trucks[snap.trucks.length - 1].truckKey, UNASSIGNED_TRUCK_KEY);
+    });
+
+    it('6. Escenario 610 (GC-1): groupCockpitItemsByTruck agrupa sin intercalar camiones y respeta orden de truckOrder + SIN ASIGNAR al final', () => {
+        const truckOrder = ['ABC123', 'WLS083', 'DEF456', UNASSIGNED_TRUCK_KEY];
+        const items = [
+            { id: '1', truckKey: 'WLS083' },
+            { id: '2', truckKey: UNASSIGNED_TRUCK_KEY },
+            { id: '3', truckKey: 'ABC123' },
+            { id: '4', truckKey: 'WLS083' },
+            { id: '5', truckKey: 'DEF456' },
+            { id: '6', truckKey: 'ABC123' },
+        ];
+        const groups = groupCockpitItemsByTruck(items, truckOrder);
+        assert.deepEqual(
+            groups.map((g) => [g.truckKey, g.items.map((i) => i.id)]),
+            [
+                ['ABC123', ['3', '6']],
+                ['WLS083', ['1', '4']],
+                ['DEF456', ['5']],
+                [UNASSIGNED_TRUCK_KEY, ['2']],
+            ]
+        );
+    });
+
+    it('7. Escenario 610 (GC-5): ítem rechazado (quality_status=red, picked_quantity=0) cuenta como atendido en motor conservando hasRejection', () => {
+        const orderToTruck = new Map([
+            ['ord-rej', { truckKey: 'WLS083', departureTime: '05:30', sequenceNumber: 1, departureMs: 1 }],
+        ]);
+        const snap = computePickingBoardSnapshot({
+            targetOpDate,
+            orderToTruck,
+            teamConfig: DEFAULT_PICKING_TEAM_CONFIG,
+            orders: [
+                {
+                    id: 'ord-rej',
+                    status: 'approved',
+                    order_items: [
+                        { id: 'oi-r1', product_id: 'p-naranja', quantity: 10, picked_quantity: 0, unit: 'Kg', quality_status: 'red' },
+                    ],
+                },
+            ],
+            products: [
+                {
+                    id: 'p-naranja',
+                    name: 'Naranja',
+                    category: 'FR',
+                    buying_team: 'ALISTAMIENTO FRUTAS DE ALTA DEMANDA',
+                    unit_of_measure: 'Kg',
+                    current_stock: 20,
+                },
+            ],
+            stockMap: { 'p-naranja': 20 },
+        });
+
+        assert.equal(snap.trucks[0].isComplete, true);
+        assert.equal(snap.trucks[0].percent, 100);
+        assert.equal(snap.trucks[0].hasRejection, true);
+        const naranjaTeam = snap.colorTeams.find((t) => t.colorKey === 'naranja');
+        assert.equal(naranjaTeam?.percent, 100);
+        const prodRow = snap.cells.flatMap((c) => c.products).find((p) => p.product.id === 'p-naranja');
+        assert.equal(prodRow?.pickedQty, 0);
+        assert.equal(prodRow?.hasRejection, true);
     });
 });

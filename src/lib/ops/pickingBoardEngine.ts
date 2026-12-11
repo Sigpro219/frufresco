@@ -586,11 +586,11 @@ export function computePickingBoardSnapshot(params: {
             prodAgg.set(item.product_id, pPrev);
         }
 
-        // Recalcular cappedPicked por celda para el pedido
+        // Recalcular cappedPicked por celda para el pedido (ítems rechazados en 'red' cuentan como atendidos)
         const orderCells = Object.values(matrix);
         for (let k = 0; k < orderCells.length; k++) {
             const c = orderCells[k][order.id];
-            if (c) oCap += Math.min(c.ordered, c.picked);
+            if (c) oCap += c.hasRejection ? c.ordered : Math.min(c.ordered, c.picked);
         }
 
         orderAgg.set(order.id, { ordered: oOrd, picked: oPick, cappedPicked: oCap, hasRejection: oRej, hasWarning: oWarn });
@@ -608,11 +608,11 @@ export function computePickingBoardSnapshot(params: {
         for (const cell of Object.values(row)) {
             globalOrdered += cell.ordered;
             globalPicked += cell.picked;
-            const capped = Math.min(cell.ordered, cell.picked);
+            const capped = cell.hasRejection ? cell.ordered : Math.min(cell.ordered, cell.picked);
             pCap += capped;
             globalCapped += capped;
             if (cell.ordered > 0) {
-                if (cell.picked >= cell.ordered) globalCompletedUnits += cell.ordered;
+                if (cell.hasRejection || cell.picked >= cell.ordered) globalCompletedUnits += cell.ordered;
                 else globalPartialUnits += cell.picked;
             }
         }
@@ -915,7 +915,7 @@ export function computePickingBoardSnapshot(params: {
             if (c.isComplete) continue;
             for (const [prodId, row] of Object.entries(matrix)) {
                 const cell = row[c.id];
-                if (!cell || cell.picked >= cell.ordered) continue;
+                if (!cell || cell.hasRejection || cell.picked >= cell.ordered) continue;
                 const prod = productById.get(prodId);
                 if (!prod) continue;
                 const cName = normalizeOperationalCell(prod.buying_team, prod.category);
@@ -940,7 +940,7 @@ export function computePickingBoardSnapshot(params: {
             let warn = false;
             for (const r of sortedProds) {
                 ord += r.orderedQty;
-                pick += Math.min(r.orderedQty, r.pickedQty);
+                pick += r.isComplete ? r.orderedQty : Math.min(r.orderedQty, r.pickedQty);
                 pend += r.pendingQty;
                 if (r.hasRejection) rej = true;
                 if (r.hasWarning) warn = true;
@@ -1081,4 +1081,47 @@ export function computePickingBoardSnapshot(params: {
             completedProducts: cells.reduce((acc, c) => acc + c.products.filter((p) => p.isComplete).length, 0),
         },
     };
+}
+
+export interface CockpitTruckGroup<T> {
+    truckKey: string;
+    items: T[];
+}
+
+/**
+ * Agrupa ítems de cockpit por truckKey respetando el orden determinístico de boardSnap.trucks
+ * (incompletos primero, asignados antes que SIN ASIGNAR, departureMs). Omite grupos vacíos.
+ */
+export function groupCockpitItemsByTruck<T extends { truckKey: string }>(
+    items: T[],
+    truckOrder: string[]
+): CockpitTruckGroup<T>[] {
+    if (items.length === 0) return [];
+    const byTruck = new Map<string, T[]>();
+    for (const item of items) {
+        const key = item.truckKey || UNASSIGNED_TRUCK_KEY;
+        const list = byTruck.get(key);
+        if (list) list.push(item);
+        else byTruck.set(key, [item]);
+    }
+
+    const orderIndex = new Map<string, number>();
+    truckOrder.forEach((tk, idx) => {
+        if (!orderIndex.has(tk)) orderIndex.set(tk, idx);
+    });
+
+    const sortedKeys = Array.from(byTruck.keys()).sort((a, b) => {
+        const aUn = a === UNASSIGNED_TRUCK_KEY;
+        const bUn = b === UNASSIGNED_TRUCK_KEY;
+        if (aUn !== bUn) return aUn ? 1 : -1;
+        const idxA = orderIndex.get(a) ?? Number.MAX_SAFE_INTEGER;
+        const idxB = orderIndex.get(b) ?? Number.MAX_SAFE_INTEGER;
+        if (idxA !== idxB) return idxA - idxB;
+        return a.localeCompare(b);
+    });
+
+    return sortedKeys.map((truckKey) => ({
+        truckKey,
+        items: byTruck.get(truckKey)!,
+    }));
 }

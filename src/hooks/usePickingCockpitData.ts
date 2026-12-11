@@ -25,10 +25,12 @@ import {
     parsePickingCellTeamConfig,
     TEAM_CONFIG_KEY,
     UNASSIGNED_TRUCK_KEY,
+    type ColorTeamSummary,
     type OrderTruckAssignment,
     type RawPickingOrder,
     type RawPickingProduct,
     type RelayRecommendation,
+    type TeamColorKey,
 } from '@/lib/ops/pickingBoardEngine';
 import {
     appendSinStockQualityNote,
@@ -95,12 +97,15 @@ export interface CockpitToast {
     tone: 'success' | 'warning' | 'error';
 }
 
+export type CockpitTeamFilter = TeamColorKey | 'TODOS' | 'SIN_EQUIPO';
+
 export function usePickingCockpitData(params: {
     userCustomPermissions: string[];
     userRole: string;
     selectedCell: string;
+    selectedTeam?: CockpitTeamFilter;
 }) {
-    const { userCustomPermissions, userRole, selectedCell } = params;
+    const { userCustomPermissions, userRole, selectedCell, selectedTeam = 'TODOS' } = params;
     const isMounted = useRef(true);
     const boardChannelRef = useRef<RealtimeChannel | null>(null);
     const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -109,6 +114,9 @@ export function usePickingCockpitData(params: {
     const [loading, setLoading] = useState(true);
     const [savingId, setSavingId] = useState<string | null>(null);
     const [allItems, setAllItems] = useState<CockpitItem[]>([]);
+    const [colorTeams, setColorTeams] = useState<ColorTeamSummary[]>([]);
+    const [truckOrder, setTruckOrder] = useState<string[]>([]);
+    const [unassignedCells, setUnassignedCells] = useState<string[]>([]);
     const [relayRecommendations, setRelayRecommendations] = useState<RelayRecommendation[]>([]);
     const [toasts, setToasts] = useState<CockpitToast[]>([]);
     const [pickedAtSupported, setPickedAtSupported] = useState(true);
@@ -407,6 +415,8 @@ export function usePickingCockpitData(params: {
                                 category: prod.category,
                                 buying_team: prod.buying_team,
                                 unit_of_measure: prod.unit_of_measure,
+                                accounting_id: prod.accounting_id ?? null,
+                                parent_id: prod.parent_id ?? null,
                                 current_stock: stockMap[it.product_id] ?? 0,
                             });
                         }
@@ -419,6 +429,13 @@ export function usePickingCockpitData(params: {
                     orderToTruck,
                     teamConfig: teamConfig || DEFAULT_PICKING_TEAM_CONFIG,
                 });
+                setColorTeams(boardSnap.colorTeams || []);
+                setTruckOrder((boardSnap.trucks || []).map((t) => t.truckKey));
+                setUnassignedCells(
+                    (boardSnap.cells || [])
+                        .filter((c) => c.isUnassigned && c.pendingQty > 0)
+                        .map((c) => c.cellName)
+                );
                 setRelayRecommendations(boardSnap.relayRecommendations || []);
 
                 const nextItems: CockpitItem[] = [];
@@ -595,6 +612,16 @@ export function usePickingCockpitData(params: {
                     if (isMounted.current) loadData(undefined, true);
                 }, 350);
             })
+            .on(
+                'postgres_changes',
+                { event: '*', schema: 'public', table: 'app_settings', filter: `key=eq.${TEAM_CONFIG_KEY}` },
+                () => {
+                    if (debounceRef.current) clearTimeout(debounceRef.current);
+                    debounceRef.current = setTimeout(() => {
+                        if (isMounted.current) loadData(undefined, true);
+                    }, 350);
+                }
+            )
             .subscribe();
 
         boardChannelRef.current = channel;
@@ -604,21 +631,35 @@ export function usePickingCockpitData(params: {
         };
     }, [loadData]);
 
+    const allowedItems = useMemo(() => {
+        return allItems.filter((it) => isCellAllowed(it.cellName));
+    }, [allItems, isCellAllowed]);
+
+    const teamAllowedCellSet = useMemo(() => {
+        if (selectedTeam === 'TODOS') return null;
+        if (selectedTeam === 'SIN_EQUIPO') {
+            return new Set(unassignedCells.map((c) => normalizeOperationalCell(c)));
+        }
+        const team = colorTeams.find((t) => t.colorKey === selectedTeam);
+        if (!team) return null;
+        return new Set([...team.primaryCells, ...team.supportCells].map((c) => normalizeOperationalCell(c)));
+    }, [selectedTeam, colorTeams, unassignedCells]);
+
     const visibleItems = useMemo(() => {
         const normSel = selectedCell === 'TODAS' ? 'TODAS' : normalizeOperationalCell(selectedCell);
-        return allItems.filter((it) => {
-            if (!isCellAllowed(it.cellName)) return false;
+        return allowedItems.filter((it) => {
+            if (teamAllowedCellSet && !teamAllowedCellSet.has(it.cellName)) return false;
             if (normSel !== 'TODAS' && it.cellName !== normSel) return false;
             return true;
         });
-    }, [allItems, isCellAllowed, selectedCell]);
+    }, [allowedItems, teamAllowedCellSet, selectedCell]);
 
     const truckRiskReport: TruckRiskReport = useMemo(() => {
         return computeTruckRisks({
-            items: visibleItems,
+            items: allowedItems,
             nowMs: Date.now(),
         });
-    }, [visibleItems]);
+    }, [allowedItems]);
 
     const confirmPickItem = useCallback(
         async (args: {
@@ -820,6 +861,7 @@ export function usePickingCockpitData(params: {
                     `${item.productName}: ${pickedQuantity} ${item.remisionUnit} confirmado (${item.branchName})`,
                     'success'
                 );
+                void loadData(undefined, true);
                 return true;
             } catch (err: any) {
                 pushToast(`Error guardando alistamiento: ${err?.message || 'reintenta'}`, 'error');
@@ -828,7 +870,7 @@ export function usePickingCockpitData(params: {
                 if (isMounted.current) setSavingId(null);
             }
         },
-        [savingId, pickedAtSupported, targetOpDate, pushToast]
+        [savingId, pickedAtSupported, targetOpDate, pushToast, loadData]
     );
 
     return {
@@ -838,6 +880,10 @@ export function usePickingCockpitData(params: {
         savingId,
         allItems,
         visibleItems,
+        colorTeams,
+        truckOrder,
+        unassignedCells,
+        isCellAllowed,
         truckRiskReport,
         relayRecommendations,
         toasts,

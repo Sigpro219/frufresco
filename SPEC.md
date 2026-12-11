@@ -22295,3 +22295,39 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias en `tests/ops/recepcionScaleAndSearch.test.ts`.
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`localhost:3015/ops/recepcion` y `/ops/recepcion/supervisor`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 610: Storytelling Guiado del Cockpit Tablet — Barra de Equipos y Oleadas por Camión desde `computePickingBoardSnapshot` (Fase 1)
+- **Estado del Contrato:** `🟢 CERTIFICADO`
+- **Enmiendas Explícitas al Contrato Previo:**
+  - **Enmienda a Escenario 582 §Corte A punto 5:** El cockpit `/ops/picking` deja de consumir únicamente `relayRecommendations` de `computePickingBoardSnapshot` y consume también `colorTeams`, `trucks` y `cells[].isUnassigned`.
+  - **Enmienda a Escenario 582 punto 4 (Desempate entre camiones):** El orden **entre** camiones en la bandeja `Listos` lo manda exclusivamente el índice de `boardSnap.trucks` (incompletos primero → asignados antes que `SIN ASIGNAR` → `departureMs` → `truckKey.localeCompare`); el orden **dentro** de cada camión conserva el criterio operativo actual (severidad Andon dentro de la ola → secuencia → bahía → `#accounting_id`).
+  - **Enmienda a Escenario 563 GC-4:** El cockpit `/ops/picking` se suscribe en tiempo real a `app_settings` (`key=eq.picking_cell_teams_config`) en el canal `picking-dual-board-realtime`.
+  - **Paridad de Rechazo (`quality_status === 'red'`):** En `computePickingBoardSnapshot`, los ítems con `quality_status === 'red'` cuentan su cantidad solicitada como atendida para `cappedPicked` / `isComplete` (igualando a la tablet, sin alterar `pickedQty` real ni apagar `hasRejection`).
+  - *(La vista consolidada `Por Producto` queda diferida a Fase 2 / Escenario 611 conforme al principio 582-P1).*
+- **Contrato Técnico:**
+  1. **Salida Ampliada de `usePickingCockpitData` (`src/hooks/usePickingCockpitData.ts`):**
+     - Pasa `accounting_id` y `parent_id` en `rawBoardProducts` al invocar `computePickingBoardSnapshot`.
+     - Expone `colorTeams: ColorTeamSummary[]`, `truckOrder: string[]` (`boardSnap.trucks.map(t => t.truckKey)`) y `unassignedCells: string[]`.
+     - Recibe `selectedTeam: TeamColorKey | 'TODOS' | 'SIN_EQUIPO'` y aplica la intersección estricta: `isCellAllowed(it.cellName)` ∩ (`primaryCells ∪ supportCells` del equipo, o `unassignedCells` si `SIN_EQUIPO`) ∩ `selectedCell`.
+     - Mantiene `truckRiskReport` calculado sobre `allItems` filtrado únicamente por `isCellAllowed` (el riesgo de camión es global, no por equipo).
+     - Se suscribe a `postgres_changes` en `app_settings` (`filter: 'key=eq.picking_cell_teams_config'`).
+     - Se acepta en Fase 1 un desfase máximo de `<= 3s` en el `%` de `colorTeams` tras confirmación hasta la recarga Realtime.
+  2. **Barra de Equipos & Persistencia (`src/app/ops/picking/page.tsx`):**
+     - Persiste `selectedTeam` en `localStorage` bajo `'picking_cockpit_team_v1'`, con fallback automático a `'TODOS'` si el equipo guardado queda sin células permitidas o inactivo (`IDLE`).
+     - Al cambiar `selectedTeam`, resetea `selectedCell` a `'TODAS'`.
+     - Renderiza arriba las píldoras de `TODOS`, cada `ColorTeamSummary` con al menos 1 célula permitida (mostrando su `%` del motor, igual al TV) y `Sin Equipo` únicamente cuando existan células `isUnassigned` con ítems pendientes en el turno.
+  3. **Oleadas por Camión & Limpieza de Invariantes (`src/lib/ops/pickingBoardEngine.ts`, `PickingTrayList.tsx`, `TruckRiskStrip.tsx`):**
+     - Helper puro exportado `groupCockpitItemsByTruck(items, truckOrder)` que agrupa ítems por `truckKey` respetando el orden de `truckOrder` (`SIN ASIGNAR` al final) y omite grupos vacíos.
+     - En `PickingTrayList`, la bandeja `Listos` renderiza encabezados por ola (`{n}° SALIDA · {departureTime} · {placa} — {count} pendientes`, contando tarjetas `ready` visibles; 1ª ola expandida por defecto y siguientes colapsables/expandibles). La severidad Andon ordena **dentro** de cada ola sin mezclar camiones.
+     - Limpieza: eliminar `'Listos ✓'` (`PickingTrayList.tsx:37`), corregir `'Equipo Equipo ...'` (`PickingTrayList.tsx:60`) y reemplazar `'Andon ✓'` por icono Lucide `<CheckCircle2 />` + `'Andon'` (`TruckRiskStrip.tsx:200`).
+- **Golden Cases:**
+  - `GC-610-1`: Dos camiones a la misma hora (`05:30`: `WLS083` y `ABC123`) más `06:00` y `SIN ASIGNAR` producen 4 encabezados separados en el orden exacto de `boardSnap.trucks` sin intercalar tarjetas.
+  - `GC-610-2`: Asignar célula de apoyo (`supportCells`) en `app_settings` actualiza la vista del equipo en el cockpit en vivo sin recargar página.
+  - `GC-610-3`: Usuario con permiso restringido a `ALISTAMIENTO FRESAS Y MORAS` solo ve la píldora `Equipo Naranja` y `TODOS`, manteniendo el `%` global del equipo.
+  - `GC-610-4`: Célula huérfana (`isUnassigned`) con pendientes muestra píldora `Sin Equipo`; sin pendientes la oculta.
+  - `GC-610-5`: Ítem rechazado (`quality_status === 'red'`) con `picked_quantity = 0` permite marcar completo el camión/célula en `computePickingBoardSnapshot` conservando `hasRejection = true`.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias en `tests/ops/pickingEngine.cockpit.test.ts`.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, verificación en vivo Sandbox (`localhost:3015/ops/picking`) y certificación `/goldfish` Modo 2.
