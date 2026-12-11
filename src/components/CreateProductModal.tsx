@@ -9,6 +9,7 @@ import { Wand2, Sparkles, Loader2 } from 'lucide-react';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
 import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
+import { validateProductCatalogRules, extractPackagingWeightKg } from '@/lib/products/productValidation';
 
 interface CreateProductModalProps {
     onClose: () => void;
@@ -24,7 +25,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
         accounting_id: '',
         category: 'FR',
         unit_of_measure: 'Kg',
-        weight_kg: 0.5,
+        weight_kg: 1.0,
         description: '',
         image_url: '',
         is_active: true,
@@ -208,12 +209,19 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                 ? generateSKU(nextCategory, nextId) 
                 : prev.sku;
             
-            return { ...prev, [field]: value, sku: newSku };
+            const nextUnit = field === 'unit_of_measure' ? value : prev.unit_of_measure;
+            const nextWeight = field === 'unit_of_measure'
+                ? (value === 'Kg'
+                    ? 1.0
+                    : (extractPackagingWeightKg(prev.name) ?? (prev.weight_kg > 0 && prev.weight_kg !== 1.0 ? prev.weight_kg : 0.3)))
+                : prev.weight_kg;
+
+            return { ...prev, [field]: value, sku: newSku, unit_of_measure: nextUnit, weight_kg: nextWeight };
         });
     };
 
     const categories = Object.entries(CATEGORY_MAP).map(([id, name]) => ({ id, name }));
-    const baseUnits = ['Kg', 'G', 'Lb', 'Lt', 'Un', 'Atado', 'Bulto'];
+    const baseUnits = ['Kg', 'Unidad'];
 
     // LÓGICA DE VARIANTES (Replicada de VariantModal)
     const addOption = () => {
@@ -346,6 +354,14 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        const validation = validateProductCatalogRules(formData);
+        if (validation.blockingErrors.length > 0) {
+            alert(validation.blockingErrors.join('\n'));
+            return;
+        }
+        if (validation.warnings.length > 0 && !window.confirm(validation.warnings.join('\n\n'))) {
+            return;
+        }
         setLoading(true);
 
         try {
@@ -372,6 +388,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                 .from('products')
                 .insert([{
                     ...formData,
+                    weight_kg: formData.unit_of_measure === 'Kg' ? 1.0 : formData.weight_kg,
                     min_inventory_level: resolveSafeMinInventoryLevel(Boolean(formData.parent_id), formData.min_inventory_level),
                     image_url: uploadedImageUrl,
                     options_config: options.map(opt => {
@@ -562,13 +579,26 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                                     </select>
                                 </div>
                                 <div>
-                                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: '#6B7280', marginBottom: '4px' }}>Peso Log. (kg)</label>
+                                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: formData.unit_of_measure === 'Unidad' ? '#065F46' : '#6B7280', marginBottom: '4px' }}>
+                                        {formData.unit_of_measure === 'Unidad' ? 'Peso Unit. (kg)' : 'Peso Log. (kg)'}
+                                    </label>
                                     <input
                                         type="number"
-                                        step="0.01"
-                                        value={formData.weight_kg}
+                                        step="0.001"
+                                        min="0.001"
+                                        readOnly={formData.unit_of_measure === 'Kg'}
+                                        disabled={formData.unit_of_measure === 'Kg'}
+                                        value={formData.unit_of_measure === 'Kg' ? 1.0 : formData.weight_kg}
                                         onChange={(e) => setFormData({ ...formData, weight_kg: parseFloat(e.target.value) || 0 })}
-                                        style={{ width: '100%', padding: '0.6rem', borderRadius: '10px', border: '1px solid #D1D5DB', fontSize: '0.9rem', fontWeight: '700' }}
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.6rem',
+                                            borderRadius: '10px',
+                                            border: formData.unit_of_measure === 'Unidad' ? '1.5px solid #10B981' : '1px solid #D1D5DB',
+                                            backgroundColor: formData.unit_of_measure === 'Kg' ? '#F1F5F9' : '#FFFFFF',
+                                            fontSize: '0.9rem',
+                                            fontWeight: '700'
+                                        }}
                                     />
                                 </div>
                             </div>

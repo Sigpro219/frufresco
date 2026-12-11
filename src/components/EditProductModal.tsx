@@ -17,6 +17,7 @@ import { CATEGORY_MAP } from '@/lib/constants';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
 import { normalizeCatalogSpelling, getSpellingSuggestion, hasSpellingSuggestion } from '@/lib/spellingNormalizer';
+import { validateProductCatalogRules, extractPackagingWeightKg } from '@/lib/products/productValidation';
 
 const TYPICAL_RECIPES = [
     { id: 'ajiaco', label: 'Ajiaco', Icon: Soup },
@@ -306,7 +307,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
             return Number(product.weight_kg);
         }
         if (u === 'kg' || u === 'kilo' || u === 'kilos') {
-            return 0.1;
+            return 1.0;
         }
         const extracted = extractWeight(product.name);
         if (extracted !== null && extracted > 0) {
@@ -1075,6 +1076,14 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (readOnly) return;
+        const validation = validateProductCatalogRules(formData);
+        if (validation.blockingErrors.length > 0) {
+            alert(validation.blockingErrors.join('\n'));
+            return;
+        }
+        if (validation.warnings.length > 0 && !window.confirm(validation.warnings.join('\n\n'))) {
+            return;
+        }
         setLoading(true);
 
         try {
@@ -1156,7 +1165,9 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 }, {}),
                 variants: syncedVariants,
                 iva_rate: formData.iva_rate,
-                weight_kg: formData.weight_kg !== undefined && formData.weight_kg !== null ? Number(formData.weight_kg) : (formData.unit_of_measure?.toLowerCase() === 'unidad' ? 1.0 : 0.1),
+                weight_kg: formData.unit_of_measure?.toLowerCase() === 'unidad'
+                    ? (formData.weight_kg !== undefined && formData.weight_kg !== null ? Number(formData.weight_kg) : 0.3)
+                    : 1.0,
                 display_name: formData.display_name ? normalizeCatalogSpelling(formData.display_name) : formData.display_name,
                 web_unit: finalWebUnit,
                 web_conversion_factor: finalFactor,
@@ -1662,7 +1673,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                     if (newUnit === 'Kg') {
                                                         newWeight = 1.0;
                                                     } else {
-                                                        newWeight = (formData.weight_kg !== undefined && formData.weight_kg > 0 && formData.weight_kg !== 1.0) ? formData.weight_kg : 0.3;
+                                                        const extracted = extractPackagingWeightKg(formData.name);
+                                                        newWeight = (formData.weight_kg !== undefined && formData.weight_kg > 0 && formData.weight_kg !== 1.0)
+                                                            ? formData.weight_kg
+                                                            : (extracted ?? 0.3);
                                                     }
                                                     setFormData({ ...formData, unit_of_measure: newUnit, weight_kg: newWeight });
                                                 }}

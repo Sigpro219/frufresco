@@ -2328,9 +2328,14 @@ En el Maestro de SKU (`EditProductModal.tsx`), la parametrización de compra y d
    - **Objetivo:** Impide que operarios registren valores erróneos como `0.3 kg` para un kilo de acelga o calabaza.
 
 2. **Productos Discretos / Empacados (`unit_of_measure = 'Unidad'`):**
-   - **Naturaleza:** Abarrotes, botellas (aceite de oliva, vinagre), salsas, frascos, cubetas de huevos, lácteos envasados y bandejas de germinados/microgreens.
+   - **Naturaleza:** Abarrotes, botellas (aceite de oliva, vinagre, vino), salsas, frascos, cubetas de huevos, lácteos envasados (leches, cremas, sueros) y bandejas de germinados/microgreens.
    - **Comportamiento en UI:** El campo se rotula activamente como **"Peso Unit. (kg)"**, con borde resaltado verde esmeralda y badge visible `DESPACHO`.
    - **Mandato Logístico:** El usuario **debe ingresar el peso real en báscula** de 1 unidad física (ej. botella de aceite de oliva = `0.300 kg`, cubeta de huevos x 30 = `1.800 kg`). Este valor es el multiplicador crítico que rige la cubicación vehicular y el cálculo del flete en las rutas de reparto.
+   - **Poka-Yoke de Prevención en Catálogo (`CreateProductModal.tsx`, `EditProductModal.tsx`, `admin/master/products/page.tsx` y `src/lib/products/productValidation.ts`):**
+     1. **Unidades Canónicas:** `CreateProductModal.tsx` usa exclusivamente `['Kg', 'Unidad']`, con `weight_kg = 1.0` bloqueado cuando `unit_of_measure === 'Kg'` (erradica `0.1` / `0.5` heredados).
+     2. **Anti-`Kg` en Empacados/Líquidos:** Si el nombre contiene tokens inequívocos con frontera de palabra (`\b(ml|cc|lt|lts|litro|litros|botella|vino|leche|aceite|frasco|lata|bidon|bidón|cubeta|sobre|bandeja)\b`, o `LA`, o `jugo`/`zumo` con medida discreta y excluyendo `FR` / `DE` granel), auto-sugiere `'Unidad'` y exige confirmación explícita para guardar como `'Kg'`.
+     3. **Peso Real en `'Unidad'`:** `extractPackagingWeightKg` parsea `ml`, `cc`, `lt`/`litro`, `g`/`gr` y `kg` (con `,` o `.`) como sugerencia editable; prohíbe `weight_kg <= 0`, y exige confirmación si `weight_kg` es `0.1` o `0.3` sin coincidir con el peso del nombre (no bloquea hierbas/brotes reales de `100 gr`).
+     4. **Candado Obligatorio de Célula y Sublista:** Prohíbe crear o guardar activo (`is_active = true`) cualquier SKU (incluyendo Carga Masiva Excel) con `buying_team` o `purchase_sublist` vacíos.
 
 #### 9.8.2 Protocolo Gemba de Saneamiento de Pesos en Bodega
 Para subsanar registros históricos de abarrotes configurados erróneamente en `Kg` o con pesos ficticios (ej. cubetas de huevos a 0,1 kg):
@@ -21851,3 +21856,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Limpiar `<input type="date">` en `/ops/control-caja` no dispara peticiones `HTTP 400`.
   - **GC-2:** En `/ops/compras`, `Ayer` y `?date=YYYY-MM-DD` cargan la jornada solicitada; los chips de comprador muestran `(0)` cuando no hay tareas en esa fecha; `Mañana` no parpadea la caja de `Hoy`.
   - **GC-3:** `runConsolidation` nunca ejecuta `DELETE` sobre `procurement_tasks` cuando `totals` está vacío para la fecha; el banner de sobregiro incluye botón **`Cambiar a Crédito`** funcional; `npx.cmd tsc --noEmit` (`EXIT 0`) y `npm.cmd run audit:dates` (`0` violaciones).
+
+---
+
+### Escenario 597: Semáforo Andon de 3 Estados en `/ops/picking` (`ESCASO` vs `EN TRÁNSITO` vs `SIN STOCK`), Realtime de Compras/Despachos y Acotamiento Temporal
+- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto del Gemba:**
+  - En `/ops/picking`, los ítems sin stock en bodega (`ownStock <= 0 && familyStock <= 0`) mezclaban visualmente `SIN_COMPRAR` con `EN_RUTA`/`EN_MUELLE` bajo el mismo badge ámbar en `PickingTrayList.tsx:309-323` y `PickingConfirmPanel.tsx:223-244`; además, `usePickingCockpitData.ts` no escuchaba `purchases`/`pickup_dispatches` en Realtime y tanto `usePickingCockpitData.ts` como `truckRiskServerLoader.ts` consultaban `purchases`/`pickup_dispatches` sin ventana temporal, arrastrando compras viejas como falsos positivos de tránsito.
+- **Contrato Técnico:**
+  1. **Diferenciación Visual de 3 Niveles (`PickingTrayList.tsx` + `PickingConfirmPanel.tsx`):**
+     - **Rojo (`ESCASO EN PLAZA`, `#EF4444`):** Cuando `item.plazaShortage` está activo (o `supplyStage.stage === 'ESCASO_EN_PLAZA'`), mostrar alerta roja `ESCASO EN PLAZA`.
+     - **Ámbar (`EN TRÁNSITO`, `#F59E0B`):** Únicamente cuando `!item.plazaShortage` y `item.supplyStage.stage` está en `['EN_MUELLE', 'EN_RUTA', 'SIN_RECOGER']`, mostrar badge ámbar `EN TRÁNSITO · {label} · {responsible}` en `PickingTrayList.tsx` y panel ámbar `En tránsito: {label}` en `PickingConfirmPanel.tsx`.
+     - **Neutro / Pizarra (`SIN STOCK`, `#94A3B8`):** Cuando `!item.plazaShortage` y `item.supplyStage.stage === 'SIN_COMPRAR'`, renderizar badge/panel neutro pizarra (`SIN STOCK · {label}`) en lugar de ámbar o rojo.
+  2. **Realtime en Vivo (`usePickingCockpitData.ts` + Migración SQL):**
+     - Crear migración idempotente `supabase/migrations/20261211054000_enable_realtime_purchases.sql` para añadir `public.purchases` a la publicación `supabase_realtime`.
+     - En `usePickingCockpitData.ts` (canal `'picking-dual-board-realtime'`), añadir suscripciones `postgres_changes` (`event: '*'`) sobre `purchases` y `pickup_dispatches` con el mismo debounce de `350 ms`.
+  3. **Acotamiento Temporal `America/Bogota` (`usePickingCockpitData.ts` + `truckRiskServerLoader.ts`):**
+     - Calcular `shiftStartIso = getBogotaDayRangeUtcIso(addBogotaDays(targetOpDate, -1)).startUtcIso` (usando `@/lib/dateUtils`).
+     - Filtrar `purchases` con `.gte('created_at', shiftStartIso)` y `pickup_dispatches` con `.gte('assigned_at', shiftStartIso)` en ambos módulos.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** En `PickingTrayList.tsx` y `PickingConfirmPanel.tsx`, `SIN_COMPRAR` se renderiza en tono neutro pizarra (`SIN STOCK`), `EN_MUELLE | EN_RUTA | SIN_RECOGER` en ámbar (`EN TRÁNSITO`), y `plazaShortage` en rojo (`ESCASO EN PLAZA`).
+  - **GC-2:** `usePickingCockpitData.ts` escucha `purchases` y `pickup_dispatches` en `picking-dual-board-realtime` y existe `supabase/migrations/20261211054000_enable_realtime_purchases.sql`.
+  - **GC-3:** `purchases` (`.gte('created_at', shiftStartIso)`) y `pickup_dispatches` (`.gte('assigned_at', shiftStartIso)`) están acotados a `targetOpDate` tanto en `usePickingCockpitData.ts` como en `truckRiskServerLoader.ts`; `npx.cmd tsc --noEmit` (`EXIT 0`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).

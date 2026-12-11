@@ -14,6 +14,7 @@ import { CATEGORY_MAP } from '@/lib/constants';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { validateProductCatalogRules } from '@/lib/products/productValidation';
 import { 
     Plus, 
     FileDown, 
@@ -638,6 +639,14 @@ export default function MasterProductsPage() {
         const currentProduct = products.find(p => p.id === id);
         if (currentProduct && currentProduct[field] === value) return;
 
+        if (field === 'is_active' && value === true && currentProduct) {
+            const v = validateProductCatalogRules({ ...currentProduct, is_active: true });
+            if (v.blockingErrors.length > 0) {
+                showToast(`No se puede activar "${currentProduct.name}": ${v.blockingErrors.join(' ')}`, 'error');
+                return;
+            }
+        }
+
         // Validación de unicidad para campos clave del maestro
         if (field === 'sku' || field === 'name') {
             const duplicate = products.find(p => p.id !== id && p[field]?.toString().toLowerCase() === value?.toString().toLowerCase());
@@ -1011,7 +1020,10 @@ export default function MasterProductsPage() {
                         };
 
                         const requires_label = (row.Requiere_Etiqueta || row.requires_label) === 'SI' || (row.Requiere_Etiqueta || row.requires_label) === true;
-                        const weight_kg = parseNum(row.Peso_Logistico_Kg || row.Peso_Kg || row.weight_kg, (row.Unidad || row.unit_of_measure)?.toString().toLowerCase() === 'unidad' ? 1.0 : 0.1);
+                        const rawBulkUnit = (row.Unidad || row.unit_of_measure || 'Kg').toString().trim().toLowerCase();
+                        const weight_kg = rawBulkUnit === 'unidad'
+                            ? parseNum(row.Peso_Logistico_Kg || row.Peso_Kg || row.weight_kg, 0.3)
+                            : 1.0;
 
                         return {
                             id,
@@ -1051,6 +1063,18 @@ export default function MasterProductsPage() {
                             pricing_model_prices
                         };
                     });
+
+                const bulkErrors: string[] = [];
+                for (const item of productsToInsert) {
+                    const v = validateProductCatalogRules(item);
+                    if (v.blockingErrors.length > 0) {
+                        bulkErrors.push(`${item.name || item.sku}: ${v.blockingErrors[0]}`);
+                    }
+                }
+                if (bulkErrors.length > 0) {
+                    showToast(`Carga bloqueada (${bulkErrors.length} filas inválidas): ${bulkErrors.slice(0, 3).join(' | ')}`, 'error');
+                    return;
+                }
 
                 // Cargar en bloques de 100 con manejo inteligente de onConflict
                 const chunkSize = 100;
