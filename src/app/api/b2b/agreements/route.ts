@@ -1,30 +1,28 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
+import { getBogotaDateString } from '@/lib/dateUtils';
 
-export const revalidate = 0; // Dynamic route
-
-const getBogotaDateStr = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+export const revalidate = 0;
 
 export async function GET(request: Request) {
     try {
         const { searchParams } = new URL(request.url);
         const clientId = searchParams.get('clientId');
+        const branchId = searchParams.get('branchId');
 
-        if (!clientId) {
-            return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
+        const access = await verifyB2BClientAccess(request, clientId, { branchId });
+        if (!access.ok) {
+            return NextResponse.json({ error: access.error, agreements: [], pricesMap: {} }, { status: access.status });
         }
 
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-        const supabase = createClient(supabaseUrl, serviceKey);
+        const supabase = access.supabaseAdmin;
+        const targetClientId = access.effectiveProfileId;
+        const todayBogota = getBogotaDateString();
 
-        const todayBogota = getBogotaDateStr();
-
-        // 1. Fetch Client Profile to identify parent_id and active_master_agreement_id
         const { data: currentProfile } = await supabase
             .from('profiles')
             .select('id, parent_id, logistics_data')
-            .eq('id', clientId)
+            .eq('id', targetClientId)
             .maybeSingle();
 
         const parentId = currentProfile?.parent_id || null;
@@ -38,7 +36,6 @@ export async function GET(request: Request) {
             parentProfile = pData;
         }
 
-        // Helper to query quotes with products
         const fetchQuoteWithItems = async (filterCol: string, filterVal: string) => {
             const { data: quotesData } = await supabase
                 .from('quotes')
@@ -46,7 +43,7 @@ export async function GET(request: Request) {
                     *,
                     quote_items(
                         *,
-                        products(id, name, name_en, unit_of_measure, image_url, sku, category, is_active)
+                        products(id, accounting_id, name, name_en, unit_of_measure, image_url, category, is_active)
                     )
                 `)
                 .eq(filterCol, filterVal)
@@ -56,21 +53,20 @@ export async function GET(request: Request) {
         };
 
         // Level 1: Individual branch/client agreement
-        let activeQuotes = await fetchQuoteWithItems('client_id', clientId);
+        let activeQuotes = await fetchQuoteWithItems('client_id', targetClientId);
 
         // Level 2: Parent matrix agreement (if no individual agreement exists)
         if (activeQuotes.length === 0 && parentId) {
             activeQuotes = await fetchQuoteWithItems('client_id', parentId);
         }
 
-        // Level 3: Master shared agreement (Nutresa, Colsubsidio, General Quincenal, General Mensual)
+        // Level 3: Master shared agreement
         if (activeQuotes.length === 0) {
             let masterId = currentProfile?.logistics_data?.active_master_agreement_id
-                        || parentProfile?.logistics_data?.active_master_agreement_id;
+                || parentProfile?.logistics_data?.active_master_agreement_id;
 
-            // Check special_agreement_model_clients
             if (!masterId) {
-                const targetIds = [clientId, parentId].filter(Boolean);
+                const targetIds = [targetClientId, parentId].filter(Boolean);
                 const { data: modelRow } = await supabase
                     .from('special_agreement_model_clients')
                     .select('model_id')
@@ -90,7 +86,6 @@ export async function GET(request: Request) {
                 }
             }
 
-            // Check app_settings agreement_clients fallback
             if (!masterId) {
                 const { data: sharedSettings } = await supabase
                     .from('app_settings')
@@ -101,7 +96,7 @@ export async function GET(request: Request) {
                     for (const item of sharedSettings) {
                         try {
                             const linkedIds: string[] = JSON.parse(item.value || '[]');
-                            if (linkedIds.includes(clientId) || (parentId && linkedIds.includes(parentId))) {
+                            if (linkedIds.includes(targetClientId) || (parentId && linkedIds.includes(parentId))) {
                                 masterId = item.key.replace('agreement_clients:', '');
                                 break;
                             }
@@ -115,7 +110,6 @@ export async function GET(request: Request) {
             if (masterId) {
                 const masterQuotes = await fetchQuoteWithItems('id', masterId);
                 if (masterQuotes.length > 0) {
-                    // Enrich master quote with dates & metadata from special_agreement_models
                     const { data: specialModel } = await supabase
                         .from('special_agreement_models')
                         .select('name, start_date, valid_until')
@@ -130,7 +124,7 @@ export async function GET(request: Request) {
                             ...mq,
                             start_date: useSpecial ? (specialModel?.start_date || mq.start_date) : mq.start_date,
                             valid_until: useSpecial ? specialModel!.valid_until : mq.valid_until,
-                            model_snapshot_name: mq.model_snapshot_name || specialModel?.name || `Acuerdo ${mq.quote_number}`
+                            model_snapshot_name: mq.model_snapshot_name || specialModel?.name || `Acuerdo ${mq.quote_number}`,
                         };
                     });
                 }
@@ -150,7 +144,7 @@ export async function GET(request: Request) {
             agreements: activeQuotes,
             pricesMap,
             todayBogota,
-            isMasterAgreement: Boolean(activeQuotes.length > 0 && !activeQuotes[0].client_id)
+            isMasterAgreement: Boolean(activeQuotes.length > 0 && !activeQuotes[0].client_id),
         });
     } catch (err: any) {
         console.error('Unexpected error in B2B agreements API:', err);

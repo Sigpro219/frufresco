@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { isStaffB2BAuthorized } from '@/lib/b2b/b2bAuthServer';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL || '');
@@ -49,13 +50,7 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: 'Error al comprobar rol' }, { status: 403 });
         }
 
-        const isSuperAdmin = ['admin', 'sys_admin'].includes(callerProfile.role);
-        const perms = callerProfile.custom_permissions || [];
-        const hasClientEditPerm = isSuperAdmin || 
-            callerProfile.role === 'LIDER DE CARTERA' ||
-            perms.some((p: string) => !p.startsWith('-') && (p.includes('admin.clients') || p.includes('admin.commercial.clients') || p.includes('*')));
-
-        if (!hasClientEditPerm) {
+        if (!isStaffB2BAuthorized(callerProfile)) {
             return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
         }
 
@@ -107,13 +102,7 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: 'Error al comprobar rol de administrador' }, { status: 403 });
         }
 
-        const isSuperAdmin = ['admin', 'sys_admin'].includes(callerProfile.role);
-        const perms = callerProfile.custom_permissions || [];
-        const hasClientEditPerm = isSuperAdmin || 
-            callerProfile.role === 'LIDER DE CARTERA' ||
-            perms.some((p: string) => !p.startsWith('-') && (p.includes('admin.clients') || p.includes('admin.commercial.clients') || p.includes('*')));
-
-        if (!hasClientEditPerm) {
+        if (!isStaffB2BAuthorized(callerProfile)) {
             return NextResponse.json({ error: 'No tienes permisos para realizar esta operación' }, { status: 403 });
         }
 
@@ -169,6 +158,19 @@ export async function POST(request: Request) {
             console.error('Error al actualizar tabla profiles:', updateError);
             return NextResponse.json({ error: `Usuario creado, pero no se pudo actualizar el perfil: ${updateError.message}` }, { status: 500 });
         }
+
+        // 7. Registrar membresía canónica en b2b_client_memberships (compatibilidad N:M)
+        await supabase
+            .from('b2b_client_memberships')
+            .upsert({
+                user_id: newUser.user.id,
+                profile_id: profileId,
+                b2b_role: 'branch_buyer',
+                can_order: true,
+                scope: 'self',
+                is_active: true,
+                created_by: user.id,
+            }, { onConflict: 'user_id,profile_id' });
 
         return NextResponse.json({
             success: true,

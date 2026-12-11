@@ -1,41 +1,20 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 
 export const dynamic = 'force-dynamic';
 
-function getSupabaseAdmin() {
-    const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
-    const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL || '');
-    const supabaseServiceKey = sanitize(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '');
-    if (!supabaseUrl || !supabaseServiceKey) {
-        throw new Error('Credenciales de Supabase no configuradas en el entorno');
-    }
-    return createClient(supabaseUrl, supabaseServiceKey);
-}
-
 export async function GET(request: Request) {
     try {
-        const supabaseAdmin = getSupabaseAdmin();
         const { searchParams } = new URL(request.url);
         const clientId = searchParams.get('clientId');
+        const branchId = searchParams.get('branchId');
 
-        if (!clientId) {
-            return NextResponse.json({ error: 'clientId parameter is required' }, { status: 400 });
+        const access = await verifyB2BClientAccess(request, clientId, { branchId });
+        if (!access.ok) {
+            return NextResponse.json({ error: access.error, invoices: [] }, { status: access.status });
         }
 
-        // Fetch profiles if hierarchy check is needed
-        const { data: clientProfile } = await supabaseAdmin
-            .from('profiles')
-            .select('id, parent_id')
-            .eq('id', clientId)
-            .single();
-
-        const clientIds = [clientId];
-        if (clientProfile?.parent_id) {
-            clientIds.push(clientProfile.parent_id);
-        }
-
-        const { data: orders, error } = await supabaseAdmin
+        const { data: orders, error } = await access.supabaseAdmin
             .from('orders')
             .select(`
                 *,
@@ -47,12 +26,12 @@ export async function GET(request: Request) {
                     unit_price,
                     unit,
                     nickname,
-                    products(id, name, name_en, unit_of_measure, sku)
+                    products(id, accounting_id, name, name_en, unit_of_measure)
                 )
             `)
-            .in('profile_id', clientIds)
+            .in('profile_id', access.targetProfileIds)
             .order('created_at', { ascending: false })
-            .limit(20);
+            .limit(30);
 
         if (error) {
             console.error('Error fetching B2B invoices:', error);

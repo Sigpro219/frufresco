@@ -19,8 +19,10 @@ import {
     TrendingUp,
     ClipboardList,
     Handshake,
-    CalendarDays
+    CalendarDays,
+    KeyRound
 } from 'lucide-react';
+import B2BAccessManagerTab from '@/components/B2BAccessManagerTab';
 
 function SubtabSkeleton({ title }: { title: string }) {
     return (
@@ -284,6 +286,27 @@ export default function CommercialPage() {
                     >
                         <CalendarDays size={18} strokeWidth={1.5} style={{ color: activeMainTab === 'daily-monitor' ? THEME.colors.primary : THEME.colors.textSecondary }} /> Monitor Diario BI
                     </button>
+
+                    <button 
+                        onClick={() => handleSelectMainTab('b2b-access')}
+                        style={{
+                            padding: '1rem 0',
+                            border: 'none',
+                            background: 'transparent',
+                            color: activeMainTab === 'b2b-access' ? THEME.colors.textMain : THEME.colors.textSecondary,
+                            fontWeight: activeMainTab === 'b2b-access' ? '700' : '500',
+                            fontSize: '0.95rem',
+                            cursor: 'pointer',
+                            borderBottom: activeMainTab === 'b2b-access' ? `3px solid ${THEME.colors.primary}` : '3px solid transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            transition: 'all 0.2s',
+                            fontFamily: THEME.typography?.fontFamilyMain || 'var(--font-outfit), sans-serif'
+                        }}
+                    >
+                        <KeyRound size={18} strokeWidth={1.5} style={{ color: activeMainTab === 'b2b-access' ? THEME.colors.primary : THEME.colors.textSecondary }} /> Accesos Portal B2B
+                    </button>
                 </div>
             </div>
 
@@ -453,6 +476,12 @@ export default function CommercialPage() {
             {activeMainTab === 'daily-monitor' && (
                 <div style={{ minHeight: 'calc(100vh - 140px)', padding: '0 2rem' }}>
                     <CommercialDailyMonitorView />
+                </div>
+            )}
+
+            {activeMainTab === 'b2b-access' && (
+                <div style={{ minHeight: 'calc(100vh - 140px)' }}>
+                    <B2BAccessManagerTab />
                 </div>
             )}
         </main>

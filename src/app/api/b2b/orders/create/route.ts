@@ -1,0 +1,210 @@
+import { NextResponse } from 'next/server';
+import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
+import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
+import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { getBogotaDateString } from '@/lib/dateUtils';
+
+export const dynamic = 'force-dynamic';
+
+interface B2BOrderCreateItem {
+    product_id: string;
+    quantity: number;
+    unit?: string;
+    variant_label?: string | null;
+}
+
+export async function POST(request: Request) {
+    try {
+        const body = await request.json();
+        const clientId = String(body.clientId || '').trim();
+        const deliveryDate = String(body.deliveryDate || '').trim();
+        const rawItems: B2BOrderCreateItem[] = Array.isArray(body.items) ? body.items : [];
+        const purchaseOrderNumber = body.purchaseOrderNumber ? String(body.purchaseOrderNumber).trim() : '';
+        const specialNotesInput = body.specialNotes ? String(body.specialNotes).trim() : '';
+
+        // 1. Verificar sesión, pertenencia y permiso can_order === true
+        const access = await verifyB2BClientAccess(request, clientId, { requireOrderPermission: true });
+        if (!access.ok) {
+            return NextResponse.json({ error: access.error }, { status: access.status });
+        }
+
+        const items = rawItems.filter(it => it && it.product_id && Number(it.quantity) > 0);
+        if (!deliveryDate || items.length === 0) {
+            return NextResponse.json({ error: 'Debes seleccionar fecha de entrega y al menos un producto con cantidad válida' }, { status: 400 });
+        }
+
+        const supabaseAdmin = access.supabaseAdmin;
+        const targetProfileId = access.effectiveProfileId;
+
+        // 2. Resolver tarifas oficiales y reglas de acuerdo en servidor
+        const pricingRes = await resolveAgreementPricingServer(
+            targetProfileId,
+            deliveryDate,
+            'B2B',
+            getBogotaDateString()
+        );
+
+        if (pricingRes.status !== 200 || !pricingRes.data?.success) {
+            return NextResponse.json({ error: pricingRes.data?.error || 'No se pudieron validar las tarifas del acuerdo' }, { status: 500 });
+        }
+
+        const pricing = pricingRes.data;
+        if (pricing.isUnpricedNoAgreement) {
+            return NextResponse.json({
+                error: 'Tu cuenta no tiene acuerdo comercial vigente para realizar pedidos en línea. Contacta a tu asesor comercial.',
+                code: 'NO_ACTIVE_AGREEMENT',
+            }, { status: 422 });
+        }
+
+        const contractPrices: Record<string, number> = pricing.contractPrices || {};
+        const allowOffAgreement = Boolean(pricing.allowOffAgreementPurchases);
+
+        // 3. Cargar metadatos físicos de productos para calcular peso real en servidor
+        const productIds = Array.from(new Set(items.map(i => i.product_id)));
+        const [{ data: productsData }, { data: targetProfile }] = await Promise.all([
+            supabaseAdmin
+                .from('products')
+                .select('id, name, unit_of_measure, weight_kg')
+                .in('id', productIds),
+            supabaseAdmin
+                .from('profiles')
+                .select('id, address, address_main, company_name')
+                .eq('id', targetProfileId)
+                .maybeSingle(),
+        ]);
+
+        const prodMap = new Map<string, any>();
+        (productsData || []).forEach((p: any) => prodMap.set(p.id, p));
+
+        const agreedItems: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number }> = [];
+        const offAgreementItems: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number; name: string }> = [];
+
+        for (const item of items) {
+            const prod = prodMap.get(item.product_id);
+            const agreedPrice = Number(contractPrices[item.product_id] || 0);
+            const unit = item.unit || prod?.unit_of_measure || 'Kg';
+            const lineWeightKg = computeLineWeightKg({
+                quantity: Number(item.quantity),
+                billingUnit: unit,
+                productUnitOfMeasure: prod?.unit_of_measure || unit,
+                productWeightKg: prod?.weight_kg ?? null,
+            });
+
+            if (agreedPrice > 0) {
+                agreedItems.push({
+                    ...item,
+                    unit,
+                    unit_price: agreedPrice,
+                    weight_kg: lineWeightKg,
+                });
+            } else {
+                offAgreementItems.push({
+                    ...item,
+                    unit,
+                    unit_price: 0,
+                    weight_kg: lineWeightKg,
+                    name: prod?.name || item.product_id,
+                });
+            }
+        }
+
+        if (offAgreementItems.length > 0 && !allowOffAgreement) {
+            return NextResponse.json({
+                error: `Los siguientes productos no hacen parte de tu acuerdo comercial vigente y tu cuenta no permite compras fuera de convenio: ${offAgreementItems.map(i => i.name).join(', ')}`,
+                code: 'OFF_AGREEMENT_BLOCKED',
+                offAgreementProducts: offAgreementItems.map(i => ({ product_id: i.product_id, name: i.name })),
+            }, { status: 422 });
+        }
+
+        const shippingAddr = targetProfile?.address || targetProfile?.address_main || 'Dirección registrada';
+        const noteParts = ['[ORIGIN: web_b2b]'];
+        if (purchaseOrderNumber) noteParts.push(`OC: ${purchaseOrderNumber}`);
+        if (specialNotesInput) noteParts.push(specialNotesInput);
+        const baseNotes = noteParts.join(' | ');
+
+        let primaryOrder: any = null;
+        let splitOrder: any = null;
+
+        const insertOrderWithItems = async (
+            orderItemsList: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number }>,
+            logisticsData?: Record<string, any> | null,
+            extraNote?: string
+        ) => {
+            const subtotal = orderItemsList.reduce((acc, it) => acc + (Number(it.quantity) * Number(it.unit_price)), 0);
+            const totalWeightKg = Math.round(orderItemsList.reduce((acc, it) => acc + it.weight_kg, 0) * 1000) / 1000;
+
+            const { data: createdOrder, error: orderErr } = await supabaseAdmin
+                .from('orders')
+                .insert({
+                    profile_id: targetProfileId,
+                    type: 'b2b',
+                    status: 'pending_approval',
+                    origin_source: 'web_b2b',
+                    delivery_date: deliveryDate,
+                    shipping_address: shippingAddr,
+                    subtotal,
+                    total: subtotal,
+                    total_weight_kg: totalWeightKg,
+                    special_notes: extraNote ? `${baseNotes} | ${extraNote}` : baseNotes,
+                    ...(logisticsData ? { logistics_data: logisticsData } : {}),
+                })
+                .select('id, sequence_id, total')
+                .single();
+
+            if (orderErr || !createdOrder) {
+                throw new Error(orderErr?.message || 'Error creando orden');
+            }
+
+            const rowsToInsert = orderItemsList.map(it => ({
+                order_id: createdOrder.id,
+                product_id: it.product_id,
+                quantity: Number(it.quantity),
+                unit: it.unit || 'Kg',
+                unit_price: it.unit_price,
+                variant_label: it.variant_label || null,
+                nickname: it.variant_label || null,
+            }));
+
+            const { error: itemsErr } = await supabaseAdmin.from('order_items').insert(rowsToInsert);
+            if (itemsErr) {
+                throw new Error(itemsErr.message);
+            }
+
+            return createdOrder;
+        };
+
+        if (agreedItems.length > 0) {
+            primaryOrder = await insertOrderWithItems(agreedItems, null);
+        }
+
+        if (offAgreementItems.length > 0) {
+            const splitLogistics = {
+                is_off_agreement_split: true,
+                parent_order_id: primaryOrder?.id || null,
+                unpriced_reason: 'OFF_AGREEMENT_ITEM',
+            };
+            const createdOff = await insertOrderWithItems(
+                offAgreementItems,
+                splitLogistics,
+                'DESPACHADO SIN PRECIO (Fuera de acuerdo)'
+            );
+            if (!primaryOrder) {
+                primaryOrder = createdOff;
+            } else {
+                splitOrder = createdOff;
+            }
+        }
+
+        return NextResponse.json({
+            success: true,
+            orderId: primaryOrder.id,
+            sequenceId: primaryOrder.sequence_id || null,
+            splitOrderId: splitOrder?.id || null,
+            splitSequenceId: splitOrder?.sequence_id || null,
+            total: Number(primaryOrder.total || 0),
+        }, { status: 201 });
+    } catch (err: any) {
+        console.error('Error en POST /api/b2b/orders/create:', err);
+        return NextResponse.json({ error: err.message || 'Error interno al radicar pedido' }, { status: 500 });
+    }
+}

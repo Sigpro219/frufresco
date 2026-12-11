@@ -100,6 +100,10 @@ export default function B2BDashboard() {
     const [isLoadingAgreements, setIsLoadingAgreements] = useState(false);
     const [simulatedClientId, setSimulatedClientId] = useState<string>('');
     const [simulatedProfiles, setSimulatedProfiles] = useState<any[]>([]);
+    const [isStaffInspector, setIsStaffInspector] = useState<boolean>(false);
+    const [b2bMemberships, setB2bMemberships] = useState<any[]>([]);
+    const [selectedBranchId, setSelectedBranchId] = useState<string>('');
+    const [cratesInfo, setCratesInfo] = useState<{ crateBalance: number; needsCrates: boolean }>({ crateBalance: 0, needsCrates: true });
     const [historicalOrders, setHistoricalOrders] = useState<any[]>([]);
     const [selectedHistoricalOrderId, setSelectedHistoricalOrderId] = useState<string>('');
     const [agreementPricesMap, setAgreementPricesMap] = useState<Record<string, number>>({});
@@ -151,9 +155,39 @@ export default function B2BDashboard() {
         fetchScarcity();
     }, []);
 
-    const activeProfile = simulatedClientId 
-        ? (simulatedProfiles.find(p => p.id === simulatedClientId) || profile) 
-        : profile;
+    const activeMembership = useMemo(() => {
+        if (!b2bMemberships || b2bMemberships.length === 0) return null;
+        return b2bMemberships.find((m: any) => m.profile_id === simulatedClientId) || b2bMemberships[0];
+    }, [b2bMemberships, simulatedClientId]);
+
+    const activeProfile = useMemo(() => {
+        if (isStaffInspector) {
+            return simulatedProfiles.find(p => p.id === simulatedClientId) || null;
+        }
+        if (activeMembership) {
+            return {
+                ...profile,
+                id: activeMembership.profile_id,
+                company_name: activeMembership.company_name,
+                nit: activeMembership.nit,
+                is_corporate_parent: activeMembership.is_corporate_parent,
+                parent_id: activeMembership.parent_id,
+            };
+        }
+        return profile;
+    }, [isStaffInspector, simulatedProfiles, simulatedClientId, activeMembership, profile]);
+
+    const canOrder = useMemo(() => {
+        if (isStaffInspector) return false;
+        if (activeMembership) return Boolean(activeMembership.can_order);
+        return profile?.role === 'b2b_client';
+    }, [isStaffInspector, activeMembership, profile?.role]);
+
+    const getAuthHeaders = async () => {
+        const { data: { session } } = await supabase.auth.getSession();
+        const token = session?.access_token;
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
 
     const searchDropdownResults = useMemo(() => {
         if (!searchTerm || searchTerm.trim().length < 1) return [];
@@ -282,41 +316,49 @@ export default function B2BDashboard() {
         return () => { isMounted.current = false; };
     }, []);
 
-    // Fetch simulated profiles for B2B testing/onboarding — Restringido exclusivamente a las 3 sucursales del plan piloto
+    // Cargar membresías B2B reales y Modo Inspector Staff (cero datos piloto/mockeados)
     useEffect(() => {
-        const fetchSimProfiles = async () => {
+        if (!user) return;
+        let cancelled = false;
+        const loadB2BContext = async () => {
             try {
-                // 1. Try fetching via API route to bypass browser RLS constraints
-                const res = await fetch('/api/b2b/pilot-profiles');
-                if (res.ok) {
-                    const json = await res.json();
-                    if (json.profiles && json.profiles.length > 0 && isMounted.current) {
-                        setSimulatedProfiles(json.profiles);
-                        return;
+                const headers = await getAuthHeaders();
+                const res = await fetch('/api/b2b/memberships?me=true', { headers });
+                if (!res.ok || cancelled) return;
+                const json = await res.json();
+                if (cancelled || !isMounted.current) return;
+
+                const staffFlag = Boolean(json.isStaffInspector);
+                const memberships: any[] = Array.isArray(json.memberships) ? json.memberships : [];
+                setIsStaffInspector(staffFlag);
+                setB2bMemberships(memberships);
+
+                if (staffFlag) {
+                    const params = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+                    const inspectId = params?.get('inspectClientId') || '';
+                    const clientsRes = await fetch('/api/b2b/memberships', { headers });
+                    if (clientsRes.ok && isMounted.current) {
+                        const clientsJson = await clientsRes.json();
+                        const realClients: any[] = clientsJson.clients || [];
+                        setSimulatedProfiles(realClients);
+                        if (inspectId) {
+                            setSimulatedClientId(inspectId);
+                        } else if (realClients.length > 0 && !simulatedClientId) {
+                            setSimulatedClientId(realClients[0].id);
+                        }
                     }
+                } else if (memberships.length > 0) {
+                    setSimulatedClientId(memberships[0].profile_id);
+                } else if (profile && profile.role !== 'b2b_client') {
+                    router.push('/');
                 }
             } catch (e) {
-                console.warn('API pilot profiles fetch failed, trying direct Supabase query:', e);
-            }
-
-            // 2. Direct Supabase Fallback
-            const pilotIds = [
-                'dc3bd32e-32dd-4a35-934f-f5816ea576e0', // Yanuba Cedritos 150
-                'a9f31891-7278-49ea-8ee8-2252fdb44ec1', // El Corral Gourmet Floresta
-                'b7458b9c-f512-4063-847d-1c29991c15ff'  // CESNE Policía
-            ];
-            const { data } = await supabase
-                .from('profiles')
-                .select('id, company_name, nit, parent_id, allow_off_agreement_purchases, override_parent_off_agreement')
-                .in('id', pilotIds)
-                .order('company_name');
-
-            if (data && isMounted.current) {
-                setSimulatedProfiles(data);
+                console.warn('Error cargando contexto B2B:', e);
             }
         };
-        fetchSimProfiles();
-    }, []);
+        loadB2BContext();
+        return () => { cancelled = true; };
+    }, [user?.id, profile?.role]);
 
     // Route Guard to protect B2B Dashboard
     useEffect(() => {
@@ -665,6 +707,8 @@ export default function B2BDashboard() {
 
             try {
                 const targetProfileId = activeProfile?.id || user.id;
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
 
                 // 1. Fetch Active Commercial Agreement Prices via canonical engine for active branch (F5)
                 let pricesMap: Record<string, number> = {};
@@ -677,7 +721,7 @@ export default function B2BDashboard() {
                             pricesMap = json.contractPrices || {};
                             noAgreementFlag = Boolean(json.isUnpricedNoAgreement);
                         } else {
-                            const fallbackRes = await fetch(`/api/b2b/agreements?clientId=${targetProfileId}`);
+                            const fallbackRes = await fetch(`/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
                             if (fallbackRes.ok) {
                                 const fbJson = await fallbackRes.json();
                                 pricesMap = fbJson.pricesMap || {};
@@ -692,11 +736,11 @@ export default function B2BDashboard() {
                     setIsUnpricedNoAgreement(noAgreementFlag);
                 }
 
-                // 2. Fetch Last 10 Orders via API Endpoint (Bypassing Browser RLS)
+                // 2. Fetch Last Orders via authenticated B2B API
                 let recentOrders: any[] = [];
                 if (targetProfileId) {
                     try {
-                        const res = await fetch(`/api/b2b/orders?clientId=${targetProfileId}`);
+                        const res = await fetch(`/api/b2b/orders?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
                         if (res.ok) {
                             const json = await res.json();
                             recentOrders = json.orders || [];
@@ -757,7 +801,7 @@ export default function B2BDashboard() {
         setOrderItems(prev => prev.filter(item => item.id !== id));
     };
 
-    // Fetch Invoices (Limit 5 most recent orders for active profile)
+    // Fetch Invoices via authenticated API
     useEffect(() => {
         if (activeTab !== 'invoices') return;
 
@@ -770,34 +814,14 @@ export default function B2BDashboard() {
                     return;
                 }
 
-                // 1. Intentar consumo por API backend (Service Role) para evitar bloqueos por RLS
-                const res = await fetch(`/api/b2b/invoices?clientId=${targetProfileId}`);
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/invoices?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
                 if (res.ok) {
                     const json = await res.json();
                     if (isMounted.current) setInvoices(json.invoices || []);
-                } else {
-                    // Fallback directo en cliente
-                    const { data, error } = await supabase
-                        .from('orders')
-                        .select(`
-                            *,
-                            profile:profiles(company_name, nit, address),
-                            order_items(
-                                id,
-                                product_id,
-                                quantity,
-                                unit_price,
-                                unit,
-                                nickname,
-                                products(id, name, name_en, unit_of_measure, sku)
-                            )
-                        `)
-                        .eq('profile_id', targetProfileId)
-                        .order('created_at', { ascending: false })
-                        .limit(20);
-
-                    if (error) throw error;
-                    if (isMounted.current) setInvoices(data || []);
+                } else if (isMounted.current) {
+                    setInvoices([]);
                 }
             } catch (err) {
                 console.error("Error fetching invoices:", err);
@@ -807,9 +831,9 @@ export default function B2BDashboard() {
         };
 
         fetchInvoices();
-    }, [activeTab, activeProfile?.id, user?.id]);
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
 
-    // Fetch Consumption Data
+    // Fetch Consumption Data via authenticated API
     useEffect(() => {
         const targetProfileId = activeProfile?.id || user?.id;
         if (activeTab !== 'consumption' || !targetProfileId) return;
@@ -817,60 +841,15 @@ export default function B2BDashboard() {
         const fetchConsumption = async () => {
             setIsLoadingConsumption(true);
             try {
-                // Consultar a través del API Backend con ServiceRole en Modo Sandbox
-                const res = await fetch(`/api/b2b/consumption?clientId=${targetProfileId}&timeRange=${consumptionTimeRange}`);
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/consumption?clientId=${encodeURIComponent(targetProfileId)}&timeRange=${consumptionTimeRange}${branchQuery}`, { headers: authHeaders });
                 if (res.ok) {
                     const json = await res.json();
                     if (isMounted.current) {
                         setConsumptionHistory(json.history || []);
                         setConsumptionData(json.topProducts || []);
                         setConsumptionKpis(json.kpis || { totalCop: 0, totalKg: 0, totalSavingsCop: 0, avgPrice: 0 });
-                    }
-                } else {
-                    // Fallback directo en cliente si el endpoint responde con error
-                    const { data: ordersData } = await supabase
-                        .from('orders')
-                        .select('id, created_at, delivery_date, total, subtotal, status, profile_id')
-                        .eq('profile_id', targetProfileId)
-                        .neq('status', 'draft')
-                        .neq('status', 'cancelled');
-
-                    if (ordersData && ordersData.length > 0) {
-                        const orderIds = ordersData.map(o => o.id);
-                        const { data: itemsData } = await supabase
-                            .from('order_items')
-                            .select('id, product_id, order_id, quantity, unit_price, nickname, products(id, name, name_en, unit_of_measure, image_url, category)')
-                            .in('order_id', orderIds);
-
-                        if (isMounted.current && itemsData) {
-                            // Compute top products for fallback
-                            const productMap: Record<string, any> = {};
-                            itemsData.forEach((it: any) => {
-                                const p = Array.isArray(it.products) ? it.products[0] : it.products;
-                                const pId = it.product_id || p?.id;
-                                if (!pId) return;
-                                if (!productMap[pId]) {
-                                    productMap[pId] = {
-                                        id: pId,
-                                        name: p?.name || it.nickname || 'Producto Insumo',
-                                        image: p?.image_url || '',
-                                        unit: p?.unit_of_measure || 'Kg',
-                                        totalQuantity: 0,
-                                        ordersCount: 0,
-                                        orderIds: new Set(),
-                                        product: p || { id: pId, name: it.nickname || 'Producto Insumo', unit_of_measure: 'Kg' }
-                                    };
-                                }
-                                productMap[pId].totalQuantity += Number(it.quantity || 0);
-                                productMap[pId].orderIds.add(it.order_id);
-                            });
-                            const top = Object.values(productMap).map((p: any) => ({
-                                ...p,
-                                ordersCount: p.orderIds.size
-                            })).sort((a: any, b: any) => b.totalQuantity - a.totalQuantity);
-
-                            setConsumptionData(top);
-                        }
                     }
                 }
             } catch (err) {
@@ -881,9 +860,9 @@ export default function B2BDashboard() {
         };
 
         fetchConsumption();
-    }, [activeTab, activeProfile?.id, user?.id, consumptionTimeRange]);
+    }, [activeTab, activeProfile?.id, user?.id, consumptionTimeRange, selectedBranchId]);
 
-    // Fetch Agreements
+    // Fetch Agreements via authenticated API
     useEffect(() => {
         const targetProfileId = activeProfile?.id || user?.id;
         if (activeTab !== 'agreements' || !targetProfileId) return;
@@ -891,133 +870,17 @@ export default function B2BDashboard() {
         const fetchAgreements = async () => {
             setIsLoadingAgreements(true);
             try {
-                const effectiveClientId = activeProfile?.parent_id || activeProfile?.id || user?.id;
-                if (effectiveClientId) {
-                    const res = await fetch(`/api/b2b/agreements?clientId=${effectiveClientId}`);
-                    if (res.ok) {
-                        const json = await res.json();
-                        if (json.agreements && isMounted.current) {
-                            setAgreements(json.agreements);
-                            setIsLoadingAgreements(false);
-                            return;
-                        }
-                    }
-                }
-            } catch (e) {
-                console.warn('[agreements] API fetch error, fallback to direct query:', e);
-            }
-
-            try {
-                const clientIds = [targetProfileId];
-                if (activeProfile?.parent_id) {
-                    clientIds.push(activeProfile.parent_id);
-                }
-
-                const { data, error } = await supabase
-                    .from('quotes')
-                    .select(`
-                        *,
-                        pricing_models!model_id(name),
-                        quote_items(
-                            *,
-                            products(id, name, name_en, unit_of_measure, image_url, sku, category)
-                        )
-                    `)
-                    .in('client_id', clientIds)
-                    .eq('status', 'agreement')
-                    .order('created_at', { ascending: false });
-
-                if (error) {
-                    // Retry fallback without pricing_models join if FK relation is omitted
-                    const { data: fallback } = await supabase
-                        .from('quotes')
-                        .select(`
-                            *,
-                            quote_items(
-                                *,
-                                products(id, name, name_en, unit_of_measure, image_url, sku, category)
-                            )
-                        `)
-                        .in('client_id', clientIds)
-                        .eq('status', 'agreement')
-                        .order('created_at', { ascending: false });
-
-                    let resolvedAgreements = fallback || [];
-                    if (resolvedAgreements.length === 0) {
-                        let masterQuoteId = activeProfile?.logistics_data?.active_master_agreement_id;
-                        if (!masterQuoteId) {
-                            const { data: modelRow } = await supabase
-                                .from('special_agreement_model_clients')
-                                .select('model_id')
-                                .in('client_id', clientIds)
-                                .limit(1)
-                                .maybeSingle();
-                            if (modelRow?.model_id) {
-                                const { data: sam } = await supabase
-                                    .from('special_agreement_models')
-                                    .select('master_quote_id')
-                                    .eq('id', modelRow.model_id)
-                                    .maybeSingle();
-                                masterQuoteId = sam?.master_quote_id;
-                            }
-                        }
-                        if (masterQuoteId) {
-                            const { data: mq } = await supabase
-                                .from('quotes')
-                                .select(`
-                                    *,
-                                    quote_items(
-                                        *,
-                                        products(id, name, name_en, unit_of_measure, image_url, sku, category)
-                                    )
-                                `)
-                                .eq('id', masterQuoteId)
-                                .eq('status', 'agreement')
-                                .maybeSingle();
-                            if (mq) resolvedAgreements = [mq];
-                        }
-                    }
-                    if (isMounted.current) setAgreements(resolvedAgreements);
-                } else {
-                    let resolvedAgreements = data || [];
-                    if (resolvedAgreements.length === 0) {
-                        let masterQuoteId = activeProfile?.logistics_data?.active_master_agreement_id;
-                        if (!masterQuoteId) {
-                            const { data: modelRow } = await supabase
-                                .from('special_agreement_model_clients')
-                                .select('model_id')
-                                .in('client_id', clientIds)
-                                .limit(1)
-                                .maybeSingle();
-                            if (modelRow?.model_id) {
-                                const { data: sam } = await supabase
-                                    .from('special_agreement_models')
-                                    .select('master_quote_id')
-                                    .eq('id', modelRow.model_id)
-                                    .maybeSingle();
-                                masterQuoteId = sam?.master_quote_id;
-                            }
-                        }
-                        if (masterQuoteId) {
-                            const { data: mq } = await supabase
-                                .from('quotes')
-                                .select(`
-                                    *,
-                                    quote_items(
-                                        *,
-                                        products(id, name, name_en, unit_of_measure, image_url, sku, category)
-                                    )
-                                `)
-                                .eq('id', masterQuoteId)
-                                .eq('status', 'agreement')
-                                .maybeSingle();
-                            if (mq) resolvedAgreements = [mq];
-                        }
-                    }
-                    if (isMounted.current) setAgreements(resolvedAgreements);
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) setAgreements(json.agreements || []);
+                } else if (isMounted.current) {
+                    setAgreements([]);
                 }
             } catch (err) {
-                console.warn('[agreements] unexpected error, showing empty state');
+                console.warn('[agreements] API error:', err);
                 if (isMounted.current) setAgreements([]);
             } finally {
                 if (isMounted.current) setIsLoadingAgreements(false);
@@ -1025,9 +888,9 @@ export default function B2BDashboard() {
         };
 
         fetchAgreements();
-    }, [activeTab, activeProfile?.id, user?.id]);
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
 
-    // Fetch Crate Movements (Kardex en Tiempo Real)
+    // Fetch Crate Movements & Real Balance via authenticated API
     useEffect(() => {
         const targetProfileId = activeProfile?.id || user?.id;
         if (activeTab !== 'crates' || !targetProfileId) return;
@@ -1035,45 +898,18 @@ export default function B2BDashboard() {
         const fetchCrateMovements = async () => {
             setIsLoadingCrateMovements(true);
             try {
-                let profileIds = [targetProfileId];
-                if ((activeProfile as any)?.is_corporate_parent) {
-                    const { data: branches } = await supabase
-                        .from('profiles')
-                        .select('id')
-                        .eq('parent_id', targetProfileId);
-                    if (branches && branches.length > 0) {
-                        profileIds = [...profileIds, ...branches.map((b: any) => b.id)];
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(`/api/b2b/crates?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                if (res.ok) {
+                    const json = await res.json();
+                    if (isMounted.current) {
+                        setCrateMovements(json.movements || []);
+                        setCratesInfo({
+                            crateBalance: Number(json.crateBalance || 0),
+                            needsCrates: json.needsCrates !== false,
+                        });
                     }
-                }
-
-                const { data, error } = await supabase
-                    .from('asset_movements')
-                    .select(`
-                        id,
-                        route_id,
-                        order_id,
-                        profile_id,
-                        type,
-                        movement_type,
-                        quantity,
-                        delivered_qty,
-                        received_qty,
-                        balance_after,
-                        notes,
-                        evidence_url,
-                        created_at,
-                        orders:order_id (
-                            id,
-                            sequence_id
-                        )
-                    `)
-                    .in('profile_id', profileIds)
-                    .order('created_at', { ascending: false });
-
-                if (error) {
-                    console.warn('[crateMovements] Error consultando movimientos:', error);
-                } else if (isMounted.current) {
-                    setCrateMovements(data || []);
                 }
             } catch (err) {
                 console.error('Error en fetchCrateMovements:', err);
@@ -1083,7 +919,7 @@ export default function B2BDashboard() {
         };
 
         fetchCrateMovements();
-    }, [activeTab, activeProfile?.id, user?.id]);
+    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
 
     const handleClearOrder = () => {
         if (confirmClearCart) {
@@ -1152,6 +988,10 @@ export default function B2BDashboard() {
     };
 
     const handleFinalSubmit = async () => {
+        if (!canOrder) {
+            setSubmitError('Modo Solo Lectura: tu rol no tiene permiso para radicar pedidos.');
+            return;
+        }
         if (isUnpricedNoAgreement) {
             setSubmitError('Tu cuenta no tiene acuerdo comercial vigente para realizar pedidos en línea. Puedes consultar tus históricos, facturación y acuerdos o contactar a tu asesor comercial.');
             return;
@@ -1162,65 +1002,42 @@ export default function B2BDashboard() {
         setSubmitError(null);
 
         try {
-            const calculatedSubtotal = itemsToSubmit.reduce((acc, item) => {
-                const price = Number(item.unit_price ?? agreementPricesMap[item.product_id] ?? 0);
-                return acc + (Number(item.quantity || 0) * price);
-            }, 0);
+            const targetProfileId = activeProfile?.id || user?.id || '';
+            const authHeaders = await getAuthHeaders();
 
-            const calculatedWeightKg = itemsToSubmit.reduce((acc, item) => {
-                return acc + computeLineWeightKg({
-                    quantity: item.quantity,
-                    billingUnit: item.unit || 'Kg',
-                    productUnitOfMeasure: item.unit || 'Kg',
-                    productWeightKg: (item as any).weight_kg ?? null,
-                });
-            }, 0);
-
-            // Create new order
-            const targetProfile = activeProfile || profile;
-            const shippingAddr = targetProfile?.address || targetProfile?.address_main || 'Dirección registrada';
-
-            const { data: order, error: orderError } = await supabase
-                .from('orders')
-                .insert({
-                    profile_id: targetProfile?.id,
-                    type: 'b2b',
-                    status: 'pending_approval',
-                    origin_source: 'web_b2b',
-                    delivery_date: deliveryDate,
-                    shipping_address: shippingAddr,
-                    subtotal: calculatedSubtotal,
-                    total: calculatedSubtotal,
-                    total_weight_kg: Math.round(calculatedWeightKg * 1000) / 1000,
-                    special_notes: '[ORIGIN: web_b2b]'
-                })
-                .select()
-                .single();
-
-            if (orderError) throw orderError;
-
-            // Create order items
-            const itemsToInsert = itemsToSubmit.map(item => {
-                const price = Number(item.unit_price ?? agreementPricesMap[item.product_id] ?? 0);
-                return {
-                    order_id: order.id,
-                    product_id: item.product_id,
-                    quantity: item.quantity,
-                    unit: item.unit || 'Kg',
-                    unit_price: price,
-                    variant_label: item.variant_label || null,
-                    nickname: item.variant_label || null
-                };
+            const res = await fetch('/api/b2b/orders/create', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...authHeaders,
+                },
+                body: JSON.stringify({
+                    clientId: targetProfileId,
+                    deliveryDate,
+                    items: itemsToSubmit.map(item => ({
+                        product_id: item.product_id,
+                        quantity: item.quantity,
+                        unit: item.unit || 'Kg',
+                        variant_label: item.variant_label || null,
+                    })),
+                }),
             });
 
-            await supabase.from('order_items').insert(itemsToInsert);
+            const json = await res.json();
+            if (!res.ok) {
+                throw new Error(json.error || 'Error al radicar el pedido');
+            }
+
             void triggerStagingSpaceRebalance([deliveryDate]);
 
+            const refLabel = json.sequenceId ? `#${json.sequenceId}` : '';
+            const msg = `${t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'} ${refLabel}`.trim();
             if (typeof window !== 'undefined' && (window as any).showToast) {
-                (window as any).showToast('' + (t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'), 'success');
+                (window as any).showToast(msg, 'success');
             }
+            setOrderItems([]);
             setIsSummaryModalOpen(false);
-            router.push('/');
+            setActiveTab('invoices');
         } catch (error: any) {
             console.error('Error submitting B2B order:', error);
             setSubmitError(error.message || 'Error al radicar el pedido');
@@ -1285,44 +1102,62 @@ export default function B2BDashboard() {
                             </h1>
                         </div>
 
-                        {/* SELECTOR SIMULADOR B2B DE PRUEBAS */}
-                        <div style={{ 
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            gap: '0.35rem', 
-                            backgroundColor: '#EFF6FF', 
-                            padding: '0.22rem 0.55rem', 
-                            borderRadius: THEME.radius.md,
-                            border: '1px solid #BFDBFE',
-                            flexShrink: 0
-                        }}>
-                            <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
-                                Cliente:
-                            </span>
-                            <select
-                                value={simulatedClientId || activeProfile?.id || ''}
-                                onChange={(e) => setSimulatedClientId(e.target.value)}
-                                style={{
-                                    fontSize: '0.75rem',
-                                    fontWeight: 700,
-                                    color: '#1E293B',
-                                    backgroundColor: 'white',
-                                    border: '1px solid #93C5FD',
-                                    borderRadius: '6px',
-                                    padding: '2px 6px',
-                                    cursor: 'pointer',
-                                    outline: 'none',
-                                    maxWidth: '200px'
-                                }}
-                            >
-                                <option value="">(Mi Cuenta Autenticada)</option>
-                                {simulatedProfiles.map(p => (
-                                    <option key={p.id} value={p.id}>
-                                        {p.company_name} {p.nit ? `(NIT: ${p.nit})` : ''}
-                                    </option>
-                                ))}
-                            </select>
-                        </div>
+                        {/* SELECTOR DE CLIENTE / SEDE (SOLO INSPECTOR STAFF, MATRIZ CORPORATIVA O MULTI-SEDE) */}
+                        {(isStaffInspector || activeMembership?.scope === 'parent_and_branches' || b2bMemberships.length > 1) && (
+                            <div style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '0.35rem',
+                                backgroundColor: '#EFF6FF',
+                                padding: '0.22rem 0.55rem',
+                                borderRadius: THEME.radius.md,
+                                border: '1px solid #BFDBFE',
+                                flexShrink: 0
+                            }}>
+                                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#1D4ED8', whiteSpace: 'nowrap' }}>
+                                    {isStaffInspector ? 'Inspeccionar:' : activeMembership?.scope === 'parent_and_branches' ? 'Vista:' : 'Sede:'}
+                                </span>
+                                {isStaffInspector ? (
+                                    <select
+                                        value={simulatedClientId}
+                                        onChange={(e) => {
+                                            setSimulatedClientId(e.target.value);
+                                            setSelectedBranchId('');
+                                        }}
+                                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
+                                    >
+                                        {simulatedProfiles.map(p => (
+                                            <option key={p.id} value={p.id}>
+                                                {p.company_name} {p.nit ? `(NIT: ${p.nit})` : ''} {p.is_corporate_parent ? '[MATRIZ]' : ''}
+                                            </option>
+                                        ))}
+                                    </select>
+                                ) : activeMembership?.scope === 'parent_and_branches' ? (
+                                    <select
+                                        value={selectedBranchId}
+                                        onChange={(e) => setSelectedBranchId(e.target.value)}
+                                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
+                                    >
+                                        <option value="">Matriz Consolidada (Todas las Sedes)</option>
+                                        {(activeMembership.branches || []).map((b: any) => (
+                                            <option key={b.id} value={b.id}>{b.company_name}</option>
+                                        ))}
+                                    </select>
+                                ) : (
+                                    <select
+                                        value={simulatedClientId}
+                                        onChange={(e) => setSimulatedClientId(e.target.value)}
+                                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
+                                    >
+                                        {b2bMemberships.map((m: any) => (
+                                            <option key={m.profile_id} value={m.profile_id}>
+                                                {m.company_name}
+                                            </option>
+                                        ))}
+                                    </select>
+                                )}
+                            </div>
+                        )}
                     </div>
 
                     {/* Right: Inline Tabs + Enfoque Segmented Control */}
@@ -1444,11 +1279,11 @@ export default function B2BDashboard() {
                     </div>
                 </div>
 
-                {/* SANDBOX MODE BANNER FOR EMPLOYEES */}
-                {!simulatedClientId && ((profile as any)?.profile_type === 'employee' || profile?.role === 'COORDINADOR ADMINISTRATIVO') && (
+                {/* CINTILLO DE SOLO LECTURA (INSPECTOR COMERCIAL O SUPERADMIN CORPORATIVO) */}
+                {!canOrder && (
                     <div style={{
-                        padding: '1rem 1.25rem',
-                        marginBottom: '1.25rem',
+                        padding: '0.85rem 1.15rem',
+                        marginBottom: '1rem',
                         borderRadius: '12px',
                         backgroundColor: '#EFF6FF',
                         border: '1px solid #93C5FD',
@@ -1456,38 +1291,20 @@ export default function B2BDashboard() {
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         flexWrap: 'wrap',
-                        gap: '1rem',
-                        boxShadow: '0 2px 8px rgba(30, 64, 175, 0.06)'
+                        gap: '0.75rem',
                     }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem' }}>
-                            <span style={{ fontSize: '1.4rem' }}></span>
-                            <div>
-                                <h4 style={{ margin: 0, fontSize: '0.92rem', fontWeight: '800', color: '#1E40AF' }}>
-                                    Modo Sandbox (Fase de Construcción)
-                                </h4>
-                                <p style={{ margin: '2px 0 0 0', fontSize: '0.82rem', color: '#1E3A8A', lineHeight: '1.3' }}>
-                                    Para inspeccionar el consumo, las facturas y los acuerdos comerciales de una empresa en este ambiente de pruebas, por favor selecciona un cliente en el selector superior (ej: <strong>CENTRO SOCIAL DE SUBOFICIALES</strong>).
-                                </p>
-                            </div>
+                        <div>
+                            <h4 style={{ margin: 0, fontSize: '0.88rem', fontWeight: 800, color: '#1E40AF' }}>
+                                {isStaffInspector
+                                    ? 'Modo Inspector Comercial (Solo Lectura)'
+                                    : 'Modo Superadministrador Corporativo (Solo Lectura)'}
+                            </h4>
+                            <p style={{ margin: '2px 0 0', fontSize: '0.8rem', color: '#1E3A8A' }}>
+                                {isStaffInspector
+                                    ? 'Estás auditando la vista real del cliente B2B. La radicación de pedidos está deshabilitada en servidor.'
+                                    : 'Tu credencial permite consultar consumos, facturas, acuerdos y canastillas consolidadas de la Casa Matriz sin capacidad de compra.'}
+                            </p>
                         </div>
-                        {simulatedProfiles.length > 0 && (
-                            <button
-                                onClick={() => setSimulatedClientId(simulatedProfiles[0].id)}
-                                style={{
-                                    padding: '0.45rem 0.85rem',
-                                    backgroundColor: '#2563EB',
-                                    color: 'white',
-                                    border: 'none',
-                                    borderRadius: '8px',
-                                    fontWeight: '800',
-                                    fontSize: '0.78rem',
-                                    cursor: 'pointer',
-                                    whiteSpace: 'nowrap'
-                                }}
-                            >
-                                Seleccionar Sucursal Piloto
-                            </button>
-                        )}
                     </div>
                 )}
 
@@ -2591,15 +2408,15 @@ export default function B2BDashboard() {
                                             )}
                                             <button
                                                 onClick={handleSubmit}
-                                                disabled={isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0}
+                                                disabled={!canOrder || isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0}
                                                 className="btn-premium"
                                                 style={{
                                                     width: '100%',
                                                     fontSize: '0.9rem',
                                                     padding: '0.6rem 1rem',
-                                                    backgroundColor: isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0 ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)',
+                                                    backgroundColor: !canOrder || isUnpricedNoAgreement || submitting || orderItems.filter(i => i.quantity > 0).length === 0 ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)',
                                                     color: 'white',
-                                                    cursor: isUnpricedNoAgreement || orderItems.filter(i => i.quantity > 0).length === 0 ? 'not-allowed' : 'pointer',
+                                                    cursor: !canOrder || isUnpricedNoAgreement || orderItems.filter(i => i.quantity > 0).length === 0 ? 'not-allowed' : 'pointer',
                                                     display: 'flex',
                                                     alignItems: 'center',
                                                     justifyContent: 'center',
@@ -3915,10 +3732,10 @@ export default function B2BDashboard() {
                                     CANASTILLAS PRESTADAS
                                 </div>
                                 <div style={{ fontSize: '2rem', fontWeight: '950', color: '#065F46', marginTop: '4px' }}>
-                                    {(activeProfile as any)?.crate_balance || 0} <span style={{ fontSize: '0.9rem', fontWeight: '700' }}>und</span>
+                                    {cratesInfo.crateBalance} <span style={{ fontSize: '0.9rem', fontWeight: '700' }}>und</span>
                                 </div>
                                 <div style={{ fontSize: '0.72rem', color: '#047857', fontWeight: '700', marginTop: '4px' }}>
-                                    {((activeProfile as any)?.crate_balance || 0) > 40 ? 'Retención Alta (Supera 40 canastillas)' : 'Saldo en rango normal'}
+                                    {cratesInfo.crateBalance > 40 ? 'Retención Alta (Supera 40 canastillas)' : 'Saldo en rango normal'}
                                 </div>
                             </div>
 
@@ -3927,7 +3744,7 @@ export default function B2BDashboard() {
                                     ESTADO DE PRÉSTAMO
                                 </div>
                                 <div style={{ fontSize: '1.2rem', fontWeight: '900', color: '#1E293B', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                    {(activeProfile as any)?.needs_crates !== false ? (
+                                    {cratesInfo.needsCrates ? (
                                         <><CheckCircle2 size={18} color="#10B981" /> Habilitado</>
                                     ) : (
                                         <><AlertTriangle size={18} color="#F59E0B" /> No Autorizado</>
@@ -3944,7 +3761,7 @@ export default function B2BDashboard() {
                                         TOTAL MATRIZ CONSOLIDADO
                                     </div>
                                     <div style={{ fontSize: '2rem', fontWeight: '950', color: '#1E40AF', marginTop: '4px' }}>
-                                        {(activeProfile as any)?.crate_balance || 0} <span style={{ fontSize: '0.9rem', fontWeight: '700' }}>und</span>
+                                        {cratesInfo.crateBalance} <span style={{ fontSize: '0.9rem', fontWeight: '700' }}>und</span>
                                     </div>
                                     <div style={{ fontSize: '0.72rem', color: '#1D4ED8', fontWeight: '700', marginTop: '4px' }}>
                                         Suma total acumulada en todas las sucursales

@@ -21623,7 +21623,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 591: Protocolo Waterfall Faseado de Simulación Browser E2E & Reset Determinístico Sandbox (0 Bytes Perdidos + Ergonomía)
-- **Estado:** 🟡 EN CURSO (Blindado tras Dictamen `/goldfish` Pre-Vuelo)
+- **Estado:** 🟢 COMPLETADO EN SANDBOX (Fases 1–6 Validadas en Vivo + Cirugía OPS P1 + Congelado en Playwright `$0`)
 - **Objetivo Dual de Cada Simulación:**
   1. **Integridad de Pipeline ("0 bytes perdidos"):** Verificar que cantidades, `dispatch_snapshot`, documentos descargados, dinero, kilos, Kardex y estados fluyan sin pérdidas desde Pedidos hasta Devoluciones.
   2. **Crítica de Ergonomía & Comportamiento:** Documentar fricciones visuales, bloqueos y oportunidades de mejora UI/UX por tramo para ajustarlas de forma iterativa.
@@ -21663,6 +21663,10 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Driver: seleccionar vehículo (`fleet_vehicles` con RLS `20261209064000_fleet_vehicles_driver_read.sql`), superar compuerta de odómetro ciego (`>= current_odometer`), cargar 100% de paradas, iniciar ruta (`in_transit`) y cerrar entregas POD/recaudo (`delivered` → `routes.status = 'completed'`).
      - Devoluciones: conciliar en turno `digital_native` (`reconcile_return` + `reconcile_cash`).
      - ✅ **CIERRE →** Balance final **"0 bytes perdidos"** + bitácora priorizada de ajustes de ergonomía + sello automático `npm run test:ops:e2e` (`getBogotaToday()` dinámico y aserciones filtradas por `OP_DATE`).
+- **Bitácora de Ejecución Waterfall (`2026-12-10`):**
+  - **Fases 1–6 ✅:** Reset determinístico + Inventario cerrado `2026-12-09`, lanzamiento `digital_native` (`60` pedidos en `picking`), optimización Google Maps (`8` rutas, `60` paradas, `822,3 km`, `$500.000` budget `PULIDO`), compras (`#663`, `#157`, `#794`, `#13`), recogida (`REC-3ABF`), recepción (`#794 Granada` `10 kg` → Kardex `+10 kg` con `HTTP 200` tras unificar `handle_inventory_movement` a 10 args con `20261210140500_drop_legacy_handle_inventory_movement_9args.sql` en Sandbox y Producción), picking/procesados/FIDS (`8+` ítems pickeados en Kardex), y Fase 6 en vivo (`WLS083`: rectificación `200`, odómetro ciego `204`, LIFO + salida `204`, POD firma `200`/`204`, arqueo `reconcile` `200`).
+  - **Cirugía UI/OPS P1 & E2E Aplicados:** `.sf-sandbox-badge` inferior derecha (`globals.css`), `Navbar` compacto a `1320px`, `aria-label` efectivo (`CeoProcurementCashTab.tsx`), `Escape` aislado (`RouteSpaghettiMapModal.tsx`), `document.title` + etiquetas visibles (`ops/recepcion/page.tsx`) + ventana 48h `Historial` preservando `is_pre_digital_entry` y progreso de turno; responsive `< 768px` en `ops/picking/page.tsx` (eliminado `gridTemplateColumns` inline); guard `balanceDate === ""` en `ops/devoluciones/page.tsx`; `flexShrink: 0` + `maxWidth` footer en `ops/driver/route/[id]/page.tsx`; y `tests/e2e/ops-full-chain.e2e.mjs` congelado con `--waterfall` completo (Fases 1–6 + `OP_DATE` en `/ops/picking`).
+  - **Backlog Diferido (Mini-Sprint Admin):** Ajustes cosméticos/ergonomía secundarios en `/admin/orders/loading` y `/admin/transport`.
 
 ---
 
@@ -21712,3 +21716,89 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación (`GC-593-1` a `GC-593-2`):**
   - `GC-593-1`: `buildSyncedVariants` genera el producto cartesiano de `Presentación × Maduración` preservando `id`, `price_adj_pct`, `image_url` y `show_on_web` de variantes previas equivalentes.
   - `GC-593-2`: Si `options` queda vacío (`values: []`), `buildSyncedVariants` retorna `[]` limpiamente.
+
+---
+
+### Escenario 594: Blindaje Zero-Trust del Portal B2B, Membresías Multi-Sede (`b2b_client_memberships`), Gestión Comercial de Accesos y Purga de Mocks Piloto
+- **Estado del Contrato:** `🟢 IMPLEMENTADO EN LOCAL`
+- **Objetivo de Negocio:** Habilitar el Portal Institucional B2B (`/b2b/dashboard`) para clientes reales bajo estándar Zero-Trust: erradicar el endpoint mockeado `/api/b2b/pilot-profiles` y el banner `"Modo Sandbox"`, cerrar fugas multi-tenant (IDOR) en `/api/b2b/*`, habilitar administración centralizada de accesos desde `/admin/commercial?tab=b2b-access` (`Accesos Portal B2B`), soportar múltiples usuarios/sedes por empresa, y garantizar que las compras B2B pasen por validación server-side de tarifas y Split A/B.
+- **Archivos en Alcance:**
+  1. `supabase/migrations/20261210210000_b2b_client_memberships.sql` *(nueva migración Expand-Only)*
+  2. `src/lib/b2b/b2bAuthServer.ts` *(nuevo módulo server-side: resolución de membresías, alcances, permisos Staff y `verifyB2BClientAccess`)*
+  3. `src/lib/orders/resolveAgreementPricingServer.ts` *(extracción server-side reutilizable desde `/api/orders/resolve-agreement-pricing/route.ts` sin romper su contrato HTTP)*
+  4. `src/app/api/b2b/memberships/route.ts` *(CRUD administrativo + `GET ?me=true` para cliente autenticado)*
+  5. `src/app/api/b2b/create-account/route.ts` *(se mantiene como wrapper compatible para llamadas legacy de `ClientsModule`, creando además fila en `b2b_client_memberships`)*
+  6. `src/app/api/b2b/{orders,invoices,consumption,agreements,crates}/route.ts` *(blindaje `verifyB2BClientAccess`, aislamiento estricto de sucursal sin filtrar `parent_id`, agregado de hijas solo para `scope === 'parent_and_branches'`, sin `sku`, con `computeLineWeightKg` y `@/lib/dateUtils`)*
+  7. `src/app/api/b2b/orders/create/route.ts` *(radicación server-side canónica)*
+  8. `src/app/api/b2b/pilot-profiles/route.ts` *(ELIMINADO)*
+  9. `src/lib/authContext.tsx` *(soporte de perfil B2B resuelto vía `/api/b2b/memberships?me=true` cuando `user.id !== profile.id`)*
+  10. `src/app/admin/commercial/page.tsx` + `src/components/B2BAccessManagerTab.tsx` *(5.ª pestaña `tab=b2b-access`)*
+  11. `src/app/b2b/dashboard/page.tsx` *(purga de `pilot-profiles`, Sandbox banner y fallbacks directos; soporte Modo Inspector y `corporate_admin` solo lectura)*
+- **Modelo de Datos & Migración Expand-Only (`20261210210000_b2b_client_memberships.sql`):**
+  - Tabla `public.b2b_client_memberships`:
+    - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+    - `user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE`
+    - `profile_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE`
+    - `b2b_role TEXT NOT NULL CHECK (b2b_role IN ('corporate_admin', 'branch_buyer'))`
+    - `can_order BOOLEAN NOT NULL DEFAULT false`
+    - `scope TEXT NOT NULL CHECK (scope IN ('self', 'parent_and_branches'))`
+    - `is_active BOOLEAN NOT NULL DEFAULT true`
+    - `created_by UUID REFERENCES auth.users(id)`
+    - `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+    - `updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+    - `UNIQUE (user_id, profile_id)`
+    - `CONSTRAINT chk_b2b_role_invariants CHECK ((b2b_role = 'corporate_admin' AND can_order = false AND scope = 'parent_and_branches') OR (b2b_role = 'branch_buyer' AND can_order = true AND scope = 'self'))`
+  - **RLS:** `ALTER TABLE public.b2b_client_memberships ENABLE ROW LEVEL SECURITY;` + política `SELECT` para `auth.uid() = user_id`; mutaciones exclusivamente vía `SUPABASE_SERVICE_ROLE_KEY` en endpoints autenticados.
+  - **Compatibilidad Retroactiva (1:1):** Si `user_id` no tiene filas en `b2b_client_memberships` pero existe `profiles.id === user.id` con `role === 'b2b_client'` y `is_active !== false`, `b2bAuthServer.ts` resuelve membresía virtual (`b2b_role: 'branch_buyer'`, `can_order: true`, `scope: 'self'`).
+- **Segregación de Funciones (SoD) & Permisos:**
+  - **Staff Comercial / Admin / Cartera:** Autorizado cuando `role.toLowerCase()` está en `['admin', 'sys_admin', 'lider de cartera', 'coordinador administrativo']` o `custom_permissions` contiene `admin.clients`, `admin.commercial.clients`, `admin.commercial.b2b_access` o `*` (sin negación `-`). Puede administrar `/api/b2b/memberships` y entrar a `/b2b/dashboard?inspectClientId=<uuid>` en **Modo Inspector (`can_order = false`)** para ver Matriz consolidada o Sucursal puntual.
+  - **`corporate_admin` (Superadmin Corporativo):** `can_order = false`, `scope = 'parent_and_branches'` sobre Matriz `is_corporate_parent = true` (puede filtrar por la Matriz o cualquiera de sus sucursales hijas).
+  - **`branch_buyer` (Admin de Sucursal):** `can_order = true`, `scope = 'self'` restringido estrictamente a sus `profile_id` asignados (puede cambiar entre sus sedes asignadas si tiene >1 fila). **Jamás** accede a `parent_id` ni a sedes no asignadas.
+- **Contratos HTTP Exactos:**
+  1. **`GET /api/b2b/memberships`:**
+     - `?me=true` (cualquier usuario autenticado): retorna `{ isStaffInspector: boolean, memberships: Array<{ id, profile_id, company_name, nit, is_corporate_parent, parent_id, b2b_role, can_order, scope, branches?: Array<{ id, company_name, nit }> }> }`. En `authContext.tsx`, si `profiles.id === user.id` no existe y `me.memberships.length > 0`, hidrata `profile` con `memberships[0].profile_id` en lugar de fallar.
+     - Sin `?me=true` (solo Staff autorizado): retorna `{ clients: B2BClientSummary[], memberships: B2BMembershipRow[] }` incluyendo `email` y `last_sign_in_at` desde `auth.admin`.
+  2. **`POST /api/b2b/memberships`** (solo Staff autorizado):
+     - Body `{ profileId: string, email: string, password?: string, b2bRole: 'corporate_admin' | 'branch_buyer' }`.
+     - Si `email` ya existe en `auth.users`, vincula ese `user.id` (sin sobrescribir su contraseña salvo que se envíe `password`); si no existe, exige `password` (>= 6 chars), crea el usuario con `email_confirm: true` y marca `needs_password_change: true` en `profiles` si aplica. Inserta/reactiva la fila en `b2b_client_memberships` respetando `chk_b2b_role_invariants`.
+  3. **`PATCH /api/b2b/memberships`** (solo Staff autorizado):
+     - Body `{ membershipId: string, action: 'toggle_active' | 'change_role' | 'reset_password', isActive?: boolean, b2bRole?: 'corporate_admin' | 'branch_buyer', newPassword?: string }`.
+     - `reset_password` actualiza la clave vía `supabase.auth.admin.updateUserById(userId, { password: newPassword })` y retorna `{ success: true }`.
+  4. **`GET /api/b2b/{orders,invoices,consumption,agreements,crates}?clientId=<uuid>&branchId=<uuid?>`:**
+     - Ejecuta `verifyB2BClientAccess(request, clientId)` en `b2bAuthServer.ts` (`401` sin sesión, `403` si no es Staff ni miembro autorizado para `clientId`).
+     - `targetProfileIds`: si `scope === 'parent_and_branches'` (o Staff inspeccionando una Matriz) incluye `[clientId, ...hijas(parent_id = clientId)]` (o `[branchId]` si viene `branchId` válido perteneciente a esa Matriz); si `scope === 'self'`, **únicamente `[clientId]`** (nunca `parent_id`).
+     - `invoices` y `consumption` **no** seleccionan ni retornan `sku` (usan `accounting_id`).
+     - `consumption` selecciona `order_items(quantity, unit, unit_price, ...)` y `products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url, category)`, calcula `totalKg` con `computeLineWeightKg` y fechas con `@/lib/dateUtils` (`America/Bogota`).
+     - `crates` (`GET /api/b2b/crates`): retorna `{ crateBalance: number, needsCrates: boolean, movements: AssetMovement[] }` sumando `profiles.crate_balance` sobre `targetProfileIds` y leyendo `asset_movements` sobre `targetProfileIds`.
+  5. **`POST /api/b2b/orders/create`:**
+     - Body: `{ clientId: string, deliveryDate: string, items: Array<{ product_id: string, quantity: number, unit: string, variant_label?: string }>, purchaseOrderNumber?: string, specialNotes?: string }`.
+     - Verifica `verifyB2BClientAccess(request, clientId)` y **`canOrder === true`** (Staff Inspector y `corporate_admin` reciben `403 Forbidden`).
+     - Recalcula precios en servidor con `resolveAgreementPricingServer(supabaseAdmin, clientId, 'B2B')`:
+       - Si `isUnpricedNoAgreement === true` → retorna `422` (`"Cuenta sin acuerdo comercial vigente para pedidos en línea"`).
+       - Si existen ítems sin tarifa en `contractPrices`:
+         - Si `allowOffAgreementPurchases === false` → retorna `422` listando los productos fuera de acuerdo no permitidos.
+         - Si `allowOffAgreementPurchases === true` → ejecuta **Split A/B**: crea `Pedido A` (ítems en acuerdo, `status: 'pending_approval'`, `origin_source: 'web_b2b'`, `type: 'b2b'`) y `Pedido B` (ítems fuera de acuerdo en `$0`, `logistics_data: { is_off_agreement_split: true, parent_order_id: orderA.id, unpriced_reason: 'OFF_AGREEMENT_ITEM' }`). Si todos están fuera de acuerdo, crea solo el pedido `Remisión $0` con `is_off_agreement_split: true`.
+     - Response `201`: `{ success: true, orderId: string, sequenceId?: number, splitOrderId?: string | null, total: number }`. La UI permanece en `/b2b/dashboard` y cambia a la pestaña `invoices` / muestra confirmación con el `#ID`.
+- **Criterios de Aceptación (Golden Cases `GC-B2B-1` a `GC-B2B-4`):**
+  - `GC-B2B-1` *(Fuga Multi-Tenant Cero)*: Un `branch_buyer` de *Sede A* que invoca `/api/b2b/orders?clientId=<Sede_B>` (o petición sin token) recibe `401`/`403`; ni `orders` ni `invoices` le filtran datos de `parent_id`.
+  - `GC-B2B-2` *(Superadmin Corporativo Solo Lectura)*: Un `corporate_admin` consulta la Matriz consolidada (pedidos, facturas de sucursales, consumo Pareto con `computeLineWeightKg`, acuerdos y canastillas vía `/api/b2b/crates`), pero `POST /api/b2b/orders/create` responde `403` y UI bloquea compras.
+  - `GC-B2B-3` *(Admin de Sucursal con Compra Server-Side)*: Un `branch_buyer` radica pedido vía `POST /api/b2b/orders/create`; el servidor aplica tarifas oficiales + Split A/B (o bloquea `422` si no tiene acuerdo / `allowOffAgreementPurchases = false`) y la UI permanece en `/b2b/dashboard`.
+  - `GC-B2B-4` *(Inspector Comercial & Purga Total de Mocks)*: `/api/b2b/pilot-profiles` no existe en disco (`404`), el banner `"Modo Sandbox"` desaparece, y Staff autorizado administra accesos en `/admin/commercial?tab=b2b-access` e inspecciona cualquier Matriz o Sucursal en `/b2b/dashboard` con `canOrder = false`.
+
+---
+
+### Escenario 595: Desmantelamiento Modular de `b2b/dashboard/page.tsx` en Subcomponentes `<= 600` Líneas (Zero-Drift Refactor)
+- **Estado del Contrato:** `⏸️ DIFERIDO POST-PUSH 594 (Pendiente parche de hooks, CSS y split de modales tras Veto Goldfish)`
+- **Objetivo:** Reducir el archivo monolito `src/app/b2b/dashboard/page.tsx` (~5.100 líneas) cumpliendo la regla `Thin UI <= 600 líneas` por vista/componente sin alterar ni una sola regla de negocio, props de API ni comportamiento visual del Escenario 594.
+- **Arquitectura de Extracción (`src/components/b2b/`):**
+  1. `src/components/b2b/B2BInvoicesTab.tsx` *(<= 250L — extrae bloque `activeTab === 'invoices'`)*
+  2. `src/components/b2b/B2BConsumptionTab.tsx` *(<= 600L — extrae bloque `activeTab === 'consumption'` incluyendo gráfica SVG y tabla Pareto)*
+  3. `src/components/b2b/B2BAgreementsTab.tsx` *(<= 450L — extrae bloque `activeTab === 'agreements'`)*
+  4. `src/components/b2b/B2BCratesTab.tsx` *(<= 450L — extrae bloque `activeTab === 'crates'` con `cratesInfo` y Kardex `asset_movements`)*
+  5. `src/components/b2b/B2BOrderCatalogPanel.tsx` + `src/components/b2b/B2BOrderCartPanel.tsx` *(<= 600L c/u — divide `activeTab === 'order'` entre catálogo/buscador/repetición histórica y carrito/fecha/botón `canOrder`)*
+  6. `src/components/b2b/B2BDashboardModals.tsx` *(<= 600L — extrae modales auxiliares: detalle factura, detalle acuerdo, ayuda, producto/calibres, resumen de pedido y solicitud de recogida de canastillas)*
+  7. `src/app/b2b/dashboard/page.tsx` *(orquestador liviano <= 600L que conserva estado compartido, fetches autenticados de Escenario 594 y renderizado condicional de tabs y modales)*
+- **Invariantes de Refactor (Cero Deriva):**
+  - Prohibido cambiar endpoints, payloads o permisos de `Escenario 594` (`canOrder`, `isStaffInspector`, `b2bMemberships`, `cratesInfo`, `POST /api/b2b/orders/create`).
+  - Cero `sku` en UI, cero emojis (solo `lucide-react`), cero `new Date().toISOString().split('T')[0]`.
+  - Verificación obligatoria: `npx.cmd tsc --noEmit` (`EXIT 0`), `npm.cmd run audit:dates` (`0` violaciones) y verificación de conteo de líneas (`<= 600` líneas por componente nuevo/refactorizado).

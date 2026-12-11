@@ -1,47 +1,25 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 
-export const revalidate = 0; // Dynamic route
+export const revalidate = 0;
 
 export async function GET(request: Request) {
     try {
         const { searchParams } = new URL(request.url);
         const clientId = searchParams.get('clientId');
+        const branchId = searchParams.get('branchId');
 
-        if (!clientId) {
-            return NextResponse.json({ error: 'clientId is required' }, { status: 400 });
+        const access = await verifyB2BClientAccess(request, clientId, { branchId });
+        if (!access.ok) {
+            return NextResponse.json({ error: access.error, orders: [] }, { status: access.status });
         }
 
-        const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
-        const supabase = createClient(supabaseUrl, serviceKey);
-
-        // Fetch client profile to check parent_id or corporate parent status
-        const { data: clientProfile } = await supabase
-            .from('profiles')
-            .select('id, parent_id, is_corporate_parent')
-            .eq('id', clientId)
-            .single();
-
-        let targetProfileIds = [clientId];
-        if (clientProfile?.parent_id) {
-            targetProfileIds.push(clientProfile.parent_id);
-        }
-        if (clientProfile?.is_corporate_parent) {
-            const { data: children } = await supabase
-                .from('profiles')
-                .select('id')
-                .eq('parent_id', clientId);
-            if (children && children.length > 0) {
-                targetProfileIds.push(...children.map(c => c.id));
-            }
-        }
-
-        const { data: orders, error } = await supabase
+        const { data: orders, error } = await access.supabaseAdmin
             .from('orders')
             .select(`
                 id,
                 sequence_id,
+                profile_id,
                 created_at,
                 delivery_date,
                 subtotal,
@@ -52,13 +30,14 @@ export async function GET(request: Request) {
                     product_id,
                     quantity,
                     unit_price,
+                    unit,
                     nickname,
-                    products(id, name, name_en, unit_of_measure, image_url)
+                    products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url)
                 )
             `)
-            .in('profile_id', targetProfileIds)
+            .in('profile_id', access.targetProfileIds)
             .order('created_at', { ascending: false })
-            .limit(10);
+            .limit(20);
 
         if (error) {
             console.error('Error fetching B2B orders from API:', error);

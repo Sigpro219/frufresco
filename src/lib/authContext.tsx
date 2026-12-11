@@ -156,6 +156,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     if (activeProfileId !== userId) {
                         localStorage.removeItem('frufresco_active_profile_id');
                         await fetchProfile(userId, signal, userId);
+                    } else if (typeof window !== 'undefined') {
+                        // Compatibilidad N:M B2B: resolver membresías vía /api/b2b/memberships?me=true
+                        try {
+                            const { data: sessionData } = await supabase.auth.getSession();
+                            const token = sessionData?.session?.access_token;
+                            if (token) {
+                                const res = await fetch('/api/b2b/memberships?me=true', {
+                                    headers: { Authorization: `Bearer ${token}` },
+                                    signal,
+                                });
+                                if (res.ok) {
+                                    const json = await res.json();
+                                    const memberships: any[] = Array.isArray(json.memberships) ? json.memberships : [];
+                                    if (memberships.length > 0) {
+                                        const mappedProfiles: Profile[] = memberships.map(m => ({
+                                            id: m.profile_id,
+                                            role: 'b2b_client',
+                                            company_name: m.company_name,
+                                            parent_id: m.parent_id || undefined,
+                                        }));
+                                        setAvailableProfiles(mappedProfiles);
+                                        await fetchProfile(userId, signal, memberships[0].profile_id);
+                                    }
+                                }
+                            }
+                        } catch (b2bErr) {
+                            console.warn('No se pudieron resolver membresías B2B N:M:', b2bErr);
+                        }
                     }
                 }
             } catch (err: any) {

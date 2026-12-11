@@ -1,50 +1,35 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
+import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
 
-function getSupabaseAdmin() {
-    const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
-    const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL || '');
-    const supabaseServiceKey = sanitize(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '');
-    if (!supabaseUrl || !supabaseServiceKey) {
-        throw new Error('Credenciales de Supabase no configuradas en el entorno');
-    }
-    return createClient(supabaseUrl, supabaseServiceKey);
-}
-
 export async function GET(request: Request) {
     try {
-        const supabaseAdmin = getSupabaseAdmin();
         const { searchParams } = new URL(request.url);
         const clientId = searchParams.get('clientId');
+        const branchId = searchParams.get('branchId');
         const timeRange = searchParams.get('timeRange') || 'all';
         const includeBranches = searchParams.get('includeBranches') !== 'false';
 
-        if (!clientId) {
-            return NextResponse.json({ error: 'clientId parameter is required' }, { status: 400 });
+        const access = await verifyB2BClientAccess(request, clientId, { branchId });
+        if (!access.ok) {
+            return NextResponse.json({ error: access.error }, { status: access.status });
         }
+
+        const supabaseAdmin = access.supabaseAdmin;
+        const targetClientId = access.effectiveProfileId;
 
         const { data: clientProfile } = await supabaseAdmin
             .from('profiles')
             .select('id, parent_id, is_corporate_parent, company_name, razon_social, nit, logistics_data')
-            .eq('id', clientId)
+            .eq('id', targetClientId)
             .single();
 
-        const clientIds = [clientId];
-        if (includeBranches) {
-            if (clientProfile?.is_corporate_parent) {
-                const { data: branches } = await supabaseAdmin
-                    .from('profiles')
-                    .select('id')
-                    .eq('parent_id', clientId);
-                if (branches && branches.length > 0) {
-                    branches.forEach((b: any) => clientIds.push(b.id));
-                }
-            }
-        }
+        const clientIds = includeBranches ? access.targetProfileIds : [targetClientId];
 
-        // 1. Fetch Agreements to get agreement prices (incluyendo herencia de matriz parent_id para sedes)
+        // 1. Fetch Agreements to get agreement prices (incluyendo herencia de matriz parent_id para precios)
         const agreementClientIds = [...clientIds];
         if (clientProfile?.parent_id && !agreementClientIds.includes(clientProfile.parent_id)) {
             agreementClientIds.push(clientProfile.parent_id);
@@ -152,7 +137,7 @@ export async function GET(request: Request) {
 
         const { data: itemsData, error: itemsError } = await supabaseAdmin
             .from('order_items')
-            .select('id, product_id, order_id, quantity, unit_price, nickname, products(id, sku, accounting_id, name, name_en, unit_of_measure, image_url, category)')
+            .select('id, product_id, order_id, quantity, unit, unit_price, nickname, products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url, category)')
             .in('order_id', orderIds);
 
         if (itemsError) {
@@ -160,15 +145,15 @@ export async function GET(request: Request) {
             return NextResponse.json({ error: itemsError.message }, { status: 500 });
         }
 
-        // Filter based on timeRange
-        const now = new Date();
+        // Filter based on timeRange (America/Bogota)
+        const todayBogota = getBogotaDateString();
         const daysLimit = timeRange === '30days' ? 30 : timeRange === '3months' ? 90 : timeRange === '1year' ? 365 : 99999;
-        const cutoffDate = new Date(now.getTime() - daysLimit * 24 * 60 * 60 * 1000);
+        const cutoffDateStr = timeRange === 'all' ? '' : addBogotaDays(todayBogota, -daysLimit);
 
         const filteredOrders = ordersData.filter(o => {
             if (timeRange === 'all') return true;
-            const dateVal = new Date(o.delivery_date || o.created_at);
-            return dateVal >= cutoffDate;
+            const dateStr = getBogotaDateString(o.delivery_date || o.created_at);
+            return dateStr >= cutoffDateStr;
         });
 
         const filteredOrderIds = new Set(filteredOrders.map(o => o.id));
@@ -186,8 +171,14 @@ export async function GET(request: Request) {
                 const p = Array.isArray(it.products) ? it.products[0] : it.products;
                 const pId = it.product_id || p?.id;
                 const unitPrice = Number(it.unit_price || 0);
+                const lineKg = computeLineWeightKg({
+                    quantity: qty,
+                    billingUnit: it.unit || p?.unit_of_measure || 'Kg',
+                    productUnitOfMeasure: p?.unit_of_measure || 'Kg',
+                    productWeightKg: p?.weight_kg ?? null,
+                });
                 itemsSum += qty * unitPrice;
-                totalKg += qty;
+                totalKg += lineKg;
 
                 if (pId && genPriceMap[pId]) {
                     const standardPrice = genPriceMap[pId];
@@ -206,7 +197,7 @@ export async function GET(request: Request) {
         const historyMap: Record<string, { date: string, rawDate: string, cop: number, kg: number }> = {};
 
         filteredOrders.forEach(o => {
-            const dateStr = (o.delivery_date || o.created_at || '').substring(0, 10);
+            const dateStr = getBogotaDateString(o.delivery_date || o.created_at);
             if (!dateStr) return;
 
             const parts = dateStr.split('-');
@@ -227,8 +218,15 @@ export async function GET(request: Request) {
             orderItems.forEach(it => {
                 const qty = Number(it.quantity || 0);
                 const uPrice = Number(it.unit_price || 0);
+                const p = Array.isArray(it.products) ? it.products[0] : it.products;
+                const lineKg = computeLineWeightKg({
+                    quantity: qty,
+                    billingUnit: it.unit || p?.unit_of_measure || 'Kg',
+                    productUnitOfMeasure: p?.unit_of_measure || 'Kg',
+                    productWeightKg: p?.weight_kg ?? null,
+                });
                 itemsSum += qty * uPrice;
-                historyMap[dateStr].kg += qty;
+                historyMap[dateStr].kg += lineKg;
             });
 
             const orderTotal = o.total ? Number(o.total) : itemsSum;
@@ -240,7 +238,6 @@ export async function GET(request: Request) {
         // Group top products for frequent items list and Pareto calculation
         const productMap: Record<string, {
             id: string,
-            sku: string,
             accounting_id: number | string | null,
             name: string,
             image: string,
@@ -261,7 +258,6 @@ export async function GET(request: Request) {
             if (!productMap[pId]) {
                 productMap[pId] = {
                     id: pId,
-                    sku: p?.sku || '',
                     accounting_id: p?.accounting_id ?? null,
                     name: p?.name || it.nickname || 'Producto Insumo',
                     image: p?.image_url || '',
@@ -271,7 +267,7 @@ export async function GET(request: Request) {
                     totalRevenue: 0,
                     ordersCount: 0,
                     orderIds: new Set<string>(),
-                    product: p || { id: pId, sku: p?.sku || '', accounting_id: p?.accounting_id ?? null, name: it.nickname || 'Producto Insumo', unit_of_measure: 'Kg' }
+                    product: p || { id: pId, accounting_id: p?.accounting_id ?? null, name: it.nickname || 'Producto Insumo', unit_of_measure: 'Kg' }
                 };
             }
 
@@ -285,7 +281,6 @@ export async function GET(request: Request) {
         // Sort descending by totalRevenue (or totalQuantity)
         const sortedProducts = Object.values(productMap).map(p => ({
             id: p.id,
-            sku: p.sku,
             accounting_id: p.accounting_id,
             name: p.name,
             image: p.image,
