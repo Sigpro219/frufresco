@@ -13,6 +13,7 @@ export interface ExcelExportRowSource {
     colK_shortage: number;
     colL_unshipped: number;
     colM_additionalSales: number;
+    colM2_unremissionedSales: number;
     colN_employeeSales: number;
     colO_returns: number;
     colO2_returnShortage: number;
@@ -64,6 +65,7 @@ export interface OfficialExcelRowData {
     'Producto escaso': number;
     'Producto sin enviar': number;
     'Venta Adicional': number;
+    'Vta. No Remis.': number;
     'Venta adicional empleado': number;
     'Devoluciones': number;
     'Faltante de devoluciones': number;
@@ -79,10 +81,10 @@ export interface OfficialExcelRowData {
 }
 
 export interface OfficialExcelRowCells {
-    U: ExcelNumericCell;
-    W: ExcelFormulaCell;
+    V: ExcelNumericCell;
     X: ExcelFormulaCell;
     Y: ExcelFormulaCell;
+    Z: ExcelFormulaCell;
 }
 
 function compareRowsAlphabeticalEs(a: ExcelExportRowSource, b: ExcelExportRowSource): number {
@@ -154,6 +156,7 @@ function buildBaseRowPayload(
         'Producto escaso': round2(metricSource.colK_shortage),
         'Producto sin enviar': round2(metricSource.colL_unshipped),
         'Venta Adicional': round2(metricSource.colM_additionalSales),
+        'Vta. No Remis.': round2(metricSource.colM2_unremissionedSales),
         'Venta adicional empleado': round2(metricSource.colN_employeeSales),
         'Devoluciones': round2(metricSource.colO_returns),
         'Faltante de devoluciones': round2(metricSource.colO2_returnShortage),
@@ -202,56 +205,56 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
 
     const rowCells: OfficialExcelRowCells[] = rowsForExcel.map((row, i) => {
         const rNum = i + 2;
-        const calcFormula = `F${rNum}+G${rNum}+H${rNum}-I${rNum}-K${rNum}-L${rNum}+M${rNum}-N${rNum}-O${rNum}+P${rNum}-Q${rNum}-R${rNum}-S${rNum}-T${rNum}-Z${rNum}`;
-        const cellU: ExcelNumericCell = {
+        const calcFormula = `F${rNum}+G${rNum}+H${rNum}-I${rNum}-K${rNum}-L${rNum}+M${rNum}-N${rNum}-O${rNum}-P${rNum}+Q${rNum}-R${rNum}-S${rNum}-T${rNum}-U${rNum}-AA${rNum}`;
+        const cellV: ExcelNumericCell = {
             t: 'n',
             f: calcFormula,
             v: row['Inventario calculado'],
         };
 
         const isPresentationRow = row['Tipo Registro'] === '↳ Presentación';
-        const vVal = row['Inventario agregado bodega'];
+        const wVal = row['Inventario agregado bodega'];
 
         if (isPresentationRow) {
-            const cellW: ExcelFormulaCell =
-                vVal === ''
+            const cellX: ExcelFormulaCell =
+                wVal === ''
                     ? {
                           t: 's',
-                          f: `IF(OR(ISBLANK(V${rNum}), V${rNum}=""), "", V${rNum})`,
+                          f: `IF(OR(ISBLANK(W${rNum}), W${rNum}=""), "", W${rNum})`,
                           v: '',
                       }
                     : {
                           t: 'n',
-                          f: `V${rNum}`,
-                          v: vVal,
+                          f: `W${rNum}`,
+                          v: wVal,
                       };
             return {
-                U: cellU,
-                W: cellW,
-                X: { t: 's', v: '' },
+                V: cellV,
+                X: cellX,
                 Y: { t: 's', v: '' },
+                Z: { t: 's', v: '' },
             };
         }
 
-        const effectiveV = typeof vVal === 'number' ? vVal : 0;
+        const effectiveW = typeof wVal === 'number' ? wVal : 0;
         const cachedMissing = typeof row['Faltantes'] === 'number' ? row['Faltantes'] : 0;
         const cachedSurplus = typeof row['Sobrantes'] === 'number' ? row['Sobrantes'] : 0;
 
         return {
-            U: cellU,
-            W: {
-                t: 'n',
-                f: `V${rNum}`,
-                v: effectiveV,
-            },
+            V: cellV,
             X: {
                 t: 'n',
-                f: `IF(V${rNum}<U${rNum}, U${rNum}-V${rNum}, 0)`,
-                v: cachedMissing,
+                f: `W${rNum}`,
+                v: effectiveW,
             },
             Y: {
                 t: 'n',
-                f: `IF(V${rNum}>U${rNum}, V${rNum}-U${rNum}, 0)`,
+                f: `IF(W${rNum}<V${rNum}, V${rNum}-W${rNum}, 0)`,
+                v: cachedMissing,
+            },
+            Z: {
+                t: 'n',
+                f: `IF(W${rNum}>V${rNum}, W${rNum}-V${rNum}, 0)`,
                 v: cachedSurplus,
             },
         };

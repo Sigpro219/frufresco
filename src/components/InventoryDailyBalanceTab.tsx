@@ -193,6 +193,8 @@ export interface InventoryDailyRow {
     colM_additionalSales: number;
     colM_additionalTooltip?: string;
     hasManualAdditionalSale?: boolean;
+    // M2: Venta adicional no remisionada (-)
+    colM2_unremissionedSales: number;
     // N: Venta adicional empleado (-)
     colN_employeeSales: number;
     colN_employeeTooltip?: string;
@@ -244,7 +246,7 @@ interface InventoryDailyBalanceTabProps {
 }
 
 export const DEFAULT_COLUMN_ORDER = [
-    'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'N', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
+    'E', 'F', 'G', 'H', 'I', 'K', 'L', 'M', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
 ];
 
 export const OVERSCROLL_BUFFER_COLS = ['_B1', '_B2', '_B3', '_B4', '_B5', '_B6', '_B7', '_B8'] as const;
@@ -272,13 +274,14 @@ export const COLUMN_METADATA: Record<string, {
     K: { letter: 'K', title: 'Escasos', shortName: 'Escasos', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Faltante de despacho en alistamiento (-)', color: '#F87171' },
     L: { letter: 'L', title: 'Sin Enviar', shortName: 'Sin Enviar', sign: '(+)', block: 'EXCEPCIONES (+)', effect: 'Producto alistado que no salió en ruta (+)', color: '#34D399' },
     M: { letter: 'M', title: 'Venta Adicional', shortName: 'Vta. Adicional', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional extemporánea que ingresa con posterioridad a la hora de corte (-)', color: '#C084FC' },
+    M2: { letter: 'M2', title: 'Venta Adic. No Remisionada', shortName: 'Vta. No Remis.', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional adjunta manualmente sin remisión en sistema (-)', color: '#A855F7' },
     N: { letter: 'N', title: 'Venta Nómina', shortName: 'Vta. Nómina', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta autorizada descontada a colaboradores (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
     O: { letter: 'O', title: 'Devoluciones', shortName: 'Devoluciones', sign: '(+)', block: 'DEVOLUCIONES & MERMAS (+)', effect: 'Producto retornado por clientes al almacén (+)', color: '#FBBF24' },
     O2: { letter: 'O2', title: 'Faltante Devoluciones', shortName: 'Falt. Dev.', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Diferencia faltante entre lo reportado devuelto en ruta (Col O) y lo que llegó físicamente en el camión (-)', color: '#F87171' },
     P: { letter: 'P', title: 'Merma Pesada', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Merma por merma de peso, calibración o humedad (-)', color: '#FBBF24' },
     Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Daño, maduración o pérdida en selección (-)', color: '#F87171' },
     R: { letter: 'R', title: 'Basura', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte total no aprovechable (-)', color: '#FBBF24', borderRight: '2px solid #334155' },
-    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + G - H - J - K + L - M - N + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
+    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + G - H - J - K + L - M - M2 - N + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
     T: { letter: 'T', title: 'Conteo Físico', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Inventario físico real contado en bodega al cierre de jornada', color: '#34D399', borderRight: '2px solid #334155' },
     U: { letter: 'U', title: 'Inventario Bodega', shortName: 'Inv. Bodega', sign: '(= T)', block: 'CIERRE & BODEGA', formula: 'U = T', effect: 'Unificado 1:1 con Conteo Físico (Col T) — SDD DT-19', color: '#F8FAFC', borderRight: '2px solid #334155' },
     V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'V = Max(0, S - T)', effect: 'Descuadre en contra: Falta producto físico respecto al calculado (-)', color: '#F87171' },
@@ -409,6 +412,11 @@ export default function InventoryDailyBalanceTab({
                     const parsed = JSON.parse(saved);
                     if (Array.isArray(parsed) && parsed.length > 0) {
                         const filtered = parsed.filter(k => k !== 'J' && k !== 'U');
+                        if (!filtered.includes('M2')) {
+                            const mIdx = filtered.indexOf('M');
+                            if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'M2');
+                            else filtered.push('M2');
+                        }
                         if (!filtered.includes('O2')) {
                             const oIdx = filtered.indexOf('O');
                             if (oIdx !== -1) filtered.splice(oIdx + 1, 0, 'O2');
@@ -1605,6 +1613,7 @@ interface CommittedSaleData {
             let l_unshipped = 0;
             let m_additionalSales = 0;
             const m_additionalDetails: string[] = [];
+            let m2_unremissionedSales = 0;
             let n_employeeSales = 0;
             const n_employeeDetails: string[] = [];
             let o_returns = 0;
@@ -1720,6 +1729,10 @@ interface CommittedSaleData {
                             : `Manual: ${formatNumber(rawQty, 2)} kg`
                     );
                 }
+                // M2: Venta adicional no remisionada (-)
+                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE}`)) {
+                    m2_unremissionedSales += rawQty;
+                }
                 // N: Venta adicional empleado (-)
                 else if (ref === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE}`)) {
                     n_employeeSales += rawQty;
@@ -1797,8 +1810,8 @@ interface CommittedSaleData {
                 : 0;
 
             // S: Inventario Calculado (SDD DT-17 & DT-19)
-            // S = E + F + G - H - J - K + L - M - N + O - O2 - P - Q - R - X
-            const calculatedStock = initialStock + f_corrections + g_purchases - h_salesKg - j_weightSalesUnits - k_shortage + l_unshipped - m_additionalSales - n_employeeSales + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
+            // S = E + F + G - H - J - K + L - M - M2 - N + O - O2 - P - Q - R - X
+            const calculatedStock = initialStock + f_corrections + g_purchases - h_salesKg - j_weightSalesUnits - k_shortage + l_unshipped - m_additionalSales - m2_unremissionedSales - n_employeeSales + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
 
             // U: Unificado 1:1 con Conteo Físico T (SDD DT-19: Col U suprimida en UI, nunca hereda Cálculo S)
             const bodegaPost10 = physicalCount !== null ? physicalCount : 0;
@@ -1844,6 +1857,7 @@ interface CommittedSaleData {
                 colM_additionalSales: m_additionalSales,
                 colM_additionalTooltip: m_additionalDetails.length > 0 ? m_additionalDetails.join('\n') : undefined,
                 hasManualAdditionalSale,
+                colM2_unremissionedSales: m2_unremissionedSales,
                 colN_employeeSales: n_employeeSales,
                 colN_employeeTooltip: n_employeeDetails.length > 0 ? n_employeeDetails.join('\n') : undefined,
                 colO_returns: o_returns,
@@ -1948,6 +1962,7 @@ interface CommittedSaleData {
                 colL_unshipped: row.colL_unshipped + children.reduce((s, c) => s + c.colL_unshipped, 0),
                 colM_additionalSales: row.colM_additionalSales + children.reduce((s, c) => s + c.colM_additionalSales, 0),
                 colM_additionalTooltip: [row.colM_additionalTooltip, ...children.map(c => c.colM_additionalTooltip)].filter(Boolean).join('\n') || undefined,
+                colM2_unremissionedSales: row.colM2_unremissionedSales + children.reduce((s, c) => s + c.colM2_unremissionedSales, 0),
                 colN_employeeSales: row.colN_employeeSales + children.reduce((s, c) => s + c.colN_employeeSales, 0),
                 colN_employeeTooltip: [row.colN_employeeTooltip, ...children.map(c => c.colN_employeeTooltip)].filter(Boolean).join('\n') || undefined,
                 colO_returns: row.colO_returns + children.reduce((s, c) => s + c.colO_returns, 0),
@@ -2074,6 +2089,7 @@ interface CommittedSaleData {
             (r.colK_shortage || 0) > 0.001 ||
             (r.colL_unshipped || 0) > 0.001 ||
             (r.colM_additionalSales || 0) > 0.001 ||
+            (r.colM2_unremissionedSales || 0) > 0.001 ||
             (r.colN_employeeSales || 0) > 0.001 ||
             (r.colO_returns || 0) > 0.001 ||
             (r.colO2_returnShortage || 0) > 0.001 ||
@@ -2252,6 +2268,7 @@ interface CommittedSaleData {
                 case 'K': return row.colK_shortage;
                 case 'L': return row.colL_unshipped;
                 case 'M': return row.colM_additionalSales;
+                case 'M2': return row.colM2_unremissionedSales;
                 case 'N': return row.colN_employeeSales;
                 case 'O': return row.colO_returns;
                 case 'O2': return row.colO2_returnShortage;
@@ -2319,6 +2336,7 @@ interface CommittedSaleData {
                         case 'K': return matchNumericFilter(row.colK_shortage, filterStr);
                         case 'L': return matchNumericFilter(row.colL_unshipped, filterStr);
                         case 'M': return matchNumericFilter(row.colM_additionalSales, filterStr);
+                        case 'M2': return matchNumericFilter(row.colM2_unremissionedSales, filterStr);
                         case 'N': return matchNumericFilter(row.colN_employeeSales, filterStr);
                         case 'O': return matchNumericFilter(row.colO_returns, filterStr);
                         case 'O2': return matchNumericFilter(row.colO2_returnShortage, filterStr);
@@ -2446,7 +2464,7 @@ interface CommittedSaleData {
 
     // Columnas editables en orden visual activo para navegación Excel (Flechas / Enter / Tab) — Excluye columnas de solo lectura (E, H, I, J, O, S, V, W)
     const EDITABLE_COLUMNS = useMemo(() => {
-        const editableSet = new Set(['F', 'G', 'K', 'L', 'M', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
+        const editableSet = new Set(['F', 'G', 'K', 'L', 'M', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
         return columnOrder.filter(col => editableSet.has(col));
     }, [columnOrder]);
 
@@ -2460,6 +2478,7 @@ interface CommittedSaleData {
             case 'K': return row.colK_shortage;
             case 'L': return row.colL_unshipped;
             case 'M': return row.colM_additionalSales;
+            case 'M2': return row.colM2_unremissionedSales;
             case 'N': return row.colN_employeeSales;
             case 'O': return row.colO_returns;
             case 'O2': return row.colO2_returnShortage;
@@ -2548,7 +2567,7 @@ interface CommittedSaleData {
         filteredFamilies.forEach(f => {
             const r = f.isParent ? f.consolidated : f.parent;
             const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colG_purchases + r.colL_unshipped + r.colO_returns;
-            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colK_shortage + r.colM_additionalSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
+            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colK_shortage + r.colM_additionalSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
 
             totalEntradas += entradas;
             totalSalidas += salidas;
@@ -2601,6 +2620,7 @@ interface CommittedSaleData {
             totalK: list.reduce((acc, r) => acc + (r.colK_shortage || 0), 0),
             totalL: list.reduce((acc, r) => acc + (r.colL_unshipped || 0), 0),
             totalM: list.reduce((acc, r) => acc + (r.colM_additionalSales || 0), 0),
+            totalM2: list.reduce((acc, r) => acc + (r.colM2_unremissionedSales || 0), 0),
             totalN: list.reduce((acc, r) => acc + (r.colN_employeeSales || 0), 0),
             totalO: list.reduce((acc, r) => acc + (r.colO_returns || 0), 0),
             totalO2: list.reduce((acc, r) => acc + (r.colO2_returnShortage || 0), 0),
@@ -2687,6 +2707,7 @@ interface CommittedSaleData {
                     shortage: r.colK_shortage,
                     unshipped: r.colL_unshipped,
                     additionalSales: r.colM_additionalSales,
+                    unremissionedSales: r.colM2_unremissionedSales,
                     employeeSales: r.colN_employeeSales,
                     returns: r.colO_returns,
                     returnShortage: r.colO2_returnShortage,
@@ -2876,17 +2897,17 @@ interface CommittedSaleData {
             for (let i = 0; i < rowCells.length; i++) {
                 const rNum = i + 2; // Fila 1 es cabecera (1-indexed)
                 const cells = rowCells[i];
-                ws[`U${rNum}`] = cells.U;
-                ws[`W${rNum}`] = cells.W;
+                ws[`V${rNum}`] = cells.V;
                 ws[`X${rNum}`] = cells.X;
                 ws[`Y${rNum}`] = cells.Y;
+                ws[`Z${rNum}`] = cells.Z;
             }
 
             // Agregar Fila de Totales Matemáticos al pie
             const lastDataRow = rowsForExcel.length + 1;
             const totalRow = lastDataRow + 1;
 
-            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z'];
+            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA'];
             ws[`E${totalRow}`] = { t: 's', v: 'TOTALES GENERALES:' };
             formulaCols.forEach(c => {
                 ws[`${c}${totalRow}`] = {
@@ -2896,7 +2917,7 @@ interface CommittedSaleData {
             });
 
             // Actualizar rango !ref
-            ws['!ref'] = `A1:Z${totalRow}`;
+            ws['!ref'] = `A1:AA${totalRow}`;
 
             // Anchos de columna optimizados
             ws['!cols'] = [
@@ -2914,18 +2935,19 @@ interface CommittedSaleData {
                 { wch: 15 }, // L Escaso
                 { wch: 17 }, // M Sin Enviar
                 { wch: 18 }, // N Venta Adic Cliente
-                { wch: 18 }, // O Venta Adic Empleado
-                { wch: 14 }, // P Devoluciones
-                { wch: 22 }, // Q Faltante de devoluciones
-                { wch: 12 }, // R Pesada
-                { wch: 14 }, // S Desperdicio
-                { wch: 12 }, // T Basura
-                { wch: 18 }, // U Calculado
-                { wch: 20 }, // V Agregado Bodega
-                { wch: 20 }, // W Inventario en bodega
-                { wch: 14 }, // X Faltantes
-                { wch: 14 }, // Y Sobrantes
-                { wch: 16 }  // Z Banco Alimentos
+                { wch: 18 }, // O Vta. No Remis.
+                { wch: 18 }, // P Venta Adic Empleado
+                { wch: 14 }, // Q Devoluciones
+                { wch: 22 }, // R Faltante de devoluciones
+                { wch: 12 }, // S Pesada
+                { wch: 14 }, // T Desperdicio
+                { wch: 12 }, // U Basura
+                { wch: 18 }, // V Calculado
+                { wch: 20 }, // W Agregado Bodega
+                { wch: 20 }, // X Inventario en bodega
+                { wch: 14 }, // Y Faltantes
+                { wch: 14 }, // Z Sobrantes
+                { wch: 16 }  // AA Banco Alimentos
             ];
 
             const wb = XLSX.utils.book_new();
@@ -3099,6 +3121,11 @@ interface CommittedSaleData {
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE;
                 qty = -effectiveNewVal;
                 noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna M (manual): ${formatNumber(effectiveNewVal, 2)}${formulaAudit}`;
+            } else if (colKey === 'M2') {
+                movType = 'exit';
+                refType = INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE;
+                qty = -newVal;
+                noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna M2 (Vta. No Remis.): ${formatNumber(newVal, 2)}${formulaAudit}`;
             } else if (colKey === 'N') {
                 movType = 'exit';
                 refType = INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE;
@@ -4245,6 +4272,7 @@ interface CommittedSaleData {
                             ) : undefined),
                             row.colM_additionalTooltip
                         ),
+                        M2: (colIdx) => renderEditableCell(key, row.productId, 'M2', row.colM2_unremissionedSales, { ...getColStyle('M2', colIdx), padding: '6px 8px', textAlign: 'right', color: row.colM2_unremissionedSales > 0 ? '#9333EA' : '#94A3B8', fontWeight: isParent ? '800' : (row.colM2_unremissionedSales > 0 ? '700' : '400'), borderBottom: cellBorderBottom }, 2),
                         N: (colIdx) => renderEditableCell(
                             key,
                             row.productId,

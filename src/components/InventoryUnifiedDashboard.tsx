@@ -193,6 +193,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
     const [isNoveltyMenuOpen, setIsNoveltyMenuOpen] = useState(false);
     const [isWasteModalOpen, setIsWasteModalOpen] = useState(false);
     const [isPayrollModalOpen, setIsPayrollModalOpen] = useState(false);
+    const [isPayrollReportOpen, setIsPayrollReportOpen] = useState(false);
+    const [payrollSearchFilter, setPayrollSearchFilter] = useState('');
     const [isAdditionalSalesModalOpen, setIsAdditionalSalesModalOpen] = useState(false);
     const [isFastPlazaModalOpen, setIsFastPlazaModalOpen] = useState(false);
     const noveltyMenuRef = useRef<HTMLDivElement>(null);
@@ -788,6 +790,51 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
         });
     }, [workCells, products, stocks, costMatrix, movements]);
 
+    // Reporte Estructurado de Ventas a Nómina (Col N — Escenario 598)
+    const { payrollRows, payrollByEmployee } = useMemo(() => {
+        const prodMap = new Map(products.map(p => [p.id, p]));
+        const rows = movements
+            .filter(m => m.reference_type === 'employee_sale')
+            .map(m => {
+                const p = prodMap.get(m.product_id);
+                const q = Math.abs(Number(m.quantity || 0));
+                const unitCost = costMatrix[m.product_id] || 0;
+                const notesStr = m.notes || '';
+                const empMatch = notesStr.match(/(?:\|\s*)?Empleado:\s*([^|]+)/i);
+                const employeeName = empMatch ? empMatch[1].trim() : 'Colaborador no especificado';
+                const amtMatch = notesStr.match(/Valor Nómina:\s*\$?([\d.,]+)/i);
+                let totalCop = Math.round(q * unitCost);
+                if (amtMatch && amtMatch[1]) {
+                    const parsed = parseFloat(amtMatch[1].replace(/\./g, '').replace(',', '.'));
+                    if (Number.isFinite(parsed) && parsed > 0) totalCop = Math.round(parsed);
+                }
+                return {
+                    id: m.id,
+                    dateStr: formatBogotaDate(m.created_at),
+                    employeeName,
+                    accountingId: p?.accounting_id || '-',
+                    productName: p?.name || m.product_id,
+                    unit: p?.unit_of_measure || 'Kg',
+                    quantity: q,
+                    unitCost,
+                    totalCop,
+                    notes: notesStr || '-'
+                };
+            });
+
+        const byEmpMap = new Map<string, { employeeName: string; movementsCount: number; totalQty: number; totalCop: number }>();
+        rows.forEach(r => {
+            const cur = byEmpMap.get(r.employeeName) || { employeeName: r.employeeName, movementsCount: 0, totalQty: 0, totalCop: 0 };
+            cur.movementsCount += 1;
+            cur.totalQty += r.quantity;
+            cur.totalCop += r.totalCop;
+            byEmpMap.set(r.employeeName, cur);
+        });
+
+        const byEmployee = Array.from(byEmpMap.values()).sort((a, b) => b.totalCop - a.totalCop);
+        return { payrollRows: rows, payrollByEmployee: byEmployee };
+    }, [movements, products, costMatrix]);
+
     // Conciliación de Piso No-Decorativa (Faltantes Col V, Sobrantes Col W, Ventas Nómina Col N)
     const floorConciliation = useMemo(() => {
         let missingKg = 0;
@@ -799,13 +846,9 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
 
         let payrollKg = 0;
         let payrollCost = 0;
-        movements.forEach(m => {
-            if (m.reference_type === 'employee_sale') {
-                const q = Math.abs(Number(m.quantity || 0));
-                const cost = costMatrix[m.product_id] || 0;
-                payrollKg += q;
-                payrollCost += q * cost;
-            }
+        payrollRows.forEach(r => {
+            payrollKg += r.quantity;
+            payrollCost += r.totalCop;
         });
 
         return {
@@ -814,7 +857,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
             payrollKg,
             payrollCost
         };
-    }, [closings, movements, costMatrix]);
+    }, [closings, payrollRows]);
 
     // 6. Registro Histórico de Mermas por Producto en 3 Magnitudes de Tiempo (Semana por Días, Mes por Semanas, Trimestre por Meses + Comparativo — Escenario 245)
     // Controlador de ordenamiento de columnas de la tabla de mermas
@@ -1122,23 +1165,28 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                 XLSX.utils.book_append_sheet(wb, ws, 'Kardex_Transacciones');
                 XLSX.writeFile(wb, `FruFresco_Kardex_${timeRange}_${todayStr}.xlsx`);
             } else if (type === 'payroll') {
-                const payrollMovs = movements.filter(m => m.reference_type === 'employee_sale');
-                const rows = payrollMovs.map(m => {
-                    const p = products.find(prod => prod.id === m.product_id);
-                    const cost = costMatrix[m.product_id] || 0;
-                    const q = Math.abs(Number(m.quantity || 0));
-                    return {
-                        'Fecha': formatBogotaDate(m.created_at),
-                        'Producto': p?.name || m.product_id,
-                        'Cantidad (Kg)': q,
-                        'Costo Base': cost,
-                        'Total Descuento COP': q * cost,
-                        'Detalle / Colaborador': m.notes || 'Venta a empleado'
-                    };
-                });
+                const summaryRows = payrollByEmployee.map(e => ({
+                    'Colaborador': e.employeeName,
+                    'Movimientos': e.movementsCount,
+                    'Volumen Total': Number(e.totalQty.toFixed(2)),
+                    'Total a Descontar (COP)': e.totalCop
+                }));
+                const detailRows = payrollRows.map(r => ({
+                    'Fecha': r.dateStr,
+                    'Colaborador': r.employeeName,
+                    'ID Contable': r.accountingId,
+                    'Producto': r.productName,
+                    'Unidad': r.unit,
+                    'Cantidad': Number(r.quantity.toFixed(2)),
+                    'Costo Base (COP)': r.unitCost,
+                    'Total Descuento (COP)': r.totalCop,
+                    'Notas': r.notes
+                }));
                 const wb = XLSX.utils.book_new();
-                const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ 'Mensaje': 'No hay ventas a nómina en el período' }]);
-                XLSX.utils.book_append_sheet(wb, ws, 'Ventas_Nomina');
+                const wsSummary = XLSX.utils.json_to_sheet(summaryRows.length > 0 ? summaryRows : [{ 'Mensaje': 'No hay ventas a nómina en el período' }]);
+                const wsDetail = XLSX.utils.json_to_sheet(detailRows.length > 0 ? detailRows : [{ 'Mensaje': 'No hay ventas a nómina en el período' }]);
+                XLSX.utils.book_append_sheet(wb, wsSummary, 'Resumen_Colaboradores');
+                XLSX.utils.book_append_sheet(wb, wsDetail, 'Detalle_Nomina');
                 XLSX.writeFile(wb, `FruFresco_Descuentos_Nomina_${timeRange}_${todayStr}.xlsx`);
             } else if (type === 'daily_balance') {
                 const rows = products.map(p => {
@@ -1871,16 +1919,23 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                     </div>
 
                     {/* VENTAS NÓMINA COL N */}
-                    <div style={{
-                        backgroundColor: '#EFF6FF',
-                        border: '1px solid #BFDBFE',
-                        borderRadius: THEME.radius.md,
-                        padding: '0.85rem 1rem',
-                        display: 'flex',
-                        flexDirection: 'column',
-                        justifyContent: 'space-between'
-                    }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <button
+                        type="button"
+                        onClick={() => setIsPayrollReportOpen(true)}
+                        style={{
+                            backgroundColor: '#EFF6FF',
+                            border: '1px solid #BFDBFE',
+                            borderRadius: THEME.radius.md,
+                            padding: '0.85rem 1rem',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            justifyContent: 'space-between',
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                            width: '100%'
+                        }}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
                             <span style={{ fontSize: '0.68rem', fontWeight: '800', textTransform: 'uppercase', color: '#1D4ED8', letterSpacing: '0.04em', fontFamily: THEME.typography.fontFamilyMain }}>
                                 Ventas a Nómina (Col N)
                             </span>
@@ -1893,13 +1948,14 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 {formatCompactMoney(floorConciliation.payrollCost)}
                             </div>
                             <div style={{ fontSize: '0.68rem', color: '#1E3A8A', marginTop: '2px', fontFamily: THEME.typography.fontFamilySecondary }}>
-                                Volumen: <strong>{formatNumber(floorConciliation.payrollKg, 1)} Kg</strong> vendidos a colaboradores
+                                Volumen: <strong>{formatNumber(floorConciliation.payrollKg, 1)} Kg</strong> · {payrollByEmployee.length} colaborador(es)
                             </div>
                         </div>
-                        <div style={{ paddingTop: '0.4rem', borderTop: '1px solid #93C5FD', fontSize: '0.68rem', color: '#1E40AF', fontWeight: '700', fontFamily: THEME.typography.fontFamilySecondary }}>
-                            Descuentos autorizados por nómina
+                        <div style={{ paddingTop: '0.4rem', borderTop: '1px solid #93C5FD', fontSize: '0.68rem', color: '#1E40AF', fontWeight: '800', fontFamily: THEME.typography.fontFamilySecondary, display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
+                            <span>Ver reporte y descargar Excel</span>
+                            <ChevronRight size={14} color="#1D4ED8" />
                         </div>
-                    </div>
+                    </button>
                 </div>
             </div>
 
@@ -3547,6 +3603,181 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                 products={products}
                 workCells={workCells}
             />
+
+            {/* Modal Reporte Detallado de Descuentos a Nómina (Col N — Escenario 598) */}
+            {isPayrollReportOpen && (() => {
+                const q = payrollSearchFilter.trim().toLowerCase();
+                const filteredEmployees = payrollByEmployee.filter(e => !q || e.employeeName.toLowerCase().includes(q));
+                const filteredRows = payrollRows.filter(r =>
+                    !q ||
+                    r.employeeName.toLowerCase().includes(q) ||
+                    r.productName.toLowerCase().includes(q) ||
+                    String(r.accountingId).toLowerCase().includes(q)
+                );
+                return (
+                    <div
+                        style={{
+                            position: 'fixed',
+                            inset: 0,
+                            backgroundColor: 'rgba(15, 23, 42, 0.65)',
+                            backdropFilter: 'blur(4px)',
+                            zIndex: 9999,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            padding: '1rem'
+                        }}
+                        onClick={() => setIsPayrollReportOpen(false)}
+                    >
+                        <div
+                            style={{
+                                width: '100%',
+                                maxWidth: '920px',
+                                maxHeight: '88vh',
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: '16px',
+                                boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                overflow: 'hidden'
+                            }}
+                            onClick={e => e.stopPropagation()}
+                        >
+                            <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#EFF6FF' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                    <div style={{ width: '36px', height: '36px', borderRadius: '10px', backgroundColor: '#DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        <User size={18} color="#1D4ED8" />
+                                    </div>
+                                    <div>
+                                        <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '900', color: '#0F172A' }}>
+                                            Reporte de Descuentos a Nómina (Col N)
+                                        </h3>
+                                        <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', fontWeight: '600' }}>
+                                            Período: {timeRange} · {payrollByEmployee.length} colaborador(es) · Total: {formatMoney(floorConciliation.payrollCost)} COP
+                                        </p>
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => handleExportExecutiveReports('payroll')}
+                                        disabled={exportingReport !== null}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                            padding: '0.5rem 0.85rem',
+                                            borderRadius: '8px',
+                                            border: 'none',
+                                            backgroundColor: '#1D4ED8',
+                                            color: '#FFFFFF',
+                                            fontSize: '0.78rem',
+                                            fontWeight: '800',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        <FileSpreadsheet size={15} />
+                                        <span>Descargar Excel Nómina (.xlsx)</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsPayrollReportOpen(false)}
+                                        style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '4px' }}
+                                    >
+                                        <X size={20} />
+                                    </button>
+                                </div>
+                            </div>
+
+                            <div style={{ padding: '1rem 1.25rem', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.45rem 0.75rem', backgroundColor: '#F8FAFC' }}>
+                                    <Search size={15} color="#64748B" />
+                                    <input
+                                        type="text"
+                                        value={payrollSearchFilter}
+                                        onChange={e => setPayrollSearchFilter(e.target.value)}
+                                        placeholder="Buscar por colaborador, #ID contable o producto..."
+                                        style={{ border: 'none', background: 'transparent', outline: 'none', width: '100%', fontSize: '0.82rem', color: '#0F172A' }}
+                                    />
+                                </div>
+
+                                <div>
+                                    <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.78rem', fontWeight: '800', color: '#1E3A8A', textTransform: 'uppercase' }}>
+                                        1. Resumen por Colaborador ({filteredEmployees.length})
+                                    </h4>
+                                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', overflow: 'hidden' }}>
+                                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.8rem' }}>
+                                            <thead>
+                                                <tr style={{ backgroundColor: '#F1F5F9', color: '#334155', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800' }}>
+                                                    <th style={{ padding: '0.55rem 0.75rem' }}>Colaborador</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Movimientos</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Volumen</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Total a Descontar</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {filteredEmployees.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan={4} style={{ padding: '1rem', textAlign: 'center', color: '#64748B' }}>
+                                                            Sin ventas a nómina en el período seleccionado.
+                                                        </td>
+                                                    </tr>
+                                                ) : filteredEmployees.map(emp => (
+                                                    <tr key={emp.employeeName} style={{ borderTop: '1px solid #E2E8F0' }}>
+                                                        <td style={{ padding: '0.5rem 0.75rem', fontWeight: '700', color: '#0F172A' }}>{emp.employeeName}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', color: '#475569' }}>{emp.movementsCount}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', color: '#475569' }}>{formatNumber(emp.totalQty, 2)}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: '800', color: '#1D4ED8' }}>{formatMoney(emp.totalCop)} COP</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <h4 style={{ margin: '0 0 0.5rem', fontSize: '0.78rem', fontWeight: '800', color: '#334155', textTransform: 'uppercase' }}>
+                                        2. Detalle de Movimientos ({filteredRows.length})
+                                    </h4>
+                                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', overflow: 'hidden' }}>
+                                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>
+                                            <thead>
+                                                <tr style={{ backgroundColor: '#F1F5F9', color: '#334155', textAlign: 'left', fontSize: '0.72rem', fontWeight: '800' }}>
+                                                    <th style={{ padding: '0.55rem 0.75rem' }}>Fecha</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem' }}>Colaborador</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem' }}>Producto</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Cantidad</th>
+                                                    <th style={{ padding: '0.55rem 0.75rem', textAlign: 'right' }}>Descuento</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                {filteredRows.length === 0 ? (
+                                                    <tr>
+                                                        <td colSpan={5} style={{ padding: '1rem', textAlign: 'center', color: '#64748B' }}>
+                                                            Sin movimientos detallados para mostrar.
+                                                        </td>
+                                                    </tr>
+                                                ) : filteredRows.map(r => (
+                                                    <tr key={r.id} style={{ borderTop: '1px solid #E2E8F0' }}>
+                                                        <td style={{ padding: '0.5rem 0.75rem', color: '#475569', whiteSpace: 'nowrap' }}>{r.dateStr}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', fontWeight: '700', color: '#0F172A' }}>{r.employeeName}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', color: '#1E293B' }}>
+                                                            <span style={{ fontWeight: '800', color: '#64748B', marginRight: '6px' }}>#{r.accountingId}</span>
+                                                            {r.productName}
+                                                        </td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', color: '#475569' }}>{formatNumber(r.quantity, 2)} {r.unit}</td>
+                                                        <td style={{ padding: '0.5rem 0.75rem', textAlign: 'right', fontWeight: '800', color: '#1D4ED8' }}>{formatMoney(r.totalCop)} COP</td>
+                                                    </tr>
+                                                ))}
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </div>
     );
 }

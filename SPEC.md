@@ -21973,8 +21973,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 599 (Solicitud 11): Tercera Columna de Venta Adicional Digitable (`Col M2: Vta. No Remis.`) para Pedidos Adjuntos Manuales
-- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Enmendado para /goldfish)`
+### Escenario 600 (Solicitud 11): Tercera Columna de Venta Adicional Digitable (`Col M2: Vta. No Remis.`) para Pedidos Adjuntos Manuales
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Problema del Gemba:**
   - Actualmente la Sábana de Inventarios solo cuenta con 2 columnas de adicionales: `Col M (Vta. Adicional)` y `Col N (Vta. Nómina)`. Algunos pedidos no se remisionan en sistema sino que se adjuntan manualmente a la remisión física, y no existe columna dedicada digitable para registrarlos sin contaminar `Col M` ni `Col N`.
 - **Contrato Técnico:**
@@ -22002,7 +22002,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 599: Hardening Integral de Caja Negra Forense (`REF-TELEMETRIA-SENTRY-FORENSE-GEMBA`)
-- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Contexto:** Aunque `public.system_telemetry_errors`, `src/lib/telemetry/gembaBlackBox.ts` y `src/lib/telemetry/serverBlackBox.ts` fueron creados en el Escenario 559, la auditoría de Malla de Seguridad (Compuerta 4) detectó 3 brechas frente al estándar `REF-TELEMETRIA-SENTRY-FORENSE-GEMBA.md`:
   1. Ausencia de sanitización recursiva de secretos/PII (`password`, `token`, `secret`, `apikey`, `authorization`, `cookie`, `base64`) y truncamiento de payloads largos (`> 400` chars) antes de persistir `metadata`.
   2. Ausencia de código de referencia corto legible en planta (`#GF-XXXX`) y de huella lógica (`fingerprint`) en los registros de error.
