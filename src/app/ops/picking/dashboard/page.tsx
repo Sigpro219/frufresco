@@ -425,12 +425,12 @@ function PickingDashboardInner() {
                             <ArrowLeft size={14} /> OPS
                         </button>
                     )}
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span style={{ fontSize: '1.05rem', fontWeight: 900, color: 'var(--ops-primary)' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        <span style={{ fontSize: '1.05rem', fontWeight: 900, color: 'var(--ops-primary)', whiteSpace: 'nowrap' }}>
                             onFRU
                         </span>
                         <span style={{ color: 'var(--ops-border)' }}>|</span>
-                        <span style={{ fontSize: '0.95rem', fontWeight: 900, letterSpacing: '0.04em' }}>
+                        <span style={{ fontSize: '0.92rem', fontWeight: 900, letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
                             {viewParam === 'kpis' ? 'TORRE KPIs PICKING' : 'TABLERO FIDS PICKING'}
                         </span>
                     </div>

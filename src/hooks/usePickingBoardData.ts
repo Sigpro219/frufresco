@@ -6,6 +6,8 @@ import { isAbortError } from '@/lib/errorUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/shortageAlertHelper';
 import { getFamilyRootId, type FamilyCatalogProduct } from '@/lib/inventory/familyStockResolver';
+import { addBogotaDays } from '@/lib/dateUtils';
+import type { PlainDispatchForStage, PlainPurchaseForStage } from '@/lib/ops/truckRiskEngine';
 import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
 import {
     buildOrderToTruckMap,
@@ -44,6 +46,8 @@ export function usePickingBoardData(explicitDate?: string | null) {
     const [shortagesByProduct, setShortagesByProduct] = useState<Record<string, ActiveShortageInfo>>({});
     const [familyCatalog, setFamilyCatalog] = useState<FamilyCatalogProduct[]>([]);
     const [stockMap, setStockMap] = useState<Record<string, number>>({});
+    const [purchases, setPurchases] = useState<PlainPurchaseForStage[]>([]);
+    const [dispatchesById, setDispatchesById] = useState<Record<string, PlainDispatchForStage>>({});
     const [lastBroadcastLatencyMs, setLastBroadcastLatencyMs] = useState<number | null>(null);
 
     useEffect(() => {
@@ -140,13 +144,32 @@ export function usePickingBoardData(explicitDate?: string | null) {
 
                 const shortagesPromise = fetchActiveShortagesByDate(supabase, resolvedDate);
 
-                const [routeStopsRes, fleetRes, productsRes, teamConfigRes, activeShortages] = await Promise.all([
-                    routeStopsPromise,
-                    fleetPromise,
-                    productsPromise,
-                    teamConfigPromise,
-                    shortagesPromise,
-                ]);
+                const transitCutoffIso = `${addBogotaDays(resolvedDate, -2)}T00:00:00-05:00`;
+                const purchasesPromise = supabase
+                    .from('purchases')
+                    .select('id, product_id, status, pickup_dispatch_id, notes, voided_at, received_closed_at')
+                    .is('voided_at', null)
+                    .is('received_closed_at', null)
+                    .in('status', ['pending_pickup', 'picked_up', 'partial_pickup', 'receiving'])
+                    .gte('created_at', transitCutoffIso)
+                    .abortSignal(signal as AbortSignal);
+
+                const dispatchesPromise = supabase
+                    .from('pickup_dispatches')
+                    .select('id, status, assigned_to')
+                    .in('status', ['assigned', 'accepted', 'delivered_awaiting_reception'])
+                    .abortSignal(signal as AbortSignal);
+
+                const [routeStopsRes, fleetRes, productsRes, teamConfigRes, activeShortages, purchasesRes, dispatchesRes] =
+                    await Promise.all([
+                        routeStopsPromise,
+                        fleetPromise,
+                        productsPromise,
+                        teamConfigPromise,
+                        shortagesPromise,
+                        purchasesPromise,
+                        dispatchesPromise,
+                    ]);
 
                 if (!isMounted.current) return;
 
@@ -221,6 +244,12 @@ export function usePickingBoardData(explicitDate?: string | null) {
                     }
                 }
 
+                const nextPurchases = ((purchasesRes as any)?.data || []) as PlainPurchaseForStage[];
+                const nextDispatchesMap: Record<string, PlainDispatchForStage> = {};
+                for (const d of ((dispatchesRes as any)?.data || []) as PlainDispatchForStage[]) {
+                    nextDispatchesMap[d.id] = d;
+                }
+
                 setTargetOpDate(resolvedDate);
                 setOrders(activeOrders);
                 setOrderToTruck(nextOrderToTruck);
@@ -230,6 +259,8 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 setShortagesByProduct(activeShortages || {});
                 setFamilyCatalog(nextFamilyCatalog);
                 setStockMap(nextStockMap);
+                setPurchases(nextPurchases);
+                setDispatchesById(nextDispatchesMap);
             } catch (err: unknown) {
                 if (!isMounted.current || isAbortError(err)) return;
                 console.error('Error loading picking board data:', err);
@@ -262,6 +293,12 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 debouncedLoadData();
             })
             .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory_stocks' }, () => {
+                debouncedLoadData();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'purchases' }, () => {
+                debouncedLoadData();
+            })
+            .on('postgres_changes', { event: '*', schema: 'public', table: 'pickup_dispatches' }, () => {
                 debouncedLoadData();
             })
             .on(
@@ -382,8 +419,10 @@ export function usePickingBoardData(explicitDate?: string | null) {
                 shortagesByProduct,
                 familyCatalog,
                 stockMap,
+                purchases,
+                dispatchesById,
             }),
-        [targetOpDate, orders, products, orderToTruck, teamConfig, shortagesByProduct, familyCatalog, stockMap]
+        [targetOpDate, orders, products, orderToTruck, teamConfig, shortagesByProduct, familyCatalog, stockMap, purchases, dispatchesById]
     );
 
     return {

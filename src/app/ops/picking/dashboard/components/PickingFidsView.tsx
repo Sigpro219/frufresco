@@ -619,63 +619,115 @@ export function PickingFidsView({
                                             </span>
 
                                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                                                <span
-                                                    style={{
-                                                        padding: '2px 7px',
-                                                        borderRadius: '6px',
-                                                        fontSize: '0.72rem',
-                                                        fontWeight: 900,
-                                                        fontVariantNumeric: 'tabular-nums',
-                                                        backgroundColor: row.isShortage
-                                                            ? 'var(--ops-card-danger-bg)'
-                                                            : 'var(--ops-pill-done-bg)',
-                                                        border: `1px solid ${
-                                                            row.isShortage
-                                                                ? 'var(--ops-card-danger-border)'
-                                                                : 'var(--ops-primary)'
-                                                        }`,
-                                                        color: row.isShortage
-                                                            ? 'var(--ops-badge-danger-text)'
-                                                            : 'var(--ops-text-stock)',
-                                                    }}
-                                                >
-                                                    {row.currentStock.toLocaleString('es-CO')} {row.product.unit_of_measure || 'Kg'}
-                                                </span>
-                                                {row.isPlazaShortage && (
-                                                    <span
-                                                        title={row.plazaShortageReason || 'Declarado escaso en plaza'}
-                                                        style={{
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px',
-                                                            fontSize: '0.7rem',
-                                                            fontWeight: 900,
-                                                            padding: '2px 7px',
-                                                            borderRadius: '6px',
-                                                            backgroundColor: 'rgba(239, 68, 68, 0.22)',
-                                                            color: '#FCA5A5',
-                                                            border: '1px solid rgba(239, 68, 68, 0.65)',
-                                                            whiteSpace: 'nowrap',
-                                                            letterSpacing: '0.03em',
-                                                        }}
-                                                    >
-                                                        ESCASO EN PLAZA
-                                                    </span>
-                                                )}
-                                                {row.isShortage && (
-                                                    <span
-                                                        style={{
-                                                            padding: '2px 6px',
-                                                            borderRadius: '4px',
-                                                            backgroundColor: '#DC2626',
-                                                            color: '#FFFFFF',
-                                                            fontSize: '0.66rem',
-                                                            fontWeight: 900,
-                                                        }}
-                                                    >
-                                                        {row.isOutOfStock ? 'SIN STOCK' : 'DÉFICIT'}
-                                                    </span>
-                                                )}
+                                                {(() => {
+                                                    const st = row.andonStatus || (row.isShortage ? (row.isOutOfStock ? 'SIN_STOCK' : 'DEFICIT') : 'STOCK_OK');
+                                                    const isTransit = st === 'EN_TRANSITO';
+                                                    const isDanger = st === 'SIN_STOCK' || st === 'DEFICIT' || st === 'ESCASO_EN_PLAZA' || st === 'RECHAZO_CALIDAD';
+                                                    const unit = row.product.unit_of_measure || 'Kg';
+                                                    const hasFamilyHint = row.currentStock <= 0 && (row.familyStock || 0) > 0;
+                                                    const stockText = hasFamilyHint
+                                                        ? `0 ${unit} · Fam: ${(row.familyStock || 0).toLocaleString('es-CO')} ${unit}`
+                                                        : `${row.currentStock.toLocaleString('es-CO')} ${unit}`;
+                                                    return (
+                                                        <>
+                                                            <span
+                                                                style={{
+                                                                    padding: '2px 7px',
+                                                                    borderRadius: '6px',
+                                                                    fontSize: '0.72rem',
+                                                                    fontWeight: 900,
+                                                                    fontVariantNumeric: 'tabular-nums',
+                                                                    backgroundColor: isTransit
+                                                                        ? 'rgba(245, 158, 11, 0.16)'
+                                                                        : isDanger
+                                                                          ? 'var(--ops-card-danger-bg)'
+                                                                          : 'var(--ops-pill-done-bg)',
+                                                                    border: `1px solid ${
+                                                                        isTransit
+                                                                            ? '#F59E0B'
+                                                                            : isDanger
+                                                                              ? 'var(--ops-card-danger-border)'
+                                                                              : 'var(--ops-primary)'
+                                                                    }`,
+                                                                    color: isTransit
+                                                                        ? '#FCD34D'
+                                                                        : isDanger
+                                                                          ? 'var(--ops-badge-danger-text)'
+                                                                          : 'var(--ops-text-stock)',
+                                                                }}
+                                                            >
+                                                                {stockText}
+                                                            </span>
+                                                            {isTransit && (
+                                                                <span
+                                                                    style={{
+                                                                        padding: '2px 6px',
+                                                                        borderRadius: '4px',
+                                                                        backgroundColor: 'rgba(245, 158, 11, 0.22)',
+                                                                        border: '1px solid rgba(245, 158, 11, 0.7)',
+                                                                        color: '#FCD34D',
+                                                                        fontSize: '0.66rem',
+                                                                        fontWeight: 900,
+                                                                        whiteSpace: 'nowrap',
+                                                                    }}
+                                                                >
+                                                                    EN TRÁNSITO · {row.transitLabel || 'EN RUTA'}
+                                                                </span>
+                                                            )}
+                                                            {row.isPlazaShortage && (
+                                                                <span
+                                                                    title={row.plazaShortageReason || 'Declarado escaso en plaza'}
+                                                                    style={{
+                                                                        display: 'inline-flex',
+                                                                        alignItems: 'center',
+                                                                        gap: '4px',
+                                                                        fontSize: '0.7rem',
+                                                                        fontWeight: 900,
+                                                                        padding: '2px 7px',
+                                                                        borderRadius: '6px',
+                                                                        backgroundColor: 'rgba(239, 68, 68, 0.22)',
+                                                                        color: '#FCA5A5',
+                                                                        border: '1px solid rgba(239, 68, 68, 0.65)',
+                                                                        whiteSpace: 'nowrap',
+                                                                        letterSpacing: '0.03em',
+                                                                    }}
+                                                                >
+                                                                    ESCASO EN PLAZA
+                                                                </span>
+                                                            )}
+                                                            {st === 'RECHAZO_CALIDAD' && (
+                                                                <span
+                                                                    style={{
+                                                                        padding: '2px 6px',
+                                                                        borderRadius: '4px',
+                                                                        backgroundColor: '#DC2626',
+                                                                        color: '#FFFFFF',
+                                                                        fontSize: '0.66rem',
+                                                                        fontWeight: 900,
+                                                                        whiteSpace: 'nowrap',
+                                                                    }}
+                                                                >
+                                                                    RECHAZO CALIDAD
+                                                                </span>
+                                                            )}
+                                                            {(st === 'SIN_STOCK' || st === 'DEFICIT') && (
+                                                                <span
+                                                                    style={{
+                                                                        padding: '2px 6px',
+                                                                        borderRadius: '4px',
+                                                                        backgroundColor: '#DC2626',
+                                                                        color: '#FFFFFF',
+                                                                        fontSize: '0.66rem',
+                                                                        fontWeight: 900,
+                                                                        whiteSpace: 'nowrap',
+                                                                    }}
+                                                                >
+                                                                    {st === 'SIN_STOCK' ? 'SIN STOCK' : 'DÉFICIT'}
+                                                                </span>
+                                                            )}
+                                                        </>
+                                                    );
+                                                })()}
                                             </div>
                                         </div>
                                     </td>
@@ -701,7 +753,7 @@ export function PickingFidsView({
                     flexShrink: 0,
                     backgroundColor: 'var(--ops-hud-bg)',
                     borderTop: '1px solid var(--ops-border)',
-                    padding: '0 16px',
+                    padding: '0 175px 0 16px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',

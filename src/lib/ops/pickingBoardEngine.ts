@@ -6,6 +6,12 @@ import {
     resolveFamilyStockSummary,
     type FamilyCatalogProduct,
 } from '@/lib/inventory/familyStockResolver';
+import {
+    classifySupplyStage,
+    type PlainDispatchForStage,
+    type PlainPurchaseForStage,
+    type SupplyStage,
+} from '@/lib/ops/truckRiskEngine';
 
 export const UNASSIGNED_TRUCK_KEY = 'SIN ASIGNAR';
 export const TEAM_CONFIG_KEY = 'picking_cell_teams_config';
@@ -113,6 +119,16 @@ export interface TruckSummary {
     hasWarning: boolean;
 }
 
+export type FidsAndonStatus =
+    | 'RECHAZO_CALIDAD'
+    | 'ESCASO_EN_PLAZA'
+    | 'EN_TRANSITO'
+    | 'SIN_STOCK'
+    | 'DEFICIT'
+    | 'RESPALDO_FAMILIA'
+    | 'STOCK_OK'
+    | 'COMPLETO';
+
 export interface CellProductRow {
     product: RawPickingProduct;
     cellName: string;
@@ -120,6 +136,12 @@ export interface CellProductRow {
     pickedQty: number;
     pendingQty: number;
     currentStock: number;
+    familyStock?: number;
+    familyPendingQty?: number;
+    isFamilyShortage?: boolean;
+    supplyStage?: SupplyStage | null;
+    transitLabel?: string | null;
+    andonStatus?: FidsAndonStatus;
     isOutOfStock: boolean;
     isShortage: boolean;
     isPlazaShortage?: boolean;
@@ -447,6 +469,8 @@ export function computePickingBoardSnapshot(params: {
     shortagesByProduct?: Record<string, ActiveShortageInfo>;
     familyCatalog?: FamilyCatalogProduct[];
     stockMap?: Record<string, number>;
+    purchases?: PlainPurchaseForStage[];
+    dispatchesById?: Record<string, PlainDispatchForStage>;
 }): PickingBoardSnapshot {
     const {
         targetOpDate,
@@ -457,6 +481,8 @@ export function computePickingBoardSnapshot(params: {
         shortagesByProduct = {},
         familyCatalog = [],
         stockMap = {},
+        purchases = [],
+        dispatchesById = {},
     } = params;
     const activeOrders = orders.filter((o) => o.order_items && o.order_items.length > 0);
     const productByIdEarly = new Map<string, RawPickingProduct>();
@@ -708,10 +734,19 @@ export function computePickingBoardSnapshot(params: {
         }
     }
 
-    // 4. Agrupar productos por célula canónica + detectar quiebres reales de stock
+    // 4. Agrupar productos por célula canónica + detectar quiebres reales de stock (con conservación de masa padre-hijo y tránsito)
     const cellProdMap = new Map<string, CellProductRow[]>();
     const stockShortages: StockShortageItem[] = [];
     const productById = new Map<string, RawPickingProduct>();
+
+    const familyPendingMap = new Map<string, number>();
+    for (const prod of products) {
+        const pa = prodAgg.get(prod.id);
+        if (!pa || pa.ordered <= 0) continue;
+        const pendingQty = Math.max(0, pa.ordered - pa.cappedPicked);
+        const famRootId = prod.parent_id || prod.id;
+        familyPendingMap.set(famRootId, (familyPendingMap.get(famRootId) || 0) + pendingQty);
+    }
 
     for (const prod of products) {
         productById.set(prod.id, prod);
@@ -735,12 +770,72 @@ export function computePickingBoardSnapshot(params: {
                       stockMap,
                   })
                 : null;
-        const effectiveStock = currentStock > 0 ? currentStock : Number(famSummary?.familyStock || 0);
+        const famRootId = prod.parent_id || prod.id;
+        const familyStock = famSummary ? Number(famSummary.familyStock || 0) : currentStock;
+        const familyPendingQty = familyPendingMap.get(famRootId) ?? pendingQty;
+        const isFamilyShortage = famSummary != null && familyStock < familyPendingQty;
+        const effectiveStock = currentStock > 0 ? currentStock : familyStock;
         const isComplete = pa.cappedPicked >= pa.ordered;
         const isOutOfStock = effectiveStock <= 0;
-        const isShortage = !isComplete && (isOutOfStock || effectiveStock < pendingQty);
+        const hasOwnOrFamilyDeficit =
+            currentStock <= 0
+                ? isOutOfStock || isFamilyShortage || effectiveStock < pendingQty
+                : currentStock < pendingQty || isFamilyShortage;
         const plazaInfo = shortagesByProduct[prod.id];
         const isPlazaShortage = Boolean(plazaInfo);
+
+        let stageRes =
+            !isComplete && (hasOwnOrFamilyDeficit || isPlazaShortage)
+                ? classifySupplyStage({
+                      productId: prod.id,
+                      plazaShortage: plazaInfo ?? null,
+                      purchases,
+                      dispatchesById,
+                      tasks: [],
+                  })
+                : null;
+        if (stageRes?.stage === 'SIN_COMPRAR' && prod.parent_id) {
+            const parentStage = classifySupplyStage({
+                productId: prod.parent_id,
+                plazaShortage: null,
+                purchases,
+                dispatchesById,
+                tasks: [],
+            });
+            if (parentStage.stage !== 'SIN_COMPRAR') {
+                stageRes = parentStage;
+            }
+        }
+
+        const isTransitStage =
+            stageRes?.stage === 'EN_MUELLE' ||
+            stageRes?.stage === 'EN_RUTA' ||
+            stageRes?.stage === 'SIN_RECOGER';
+        const transitLabel =
+            stageRes?.stage === 'EN_MUELLE'
+                ? 'EN MUELLE'
+                : stageRes?.stage === 'EN_RUTA'
+                  ? 'EN RUTA'
+                  : stageRes?.stage === 'SIN_RECOGER'
+                    ? 'COMPRADO'
+                    : null;
+
+        let andonStatus: FidsAndonStatus = 'STOCK_OK';
+        if (isComplete) {
+            andonStatus = 'COMPLETO';
+        } else if (pa.hasRejection) {
+            andonStatus = 'RECHAZO_CALIDAD';
+        } else if (isPlazaShortage) {
+            andonStatus = 'ESCASO_EN_PLAZA';
+        } else if (hasOwnOrFamilyDeficit && isTransitStage) {
+            andonStatus = 'EN_TRANSITO';
+        } else if (hasOwnOrFamilyDeficit) {
+            andonStatus = isOutOfStock ? 'SIN_STOCK' : 'DEFICIT';
+        } else if (currentStock <= 0 && familyStock > 0) {
+            andonStatus = 'RESPALDO_FAMILIA';
+        }
+
+        const isShortage = !isComplete && hasOwnOrFamilyDeficit && andonStatus !== 'EN_TRANSITO';
 
         if (isShortage) {
             stockShortages.push({
@@ -762,6 +857,12 @@ export function computePickingBoardSnapshot(params: {
             pickedQty: pa.picked,
             pendingQty,
             currentStock,
+            familyStock,
+            familyPendingQty,
+            isFamilyShortage,
+            supplyStage: stageRes?.stage ?? null,
+            transitLabel,
+            andonStatus,
             isOutOfStock,
             isShortage,
             isPlazaShortage,

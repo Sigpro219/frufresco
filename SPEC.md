@@ -22175,3 +22175,29 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - Pruebas unitarias en `tests/recogida/` verificando `'un'` con `weight_kg = 50`, `'un'` sin `weight_kg` (`0.5`), y redondeo.
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd test` en `EXIT 0` y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 605: Tablero Aeropuerto ANDON Inequívoco (`/ops/picking/dashboard` — Conservación de Masa Padre-Hijo, `EN TRÁNSITO` Ámbar y Layout FIDS)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
+- **Contexto:** El tablero FIDS debe operar como una guía **ANDON** intuitiva para piso, erradicando señales contradictorias (como mostrar `0 Kg` en verde en un sub-SKU cuando su familia está en `DÉFICIT`, o pintar de rojo mercadería que ya fue comprada y viene `EN TRÁNSITO`).
+- **Contrato Técnico:**
+  1. **Conservación de Masa Padre-Hijo (`pickingBoardEngine.ts`):**
+     - Agrupa la demanda pendiente total por familia (`familyRootId = parent_id || id`) sumando `pendingQty` de todos los miembros de la familia (`familyPendingQty`).
+     - Un miembro con `currentStock <= 0` que hereda `familyStock > 0` evalúa quiebre contra `familyPendingQty` (no contra su `pendingQty` individual). Si `familyStock < familyPendingQty`, toda la familia con stock propio insuficiente (`currentStock < pendingQty`) marca déficit (`isFamilyShortage = true`, nunca verde).
+     - En sub-SKUs con `currentStock <= 0` y `familyStock > 0`, la píldora explicita el respaldo familiar (`0 Kg · Fam: X Kg`) para evitar contradicción visual.
+  2. **Ingesta de Tránsito & Semáforo ANDON (`usePickingBoardData.ts`, `pickingBoardEngine.ts`, `PickingFidsView.tsx`):**
+     - `usePickingBoardData` consulta `purchases` activas no cerradas (`status IN ('pending_pickup','picked_up','partial_pickup','receiving')`, `voided_at IS NULL`, `received_closed_at IS NULL`) y `pickup_dispatches` activos (`status IN ('assigned','accepted','delivered_awaiting_reception')`) con suscripción Realtime.
+     - Reutiliza `classifySupplyStage` (`src/lib/ops/truckRiskEngine.ts`) para calcular `supplyStage` por producto pendiente (`!isComplete`) bajo **precedencia estricta ANDON**:
+       1. `RECHAZO_CALIDAD` (Rojo calidad, `hasRejection`)
+       2. `ESCASO_EN_PLAZA` (Rojo Compras, `isPlazaShortage`)
+       3. `EN_TRANSITO` (**Ámbar** `#F59E0B`: cuando hay déficit en bodega pero `supplyStage` es `'EN_MUELLE' | 'EN_RUTA' | 'SIN_RECOGER'`, mostrando `EN TRÁNSITO · EN MUELLE` / `EN RUTA` / `COMPRADO`)
+       4. `SIN_STOCK` / `DEFICIT` (**Rojo** `#EF4444`: quiebre real sin compra en tránsito; incluye déficit familiar)
+       5. `RESPALDO_FAMILIA` (Verde/informativo: `currentStock <= 0`, `familyStock >= familyPendingQty` y sin déficit familiar)
+       6. `STOCK_OK` / `COMPLETO` (**Verde**: `currentStock >= pendingQty` o `isComplete`)
+  3. **Limpieza Visual FIDS (`dashboard/page.tsx`, `PickingFidsView.tsx`):**
+     - El título `TABLERO FIDS PICKING` usa `whiteSpace: 'nowrap'` sin recorte en `1219px`.
+     - El footer FIDS reserva margen derecho (`paddingRight: '175px'`) para que `.sf-sandbox-badge` nunca tape `Auto 14s` ni `Pág X / Y`.
+- **Criterios de Aceptación:**
+  - Pruebas unitarias validando propagación de `DEFICIT` familiar (`Mango tommy` + `Mango tommy verde`) y estado `EN_TRANSITO` ámbar.
+  - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd test` en `EXIT 0` y certificación `/goldfish` Modo 2.
