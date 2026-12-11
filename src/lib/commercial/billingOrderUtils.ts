@@ -1,5 +1,11 @@
 import { getOrderReplacementInfo } from '@/lib/orderUtils';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
+import {
+    allocateReturnsAcrossOrderItems,
+    extractAgreementDiscountPct,
+    type OrderItemLike,
+    type BillingReturnLike,
+} from '@/lib/commercial/pqrAdjustmentEngine';
 
 export interface BillingParentProfileInfo {
     id?: string;
@@ -328,4 +334,156 @@ export function buildCanonicalProjectedInvoiceMap(
     });
 
     return map;
+}
+
+export interface UnifiedInvoiceConsolidatedLine {
+    key: string;
+    productId: string;
+    accountingId: number | string;
+    productName: string;
+    unit: string;
+    unitPriceGross: number;
+    ivaRatePct: number;
+    discountPct: number;
+    quantity: number;
+    subtotal: number;
+    tax: number;
+    total: number;
+    sourceOrderSeqs: number[];
+}
+
+export interface ConsolidatableOrderLike {
+    id: string;
+    sequence_id?: number | null;
+    logistics_data?: Record<string, any> | null;
+    profiles?: any;
+    order_items?: Array<any> | null;
+    billing_returns?: Array<any> | null;
+}
+
+function round2Billing(n: number): number {
+    return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+/**
+ * Consolida productos y cantidades netas (incluyendo _charge_overweight, billing_returns y descuento comercial)
+ * al unificar múltiples remisiones en 1 sola factura.
+ */
+export function consolidateUnifiedInvoiceItems(
+    orders: ConsolidatableOrderLike[],
+    parentsMap: Map<string, BillingParentProfileInfo> = new Map()
+): UnifiedInvoiceConsolidatedLine[] {
+    if (!Array.isArray(orders) || orders.length === 0) return [];
+    const grouped = new Map<string, UnifiedInvoiceConsolidatedLine>();
+
+    orders.forEach((order) => {
+        const prof = Array.isArray(order.profiles) ? order.profiles[0] : order.profiles;
+        const parentProf = prof?.parent_id ? (parentsMap.get(prof.parent_id) || prof?.parent) : prof?.parent;
+        const discountPct = extractAgreementDiscountPct(order, prof, parentProf);
+        const mappedItems: OrderItemLike[] = (order.order_items || []).map((it: any) => ({
+            ...it,
+            products: it.products,
+        }));
+        const mappedReturns: BillingReturnLike[] = (order.billing_returns || []).map((r: any) => ({
+            ...r,
+            quantity: r.quantity_returned ?? r.quantity ?? 0,
+            products: r.products,
+        }));
+
+        const allocatedLines = allocateReturnsAcrossOrderItems(mappedItems, mappedReturns, {
+            isOffAgreementSplit: Boolean(order?.logistics_data?.is_off_agreement_split),
+        });
+
+        allocatedLines.forEach((line) => {
+            if (line.netQuantity <= 0) return;
+            const item: any = line.item;
+            const productId = String(item.product_id || item.products?.id || item.id || '');
+            const rawUnit = String(item.products?.unit_of_measure || item.unit || 'Kg').trim();
+            const normalizedUnit = rawUnit.toLowerCase();
+            const unitPriceGross = Number(line.unitPriceGross || 0);
+            const ivaRatePct = Number(line.ivaRatePct || 0);
+            const key = `${productId}::${unitPriceGross}::${normalizedUnit}::${ivaRatePct}::${discountPct}`;
+
+            const grossTotal = round2Billing(line.netQuantity * unitPriceGross);
+            const discountedTotal = discountPct > 0
+                ? round2Billing(grossTotal * (1 - discountPct / 100))
+                : grossTotal;
+            const baseVal = ivaRatePct > 0
+                ? round2Billing(discountedTotal / (1 + ivaRatePct / 100))
+                : discountedTotal;
+            const taxVal = round2Billing(discountedTotal - baseVal);
+            const seq = Number(order.sequence_id || 0);
+
+            const existing = grouped.get(key);
+            if (existing) {
+                existing.quantity = round2Billing(existing.quantity + line.netQuantity);
+                existing.subtotal = round2Billing(existing.subtotal + baseVal);
+                existing.tax = round2Billing(existing.tax + taxVal);
+                existing.total = round2Billing(existing.total + discountedTotal);
+                if (seq > 0 && !existing.sourceOrderSeqs.includes(seq)) {
+                    existing.sourceOrderSeqs.push(seq);
+                }
+            } else {
+                grouped.set(key, {
+                    key,
+                    productId,
+                    accountingId: item.products?.accounting_id ?? 'S/N',
+                    productName: item.nickname || item.products?.name || 'Producto FruFresco',
+                    unit: rawUnit,
+                    unitPriceGross,
+                    ivaRatePct,
+                    discountPct,
+                    quantity: round2Billing(line.netQuantity),
+                    subtotal: baseVal,
+                    tax: taxVal,
+                    total: discountedTotal,
+                    sourceOrderSeqs: seq > 0 ? [seq] : [],
+                });
+            }
+        });
+    });
+
+    return Array.from(grouped.values()).sort((a, b) =>
+        a.productName.localeCompare(b.productName, 'es', { sensitivity: 'base' })
+    );
+}
+
+/**
+ * Agrupa filas de exportación World Office FV cuando múltiples remisiones comparten el mismo número de factura (invNum),
+ * consolidando productos iguales en una sola fila con la cantidad y valores sumados.
+ */
+export function consolidateWorldOfficeFvRows<T extends Record<string, any>>(rows: T[]): T[] {
+    if (!Array.isArray(rows) || rows.length <= 1) return rows;
+    const grouped = new Map<string, T>();
+    const orderKeys: string[] = [];
+
+    rows.forEach((row) => {
+        if (row.tipoDocumento !== 'FV') {
+            const uniqueKey = `NC::${orderKeys.length}`;
+            orderKeys.push(uniqueKey);
+            grouped.set(uniqueKey, row);
+            return;
+        }
+        const key = [
+            String(row.numero ?? ''),
+            String(row.codigoProducto ?? ''),
+            String(row.valorUnitario ?? 0),
+            String(row.unidadMedida ?? '').trim().toLowerCase(),
+            String(row.tarifaIva ?? 0),
+            String(row.descuento ?? 0),
+        ].join('::');
+
+        const existing = grouped.get(key) as Record<string, any> | undefined;
+        if (existing) {
+            existing.cantidad = round2Billing(Number(existing.cantidad || 0) + Number(row.cantidad || 0));
+            existing.valorBase = round2Billing(Number(existing.valorBase || 0) + Number(row.valorBase || 0));
+            existing.valorIva = round2Billing(Number(existing.valorIva || 0) + Number(row.valorIva || 0));
+            existing.totalLinea = round2Billing(Number(existing.totalLinea || 0) + Number(row.totalLinea || 0));
+        } else {
+            orderKeys.push(key);
+            grouped.set(key, { ...row });
+        }
+    });
+
+    return orderKeys.map((k) => grouped.get(k)!);
 }

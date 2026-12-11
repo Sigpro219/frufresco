@@ -18,6 +18,8 @@ import {
     hasZombieUnpricedRemissionOverride,
     extractExistingInvoiceNumber,
     resolveCanonicalDocType,
+    consolidateUnifiedInvoiceItems,
+    consolidateWorldOfficeFvRows,
 } from '@/lib/commercial/billingOrderUtils';
 import {
     recalculateProjectedInvoiceNumbers,
@@ -1597,6 +1599,9 @@ export default function BillingDashboard() {
     const [isRevertingCut, setIsRevertingCut] = useState(false);
     const [zombieCutAlert, setZombieCutAlert] = useState<{ cut: any; stuckOrdersCount: number } | null>(null);
     const [unifyConfirmOrderIds, setUnifyConfirmOrderIds] = useState<string[] | null>(null);
+    const [unifyPreviewOrders, setUnifyPreviewOrders] = useState<any[]>([]);
+    const [unifyPreviewLoading, setUnifyPreviewLoading] = useState(false);
+    const [unifyNextInvoicePreview, setUnifyNextInvoicePreview] = useState<string>('');
 
     // Central Data Fetching
     const fetchData = useCallback(async (silentOrEvent?: boolean | React.MouseEvent) => {
@@ -3739,7 +3744,7 @@ export default function BillingDashboard() {
                 });
             });
         });
-        return exportRows;
+        return options.tipoDocumento === 'FV' ? consolidateWorldOfficeFvRows(exportRows) : exportRows;
     };
 
     // Export an official cut to World Office (.xlsx)
@@ -3751,12 +3756,14 @@ export default function BillingDashboard() {
             // 1. Fetch assigned invoices for this cut first (supports both FV and ADJ cuts cleanly)
             const { data: assignedInvoices, error: invFetchErr } = await supabase
                 .from('billing_invoices')
-                .select('order_id, invoice_number')
+                .select('id, order_id, invoice_number')
                 .eq('cut_id', cutId);
             if (invFetchErr) throw invFetchErr;
 
+            const invoiceByIdMap = new Map<string, string>();
             const invoiceMap = new Map<string, string>();
             (assignedInvoices || []).forEach(inv => {
+                if (inv.id && inv.invoice_number) invoiceByIdMap.set(inv.id, inv.invoice_number);
                 if (inv.order_id && inv.invoice_number) invoiceMap.set(inv.order_id, inv.invoice_number);
             });
 
@@ -3764,7 +3771,7 @@ export default function BillingDashboard() {
             let ordersQuery = supabase
                 .from('orders')
                 .select(`
-                    id, sequence_id, created_at, delivery_date, type, total, admin_notes, logistics_data, purchase_order_number,
+                    id, sequence_id, created_at, delivery_date, type, total, admin_notes, logistics_data, purchase_order_number, invoice_id,
                     profiles (
                         id, nit, billing_nit, billing_razon_social, company_name, razon_social, contact_name, address, city, phone, payment_days, iva_responsible, parent_id, is_corporate_parent, role, logistics_data
                     ),
@@ -3805,7 +3812,11 @@ export default function BillingDashboard() {
             // 3. Build flattened 57-column export rows using shared canonical builder
             const exportRows = buildWorldOfficeExportRows(cutOrders as any[], cutParentsMap, {
                 tipoDocumento: isNcCut ? 'NC' : 'FV',
-                resolveInvNum: (order: any) => invoiceMap.get(order.id) || order.sequence_id,
+                resolveInvNum: (order: any) =>
+                    invoiceByIdMap.get(order.invoice_id) ||
+                    invoiceMap.get(order.id) ||
+                    order.logistics_data?.unified_invoice_number ||
+                    order.sequence_id,
                 resolveFecha: (order: any) => targetCut?.scheduled_date || order.delivery_date || getBogotaDate(0),
                 resolveObservaciones: (order: any) => `Pedido #${order.sequence_id} | Corte ${targetCut?.cut_slot || 'AM'} #${targetCut?.cut_number || 1}`
             });
@@ -4902,6 +4913,42 @@ export default function BillingDashboard() {
         setUnifyConfirmOrderIds(selected.map(o => o.id));
     };
 
+    useEffect(() => {
+        if (!unifyConfirmOrderIds || unifyConfirmOrderIds.length === 0) {
+            setUnifyPreviewOrders([]);
+            setUnifyNextInvoicePreview('');
+            return;
+        }
+        let cancelled = false;
+        setUnifyPreviewLoading(true);
+        (async () => {
+            try {
+                const [{ data: previewOrders, error: prevErr }, liveInv] = await Promise.all([
+                    supabase
+                        .from('orders')
+                        .select(`
+                            id, sequence_id, total, subtotal, tax, logistics_data,
+                            profiles ( id, logistics_data, parent:parent_id(logistics_data) ),
+                            order_items ( id, product_id, quantity, picked_quantity, unit_price, unit, nickname, selected_options, products(id, name, accounting_id, iva_rate, unit_of_measure) ),
+                            billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number, products(id, name, accounting_id, iva_rate) )
+                        `)
+                        .in('id', unifyConfirmOrderIds),
+                    readLiveNextInvoiceNumber()
+                ]);
+                if (prevErr) throw prevErr;
+                if (!cancelled) {
+                    setUnifyPreviewOrders(previewOrders || []);
+                    setUnifyNextInvoicePreview(`${liveInv.prefix}-${liveInv.nextNum}`);
+                }
+            } catch (err) {
+                console.error('Error loading unify preview:', err);
+            } finally {
+                if (!cancelled) setUnifyPreviewLoading(false);
+            }
+        })();
+        return () => { cancelled = true; };
+    }, [unifyConfirmOrderIds]);
+
     const handleUnifyOrdersIntoSingleInvoice = async (targetOrderIds: string[]) => {
         if (!targetOrderIds || targetOrderIds.length === 0) return;
         const allKnown = [...pendingOrders, ...batchAccumulatedOrders];
@@ -4918,7 +4965,7 @@ export default function BillingDashboard() {
                 .select(`
                     id, total, subtotal, tax, sequence_id, logistics_data,
                     profiles ( id, nit, company_name, razon_social, iva_responsible, payment_days, logistics_data, parent:parent_id(logistics_data) ),
-                    order_items ( id, product_id, quantity, picked_quantity, unit_price, selected_options, products(id, name, iva_rate) ),
+                    order_items ( id, product_id, quantity, picked_quantity, unit_price, unit, nickname, selected_options, products(id, name, accounting_id, iva_rate, unit_of_measure) ),
                     billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number )
                 `)
                 .in('id', targetOrderIds);
@@ -4972,12 +5019,16 @@ export default function BillingDashboard() {
 
             if (invErr) throw invErr;
 
+            const unifiedOrderIds = selected.map(o => o.id);
+            const unifiedSequenceIds = selected.map(o => Number(o.sequence_id || 0)).filter(Boolean);
             for (const ord of selected) {
                 const nextLogistics = {
                     ...(ord.logistics_data || {}),
                     is_batch_accumulated: true,
                     unified_invoice_id: newInvoice.id,
-                    unified_invoice_number: newInvoice.invoice_number
+                    unified_invoice_number: newInvoice.invoice_number,
+                    unified_order_ids: unifiedOrderIds,
+                    unified_sequence_ids: unifiedSequenceIds
                 };
                 const { error: ordErr } = await supabase
                     .from('orders')
@@ -11330,6 +11381,9 @@ export default function BillingDashboard() {
                                     </h3>
                                     <p style={{ margin: '3px 0 0 0', fontSize: '0.76rem', color: '#047857' }}>
                                         NIT Receptor: <strong>{effectiveNit}</strong> &bull; Total Unificado: <strong>{formatMoney(totalUnified)}</strong>
+                                        {unifyNextInvoicePreview && (
+                                            <> &bull; Consecutivo a asignar: <span style={{ backgroundColor: '#DCFCE7', color: '#065F46', padding: '1px 7px', borderRadius: '6px', fontWeight: 900, border: '1px solid #86EFAC' }}>{unifyNextInvoicePreview}</span></>
+                                        )}
                                     </p>
                                 </div>
                                 <button
@@ -11385,6 +11439,64 @@ export default function BillingDashboard() {
                                         </div>
                                     </div>
                                 )}
+
+                                {/* Detalle Consolidado de Productos y Cantidades a Facturar (Escenario 604) */}
+                                <div>
+                                    <div style={{ fontSize: '0.74rem', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase', marginBottom: '6px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                        <span>Detalle Consolidado de Productos y Cantidades a Facturar</span>
+                                        {unifyNextInvoicePreview && (
+                                            <span style={{ fontSize: '0.72rem', color: '#0D7A57', fontWeight: 900 }}>Factura #{unifyNextInvoicePreview}</span>
+                                        )}
+                                    </div>
+                                    {unifyPreviewLoading ? (
+                                        <div style={{ padding: '12px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', fontSize: '0.76rem', color: '#64748B', textAlign: 'center' }}>
+                                            Consolidando productos y cantidades de {selectedList.length} remisiones...
+                                        </div>
+                                    ) : (() => {
+                                        const consolidatedLines = consolidateUnifiedInvoiceItems(unifyPreviewOrders, parentProfilesMap);
+                                        if (consolidatedLines.length === 0) {
+                                            return (
+                                                <div style={{ padding: '10px', borderRadius: '8px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', fontSize: '0.75rem', color: '#64748B' }}>
+                                                    Sin ítems consolidables para mostrar.
+                                                </div>
+                                            );
+                                        }
+                                        return (
+                                            <div style={{ border: '1px solid #CBD5E1', borderRadius: '10px', overflow: 'hidden', maxHeight: '220px', overflowY: 'auto' }}>
+                                                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.74rem' }}>
+                                                    <thead>
+                                                        <tr style={{ backgroundColor: '#F1F5F9', color: '#334155', textAlign: 'left', fontWeight: 800 }}>
+                                                            <th style={{ padding: '6px 8px' }}>#ID / Producto</th>
+                                                            <th style={{ padding: '6px 8px', textAlign: 'right' }}>Cant. Total</th>
+                                                            <th style={{ padding: '6px 8px', textAlign: 'right' }}>Vlr. Unit</th>
+                                                            <th style={{ padding: '6px 8px', textAlign: 'right' }}>Total</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {consolidatedLines.map(line => (
+                                                            <tr key={line.key} style={{ borderTop: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
+                                                                <td style={{ padding: '5px 8px', color: '#0F172A', fontWeight: 700 }}>
+                                                                    <span style={{ color: '#64748B', marginRight: '5px' }}>#{line.accountingId}</span>
+                                                                    {line.productName}
+                                                                    <span style={{ color: '#64748B', fontWeight: 500, marginLeft: '5px' }}>({line.unit})</span>
+                                                                </td>
+                                                                <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 900, color: '#0D7A57' }}>
+                                                                    {line.quantity}
+                                                                </td>
+                                                                <td style={{ padding: '5px 8px', textAlign: 'right', color: '#475569' }}>
+                                                                    {formatMoney(line.unitPriceGross)}
+                                                                </td>
+                                                                <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 800, color: '#0F172A' }}>
+                                                                    {formatMoney(line.total)}
+                                                                </td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                        );
+                                    })()}
+                                </div>
 
                                 {/* Lista seleccionada */}
                                 <div>

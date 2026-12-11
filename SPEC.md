@@ -22081,28 +22081,30 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 603: Unificación Real de Productos, Cantidades y Consecutivo en "Unificar en 1 Sola Factura" (`/admin/commercial/billing`)
-- **Estado del Contrato:** `🟡 BORRADOR PRE-VUELO (Listo para /goldfish)`
+### Escenario 604: Unificación Real de Productos, Cantidades y Consecutivo en "Unificar en 1 Sola Factura" (`/admin/commercial/billing`)
+- **Estado del Contrato:** `🟢 CERTIFICADO CONFORME AL SPEC`
 - **Problema del Gemba:**
   - En `src/app/admin/commercial/billing/page.tsx`, al usar **"Unificar en 1 Sola Factura"** sobre remisiones acumuladas por lote (ej. CESAP), `handleUnifyOrdersIntoSingleInvoice` (`L4905`) únicamente suma totales monetarios, crea la cabecera en `billing_invoices` con el consecutivo siguiente y enlaza los pedidos, pero:
-    1. El modal de confirmación (`unifyConfirmOrderIds`, `L11257`) no muestra el consecutivo de factura que se asignará ni la tabla consolidada de productos y cantidades sumadas.
-    2. Al exportar a World Office (`buildWorldOfficeExportRows`, `L3560`), los ítems de múltiples pedidos que comparten una misma factura unificada (`invNum`) no se consolidan por producto/tarifa/unidad, generando líneas duplicadas por cada remisión.
-    3. Al abrir el modal de detalle/exportación de una factura unificada desde Historial (`cuts`), no se consolida en pantalla la lista única de productos con cantidades sumadas.
-- **Contrato Técnico (`src/app/admin/commercial/billing/page.tsx` + helper puro opcional en `src/lib/billing/`):**
-  1. **Motor Puro de Consolidación de Ítems Unificados (`consolidateUnifiedInvoiceItems`):**
-     - Recibe la lista de `orders` con sus `order_items` (`product_id`, `quantity`, `picked_quantity`, `unit_price`, `unit`, `selected_options`, `products.{id, name, accounting_id, iva_rate, unit_of_measure}`).
-     - Calcula la cantidad efectiva de cada ítem (respetando `_charge_overweight` cuando `picked_quantity > quantity`) y agrupa líneas por clave determinista: `${productId}::${unitPrice}::${normalizedUnit}` (o `productId::unitPrice::ivaRate` cuando compartan unidad), sumando `quantity`, `subtotal`, `tax` y `total`, preservando `#accounting_id` (cero `sku` en UI), `productName`, `unit`, `unitPrice` y los `#sequence_id` de las remisiones origen.
-  2. **Modal de Confirmación Previa (`unifyConfirmOrderIds`, `L11326+`):**
-     - Mostrar en el encabezado el **Consecutivo de Factura asignado** (`${invoicePrefix}-${invoiceNextNumber}`, ej. `FEV-XXXX`).
-     - Renderizar sección **"Detalle Consolidado de Productos y Cantidades a Facturar"** usando `consolidateUnifiedInvoiceItems(selectedList)`, mostrando cada producto único (`#accounting_id`, nombre, unidad), la **cantidad total sumada**, precio unitario y subtotal, además del resumen de remisiones unidas.
-  3. **Persistencia en `handleUnifyOrdersIntoSingleInvoice` (`L4958+`):**
-     - Mantener la generación atómica de `invoiceNum = ${livePrefix}-${liveStartNum}` y avance de `billing_invoice_next_number`.
-     - Guardar en `logistics_data` del pedido primario (y cada pedido unido) `unified_order_ids` y `unified_sequence_ids` junto a `unified_invoice_id` y `unified_invoice_number`.
-  4. **Consolidación en Exportación World Office (`buildWorldOfficeExportRows`, `L3560+`):**
-     - Para `tipoDocumento === 'FV'`, cuando múltiples pedidos exportados comparten el mismo `invNum` (factura unificada), agrupar sus filas de exportación por `(invNum, codigoProducto, valorUnitario, unidadMedida)` sumando `cantidad` y recalculando bases/totales en el agregado antes de enviar a `downloadWorldOfficeExcel`, evitando líneas repetidas del mismo producto por remisión.
+    1. El modal de confirmación (`unifyConfirmOrderIds`, `L11257`) no muestra el consecutivo de factura que se asignará ni la tabla consolidada de productos y cantidades sumadas (además `batchAccumulatedOrders` solo trae `order_items(count)`).
+    2. Al exportar a World Office desde **Historial (`cuts`)** (`exportToWorldOffice`, `L3752`), `invoiceMap` solo indexa por `billing_invoices.order_id`, dejando las remisiones unificadas `2..N` con su `sequence_id` en lugar del consecutivo unificado; y `buildWorldOfficeExportRows` (`L3560`) no agrupa las líneas repetidas por producto/tarifa/unidad/IVA/descuento dentro de la misma factura `invNum`.
+    *(Nota de alcance: la impresión PDF `/admin/commercial/billing/print/[id]` queda fuera de este escenario).*
+- **Contrato Técnico:**
+  1. **Motor Puro de Consolidación (`consolidateUnifiedInvoiceItems` en `src/lib/commercial/billingOrderUtils.ts`):**
+     - Reutiliza `allocateReturnsAcrossOrderItems` y `extractAgreementDiscountPct` para calcular cantidades netas facturables por ítem (respetando `_charge_overweight` cuando `picked_quantity > quantity` y descontando `billing_returns` aprobadas/pendientes).
+     - Agrupa líneas con `netQuantity > 0` por clave determinista `${productId}::${unitPriceGross}::${normalizedUnit}::${ivaRatePct}::${discountPct}`, sumando `quantity`, `subtotal` (neto de descuento e IVA), `tax` y `total`, preservando `#accountingId` (cero `sku`), `productName`, `unit`, `unitPriceGross`, `ivaRatePct`, `discountPct` y `sourceOrderSeqs` (`number[]`).
+  2. **Carga Bajo Demanda + Modal de Confirmación Previa (`src/app/admin/commercial/billing/page.tsx`):**
+     - Al abrir `unifyConfirmOrderIds` o incluir remisiones hermanas (`setUnifyConfirmOrderIds`), ejecutar un fetch bajo demanda (`unifyPreviewOrders`, `unifyPreviewLoading`) consultando `orders` por `.in('id', unifyConfirmOrderIds)` con `order_items(id, product_id, quantity, picked_quantity, unit_price, unit, selected_options, products(id, name, accounting_id, iva_rate, unit_of_measure))` y `billing_returns(id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number, products(id, name, accounting_id, iva_rate))`, más lectura en vivo del consecutivo (`readLiveNextInvoiceNumber()` -> `unifyNextInvoicePreview`).
+     - En el encabezado del modal (`L11326+`), mostrar el **Consecutivo de Factura a asignar** (`unifyNextInvoicePreview`, ej. `FEV-XXXX`).
+     - Renderizar la tabla **"Detalle Consolidado de Productos y Cantidades a Facturar"** usando `consolidateUnifiedInvoiceItems(unifyPreviewOrders)` (`#accountingId`, Producto, Unidad, Cantidad Total sumada, Precio Unitario y Total).
+  3. **Persistencia en `handleUnifyOrdersIntoSingleInvoice` (`L4921, L4958+`):**
+     - Ampliar el `.select(...)` de `order_items` para incluir `unit, nickname, products(id, name, accounting_id, iva_rate, unit_of_measure)`.
+     - Guardar `unified_order_ids` y `unified_sequence_ids` en `logistics_data` de cada pedido unido junto a `unified_invoice_id` y `unified_invoice_number`.
+  4. **Resolución de Consecutivo Unificado y Agrupación `FV` en World Office (`exportToWorldOffice` + `buildWorldOfficeExportRows`):**
+     - En `exportToWorldOffice` (`L3752-3808`): consultar `billing_invoices` con `id, order_id, invoice_number` y `orders` con `invoice_id` + `logistics_data`; resolver `resolveInvNum` con precedencia: `invoiceByIdMap.get(order.invoice_id) || invoiceByOrderMap.get(order.id) || order.logistics_data?.unified_invoice_number || order.sequence_id`.
+     - En `buildWorldOfficeExportRows` (`L3560+`): para `tipoDocumento === 'FV'`, agrupar las filas resultantes cuando múltiples pedidos compartan el mismo `numero` (`invNum`) por clave `(numero, codigoProducto, valorUnitario, unidadMedida, tarifaIva, descuento)`, sumando `cantidad` y `subtotal`/`total` preservando la exactitud de redondeo bruto (`unitPriceGross`) sin perder centavos.
 - **Criterios de Aceptación (Golden Cases):**
-  - **GC-1:** Al seleccionar 2+ remisiones de un mismo NIT (ej. CESAP) y abrir "Unificar en 1 Sola Factura", el modal muestra el consecutivo siguiente (`${invoicePrefix}-${invoiceNextNumber}`) y la tabla consolidada con productos únicos y cantidades sumadas.
-  - **GC-2:** Al exportar a World Office remisiones unificadas bajo el mismo número de factura (`invNum`), los ítems con igual producto/tarifa/unidad salen consolidados en 1 sola fila con la cantidad sumada.
+  - **GC-1:** Al seleccionar 2+ remisiones del mismo NIT (ej. CESAP) y abrir "Unificar en 1 Sola Factura", el modal muestra el consecutivo siguiente en vivo (`FEV-XXXX`) y la tabla consolidada con productos únicos y cantidades netas sumadas (descontando `billing_returns` si existen).
+  - **GC-2:** `exportToWorldOffice` asigna el mismo `invoice_number` a todas las remisiones unificadas (vía `invoice_id`/`unified_invoice_number`) y `buildWorldOfficeExportRows` consolida sus ítems idénticos `FV` en una sola fila por producto/tarifa/unidad/IVA/descuento.
   - **GC-3:** `npx.cmd tsc --noEmit` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y test unitario de `consolidateUnifiedInvoiceItems` PASS.
 
 ---
@@ -22469,8 +22471,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 614: Motor de Caja Roja Intramuros (Kardex Opción A) & Torre Documental de Calidad 360° (Fase 1)
-- **Estado del Contrato:** `🟢 CERTIFICADO`
+### Escenario 614: Motor de Caja Roja Intramuros (Kardex Opción A) & Torre Documental de Calidad 360° (Fase 1 + Enmienda Bloque A)
+- **Estado del Contrato:** `🟢 CERTIFICADO` *(Fase 1 + Enmienda Bloque A `SPEC §8.3 Regla 5 / §9.4.3` certificados)*
 - **Frontera de Negocio (Intramuros vs. Extramuros):**
   - **Intramuros (antes de subir al camión — Caja Roja):** Todo hallazgo de calidad en planta se aísla y resuelve hacia atrás (`rectificar → alistar → recepcion/inventario → recogida → compras`) con cadena de custodia completa en `red_box_items` / `red_box_transitions`, sin tocar `billing_returns` ni la factura del cliente.
   - **Extramuros (post-despacho — `/ops/devoluciones` + `/admin/customer-service`):** Sigue siendo dueño de `billing_returns` y `customer_service_pqrs`. Puede crear opcionalmente un puente (`origin_stage = 'devoluciones'`, nunca `current_stage`, con `UPSTREAM_STAGE_MAP.devoluciones = ['compras']` y `quarantineFromAvailableStock` forzado a `false`) para trazabilidad y recupero a proveedor.
@@ -22478,26 +22480,31 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `rpc('handle_inventory_movement')` escribe `2x` (`delta_available = -20, delta_in_process = +20` para `qty = 10`) al coexistir con `trg_update_inventory_stock`.
   - `INSERT` directo en `inventory_movements` (`transfer` con `qty = +10` `available → in_process` y `exit` con `qty = -10` `in_process → null`) aplica `1x` exacto y revierte limpio al borrar.
 - **Contrato Técnico (Fase 1 — Zona Disjunta, `RED_BOX_UI_FROZEN = true` intacto en `/ops/*`):**
-  1. **Migración Expand-Only (`supabase/migrations/20261211151500_escenario_614_red_box_motor.sql`):**
-     - Agrega `root_product_id UUID`, `root_quantity NUMERIC(12,3)`, `root_unit TEXT`, `billing_return_id UUID`, `pqr_id UUID`, `source_movement_id UUID` a `red_box_items`.
-     - Amplía CHECKs: `origin_stage` (+ `'devoluciones'`), `status` (+ `'donated'`), `red_box_transitions.action` (+ `'donated'`).
-     - Índice parcial único idempotente `uq_red_box_open_order_item` sobre `(order_item_id) WHERE status = 'open_quarantine' AND order_item_id IS NOT NULL`.
+  1. **Migración Expand-Only (`supabase/migrations/20261211151500_escenario_614_red_box_motor.sql` + `20261211163000_escenario_614_bloque_a_rca_cleaning.sql`):**
+     - `20261211151500`: agrega `root_product_id UUID`, `root_quantity NUMERIC(12,3)`, `root_unit TEXT`, `billing_return_id UUID`, `pqr_id UUID`, `source_movement_id UUID`; amplía CHECKs (`'devoluciones'`, `'donated'`) e índice parcial único `uq_red_box_open_order_item`.
+     - `20261211163000` (Bloque A): agrega `rca_category_l1 TEXT`, `rca_category_l2 TEXT`, `imputed_responsible TEXT` (CHECK en `('proveedor', 'bodega', 'picking', 'transporte', 'comercial', 'cliente')`); amplía `red_box_items.status` con `'cleaned_waste'` y `red_box_transitions.action` con `'scrapped_cleaning'`.
   2. **Motor Puro (`src/lib/ops/redBoxEngine.ts`):**
-     - Tipa `'devoluciones'` en `RedBoxOriginStage` (solo origen, `UPSTREAM_STAGE_MAP.devoluciones = ['compras']`), `'donated'` en `RedBoxStatus` y `RedBoxAction`, `billingReturnId` y `pqrId` en `CreateRedBoxInput`.
-     - Exporta `computeInternalContainmentRate(intramurosRootKg, extramurosQualityKg)` (`null` si denominador `<= 0`) y `computeRedBoxDispositionBreakdown(items)` (`providerRecoveryRatePct = returnedToProvider / closedCount * 100`, `null` si `closedCount === 0`).
-  3. **Kardex Opción A & Concurrencia (`POST /api/ops/red-box` y `POST /api/ops/red-box/[id]/transition`):**
+     - Tipa `'devoluciones'` en `RedBoxOriginStage` (solo origen, `UPSTREAM_STAGE_MAP.devoluciones = ['compras']`), `'donated'` y `'cleaned_waste'` en `RedBoxStatus`, `'donated'` y `'scrapped_cleaning'` en `RedBoxAction`, `billingReturnId`/`pqrId`/`rcaCategoryL1`/`rcaCategoryL2`/`imputedResponsible` en `CreateRedBoxInput`, y `evidenceUrl`/`rcaCategoryL1`/`rcaCategoryL2`/`imputedResponsible` en `TransitionRedBoxInput`.
+     - Exporta `computeInternalContainmentRate(intramurosRootKg, extramurosQualityKg)` (`null` si denominador `<= 0`) y `computeRedBoxDispositionBreakdown(items)` (incluyendo `cleanedWaste` y `providerRecoveryRatePct = returnedToProvider / closedCount * 100`, `null` si `closedCount === 0`).
+  3. **Kardex Opción A, Foto Obligatoria (`SPEC §8.3 Regla 5`) & Concurrencia (`POST /api/ops/red-box` y `POST /api/ops/red-box/[id]/transition`):**
      - Prohíbe `adjust_inventory_stock_atomic`, `handle_inventory_movement` y `type: 'adjustment'` (neutralidad 100% con `InventoryDailyBalanceTab.tsx` bajo Candado `477 §1`).
      - Convierte cantidad al SKU raíz vía `resolveFamilyRoot` + `convertQtyToFamilyRoot` (`src/lib/inventory/productFamilyHierarchy.ts`, Escenario 612); ordena `warehouses` por `id ASC` (nunca `created_at`).
-     - Contención (`quarantineFromAvailableStock === true && originStage !== 'devoluciones'`): inserta `type: 'transfer'`, `status_from: 'available'`, `status_to: 'in_process'`, `quantity: +rootQty`, `reference_type: 'quarantine_red_box'` y guarda `source_movement_id` + `quarantine_applied = true`.
+     - Contención (`quarantineFromAvailableStock === true && originStage !== 'devoluciones' && originStage !== 'recogida'`): tanto `'devoluciones'` como `'recogida'` fuerzan `quarantine_applied = false` (no habían entrado a `Col G`/bodega, protegiendo `Col G2` de volver negativa `Col GR`). Cuando sí aplica, inserta `type: 'transfer'`, `status_from: 'available'`, `status_to: 'in_process'`, `quantity: +rootQty`, `reference_type: 'quarantine_red_box'` y guarda `source_movement_id` + `quarantine_applied = true`.
      - Si `INSERT red_box_items` falla por `23505` en `uq_red_box_open_order_item` (`order_item_id`), retorna `HTTP 409 Conflict`.
-     - `transition/route.ts` aplica bloqueo optimista (`WHERE id = redBoxId AND status = 'open_quarantine' AND current_stage = currentStage`) retornando `HTTP 409 Conflict` si `0` filas; valida `{ error }` en todos los inserts; usa fallback legacy `root_product_id || product_id` y `root_quantity ?? quantity`; y solo mueve Kardex cuando `quarantine_applied === true && warehouse_id`:
+     - `transition/route.ts` aplica bloqueo optimista (`WHERE id = redBoxId AND status = 'open_quarantine' AND current_stage = currentStage`) retornando `HTTP 409 Conflict` si `0` filas; valida `{ error }` en todos los inserts; usa fallback legacy `root_product_id || product_id` y `root_quantity ?? quantity`.
+     - **Compuerta de Evidencia & RCA (`scrapped_merma`, `scrapped_cleaning`, `donated`, `returned_provider`):** Exige `evidenceUrl` (`body.evidenceUrl?.trim() || current.evidence_url`, retornando `HTTP 400` si falta) y exige `rcaCategoryL1` + `imputedResponsible` (`body` o persistidos en `current`, retornando `HTTP 400` si faltan). Persiste ambos en `red_box_items` y escribe `evidence_url` en `inventory_movements` (para visualización en Col Q, Col R y Col X de la Sábana) y en `provider_novelties`.
+     - Kardex al cierre (solo cuando `quarantine_applied === true && warehouse_id`):
        - `cleared_ok`: `transfer`, `in_process → available`, `+rootQty`, `reference_type: 'red_box_cleared'`.
        - `scrapped_merma` / `replacement_triggered`: `exit`, `in_process → null`, `-rootQty`, `reference_type: 'waste_damage'` (`Col Q`; reapertura de `procurement_tasks` diferida a Fase 2).
+       - `scrapped_cleaning`: `exit`, `in_process → null`, `-rootQty`, `reference_type: 'waste_cleaning'` (`Col R` Basura/Descapote).
        - `donated`: `exit`, `in_process → null`, `-rootQty`, `reference_type: 'food_bank'` (`Col X`).
        - `returned_provider`: `exit`, `in_process → null`, `-rootQty`, `reference_type: INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT` (`'purchase_return_discount'`, `Col G2`) + `provider_novelties` si hay `purchase_id`.
   4. **Torre Documental Calidad 360° (`GET /api/ops/red-box/metrics` + `QualityTowerInternalTab.tsx` en `/admin/customer-service`):**
      - `GET /api/ops/red-box/metrics?from=YYYY-MM-DD&to=YYYY-MM-DD` (default últimos 7 días `America/Bogota` vía `getBogotaDayRangeUtcIso`), calcula `extramurosQualityKg` desde `billing_returns` (`status IN ('pending_review', 'approved')`) convertidos con `productFamilyHierarchy.ts`, y retorna `{ ok, range, summary: { openCount, closedCount, intramurosRootKg, extramurosQualityKg, containmentRatePct, providerRecoveryRatePct, dispositionBreakdown, byOriginStage }, items, providerNovelties, weightDiscrepancies }`.
-     - `QualityTowerInternalTab.tsx` renderiza KPIs, creación/transición de `CR-XXXXXX`, novedades de proveedor y discrepancias de peso con `#accounting_id` (cero `SKU`, cero emojis, fechas `America/Bogota`).
+     - `QualityTowerInternalTab.tsx` renderiza KPIs, creación/transición de `CR-XXXXXX` con botón `Basura/Descapote (Col R)`, subida de foto a bucket `inventory-evidence` (fallback `task-attachments`) y selectores RCA (`RCA_CATEGORIES_L1` / `RESPONSIBLE_PARTIES`), novedades de proveedor y discrepancias de peso con `#accounting_id` (cero `SKU`, cero emojis, fechas `America/Bogota`).
+- **Alcance Diferido a Bloque B (Fase 2 — Coordinado post-E2E):**
+  - Migración de `/ops/devoluciones` (`reconcile/route.ts`) de `handle_inventory_movement` a `INSERT` directo (`1x`) con `resolveFamilyRoot`, botón `Donar (Col X)` y alineación de `status = 'returned'` (`SPEC §9.4.4`) junto con `InventoryDailyBalanceTab.tsx`.
+  - Habilitación financiera de `received_rejected` y rechazos Caja Roja en `/ops/compras` (`Escenario 578`) y descongelamiento de `RED_BOX_UI_FROZEN` en `/ops/*`.
 - **Golden Cases:**
   - `GC-614-1`: Contención de SKU hijo (`#921` x50 → `#150`, `#985` x1 → `#211`) mueve `1x` vía `transfer` (`available → in_process`) y `cleared_ok` reingresa `1x` (nunca `2x`).
   - `GC-614-2`: Cierres `donated` (`food_bank`), `scrapped_merma` (`waste_damage`), `returned_provider` (`purchase_return_discount` + `provider_novelties`) y `replacement_triggered` (`waste_damage`) desde `in_process` sin tocar `available`.
