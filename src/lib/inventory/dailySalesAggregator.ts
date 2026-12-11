@@ -1,6 +1,7 @@
 import { addBogotaDays } from '@/lib/dateUtils';
 import { DispatchSnapshotItem, extractDispatchSnapshot, OrderDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
 import { isDiscreteUnitName, normalizeCanonicalUnit } from '@/lib/orders/unitConversionEngine';
+import { getCoherentDualUnitMeta } from '@/lib/orderUtils';
 
 export function isBaseDiscreteInventoryUnit(unit?: string | null): boolean {
     if (!unit) return false;
@@ -87,15 +88,16 @@ function parseItemUnitMetadata(it: {
     const itemIsDiscreteBase = isBaseDiscreteInventoryUnit(it.unit);
 
     if (sel) {
+        const dualMeta = getCoherentDualUnitMeta(rawQty, it.unit, sel);
         if (itemIsDiscreteBase) {
             isUnit = true;
             extractedUnits = rawQty;
         } else if (sel._original_unit && ['un', 'und', 'unidad'].includes(String(sel._original_unit).toLowerCase())) {
             isUnit = true;
-            extractedUnits = Number(sel._original_qty) || 0;
+            extractedUnits = dualMeta.hasMeta ? dualMeta.effectiveDiscreteQty : (Number(sel._original_qty) || 0);
         } else if (sel._original_qty && (sel['Presentación'] || sel._conversion_factor)) {
             isUnit = true;
-            extractedUnits = Number(sel._original_qty) || 0;
+            extractedUnits = dualMeta.hasMeta ? dualMeta.effectiveDiscreteQty : (Number(sel._original_qty) || 0);
         }
         if (sel._physical_instruction) {
             const m = String(sel._physical_instruction).match(/(?:de\s*)?([0-9.,]+\s*(?:gr|g|kg|ml))/i);

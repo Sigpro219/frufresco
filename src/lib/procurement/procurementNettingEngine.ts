@@ -16,7 +16,7 @@
  *    y el remanente a variantes especializadas, evitando duplicar amortiguadores.
  */
 
-import { isRedundantAttribute } from '@/lib/orderUtils';
+import { isRedundantAttribute, getCoherentDualUnitMeta } from '@/lib/orderUtils';
 import { compareChildProducts } from '@/lib/productHierarchyUtils';
 
 export interface ProductCatalogMeta {
@@ -271,12 +271,15 @@ export function normalizeDemandToKg(params: {
     }
 
     let effectiveKg = quantity;
-    const origQty = opts._original_qty || opts.original_qty;
-    const unitWeightGr = opts._unit_weight_gr || opts.unit_weight_gr;
+    const dualMeta = getCoherentDualUnitMeta(quantity, rawUnit, opts);
 
-    if (origQty && unitWeightGr && Number(unitWeightGr) > 0) {
-        const calculatedKg = Number(origQty) * (Number(unitWeightGr) / 1000);
-        effectiveKg = calculatedKg > 0 ? calculatedKg : quantity;
+    if (dualMeta.hasMeta) {
+        if (dualMeta.coherent) {
+            const calculatedKg = dualMeta.origQty * dualMeta.factor;
+            effectiveKg = calculatedKg > 0 ? calculatedKg : quantity;
+        } else {
+            effectiveKg = quantity;
+        }
     } else {
         const isRawAlreadyKg = /^(kg|kilo|kilos|kilogramo|kilogramos)$/i.test(cleanRaw);
         const cleanPresText = typeof presText === 'string' ? presText.replace(/\bplu\s*[:#\-]?\s*\d+\b/gi, ' ') : '';

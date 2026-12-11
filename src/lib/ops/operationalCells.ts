@@ -4,6 +4,8 @@
  * Alineado 1:1 con src/app/admin/orders/alistamiento-print/page.tsx (SDD Escenario 468).
  */
 
+import { getCoherentDualUnitMeta } from '@/lib/orderUtils';
+
 export const OPERATIONAL_CELLS = [
     'ALISTAMIENTO ABARROTES Y FRUTOS SECOS',
     'ALISTAMIENTO AGUACATES',
@@ -124,11 +126,10 @@ export function normalizePickingDisplayQty(
     }
 
     let effectiveKg = quantity;
-    const origQty = opts._original_qty || opts.original_qty;
-    const unitWeightGr = opts._unit_weight_gr || opts.unit_weight_gr;
+    const dualMeta = getCoherentDualUnitMeta(quantity, rawUnit, opts);
 
-    if (origQty && unitWeightGr && Number(unitWeightGr) > 0) {
-        effectiveKg = Number(origQty) * (Number(unitWeightGr) / 1000);
+    if (dualMeta.hasMeta) {
+        effectiveKg = dualMeta.coherent ? dualMeta.origQty * dualMeta.factor : quantity;
     } else if (cleanRaw !== 'kg' && cleanRaw !== 'kilo' && cleanRaw !== 'kilogramo') {
         const matchGr = presText.match(/(\d+(?:[.,]\d+)?)\s*(?:gr|g|gramos?)\b/i);
         const matchKg = presText.match(/(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|kilogramos?)\b/i);

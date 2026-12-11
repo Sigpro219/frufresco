@@ -78,6 +78,97 @@ export interface DualUnitResult {
     conversionFactor: number;
 }
 
+export interface CoherentDualUnitMeta {
+    hasMeta: boolean;
+    coherent: boolean;
+    origQty: number;
+    unitWeightGr: number;
+    factor: number;
+    effectiveDiscreteQty: number;
+    origUnit: string;
+}
+
+/**
+ * Validates whether dual-unit metadata (`_original_qty`, `_unit_weight_gr`) in `selected_options`
+ * is coherent with `order_items.quantity` (dual-domain invariant: Kg or Units).
+ * When incoherent (e.g. inherited parent metadata on a partial replacement), `quantity` wins.
+ */
+export function getCoherentDualUnitMeta(
+    quantity: number | string | null | undefined,
+    _unit: string | null | undefined,
+    selectedOptions?: Record<string, any> | null
+): CoherentDualUnitMeta {
+    const opts = selectedOptions || {};
+    const rawOrig = Number(opts._original_qty ?? opts.original_qty);
+    const rawGr = Number(opts._unit_weight_gr ?? opts.unit_weight_gr);
+    const rawFactor = Number(opts._conversion_factor ?? opts.conversion_factor);
+    const unitWeightGr = Number.isFinite(rawGr) && rawGr > 0
+        ? rawGr
+        : (Number.isFinite(rawFactor) && rawFactor > 0 ? Math.round(rawFactor * 1000) : 0);
+    const factor = unitWeightGr > 0 ? unitWeightGr / 1000 : 0;
+    const origUnit = String(opts._original_unit || opts.original_unit || 'Unidad');
+
+    if (!Number.isFinite(rawOrig) || rawOrig <= 0 || factor <= 0) {
+        return { hasMeta: false, coherent: false, origQty: 0, unitWeightGr: 0, factor: 0, effectiveDiscreteQty: 0, origUnit };
+    }
+
+    const qty = Number(quantity) || 0;
+    const origRounded = Math.round(rawOrig);
+    const coherentKg = qty > 0 && Math.max(1, Math.round(qty / factor)) === origRounded;
+    const coherentUnit = qty > 0 && Math.round(qty) === origRounded;
+    const coherent = coherentKg || coherentUnit;
+    const effectiveDiscreteQty = coherent ? origRounded : Math.max(1, Math.round(qty / factor));
+
+    return { hasMeta: true, coherent, origQty: rawOrig, unitWeightGr, factor, effectiveDiscreteQty, origUnit };
+}
+
+/**
+ * Sanitizes `selected_options` when creating a PQR replacement order item so inherited
+ * parent dual-unit metadata never inflates partial replacements or swapped SKUs.
+ */
+export function sanitizeReplacementOpts(
+    opts: Record<string, any> | null | undefined,
+    qty: number,
+    unit: string,
+    isSwapped: boolean,
+    substitutedFrom?: Record<string, any>
+): Record<string, any> | null {
+    const clean: Record<string, any> = (opts && typeof opts === 'object') ? { ...opts } : {};
+    delete clean._original_qty;
+    delete clean.original_qty;
+    delete clean._conversion_factor;
+    delete clean.conversion_factor;
+    delete clean._physical_instruction;
+    delete clean._original_unit;
+    delete clean.original_unit;
+
+    if (isSwapped) {
+        delete clean._unit_weight_gr;
+        delete clean.unit_weight_gr;
+        delete clean['Presentación'];
+        delete clean['Presentacion'];
+        delete clean['Gramaje'];
+        if (substitutedFrom) clean._substituted_from = substitutedFrom;
+        return Object.keys(clean).length > 0 ? clean : null;
+    }
+
+    const gr = Number(clean._unit_weight_gr ?? clean.unit_weight_gr);
+    if (Number.isFinite(gr) && gr > 0 && qty > 0) {
+        const factor = gr / 1000;
+        const isUnitKg = /^(kg|kilo|kilos|kilogramo|kilogramos)$/i.test((unit || '').trim());
+        const discreteQty = isUnitKg ? Math.max(1, Math.round(qty / factor)) : Math.max(1, Math.round(qty));
+        const pres = String(clean['Presentación'] || clean['Presentacion'] || '');
+        const isBandeja = /bandeja/i.test(pres);
+        const noun = isBandeja ? (discreteQty === 1 ? 'Bandeja' : 'Bandejas') : (discreteQty === 1 ? 'Unidad' : 'Unidades');
+        clean._original_qty = discreteQty;
+        clean._original_unit = isUnitKg ? (isBandeja ? 'Bandeja' : 'Unidad') : (unit || 'Unidad');
+        clean._conversion_factor = factor;
+        clean._physical_instruction = `${discreteQty} ${noun} ${Math.round(gr)} gr`;
+    }
+
+    return Object.keys(clean).length > 0 ? clean : null;
+}
+
 /**
  * Derives or extracts the canonical physical instruction for an order item.
  * Supports explicit _physical_instruction and provides retroactive heuristics
@@ -92,10 +183,19 @@ export const resolvePhysicalInstruction = (item: {
 }): string | null => {
     if (!item) return null;
 
-    // 1. Explicit instruction in selected_options (ignoring corrupted PLU > 50,000 gr false positives)
+    const meta = getCoherentDualUnitMeta(item.quantity, item.unit, item.selected_options);
+
+    // 1. Explicit instruction in selected_options (only if dual-unit metadata is coherent or absent)
     const explicit = item.selected_options?._physical_instruction;
     if (explicit && typeof explicit === 'string' && !/\b\d{6,}\s*(?:gr|g|gramos)\b/i.test(explicit)) {
-        return cleanPhysicalInstruction(explicit);
+        if (!meta.hasMeta || meta.coherent) {
+            return cleanPhysicalInstruction(explicit);
+        }
+        const isBandeja = /bandeja/i.test(meta.origUnit) || /bandeja/i.test(explicit);
+        const noun = isBandeja
+            ? (meta.effectiveDiscreteQty === 1 ? 'Bandeja' : 'Bandejas')
+            : (meta.effectiveDiscreteQty === 1 ? 'Unidad' : 'Unidades');
+        return `${meta.effectiveDiscreteQty} ${noun} ${Math.round(meta.unitWeightGr)} gr`;
     }
 
     // 2. Retroactive derivation from selected_options or variant_label
@@ -386,9 +486,10 @@ export const formatStructuredSpecification = (item: StructuredSpecItemInput): st
     let discretePart: string | null = null;
     const attributeParts: string[] = [];
 
-    // 1. Extract discrete part from explicit _original_qty and _unit_weight_gr
-    const origQty = opts._original_qty || opts.original_qty;
-    const unitWeightGr = opts._unit_weight_gr || opts.unit_weight_gr;
+    // 1. Extract discrete part from explicit _original_qty and _unit_weight_gr (guarded by coherence check)
+    const dualMeta = getCoherentDualUnitMeta(item.quantity, item.unit, opts);
+    const origQty = dualMeta.hasMeta ? dualMeta.effectiveDiscreteQty : (opts._original_qty || opts.original_qty);
+    const unitWeightGr = dualMeta.hasMeta ? dualMeta.unitWeightGr : (opts._unit_weight_gr || opts.unit_weight_gr);
     const origUnit = (opts._original_unit || opts.original_unit || 'und').toLowerCase();
 
     if (origQty && unitWeightGr) {

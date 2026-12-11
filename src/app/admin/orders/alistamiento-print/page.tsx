@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
-import { getFriendlyOrderId, formatStructuredSpecification } from '@/lib/orderUtils';
+import { getFriendlyOrderId, formatStructuredSpecification, getCoherentDualUnitMeta } from '@/lib/orderUtils';
 import { formatSpaceLabel, getOrderSpaceDisplayLabel, ensureUniversalStagingSpaces, triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { Printer, ArrowLeft, Filter, Layers, CheckSquare, Download, Columns } from 'lucide-react';
 import GoldenPrintStyles from '@/components/print/GoldenPrintStyles';
@@ -141,13 +141,16 @@ function normalizeToKg(
     // La Fila 1 DEBE SER obligatoriamente 'KG'.
     let effectiveKg = quantity;
 
-    // A. Detectar metadatos canónicos de doble unidad (Dual-Unit Engine)
-    const origQty = opts._original_qty || opts.original_qty;
-    const unitWeightGr = opts._unit_weight_gr || opts.unit_weight_gr;
+    // A. Detectar metadatos canónicos de doble unidad (Dual-Unit Engine) con compuerta de coherencia
+    const dualMeta = getCoherentDualUnitMeta(quantity, rawUnit, opts);
 
-    if (origQty && unitWeightGr && Number(unitWeightGr) > 0) {
-        const calculatedKg = Number(origQty) * (Number(unitWeightGr) / 1000);
-        effectiveKg = calculatedKg > 0 ? calculatedKg : quantity;
+    if (dualMeta.hasMeta) {
+        if (dualMeta.coherent) {
+            const calculatedKg = dualMeta.origQty * dualMeta.factor;
+            effectiveKg = calculatedKg > 0 ? calculatedKg : quantity;
+        } else {
+            effectiveKg = quantity;
+        }
     } else {
         // B. Detectar especificación de peso en texto de presentación (ej. "Unidad 7000 gr", "und de 160 gr")
         // SDD v1.9.259: Si rawUnit ya es 'kg'/'kilo', quantity ya viene convertido a kilos en BD (ej. 3.68 kg para 23 und de 160 gr) y NO debe multiplicarse de nuevo.

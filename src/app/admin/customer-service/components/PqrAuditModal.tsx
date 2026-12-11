@@ -5,6 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
+import { sanitizeReplacementOpts } from '@/lib/orderUtils';
 import {
     X, Check, AlertTriangle, ShieldCheck, ShieldAlert, FileText, Camera,
     Truck, Store, Warehouse, Layers, User, Building2, HelpCircle,
@@ -2891,24 +2892,30 @@ export default function PqrAuditModal({
                             const baseSelectedOpts = (matchedItem?.selected_options && typeof matchedItem.selected_options === 'object')
                                 ? matchedItem.selected_options
                                 : {};
+                            const resolvedUnit = planItem.targetUnit || matchedItem?.unit || 'Kg';
+                            const resolvedQty = Number(planItem.targetQty);
                             itemsToReprogram.push({
                                 product_id: planItem.targetProductId,
-                                quantity: Number(planItem.targetQty),
+                                quantity: resolvedQty,
+                                unit: resolvedUnit,
                                 unit_price: 0,
                                 nickname: isSwapped ? null : (matchedItem?.nickname || null),
-                                selected_options: isSwapped
-                                    ? {
-                                        ...baseSelectedOpts,
-                                        _substituted_from: {
+                                selected_options: sanitizeReplacementOpts(
+                                    baseSelectedOpts,
+                                    resolvedQty,
+                                    resolvedUnit,
+                                    isSwapped,
+                                    isSwapped
+                                        ? {
                                             product_id: planItem.originalProductId,
                                             name: planItem.originalProductName,
                                             quantity: planItem.originalQty,
                                             unit: planItem.originalUnit,
                                             pqr_id: pqr.id
                                         }
-                                    }
-                                    : (matchedItem?.selected_options || null),
-                                variant_label: matchedItem?.variant_label || null
+                                        : undefined
+                                ),
+                                variant_label: isSwapped ? null : (matchedItem?.variant_label || null)
                             });
                         });
                     } else if (pendingReturns && pendingReturns.length > 0) {
@@ -2916,12 +2923,20 @@ export default function PqrAuditModal({
                         pendingReturns.forEach(ret => {
                             const matchedItem = originalItems?.find(item => item.product_id === ret.product_id);
                             if (matchedItem) {
+                                const resolvedUnit = matchedItem.unit || 'Kg';
+                                const resolvedQty = Number(ret.quantity_returned);
                                 itemsToReprogram.push({
                                     product_id: ret.product_id,
-                                    quantity: ret.quantity_returned,
+                                    quantity: resolvedQty,
+                                    unit: resolvedUnit,
                                     unit_price: 0,
                                     nickname: matchedItem.nickname,
-                                    selected_options: matchedItem.selected_options,
+                                    selected_options: sanitizeReplacementOpts(
+                                        matchedItem.selected_options,
+                                        resolvedQty,
+                                        resolvedUnit,
+                                        false
+                                    ),
                                     variant_label: matchedItem.variant_label
                                 });
                             }
@@ -2940,9 +2955,15 @@ export default function PqrAuditModal({
                         itemsToReprogram = (originalItems || []).map(item => ({
                             product_id: item.product_id,
                             quantity: item.quantity,
+                            unit: item.unit || 'Kg',
                             unit_price: 0,
                             nickname: item.nickname,
-                            selected_options: item.selected_options,
+                            selected_options: sanitizeReplacementOpts(
+                                item.selected_options,
+                                Number(item.quantity),
+                                item.unit || 'Kg',
+                                false
+                            ),
                             variant_label: item.variant_label
                         }));
                     }

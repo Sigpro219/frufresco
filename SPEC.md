@@ -759,6 +759,11 @@ Para garantizar la conciliación fiscal, contable y operativa con los clientes B
    - Incorpora la leyenda legal vinculante: *«Ampara novedad y sustituye entrega del Pedido Original #PED-XXXX. Mercancía entregada a título de reposición comercial ($0 COP) - NO COBRAR AL CLIENTE»*.
    - Cumple la función legal y probatoria de nueva remisión física oficial con soporte de firma y recibido a satisfacción por parte del cliente.
 
+6. **Invariante de Coherencia Dual-Unit y Herencia Limpia en Reposiciones (`selected_options` & `unit`):**
+   - **Prohibición de Herencia Sucia y `unit = null`:** Al generar una reposición (`PqrAuditModal.tsx`), cada línea insertada en `order_items` DEBE incluir `unit` explícito (nunca `null`) y sanear `selected_options` (`sanitizeReplacementOpts`): se eliminan `_original_qty`, `_conversion_factor`, `_physical_instruction` y `_original_unit` heredados (y si `_unit_weight_gr` sigue vigente sin trueque, se recalculan desde la `quantity` real de reposición). En trueque por otro SKU se purgan también `_unit_weight_gr`, `Presentación` y `Gramaje` del SKU original.
+   - **Invariante de Lectura (`getCoherentDualUnitMeta` en `src/lib/orderUtils.ts`):** Todo consumidor de `_original_qty` / `_unit_weight_gr` (Sábana de Alistamiento, Netación/Compras `procurementNettingEngine.ts`, Células de Picking, `dailySalesAggregator.ts`, badges `formatStructuredSpecification` / `resolvePhysicalInstruction` y editor `loading/page.tsx`) DEBE validar coherencia en doble dominio: `round(quantity / F) === _original_qty` (Kg) **o** `round(quantity) === _original_qty` (Unidades). Si ambas fallan, prevalece `order_items.quantity` y la cantidad discreta se deriva inversamente como `max(1, round(quantity / F))`.
+   - **Golden Case `#2902` (Reposición Club del Comercio 09/12):** Línea `#192 Mazorca entera sin amero` con `quantity = 1.6`, `unit = null`, `selected_options = { _original_qty: 20, _unit_weight_gr: 300, _physical_instruction: "20 Unidades 300 gr" }` → `getCoherentDualUnitMeta` marca `coherent = false` (`5 ≠ 20` y `2 ≠ 20`); Sábana de Alistamiento y Compras reportan **`1.6 kg`** (jamás `6 kg`) y el badge/instrucción física muestra **`5 Unidades 300 gr`**.
+
 ### 7.5.9 Protocolo Canónico Corporativo Colsubsidio: Poka-Yoke Innegociable de OC/SOLPED y Ciclo de Formalización Ágil
 
 1. **Premisa Operativa del Gemba y Realidad de Aprovisionamiento Corporativo:**
@@ -21817,3 +21822,32 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - Cero `sku` en UI, cero emojis (solo `lucide-react`), cero `new Date().toISOString().split('T')[0]`.
   - Actualizar `SYSTEM_ATLAS.md` mapeando `Escenario 594` y `Escenario 595` en el dominio B2B/Comercial.
   - Verificación obligatoria: `npx.cmd tsc --noEmit` (`EXIT 0`), `npm.cmd run audit:dates` (`0` violaciones), conteo físico de líneas `<= 600` en todos los archivos nuevos/refactorizados, y smoke test en vivo en `localhost:3001`.
+
+---
+
+### Escenario 596: Saneamiento Post-Estrés de `/ops/compras` y `/ops/control-caja` (`Ayer`/`?date=`, Blindaje Anti-DELETE, Chips Reales y Guard Fecha)
+- **Estado del Contrato:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto del Gemba:**
+  - La batería de estrés V1–V10 en vivo (`localhost:3015`) y la auditoría `/goldfish` en frío detectaron 4 brechas concretas en Compras & Caja:
+    1. `/ops/control-caja` dispara `HTTP 400` (`22P02`) al limpiar o editar parcialmente su `<input type="date">` sin guard de fecha válida.
+    2. `runConsolidation` en `/ops/compras` ejecuta `DELETE` silencioso sobre `procurement_tasks` cuando `totals` no coincide por desfase de fechas o consulta vacía.
+    3. Los chips por comprador muestran `bg.sublists.length` estático en vez de contar solo las sublistas con tareas activas en la jornada (`selectedDate`), creando contadores fantasma `(2)`, `(5)`, `(3)` con la jornada vacía.
+    4. `/ops/compras` carece de acceso rápido a `Ayer` y soporte `?date=YYYY-MM-DD`, impidiendo consultar/cerrar jornadas previas después de medianoche (`00:00 COT`) y dejando `isFutureReadOnlyDate` inalcanzable.
+    5. El aviso de sobregiro en efectivo (`Excede tu saldo en mano`) mantiene `A Crédito` disponible como alternativa sin botón de cambio rápido en 1 toque, y el cambio de fecha parpadea brevemente el `cashBudgets` de la fecha anterior.
+- **Contrato Técnico:**
+  1. **Guard de Fecha en `src/app/ops/control-caja/page.tsx`:**
+     - En `<input type="date">` (`onChange`) y al inicio de `loadData`: exigir `DATE_RE = /^\d{4}-\d{2}-\d{2}$/`. Si no cumple, abortar antes de consultar Supabase (`0` peticiones `HTTP 400`).
+  2. **Blindaje Anti-DELETE en `runConsolidation` (`src/app/ops/compras/page.tsx`):**
+     - Prohibido ejecutar `DELETE` masivo sobre `procurement_tasks` cuando `Object.keys(totals).length === 0` para la fecha evaluada o cuando una tarea pertenezca a una fecha que no fue recalculada en `totals`. Solo limpiar huérfanas con `total_requested > 0` cuando la fecha sí tiene órdenes vivas en `totals` (o dejar en `total_requested: 0` en lugar de `DELETE` destructivo).
+  3. **Contadores Reales en Chips de Comprador (`src/app/ops/compras/page.tsx`):**
+     - Calcular `activeSublistsCount = bg.sublists.filter((cat) => tasks.some((t) => t.category === cat)).length` (alineado con `Ver Todo`), mostrando `({activeSublistsCount})` para la jornada `selectedDate` activa.
+  4. **Acceso a `Ayer` + `?date=YYYY-MM-DD` + Limpieza de Caja al Cambiar Fecha (`src/app/ops/compras/page.tsx`):**
+     - Inicializar `dateToUse` leyendo `?date=YYYY-MM-DD` de `window.location.search` si cumple `/^\d{4}-\d{2}-\d{2}$/` (sin sobrescribirla por `uniqueDates`).
+     - Agregar botón **`Ayer`** (`yesterdayBogota = addBogotaDays(todayBogota, -1)`) junto a `Hoy` y `Mañana` en la barra desktop y en `Opciones de Compras`.
+     - En `handleSelectOperationalDate(nextDate)`: limpiar `setCashBudgets([])` antes de lanzar `fetchCashBudgets(nextDate)` para evitar parpadeo de caja de la jornada previa.
+  5. **Sobregiro en Efectivo (`V7`) & UX Modal:**
+     - Mantener el comportamiento de `Escenario 555` / `558`: el sobregiro en efectivo advierte con banner ámbar (`Excede tu saldo en mano por $X`), permite guardar si el comprador continúa en efectivo (saldo negativo trazable) y ofrece un botón directo **`Cambiar a Crédito`** (`onClick={() => setPaymentMethod('credit')}`) dentro del mismo banner.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Limpiar `<input type="date">` en `/ops/control-caja` no dispara peticiones `HTTP 400`.
+  - **GC-2:** En `/ops/compras`, `Ayer` y `?date=YYYY-MM-DD` cargan la jornada solicitada; los chips de comprador muestran `(0)` cuando no hay tareas en esa fecha; `Mañana` no parpadea la caja de `Hoy`.
+  - **GC-3:** `runConsolidation` nunca ejecuta `DELETE` sobre `procurement_tasks` cuando `totals` está vacío para la fecha; el banner de sobregiro incluye botón **`Cambiar a Crédito`** funcional; `npx.cmd tsc --noEmit` (`EXIT 0`) y `npm.cmd run audit:dates` (`0` violaciones).

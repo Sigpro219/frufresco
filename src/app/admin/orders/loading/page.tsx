@@ -3,7 +3,7 @@ import { useState, useEffect, useMemo, useRef, useCallback, Suspense } from 'rea
 import { useSearchParams } from 'next/navigation';
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
-import { getFriendlyOrderId, resolvePhysicalInstruction, formatStructuredSpecification, buildDualUnitMetadata, getParsedWeight, cleanPhysicalInstruction, resolveProductCharacteristicsBadges, formatQuantity, getOrderReplacementInfo, getOrderProcurementReferences, isColsubsidioProfile } from '@/lib/orderUtils';
+import { getFriendlyOrderId, resolvePhysicalInstruction, formatStructuredSpecification, buildDualUnitMetadata, getCoherentDualUnitMeta, getParsedWeight, cleanPhysicalInstruction, resolveProductCharacteristicsBadges, formatQuantity, getOrderReplacementInfo, getOrderProcurementReferences, isColsubsidioProfile } from '@/lib/orderUtils';
 import { computeLineWeightKg, isKgUnitName } from '@/lib/orders/unitConversionEngine';
 import { detectDuplicateOrders, DuplicateCollision } from '@/lib/orderDuplicates';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
@@ -2888,8 +2888,11 @@ useEffect(() => {
         
         const opts = item.selected_options || {};
         setSelectedOptions({ ...opts });
-        
-        const displayQty = opts._original_qty || item.quantity || 1;
+
+        const dualMeta = getCoherentDualUnitMeta(item.quantity, item.unit, opts);
+        const displayQty = dualMeta.hasMeta
+            ? (dualMeta.coherent ? opts._original_qty : dualMeta.effectiveDiscreteQty)
+            : (item.quantity || 1);
         setVariantQuantity(String(displayQty));
         
         const defaultUnit = product?.unit_of_measure || 'Kg';
