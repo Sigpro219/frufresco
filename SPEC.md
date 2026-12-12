@@ -22739,3 +22739,19 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-622-3`: Escribir rápido en el buscador de `InventoryDailyBalanceTab.tsx` mantiene el foco y actualiza el listado filtrado mediante `deferredSearchQuery`.
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), certificación `/goldfish` Modo 1 y Modo 2, y re-corrida de verificación en Sandbox (`2026-12-12`).
+
+---
+
+### Escenario 623 — Pre-Marcado de Cargue Certificado en Conductor y Escalamiento Ampliado en Devoluciones (QA Híbrido `2026-12-12`)
+- **Contexto / Origen:** Hallazgos `P2` detectados en la auditoría E2E híbrida (`2026-12-12`) y pre-auditados con `/goldfish` Modo 1 (`4385d602`).
+- **Reglas de Negocio y Contratos:**
+  1. **Pre-Marcado de Cargue Certificado (`src/app/ops/driver/route/[id]/page.tsx`, `fetchRouteData`):**
+     - Cuando `routeInfo.is_certified_complete || routeInfo.status === 'rectified'` (`certifiedFlag === true`), pre-poblar `loadedStops` con todos los `stop.id` de `mappedStops` al cargar la ruta.
+     - Se conserva el resumen LIFO y el botón único `"CONFIRMAR Y SALIR A RUTA"` (`handleConfirmLoading`) para ejecutar la transición atómica en BD (`routes.status = 'in_transit'`, `start_time`, y `orders.status = 'shipped'` cuando `!isMirrorMode`).
+  2. **Escalamiento Ampliado en Caja Roja desde Devoluciones (`src/lib/ops/redBoxEngine.ts`, `UPSTREAM_STAGE_MAP`):**
+     - Ampliar `UPSTREAM_STAGE_MAP.devoluciones` a `['compras', 'inventario', 'recepcion']` (todos valores válidos en el `CHECK` de `red_box_items.current_stage`, sin requerir migración SQL), permitiendo que `/ops/devoluciones` escale novedades tanto a Compras como a Inventario/Bodega o Recepción.
+- **Golden Cases (`GC-623-1` a `GC-623-2`):**
+  - `GC-623-1`: Ruta certificada desde `/ops/rectificacion` (`is_certified_complete = true`) abre `/ops/driver/route/[id]` con `N / N PEDIDOS VALIDADOS` pre-marcado y botón de salida habilitado de inmediato (1 clic).
+  - `GC-623-2`: En `/ops/devoluciones` -> `"Reportar Producto a Caja Roja"`, el selector `"ESCALAR A"` ofrece `Compras`, `Inventario / Bodega` y `Recepción`.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), certificación `/goldfish` Modo 2 y verificación E2E en Sandbox (`2026-12-12`).

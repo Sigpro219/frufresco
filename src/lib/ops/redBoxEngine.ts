@@ -130,7 +130,7 @@ export const UPSTREAM_STAGE_MAP: Record<RedBoxStage, RedBoxStage[]> = {
   recepcion: ['recogida', 'compras'],
   inventario: ['recepcion', 'compras'],
   recogida: ['compras'],
-  devoluciones: ['compras'],
+  devoluciones: ['compras', 'inventario', 'recepcion'],
   compras: [],
   cerrado: [],
 };

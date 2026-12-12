@@ -97,9 +97,11 @@ export default function LoadVerificationPage() {
 
             if (routeInfoErr) throw routeInfoErr;
 
+            let certifiedFlag = false;
             if (routeInfo) {
                 setRouteStatus(routeInfo.status || 'loading');
-                setIsCertified(Boolean(routeInfo.is_certified_complete || routeInfo.status === 'rectified'));
+                certifiedFlag = Boolean(routeInfo.is_certified_complete || routeInfo.status === 'rectified');
+                setIsCertified(certifiedFlag);
                 if (routeInfo.vehicle_plate) {
                     setRoutePlate(routeInfo.vehicle_plate);
                     const { data: fv, error: fvErr } = await supabase
@@ -155,6 +157,9 @@ export default function LoadVerificationPage() {
                     return stop;
                 });
                 setStops(mappedStops as unknown as RouteStop[]);
+                if (certifiedFlag && mappedStops.length > 0) {
+                    setLoadedStops(new Set(mappedStops.map((s: any) => s.id)));
+                }
             }
         } catch (err: unknown) {
             if (!isMounted.current) return;
