@@ -126,8 +126,23 @@ export async function POST(request: Request) {
         };
 
         const { error: brErr } = await admin.from('billing_returns').insert(brPayload);
-        if (brErr && brErr.code !== '23505') {
-          throw brErr;
+        if (brErr) {
+          if (brErr.code === '23505') {
+            const { error: brUpdErr } = await admin
+              .from('billing_returns')
+              .update({
+                quantity_returned: missingQty,
+                reason: brPayload.reason,
+                defect_category_l1: brPayload.defect_category_l1,
+                defect_subtype_l2: brPayload.defect_subtype_l2,
+                imputed_responsible: brPayload.imputed_responsible,
+              })
+              .eq('dedup_key', dedupKey)
+              .in('status', ['pending_review', 'approved']);
+            if (brUpdErr) throw brUpdErr;
+          } else {
+            throw brErr;
+          }
         }
 
         const subject = `${rca.pqrPrefix}: ${shortage.product_name} - Pedido #${shortage.sequence_id || shortage.order_id.substring(0, 8)}`;

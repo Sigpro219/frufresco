@@ -22581,7 +22581,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ### Escenario 617: Modo Solo-Lectura Post-Certificación (`R2`), Remisión Neta sin Snapshot Viejo (`R5`) y Error Inline en Odómetro (`T2`)
 - **Fecha:** 2026-12-11
-- **Estado:** 🟡 EN PROGRESO
+- **Estado:** 🟢 CERTIFICADO
 - **Contexto:** La batería completa E2E (`R1–R6` y `T1–T7`) confirmó la operación general de Rectificación y Transporte, detectando 3 brechas puntuales: rutas certificadas que reabrían edición (`R2`), `contingency-print` proyectando el `dispatch_snapshot` original sobre remisiones recién ajustadas (`R5`), y error de odómetro oculto tras el backdrop del modal (`T2`).
 - **Contratos y Reglas:**
   1. **Modo Solo-Lectura Post-Certificación ([`[routeId]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/%5BrouteId%5D/page.tsx)):**
@@ -22594,3 +22594,18 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   3. **Error Inline en Modal de Odómetro ([`ops/driver/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/driver/page.tsx)):**
      - El modal `selectedRouteForOdo` mantiene y renderiza su propio estado `odoModalError` dentro del modal (sobre el overlay `zIndex: 90`), limpiándose al editar el input o cerrar el modal.
 - **Golden Cases:** `GC-617-1` (`GC-R2` solo-lectura post-certificación), `GC-617-2` (`GC-R5` remisión neta con `useLiveNet=1`), `GC-617-3` (`GC-R5b` idempotencia `23505` en `certify/route.ts`), `GC-617-4` (`GC-T2` error inline visible en modal de odómetro).
+
+---
+
+### Escenario 618: Hotfix de Signo Kardex en `reconcile/route.ts` y Migración Completa de Recepción, Supervisor y Donaciones a Opción A (1x)
+- **Fecha:** 2026-12-11
+- **Estado:** `🟡 EN IMPLEMENTACIÓN`
+- **Contexto:** La auditoría `/goldfish` de Bloque B detectó que `reconcile/route.ts` (`Col O2` `return_shortage` y `Col Q` `waste_damage`) insertaba `type: 'exit'` con `quantity: Math.abs(...)` positivo (sumando stock en vez de restar vía `trg_update_inventory_stock`), y que `recepcion/page.tsx` (4 llamadas), `recepcion/supervisor/page.tsx` (4 llamadas) y `SupervisorDonationsSubmodule.tsx` (1 llamada) seguían invocando `rpc('handle_inventory_movement')` (`2x` en entradas/transfers, `0x` en salidas).
+- **Contratos y Reglas:**
+  1. **Hotfix `src/app/api/ops/devoluciones/reconcile/route.ts`:** `Col O2` (`return_shortage`) y `Col Q` (`waste_damage`) insertan `quantity: -Math.abs(...)` negativo en `type: 'exit'` con `status_from: 'available'`, `status_to: ''`.
+  2. **Migración a Opción A (`INSERT` directo 1x en `inventory_movements`):**
+     - `src/app/ops/recepcion/page.tsx`: reemplaza las 4 llamadas `rpc('handle_inventory_movement')` por `supabase.from('inventory_movements').insert(...)` (`type: 'entry'`, `status_from: ''`, `quantity >= 0`).
+     - `src/app/ops/recepcion/supervisor/page.tsx`: reemplaza los 2 `transfer` (`in_process → available`, `+Math.abs(...)`) y los 2 `exit` (`in_process → ''`, `-Math.abs(...)`) por `INSERT` directo.
+     - `src/components/ops/SupervisorDonationsSubmodule.tsx`: ordena `warehouses` por `id ASC` y reemplaza `rpc('handle_inventory_movement')` por `INSERT` directo `type: 'exit'`, `status_from: 'available'`, `status_to: ''`, `quantity: -Math.abs(line.targetMass)`, `reference_type: 'food_bank'`, `evidence_url: supportDocUrl`.
+- **Golden Cases:** `GC-618-1` (`reconcile` Col O2/Q resta 1x en `available`), `GC-618-2` (`recepcion` suma 1x, nunca 2x), `GC-618-3` (`supervisor` libera 1x y rechaza `-1x` en `in_process`), `GC-618-4` (`SupervisorDonationsSubmodule` descuenta `-1x` de `available` con `evidence_url`).
+- **Criterios de Aceptación:** `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test`, verificación SQL en Sandbox (`1x` exacto en entrada/transfer/exit) y certificación `/goldfish` Modo 2.

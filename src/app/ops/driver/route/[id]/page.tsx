@@ -8,7 +8,7 @@ import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
 import { useMobileGpsTracker } from '@/components/telemetry/MobileGpsTracker';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
-import { ArrowLeft, Package, Check, Navigation, Info, Lock, Zap, ShieldAlert, X } from 'lucide-react';
+import { ArrowLeft, Package, Check, Navigation, Info, Lock, ShieldAlert, X } from 'lucide-react';
 
 interface RouteStop {
     id: string;
@@ -44,10 +44,8 @@ export default function LoadVerificationPage() {
     const [routePlate, setRoutePlate] = useState<string>('');
     const [hasHardwareGps, setHasHardwareGps] = useState<boolean>(true);
     const [isCertified, setIsCertified] = useState<boolean>(false);
-    const [canBypass, setCanBypass] = useState<boolean>(false);
     const [feedbackBanner, setFeedbackBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
     const [pendingForceStopId, setPendingForceStopId] = useState<{ id: string; customerName: string } | null>(null);
-    const [showBypassConfirm, setShowBypassConfirm] = useState(false);
     const isMounted = useRef(true);
 
     useMobileGpsTracker({
@@ -120,23 +118,7 @@ export default function LoadVerificationPage() {
                 }
             }
 
-            // 2. Check Sandbox Bypass permissions (Strictly disabled in Production)
-            const isSandboxEnv = process.env.NEXT_PUBLIC_SANDBOX_MODE === 'true';
-            let isAdmin = false;
-            if (isSandboxEnv) {
-                try {
-                    const { data: { session } } = await supabase.auth.getSession();
-                    if (session?.user?.id) {
-                        const { data: prof } = await supabase.from('profiles').select('role').eq('id', session.user.id).maybeSingle();
-                        if (prof?.role === 'admin' || prof?.role === 'sys_admin' || prof?.role === 'logistic_admin') {
-                            isAdmin = true;
-                        }
-                    }
-                } catch (_) {}
-            }
-            setCanBypass(isSandboxEnv && isAdmin);
-
-            // 3. Fetch Route Stops
+            // 2. Fetch Route Stops
             const { data, error } = await supabase
                 .from('route_stops')
                 .select(`
@@ -193,19 +175,14 @@ export default function LoadVerificationPage() {
         return () => { isMounted.current = false; };
     }, [id, fetchRouteData]);
 
-    const handleConfirmLoading = async (isBypass: boolean = false, bypassConfirmed = false) => {
-        if (!isBypass && loadedStops.size < stops.length) {
+    const handleConfirmLoading = async () => {
+        if (loadedStops.size < stops.length) {
             setFeedbackBanner({ type: 'error', text: 'Por favor valida todos los pedidos antes de iniciar.' });
             return;
         }
 
-        if (!isBypass && !isCertified && routeStatus !== 'rectified') {
+        if (!isCertified && routeStatus !== 'rectified') {
             setFeedbackBanner({ type: 'error', text: 'VETO DE DESPACHO: La ruta no ha sido certificada en muelle de salida (/ops/rectificacion).' });
-            return;
-        }
-
-        if (isBypass && !bypassConfirmed) {
-            setShowBypassConfirm(true);
             return;
         }
 
@@ -217,9 +194,6 @@ export default function LoadVerificationPage() {
                 status: 'in_transit',
                 start_time: new Date().toISOString()
             };
-            if (isBypass) {
-                updatePayload.is_certified_complete = true;
-            }
 
             const { error: routeErr } = await supabase
                 .from('routes')
@@ -227,19 +201,6 @@ export default function LoadVerificationPage() {
                 .eq('id', id);
             
             if (routeErr) throw routeErr;
-
-            if (isBypass) {
-                const { error: auditErr } = await supabase.from('audit_logs').insert([{
-                    action: 'TEST_MODE_BYPASS_RECTIFICATION',
-                    module: 'TRANSPORT',
-                    collaborator_name: 'Sandbox Admin',
-                    details: {
-                        route_id: String(id),
-                        notes: 'Inicio de ruta forzado por bypass en modo sandbox'
-                    }
-                }]);
-                if (auditErr) throw auditErr;
-            }
 
             // Regla Anti-Contagio RED-16 (Escenario 477 §1):
             // Solo en digital_native actualizamos orders.status -> 'shipped' (seguro para planillas manuales; nunca 'in_transit').
@@ -481,34 +442,8 @@ export default function LoadVerificationPage() {
                 zIndex: 101, 
                 boxShadow: '0 -10px 30px rgba(0,0,0,0.35)'
             }}>
-                {canBypass && (!isCertified && routeStatus !== 'rectified') && (
-                    <button 
-                        onClick={() => handleConfirmLoading(true)}
-                        disabled={saving}
-                        style={{ 
-                            width: '100%', 
-                            padding: '0.75rem', 
-                            borderRadius: '12px', 
-                            border: '1px dashed #F59E0B', 
-                            backgroundColor: 'rgba(245, 158, 11, 0.15)', 
-                            color: '#FBBF24', 
-                            fontWeight: '800', 
-                            fontSize: '0.85rem',
-                            marginBottom: '8px',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '8px'
-                        }}
-                    >
-                        <Zap size={16} />
-                        <span>FORZAR INICIO DE RUTA (BYPASS MODO PRUEBAS)</span>
-                    </button>
-                )}
-
                 <button 
-                    onClick={() => handleConfirmLoading(false)}
+                    onClick={() => handleConfirmLoading()}
                     disabled={saving || !allLoaded || (!isCertified && routeStatus !== 'rectified')}
                     style={{ 
                         width: '100%', 
@@ -555,21 +490,6 @@ export default function LoadVerificationPage() {
                         <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
                             <button type="button" onClick={() => setPendingForceStopId(null)} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)', color: 'var(--ops-text)', fontWeight: 800, cursor: 'pointer' }}>Cancelar</button>
                             <button type="button" onClick={() => { const sid = pendingForceStopId.id; setPendingForceStopId(null); toggleStop(sid, true); }} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#F59E0B', color: '#0F172A', fontWeight: 900, cursor: 'pointer' }}>Cargar igual</button>
-                        </div>
-                    </div>
-                </div>
-            )}
-
-            {showBypassConfirm && (
-                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0, 0, 0, 0.65)', zIndex: 130, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-                    <div style={{ width: '100%', maxWidth: '420px', backgroundColor: 'var(--ops-surface)', border: '1.5px solid var(--ops-border)', borderRadius: '16px', padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                        <div style={{ fontWeight: 900, fontSize: '1rem', color: 'var(--ops-text)' }}>Modo Pruebas / Sandbox</div>
-                        <p style={{ margin: 0, fontSize: '0.85rem', color: 'var(--ops-text-secondary)' }}>
-                            ¿Deseas forzar el inicio de la ruta sin esperar la certificación física en muelle? Esta acción quedará registrada en auditoría.
-                        </p>
-                        <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
-                            <button type="button" onClick={() => setShowBypassConfirm(false)} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-chip-bg)', color: 'var(--ops-text)', fontWeight: 800, cursor: 'pointer' }}>Cancelar</button>
-                            <button type="button" onClick={() => { setShowBypassConfirm(false); void handleConfirmLoading(true, true); }} style={{ minHeight: '44px', padding: '0 0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#F59E0B', color: '#0F172A', fontWeight: 900, cursor: 'pointer' }}>Forzar salida</button>
                         </div>
                     </div>
                 </div>

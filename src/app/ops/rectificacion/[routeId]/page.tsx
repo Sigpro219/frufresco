@@ -9,6 +9,7 @@ import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
 import { resolveRectificationShortageRca } from '@/lib/ops/rectificacionHelpers';
+import { formatBogotaDate } from '@/lib/dateUtils';
 import { 
   ArrowLeft, 
   Info, 
@@ -71,6 +72,15 @@ export default function RouteRectificationDetailPage() {
     const [loading, setLoading] = useState(true);
     const [vehiclePlate, setVehiclePlate] = useState('SIN PLACA');
     const [driverName, setDriverName] = useState('Sin Asignar');
+    const [certifiedMeta, setCertifiedMeta] = useState<{
+        status: string;
+        isCertifiedComplete: boolean;
+        rectifiedByName: string | null;
+        rectifiedAt: string | null;
+        checkMode: string | null;
+        checkEvidenceUrl: string | null;
+        shortagesCount: number;
+    } | null>(null);
     const [stops, setStops] = useState<OrderStop[]>([]);
     
     // Modal Chequeo Manual por Papel
@@ -122,9 +132,27 @@ export default function RouteRectificationDetailPage() {
                 .single();
             if (routeErr) throw routeErr;
 
+            const isAlreadyCertified = Boolean(
+                routeData &&
+                    (routeData.is_certified_complete ||
+                        ['rectified', 'in_transit', 'completed'].includes(String(routeData.status || '')))
+            );
+            const certifiedShortagesList: any[] = Array.isArray(routeData?.shortages_summary)
+                ? routeData.shortages_summary
+                : [];
+
             if (routeData) {
                 setVehiclePlate(routeData.vehicle_plate || 'SIN PLACA');
                 setDriverName(routeData.driver_name || 'Sin Asignar');
+                setCertifiedMeta({
+                    status: String(routeData.status || ''),
+                    isCertifiedComplete: Boolean(routeData.is_certified_complete),
+                    rectifiedByName: routeData.rectified_by_name || null,
+                    rectifiedAt: routeData.rectified_at || null,
+                    checkMode: routeData.check_mode || null,
+                    checkEvidenceUrl: routeData.check_evidence_url || null,
+                    shortagesCount: certifiedShortagesList.length,
+                });
             }
 
             // 2. Cargar paradas reales desde route_stops
@@ -162,6 +190,14 @@ export default function RouteRectificationDetailPage() {
                         const mappedItems: MerchandiseItem[] = rawItems.map((itm: any) => {
                             const hasPicked = itm.picked_quantity !== null && itm.picked_quantity !== undefined;
                             const pickedNum = hasPicked ? Number(itm.picked_quantity) : undefined;
+                            const matchedShortage = isAlreadyCertified
+                                ? certifiedShortagesList.find(
+                                      (sh: any) =>
+                                          sh &&
+                                          sh.order_id === ord.id &&
+                                          (sh.item_id === itm.id || sh.product_id === itm.product_id)
+                                  )
+                                : undefined;
                             return {
                                 id: itm.id,
                                 product_id: itm.product_id,
@@ -169,11 +205,13 @@ export default function RouteRectificationDetailPage() {
                                 quantity: Number(itm.quantity ?? 0),
                                 unit: itm.unit || itm.products?.unit_of_measure || 'Kg',
                                 unit_price: Number(itm.unit_price) || 0,
-                                checked: false,
-                                is_shortage: false,
+                                checked: isAlreadyCertified && !matchedShortage,
+                                is_shortage: Boolean(matchedShortage),
                                 initial_picked_quantity: pickedNum,
-                                actual_quantity: pickedNum !== undefined ? pickedNum : Number(itm.quantity ?? 0),
-                                shortage_reason: '',
+                                actual_quantity: matchedShortage
+                                    ? Number(matchedShortage.actual_quantity ?? 0)
+                                    : (pickedNum !== undefined ? pickedNum : Number(itm.quantity ?? 0)),
+                                shortage_reason: matchedShortage?.reason || '',
                                 quality_status: itm.quality_status || null,
                                 quality_notes: itm.quality_notes || null,
                                 picked_at: itm.picked_at || null,
@@ -194,8 +232,8 @@ export default function RouteRectificationDetailPage() {
                             crates_count: Number(ord.crates_count ?? 0),
                             is_invoiced_fac_imp: Boolean(ord.billing_cut_id || ord.invoice_id),
                             is_off_agreement_split: Boolean(ord.logistics_data?.is_off_agreement_split),
-                            is_validated: false,
-                            has_shortages: false,
+                            is_validated: isAlreadyCertified,
+                            has_shortages: mappedItems.some((m) => m.is_shortage),
                             items: mappedItems
                         };
                     });
@@ -375,7 +413,7 @@ export default function RouteRectificationDetailPage() {
         shortagesPayload: Array<Record<string, unknown>>
     ) => {
         if (orderIds.length === 0) return;
-        if (shortagesPayload.length > 0) {
+        if (!isCertifiedReadOnly && shortagesPayload.length > 0) {
             try {
                 const { data: { session } } = await supabase.auth.getSession();
                 const res = await fetch('/api/ops/rectificacion/certify', {
@@ -412,7 +450,7 @@ export default function RouteRectificationDetailPage() {
             }
         }
 
-        const url = `/admin/orders/contingency-print?mode=remissions&orderIds=${orderIds.join(',')}`;
+        const url = `/admin/orders/contingency-print?mode=remissions&orderIds=${orderIds.join(',')}&useLiveNet=1`;
         window.open(url, '_blank');
     };
 
@@ -608,6 +646,11 @@ export default function RouteRectificationDetailPage() {
     const remainingStops = totalStops - validatedCount;
     const isFullyValidated = totalStops > 0 && validatedCount === totalStops;
     const totalShortagesCount = allShortages.length;
+    const isCertifiedReadOnly = Boolean(
+        certifiedMeta &&
+            (certifiedMeta.isCertifiedComplete ||
+                ['rectified', 'in_transit', 'completed'].includes(certifiedMeta.status))
+    );
 
     if (loading) {
         return (
@@ -637,24 +680,38 @@ export default function RouteRectificationDetailPage() {
                     <h2 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '900', color: 'var(--ops-text)' }}>
                         Validación de <span style={{ color: 'var(--ops-primary)' }}>Cargue</span> ({vehiclePlate})
                     </h2>
-                    <button 
-                        onClick={() => setShowPaperModal(true)}
-                        style={{
-                            padding: '0.4rem 0.8rem',
+                    {!isCertifiedReadOnly ? (
+                        <button 
+                            onClick={() => setShowPaperModal(true)}
+                            style={{
+                                padding: '0.4rem 0.8rem',
+                                borderRadius: '10px',
+                                backgroundColor: 'rgba(245, 158, 11, 0.15)',
+                                border: '1px solid rgba(245, 158, 11, 0.4)',
+                                color: '#F59E0B',
+                                fontWeight: '800',
+                                fontSize: '0.75rem',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px'
+                            }}
+                        >
+                            <Camera size={14} /> Planilla Papel
+                        </button>
+                    ) : (
+                        <span style={{
+                            padding: '0.35rem 0.75rem',
                             borderRadius: '10px',
-                            backgroundColor: 'rgba(245, 158, 11, 0.15)',
-                            border: '1px solid rgba(245, 158, 11, 0.4)',
-                            color: '#F59E0B',
-                            fontWeight: '800',
-                            fontSize: '0.75rem',
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '6px'
-                        }}
-                    >
-                        <Camera size={14} /> Planilla Papel
-                    </button>
+                            backgroundColor: 'rgba(16, 185, 129, 0.15)',
+                            border: '1px solid rgba(16, 185, 129, 0.35)',
+                            color: '#34D399',
+                            fontWeight: '900',
+                            fontSize: '0.72rem'
+                        }}>
+                            SOLO LECTURA
+                        </span>
+                    )}
                 </div>
             </div>
 
@@ -747,6 +804,67 @@ export default function RouteRectificationDetailPage() {
                     )}
                 </div>
 
+                {isCertifiedReadOnly && certifiedMeta && (
+                    <div style={{
+                        marginBottom: '1rem',
+                        padding: '0.95rem 1.1rem',
+                        borderRadius: '16px',
+                        backgroundColor: 'rgba(16, 185, 129, 0.1)',
+                        border: '1px solid rgba(16, 185, 129, 0.35)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: '0.75rem',
+                    }}>
+                        <div>
+                            <div style={{ fontSize: '0.78rem', fontWeight: '900', color: '#34D399', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <ShieldCheck size={16} /> RUTA CERTIFICADA ({certifiedMeta.status.toUpperCase()}) · SOLO LECTURA
+                            </div>
+                            <div style={{ fontSize: '0.76rem', color: 'var(--ops-text-muted)', marginTop: '3px' }}>
+                                Verificado por <strong style={{ color: 'var(--ops-text)' }}>{certifiedMeta.rectifiedByName || 'Checker OPS'}</strong>
+                                {certifiedMeta.rectifiedAt ? ` el ${formatBogotaDate(certifiedMeta.rectifiedAt)}` : ''}
+                                {certifiedMeta.checkMode ? ` · Modo: ${certifiedMeta.checkMode === 'paper' ? 'Planilla Papel' : 'Digital LIFO'}` : ''}
+                            </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            {certifiedMeta.checkEvidenceUrl && (
+                                <a
+                                    href={certifiedMeta.checkEvidenceUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    style={{
+                                        padding: '0.45rem 0.8rem',
+                                        borderRadius: '10px',
+                                        border: '1px solid rgba(245, 158, 11, 0.45)',
+                                        backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                                        color: '#FBBF24',
+                                        fontWeight: '800',
+                                        fontSize: '0.74rem',
+                                        textDecoration: 'none',
+                                    }}
+                                >
+                                    Ver Evidencia Planilla
+                                </a>
+                            )}
+                            <Link
+                                href={certifiedMeta.status === 'in_transit' ? `/ops/driver/route-map/${String(routeId)}` : '/ops/driver'}
+                                style={{
+                                    padding: '0.45rem 0.85rem',
+                                    borderRadius: '10px',
+                                    backgroundColor: '#10B981',
+                                    color: 'white',
+                                    fontWeight: '900',
+                                    fontSize: '0.74rem',
+                                    textDecoration: 'none',
+                                }}
+                            >
+                                Ir a Transporte
+                            </Link>
+                        </div>
+                    </div>
+                )}
+
                 {/* Lista de Tarjetas LIFO */}
                 {stops.map(stop => (
                     <div 
@@ -764,11 +882,12 @@ export default function RouteRectificationDetailPage() {
                         {/* Cabecera del Pedido */}
                         <div style={{ display: 'flex', gap: '12px', alignItems: 'flex-start', marginBottom: '1rem' }}>
                             <button
-                                onClick={() => validateWholeOrder(stop.id)}
+                                onClick={() => { if (!isCertifiedReadOnly) validateWholeOrder(stop.id); }}
+                                disabled={isCertifiedReadOnly}
                                 style={{
                                     background: 'none',
                                     border: 'none',
-                                    cursor: 'pointer',
+                                    cursor: isCertifiedReadOnly ? 'default' : 'pointer',
                                     padding: 0,
                                     color: stop.is_validated ? (stop.has_shortages ? '#F59E0B' : 'var(--ops-primary)') : 'var(--ops-text-muted)',
                                     marginTop: '2px'
@@ -924,8 +1043,8 @@ export default function RouteRectificationDetailPage() {
                                     >
                                         {/* Izquierda: Checkbox y Nombre */}
                                         <div 
-                                            onClick={() => toggleItem(stop.id, item.id)}
-                                            style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', flex: 1 }}
+                                            onClick={() => { if (!isCertifiedReadOnly) toggleItem(stop.id, item.id); }}
+                                            style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: isCertifiedReadOnly ? 'default' : 'pointer', flex: 1 }}
                                         >
                                             <div style={{ 
                                                 width: '20px', 
@@ -1004,7 +1123,7 @@ export default function RouteRectificationDetailPage() {
                                             </span>
 
                                             {/* Si NO es faltante: Botón Declarar Agotado */}
-                                            {!item.is_shortage ? (
+                                            {!isCertifiedReadOnly && !item.is_shortage ? (
                                                 <button
                                                     onClick={(e) => {
                                                         e.stopPropagation();
@@ -1028,7 +1147,7 @@ export default function RouteRectificationDetailPage() {
                                                 >
                                                     <AlertTriangle size={11} /> Agotado
                                                 </button>
-                                            ) : (
+                                            ) : !isCertifiedReadOnly && item.is_shortage ? (
                                                 /* Si ES faltante: Botón Editar y Restaurar */
                                                 <div style={{ display: 'flex', gap: '4px' }}>
                                                     <button
@@ -1076,7 +1195,7 @@ export default function RouteRectificationDetailPage() {
                                                         <RotateCcw size={11} />
                                                     </button>
                                                 </div>
-                                            )}
+                                            ) : null}
                                         </div>
                                     </div>
                                 ))}
@@ -1139,7 +1258,23 @@ export default function RouteRectificationDetailPage() {
                     )}
                 </div>
 
-                {isFullyValidated && (
+                {isCertifiedReadOnly ? (
+                    <Link
+                        href={certifiedMeta?.status === 'in_transit' ? `/ops/driver/route-map/${String(routeId)}` : '/ops/driver'}
+                        style={{
+                            padding: '0.55rem 1.1rem',
+                            borderRadius: '12px',
+                            backgroundColor: '#10B981',
+                            color: 'white',
+                            fontWeight: '900',
+                            fontSize: '0.8rem',
+                            textDecoration: 'none',
+                            whiteSpace: 'nowrap',
+                        }}
+                    >
+                        IR A TRANSPORTE
+                    </Link>
+                ) : isFullyValidated && (
                     <button
                         onClick={proceedToCertificationDigital}
                         style={{

@@ -588,6 +588,8 @@ function ContingencyPrintContent() {
         : '';
 
     const rawOrderIds = (searchParams?.get('orderIds') || searchParams?.get('ids') || searchParams?.get('orderId') || searchParams?.get('id') || directOrderIds || '').trim();
+    const directUseLiveNet = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('useLiveNet') : null;
+    const useLiveNet = (searchParams?.get('useLiveNet') || directUseLiveNet) === '1';
     const directDate = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('date') : null;
     const paramDate = searchParams?.get('date') || directDate;
     const directMode = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
@@ -1008,13 +1010,13 @@ function ContingencyPrintContent() {
             : withoutPickup;
         if (mode !== 'remissions') return base;
         return base.map((o) => {
-            const projected = projectOrderFromDispatchSnapshot(o, snapshotProductsMap);
+            const projected = useLiveNet ? o : projectOrderFromDispatchSnapshot(o, snapshotProductsMap);
             return {
                 ...projected,
                 order_items: (projected.order_items || []).filter((it: any) => Number(it.quantity || 0) > 0),
             };
         });
-    }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides, snapshotProductsMap]);
+    }, [orders, mode, isSingleExplicitOrder, includeFacImpGuides, snapshotProductsMap, useLiveNet]);
 
     const totalRemissionSheets = useMemo(() => {
         return activePrintOrders.reduce((acc, o) => acc + paginateRemissionItems(o.order_items || []).length * 2, 0);

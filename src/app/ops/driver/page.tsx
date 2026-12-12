@@ -123,6 +123,7 @@ export default function DriverDashboard() {
     // Modal de odómetro con contexto al despachar una ruta pre-salida
     const [selectedRouteForOdo, setSelectedRouteForOdo] = useState<DriverRouteCard | null>(null);
     const [inputOdometer, setInputOdometer] = useState('');
+    const [odoModalError, setOdoModalError] = useState<string | null>(null);
     const [isUpdatingOdo, setIsUpdatingOdo] = useState(false);
 
     const isMounted = useRef(true);
@@ -271,6 +272,7 @@ export default function DriverDashboard() {
         }
         setSelectedRouteForOdo(route);
         setInputOdometer(route.current_odometer > 0 ? String(route.current_odometer) : '');
+        setOdoModalError(null);
         setFeedbackBanner(null);
     };
 
@@ -278,19 +280,19 @@ export default function DriverDashboard() {
         if (!selectedRouteForOdo) return;
         const val = parseInt(inputOdometer, 10);
         if (isNaN(val) || val <= 0) {
-            setFeedbackBanner({ type: 'error', text: 'Ingresa un kilometraje válido mayor a 0.' });
+            setOdoModalError('Ingresa un kilometraje válido mayor a 0.');
             return;
         }
         if (val < selectedRouteForOdo.current_odometer) {
-            setFeedbackBanner({
-                type: 'error',
-                text: `El kilometraje (${val.toLocaleString('es-CO')} KM) no puede ser menor al último registro (${selectedRouteForOdo.current_odometer.toLocaleString('es-CO')} KM).`,
-            });
+            setOdoModalError(
+                `El kilometraje (${val.toLocaleString('es-CO')} KM) no puede ser menor al último registro (${selectedRouteForOdo.current_odometer.toLocaleString('es-CO')} KM).`
+            );
             return;
         }
 
         try {
             setIsUpdatingOdo(true);
+            setOdoModalError(null);
             const { error } = await supabase
                 .from('fleet_vehicles')
                 .update({ current_odometer: val })
@@ -304,7 +306,7 @@ export default function DriverDashboard() {
         } catch (err) {
             console.error('Error updating odometer:', err);
             reportErrorToBlackBox({ source: 'ops', module: 'ops_driver', route: '/ops/driver', error: err });
-            setFeedbackBanner({ type: 'error', text: 'Error al actualizar el kilometraje.' });
+            setOdoModalError('Error al actualizar el kilometraje.');
         } finally {
             setIsUpdatingOdo(false);
         }
@@ -646,7 +648,10 @@ export default function DriverDashboard() {
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setSelectedRouteForOdo(null)}
+                                onClick={() => {
+                                    setSelectedRouteForOdo(null);
+                                    setOdoModalError(null);
+                                }}
                                 style={{ background: 'none', border: 'none', color: 'var(--ops-text-muted)', cursor: 'pointer' }}
                             >
                                 <X size={18} />
@@ -661,12 +666,37 @@ export default function DriverDashboard() {
                             . Confirma el kilometraje actual para iniciar despacho.
                         </p>
 
+                        {odoModalError && (
+                            <div
+                                role="alert"
+                                style={{
+                                    marginBottom: '0.85rem',
+                                    padding: '0.65rem 0.8rem',
+                                    borderRadius: '10px',
+                                    border: '1px solid rgba(239, 68, 68, 0.45)',
+                                    backgroundColor: 'rgba(239, 68, 68, 0.14)',
+                                    color: '#FCA5A5',
+                                    fontSize: '0.78rem',
+                                    fontWeight: '800',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: '8px',
+                                }}
+                            >
+                                <AlertOctagon size={16} style={{ flexShrink: 0 }} />
+                                <span>{odoModalError}</span>
+                            </div>
+                        )}
+
                         <div style={{ position: 'relative', marginBottom: '1rem' }}>
                             <input
                                 type="text"
                                 inputMode="numeric"
                                 value={inputOdometer}
-                                onChange={(e) => setInputOdometer(e.target.value.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, ''))}
+                                onChange={(e) => {
+                                    setInputOdometer(e.target.value.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, ''));
+                                    if (odoModalError) setOdoModalError(null);
+                                }}
                                 placeholder="Ej: 45000"
                                 style={{
                                     width: '100%',
