@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
+import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
 import { verifyRedBoxStaff } from '@/lib/ops/redBoxAuth';
 import {
+  EVIDENCE_AND_RCA_REQUIRED_ACTIONS,
   isValidRedBoxTransition,
   RedBoxStage,
   resolveTransitionOutcome,
@@ -52,30 +54,73 @@ export async function POST(
       );
     }
 
+    const resolvedEvidenceUrl =
+      (typeof body?.evidenceUrl === 'string' && body.evidenceUrl.trim()) ||
+      (typeof current.evidence_url === 'string' && current.evidence_url.trim()) ||
+      null;
+    const resolvedRcaL1 =
+      (typeof body?.rcaCategoryL1 === 'string' && body.rcaCategoryL1.trim()) ||
+      (typeof current.rca_category_l1 === 'string' && current.rca_category_l1.trim()) ||
+      null;
+    const resolvedRcaL2 =
+      (typeof body?.rcaCategoryL2 === 'string' && body.rcaCategoryL2.trim()) ||
+      (typeof current.rca_category_l2 === 'string' && current.rca_category_l2.trim()) ||
+      null;
+    const resolvedResponsible =
+      (typeof body?.imputedResponsible === 'string' && body.imputedResponsible.trim()) ||
+      (typeof current.imputed_responsible === 'string' && current.imputed_responsible.trim()) ||
+      null;
+
+    // SPEC §8.3 Regla 5 & §9.4.3: Foto obligatoria + RCA L1 + Imputado en cierres con pérdida o tercero
+    if (EVIDENCE_AND_RCA_REQUIRED_ACTIONS.includes(action)) {
+      if (!resolvedEvidenceUrl) {
+        return NextResponse.json(
+          { error: 'Evidencia fotográfica obligatoria para cerrar con merma, basura, donación o devolución a proveedor.' },
+          { status: 400 }
+        );
+      }
+      if (!resolvedRcaL1 || !resolvedResponsible) {
+        return NextResponse.json(
+          { error: 'Se requiere Macrocausa RCA (L1) y Responsable Imputado para cerrar este caso.' },
+          { status: 400 }
+        );
+      }
+    }
+
     const outcome = resolveTransitionOutcome(action, toStage);
     const nowIso = new Date().toISOString();
 
+    // Bloqueo optimista contra doble transición/cierre concurrente
     const { data: updated, error: updErr } = await admin
       .from('red_box_items')
       .update({
         current_stage: outcome.currentStage,
         status: outcome.status,
         current_owner_id: auth.userId,
+        evidence_url: resolvedEvidenceUrl,
+        rca_category_l1: resolvedRcaL1,
+        rca_category_l2: resolvedRcaL2,
+        imputed_responsible: resolvedResponsible,
         updated_at: nowIso,
         ...(outcome.isClosed ? { closed_at: nowIso } : {}),
       })
       .eq('id', redBoxId)
+      .eq('status', 'open_quarantine')
+      .eq('current_stage', currentStage)
       .select('*')
-      .single();
+      .maybeSingle();
 
-    if (updErr || !updated) {
+    if (updErr) {
+      return NextResponse.json({ error: updErr.message || 'Error actualizando Caja Roja.' }, { status: 500 });
+    }
+    if (!updated) {
       return NextResponse.json(
-        { error: updErr?.message || 'Error actualizando Caja Roja.' },
-        { status: 500 }
+        { error: 'Conflicto de concurrencia: el caso ya fue modificado o cerrado por otro usuario.' },
+        { status: 409 }
       );
     }
 
-    await admin.from('red_box_transitions').insert({
+    const { error: transErr } = await admin.from('red_box_transitions').insert({
       red_box_id: redBoxId,
       from_stage: currentStage,
       to_stage: outcome.currentStage,
@@ -83,43 +128,119 @@ export async function POST(
       actor_id: auth.userId,
       notes,
     });
+    if (transErr) {
+      return NextResponse.json(
+        { error: `Transición aplicada pero falló bitácora red_box_transitions: ${transErr.message}` },
+        { status: 500 }
+      );
+    }
 
-    // Reingreso de inventario si fue liberado OK tras cuarentena
-    if (action === 'cleared_ok' && current.quarantine_applied && current.warehouse_id) {
-      const qty = Number(current.quantity || 0);
-      if (qty > 0) {
-        const { error: rpcErr } = await admin.rpc('adjust_inventory_stock_atomic', {
-          p_product_id: current.product_id,
-          p_warehouse_id: current.warehouse_id,
-          p_delta: qty,
+    // Kardex Opción A (solo si la cuarentena fue aplicada previamente sobre available -> in_process)
+    const targetProductId = String(current.root_product_id || current.product_id || '').trim();
+    const targetRootQty = Number(current.root_quantity ?? current.quantity ?? 0);
+
+    if (current.quarantine_applied && current.warehouse_id && targetProductId && targetRootQty > 0) {
+      if (action === 'cleared_ok') {
+        const { error: movErr } = await admin.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: current.warehouse_id,
+          type: 'transfer',
+          reference_type: 'red_box_cleared',
+          reference_id: redBoxId,
+          status_from: 'in_process',
+          status_to: 'available',
+          quantity: targetRootQty,
+          notes: `Liberación Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
         });
-        if (!rpcErr) {
-          await admin.from('inventory_movements').insert({
-            product_id: current.product_id,
-            warehouse_id: current.warehouse_id,
-            type: 'entry',
-            reference_type: 'red_box_cleared',
-            reference_id: redBoxId,
-            status_to: 'available',
-            quantity: qty,
-            notes: `Liberación Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
-          });
+        if (movErr) {
+          return NextResponse.json({ error: `Error Kardex (cleared_ok): ${movErr.message}` }, { status: 500 });
+        }
+      } else if (action === 'scrapped_merma' || action === 'replacement_triggered') {
+        const { error: movErr } = await admin.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: current.warehouse_id,
+          type: 'exit',
+          reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
+          reference_id: redBoxId,
+          status_from: 'in_process',
+          status_to: null,
+          quantity: -targetRootQty,
+          evidence_url: resolvedEvidenceUrl,
+          notes: `Baja/Avería Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
+        });
+        if (movErr) {
+          return NextResponse.json({ error: `Error Kardex (${action}): ${movErr.message}` }, { status: 500 });
+        }
+      } else if (action === 'scrapped_cleaning') {
+        const { error: movErr } = await admin.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: current.warehouse_id,
+          type: 'exit',
+          reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_CLEANING,
+          reference_id: redBoxId,
+          status_from: 'in_process',
+          status_to: null,
+          quantity: -targetRootQty,
+          evidence_url: resolvedEvidenceUrl,
+          notes: `Basura/Descapote Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
+        });
+        if (movErr) {
+          return NextResponse.json({ error: `Error Kardex (scrapped_cleaning): ${movErr.message}` }, { status: 500 });
+        }
+      } else if (action === 'donated') {
+        const { error: movErr } = await admin.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: current.warehouse_id,
+          type: 'exit',
+          reference_type: INVENTORY_MOVEMENT_SUBTYPES.FOOD_BANK,
+          reference_id: redBoxId,
+          status_from: 'in_process',
+          status_to: null,
+          quantity: -targetRootQty,
+          evidence_url: resolvedEvidenceUrl,
+          notes: `Donación Banco de Alimentos Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
+        });
+        if (movErr) {
+          return NextResponse.json({ error: `Error Kardex (donated): ${movErr.message}` }, { status: 500 });
+        }
+      } else if (action === 'returned_provider') {
+        const { error: movErr } = await admin.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: current.warehouse_id,
+          type: 'exit',
+          reference_type: INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT,
+          reference_id: redBoxId,
+          status_from: 'in_process',
+          status_to: null,
+          quantity: -targetRootQty,
+          evidence_url: resolvedEvidenceUrl,
+          notes: `Devolución a Proveedor Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
+        });
+        if (movErr) {
+          return NextResponse.json({ error: `Error Kardex (returned_provider): ${movErr.message}` }, { status: 500 });
         }
       }
     }
 
-    // Registrar novedad en provider_novelties si Compras devuelve a proveedor con purchase_id
+    // Registrar novedad en provider_novelties si se devuelve a proveedor con purchase_id
     if (action === 'returned_provider' && current.purchase_id) {
-      await admin.from('provider_novelties').insert({
+      const { error: novErr } = await admin.from('provider_novelties').insert({
         purchase_id: current.purchase_id,
         provider_id: current.provider_id || null,
         product_id: current.product_id,
         novelty_type: 'rejection',
         quantity: Number(current.quantity || 0),
         unit: current.unit || 'Kg',
-        reason: current.reason || 'calidad_fuera_estandar',
+        reason: resolvedRcaL2 || resolvedRcaL1 || current.reason || 'calidad_fuera_estandar',
         description: notes || `Caja Roja ${current.red_box_code}`,
+        evidence_url: resolvedEvidenceUrl,
       });
+      if (novErr) {
+        return NextResponse.json(
+          { error: `Caja Roja cerrada pero falló registro en provider_novelties: ${novErr.message}` },
+          { status: 500 }
+        );
+      }
     }
 
     return NextResponse.json({ ok: true, item: updated });

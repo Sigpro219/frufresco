@@ -7,6 +7,11 @@ import {
   RedBoxOriginStage,
   UPSTREAM_STAGE_MAP,
 } from '@/lib/ops/redBoxEngine';
+import {
+  convertQtyToFamilyRoot,
+  resolveFamilyRoot,
+  type FamilyHierarchyProduct,
+} from '@/lib/inventory/productFamilyHierarchy';
 
 const VALID_ORIGINS: RedBoxOriginStage[] = [
   'transporte',
@@ -15,6 +20,7 @@ const VALID_ORIGINS: RedBoxOriginStage[] = [
   'recepcion',
   'inventario',
   'recogida',
+  'devoluciones',
 ];
 
 export async function GET(request: Request) {
@@ -33,7 +39,7 @@ export async function GET(request: Request) {
       .from('red_box_items')
       .select(`
         *,
-        product:products ( id, name, accounting_id, unit_of_measure, category ),
+        product:products!red_box_items_product_id_fkey ( id, name, accounting_id, unit_of_measure, category ),
         transitions:red_box_transitions ( id, from_stage, to_stage, action, actor_id, notes, created_at )
       `)
       .order('created_at', { ascending: false })
@@ -90,20 +96,47 @@ export async function POST(request: Request) {
       );
     }
 
+    // Puente extramuros ('devoluciones') y plaza ('recogida') aún no han ingresado a Col G/bodega
+    const shouldQuarantine =
+      Boolean(body?.quarantineFromAvailableStock) &&
+      originStage !== 'devoluciones' &&
+      originStage !== 'recogida';
+
     const admin = createAdminClient();
 
+    // Resolver raíz física y masa convertida mediante Motor Escenario 612
+    const { data: catalogRows } = await admin
+      .from('products')
+      .select('id, name, accounting_id, parent_id, unit_of_measure, weight_kg, web_conversion_factor');
+
+    const catalogMap = new Map<string, FamilyHierarchyProduct>();
+    for (const row of catalogRows || []) {
+      if (row?.id) catalogMap.set(row.id, row as FamilyHierarchyProduct);
+    }
+
+    const childProduct = catalogMap.get(productId) || { id: productId, unit_of_measure: unit };
+    const { rootProduct } = resolveFamilyRoot(productId, catalogMap);
+    const converted = convertQtyToFamilyRoot(quantity, childProduct, rootProduct);
+    const rootProductId = converted.targetProductId;
+    const rootQuantity = converted.qty > 0 ? converted.qty : quantity;
+    const rootUnit =
+      (!converted.blocked && rootProduct?.unit_of_measure) ||
+      childProduct.unit_of_measure ||
+      unit;
+
+    // Bodega principal ordenada determinísticamente por id ASC (warehouses no tiene created_at)
     let resolvedWarehouseId = body?.warehouseId ? String(body.warehouseId).trim() : null;
-    if (body?.quarantineFromAvailableStock && !resolvedWarehouseId) {
+    if (shouldQuarantine && !resolvedWarehouseId) {
       const { data: mainWh } = await admin
         .from('warehouses')
         .select('id')
-        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
         .limit(1)
         .maybeSingle();
       resolvedWarehouseId = mainWh?.id || null;
     }
 
-    // Generar código CR-XXXXXX con reintento ante colisión UNIQUE
+    // Generar código CR-XXXXXX con reintento ante colisión de código, pero 409 inmediato ante uq_red_box_open_order_item
     let created: Record<string, unknown> | null = null;
     let lastInsError: string | null = null;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -113,6 +146,9 @@ export async function POST(request: Request) {
         .insert({
           red_box_code: redBoxCode,
           product_id: productId,
+          root_product_id: rootProductId,
+          root_quantity: rootQuantity,
+          root_unit: rootUnit,
           quantity,
           unit,
           origin_stage: originStage,
@@ -122,11 +158,16 @@ export async function POST(request: Request) {
           reason,
           notes: body?.notes || null,
           evidence_url: body?.evidenceUrl || null,
+          rca_category_l1: body?.rcaCategoryL1 || null,
+          rca_category_l2: body?.rcaCategoryL2 || null,
+          imputed_responsible: body?.imputedResponsible || null,
           order_id: body?.orderId || null,
           order_item_id: body?.orderItemId || null,
           purchase_id: body?.purchaseId || null,
           provider_id: body?.providerId || null,
           warehouse_id: resolvedWarehouseId,
+          billing_return_id: body?.billingReturnId || null,
+          pqr_id: body?.pqrId || null,
           detected_by: auth.userId,
           current_owner_id: auth.userId,
         })
@@ -137,8 +178,19 @@ export async function POST(request: Request) {
         created = row;
         break;
       }
+
       lastInsError = insErr?.message || 'Error insertando Caja Roja';
-      if (insErr?.code !== '23505') break;
+      if (insErr?.code === '23505') {
+        const errBlob = `${insErr.message || ''} ${insErr.details || ''}`.toLowerCase();
+        if (errBlob.includes('uq_red_box_open_order_item') || errBlob.includes('order_item_id')) {
+          return NextResponse.json(
+            { error: 'Ya existe una Caja Roja abierta para este ítem de pedido.' },
+            { status: 409 }
+          );
+        }
+        continue;
+      }
+      break;
     }
 
     if (!created) {
@@ -148,7 +200,7 @@ export async function POST(request: Request) {
     const createdId = String(created.id);
 
     // Registrar primera transición inmutable
-    await admin.from('red_box_transitions').insert({
+    const { error: transErr } = await admin.from('red_box_transitions').insert({
       red_box_id: createdId,
       from_stage: originStage,
       to_stage: resolvedTargetStage,
@@ -156,35 +208,49 @@ export async function POST(request: Request) {
       actor_id: auth.userId,
       notes: body?.notes || null,
     });
+    if (transErr) {
+      return NextResponse.json({ error: `Error registrando transición: ${transErr.message}` }, { status: 500 });
+    }
 
-    // Cuarentena atómica de inventario disponible (si aplica y hay bodega)
-    if (body?.quarantineFromAvailableStock && resolvedWarehouseId) {
-      const { error: rpcErr } = await admin.rpc('adjust_inventory_stock_atomic', {
-        p_product_id: productId,
-        p_warehouse_id: resolvedWarehouseId,
-        p_delta: -quantity,
-      });
-
-      if (!rpcErr) {
-        await admin
-          .from('red_box_items')
-          .update({ quarantine_applied: true })
-          .eq('id', createdId);
-
-        await admin.from('inventory_movements').insert({
-          product_id: productId,
+    // Kardex Opción A: INSERT directo en inventory_movements (trigger trg_update_inventory_stock es dueño único 1x)
+    if (shouldQuarantine && resolvedWarehouseId && rootQuantity > 0) {
+      const { data: movRow, error: movErr } = await admin
+        .from('inventory_movements')
+        .insert({
+          product_id: rootProductId,
           warehouse_id: resolvedWarehouseId,
-          type: 'exit',
+          type: 'transfer',
           reference_type: 'quarantine_red_box',
           reference_id: createdId,
-          status_to: 'quarantine',
-          quantity: -quantity,
+          status_from: 'available',
+          status_to: 'in_process',
+          quantity: rootQuantity,
           notes: `Cuarentena Caja Roja ${String(created.red_box_code)} (${originStage} -> ${resolvedTargetStage})`,
-        });
-        created.quarantine_applied = true;
-      } else {
-        console.warn('[RedBox] Error RPC cuarentena:', rpcErr.message);
+        })
+        .select('id')
+        .single();
+
+      if (movErr || !movRow) {
+        return NextResponse.json(
+          { error: `Caja Roja creada pero falló movimiento de cuarentena en Kardex: ${movErr?.message || 'sin id'}` },
+          { status: 500 }
+        );
       }
+
+      const { error: flagErr } = await admin
+        .from('red_box_items')
+        .update({ quarantine_applied: true, source_movement_id: movRow.id })
+        .eq('id', createdId);
+
+      if (flagErr) {
+        return NextResponse.json(
+          { error: `Movimiento creado pero falló actualización de quarantine_applied: ${flagErr.message}` },
+          { status: 500 }
+        );
+      }
+
+      created.quarantine_applied = true;
+      created.source_movement_id = movRow.id;
     }
 
     return NextResponse.json({ ok: true, item: created });

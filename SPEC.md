@@ -22578,3 +22578,19 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - En `rectificacion/page.tsx`, desambigua visualmente el avance por unidades (`picking_pct% uds`) y por pedidos (`ready_orders / total_orders ped`).
      - En `ops/driver/page.tsx`, alinea la ventana `America/Bogota` a `addBogotaDays(opTargetDate, -2)` y mantiene visibles rutas activas `rectified` / `in_transit` para paridad con `/ops/rectificacion` (`WLS083`).
 - **Golden Cases:** `GC-616-1` (devolución parcial `DV > 0` crea `billing_returns` con RCA antes de cerrar parada), `GC-616-2` (`devolucion_parcial` con `DV = 0` bloquea cierre), `GC-616-3` (`reconcile/route.ts` inserta 1x en `inventory_movements` sobre raíz familiar 612 sin `handle_inventory_movement`), `GC-616-4` (`[routeId]` sin flash `SIN PLACA`), `GC-616-5` (`WLS083` visible en `/ops/driver`).
+
+### Escenario 617: Modo Solo-Lectura Post-Certificación (`R2`), Remisión Neta sin Snapshot Viejo (`R5`) y Error Inline en Odómetro (`T2`)
+- **Fecha:** 2026-12-11
+- **Estado:** 🟡 EN PROGRESO
+- **Contexto:** La batería completa E2E (`R1–R6` y `T1–T7`) confirmó la operación general de Rectificación y Transporte, detectando 3 brechas puntuales: rutas certificadas que reabrían edición (`R2`), `contingency-print` proyectando el `dispatch_snapshot` original sobre remisiones recién ajustadas (`R5`), y error de odómetro oculto tras el backdrop del modal (`T2`).
+- **Contratos y Reglas:**
+  1. **Modo Solo-Lectura Post-Certificación ([`[routeId]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/%5BrouteId%5D/page.tsx)):**
+     - `isCertifiedReadOnly` se activa cuando `routes.is_certified_complete === true` o `routes.status IN ('rectified', 'in_transit', 'completed')`.
+     - Reconstruye los faltantes certificados desde `routes.shortages_summary`, muestra banner de certificación (`rectified_by_name`, `rectified_at` en `America/Bogota`, `check_mode`, evidencia física si aplica, y enlace a `/ops/driver`), oculta `Planilla Papel`, edición de ítems/faltantes y el CTA de certificación, y permite `Reimprimir Remisión` en solo-lectura sin mutar BD.
+  2. **Remisión Neta sin Sobrescribir `dispatch_snapshot` ([`contingency-print/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/orders/contingency-print/page.tsx) + [`[routeId]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/rectificacion/%5BrouteId%5D/page.tsx) + [`certify/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/rectificacion/certify/route.ts)):**
+     - Rectificación abre `/admin/orders/contingency-print?mode=remissions&orderIds=...&useLiveNet=1`.
+     - Cuando `useLiveNet=1`, `contingency-print` omite `projectOrderFromDispatchSnapshot` y filtra `order_items` vivos por `quantity > 0` (conservando `dispatch_snapshot` intacto en BD para `dailySalesAggregator.ts`).
+     - En `certify/route.ts`, si `INSERT billing_returns` colisiona por `23505` en `dedup_key`, actualiza `quantity_returned`, `reason`, `defect_category_l1`, `defect_subtype_l2` e `imputed_responsible` sobre el registro pendiente/aprobado.
+  3. **Error Inline en Modal de Odómetro ([`ops/driver/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/driver/page.tsx)):**
+     - El modal `selectedRouteForOdo` mantiene y renderiza su propio estado `odoModalError` dentro del modal (sobre el overlay `zIndex: 90`), limpiándose al editar el input o cerrar el modal.
+- **Golden Cases:** `GC-617-1` (`GC-R2` solo-lectura post-certificación), `GC-617-2` (`GC-R5` remisión neta con `useLiveNet=1`), `GC-617-3` (`GC-R5b` idempotencia `23505` en `certify/route.ts`), `GC-617-4` (`GC-T2` error inline visible en modal de odómetro).

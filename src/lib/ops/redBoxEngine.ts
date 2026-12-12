@@ -4,7 +4,8 @@ export type RedBoxOriginStage =
   | 'alistar'
   | 'recepcion'
   | 'inventario'
-  | 'recogida';
+  | 'recogida'
+  | 'devoluciones';
 
 export type RedBoxStage = RedBoxOriginStage | 'compras' | 'cerrado';
 
@@ -13,7 +14,9 @@ export type RedBoxStatus =
   | 'replacement_requested'
   | 'returned_to_provider'
   | 'scrapped_merma'
-  | 'cleared_ok';
+  | 'cleaned_waste'
+  | 'cleared_ok'
+  | 'donated';
 
 export type RedBoxReason =
   | 'calidad_fuera_estandar'
@@ -28,7 +31,17 @@ export type RedBoxAction =
   | 'replacement_triggered'
   | 'returned_provider'
   | 'scrapped_merma'
-  | 'cleared_ok';
+  | 'scrapped_cleaning'
+  | 'cleared_ok'
+  | 'donated';
+
+export type RedBoxImputedResponsible =
+  | 'proveedor'
+  | 'bodega'
+  | 'picking'
+  | 'transporte'
+  | 'comercial'
+  | 'cliente';
 
 export interface CreateRedBoxInput {
   productId: string;
@@ -39,11 +52,16 @@ export interface CreateRedBoxInput {
   reason: RedBoxReason;
   notes?: string | null;
   evidenceUrl?: string | null;
+  rcaCategoryL1?: string | null;
+  rcaCategoryL2?: string | null;
+  imputedResponsible?: RedBoxImputedResponsible | null;
   orderId?: string | null;
   orderItemId?: string | null;
   purchaseId?: string | null;
   providerId?: string | null;
   warehouseId?: string | null;
+  billingReturnId?: string | null;
+  pqrId?: string | null;
   quarantineFromAvailableStock?: boolean;
 }
 
@@ -51,6 +69,23 @@ export interface TransitionRedBoxInput {
   toStage: RedBoxStage;
   action: RedBoxAction;
   notes?: string | null;
+  evidenceUrl?: string | null;
+  rcaCategoryL1?: string | null;
+  rcaCategoryL2?: string | null;
+  imputedResponsible?: RedBoxImputedResponsible | null;
+}
+
+export interface RedBoxDispositionBreakdown {
+  total: number;
+  openCount: number;
+  closedCount: number;
+  clearedOk: number;
+  donated: number;
+  scrappedMerma: number;
+  cleanedWaste: number;
+  returnedToProvider: number;
+  replacementRequested: number;
+  providerRecoveryRatePct: number | null;
 }
 
 export const RED_BOX_STAGE_LABELS: Record<RedBoxStage, string> = {
@@ -60,6 +95,7 @@ export const RED_BOX_STAGE_LABELS: Record<RedBoxStage, string> = {
   recepcion: 'Recepción',
   inventario: 'Inventario',
   recogida: 'Recogida',
+  devoluciones: 'Devoluciones (Puente)',
   compras: 'Compras',
   cerrado: 'Cerrado',
 };
@@ -76,8 +112,10 @@ export const RED_BOX_STATUS_LABELS: Record<RedBoxStatus, string> = {
   open_quarantine: 'En Cuarentena (Abierto)',
   replacement_requested: 'Reposición Solicitada',
   returned_to_provider: 'Devuelto a Proveedor',
-  scrapped_merma: 'Merma Autorizada',
+  scrapped_merma: 'Merma / Avería (Col Q)',
+  cleaned_waste: 'Basura / Descapote (Col R)',
   cleared_ok: 'Liberado OK',
+  donated: 'Donado (Banco de Alimentos)',
 };
 
 export const UPSTREAM_STAGE_MAP: Record<RedBoxStage, RedBoxStage[]> = {
@@ -87,6 +125,7 @@ export const UPSTREAM_STAGE_MAP: Record<RedBoxStage, RedBoxStage[]> = {
   recepcion: ['recogida', 'compras'],
   inventario: ['recepcion', 'compras'],
   recogida: ['compras'],
+  devoluciones: ['compras'],
   compras: [],
   cerrado: [],
 };
@@ -95,7 +134,20 @@ export const CLOSING_ACTIONS: RedBoxAction[] = [
   'replacement_triggered',
   'returned_provider',
   'scrapped_merma',
+  'scrapped_cleaning',
   'cleared_ok',
+  'donated',
+];
+
+/**
+ * SPEC §8.3 Regla 5 & §9.4.3: Acciones de cierre con pérdida o imputación a tercero
+ * que exigen evidencia fotográfica (`evidenceUrl`) + taxonomía RCA L1 + responsable imputado.
+ */
+export const EVIDENCE_AND_RCA_REQUIRED_ACTIONS: RedBoxAction[] = [
+  'scrapped_merma',
+  'scrapped_cleaning',
+  'donated',
+  'returned_provider',
 ];
 
 export function resolveTransitionOutcome(
@@ -109,8 +161,12 @@ export function resolveTransitionOutcome(
       return { status: 'returned_to_provider', currentStage: 'cerrado', isClosed: true };
     case 'scrapped_merma':
       return { status: 'scrapped_merma', currentStage: 'cerrado', isClosed: true };
+    case 'scrapped_cleaning':
+      return { status: 'cleaned_waste', currentStage: 'cerrado', isClosed: true };
     case 'cleared_ok':
       return { status: 'cleared_ok', currentStage: 'cerrado', isClosed: true };
+    case 'donated':
+      return { status: 'donated', currentStage: 'cerrado', isClosed: true };
     case 'created':
     case 'escalated_upstream':
     default:
@@ -132,4 +188,81 @@ export function isValidRedBoxTransition(params: {
     return UPSTREAM_STAGE_MAP[currentStage]?.includes(toStage) ?? false;
   }
   return false;
+}
+
+/**
+ * Escenario 614: Tasa de Contención Interna (%) = Kg raíz contenidos intramuros / (Kg intramuros + Kg extramuros calidad).
+ * Retorna `null` cuando el denominador <= 0.
+ */
+export function computeInternalContainmentRate(
+  intramurosRootKg: number,
+  extramurosQualityKg: number
+): number | null {
+  const intra = Number.isFinite(intramurosRootKg) && intramurosRootKg > 0 ? intramurosRootKg : 0;
+  const extra = Number.isFinite(extramurosQualityKg) && extramurosQualityKg > 0 ? extramurosQualityKg : 0;
+  const denom = intra + extra;
+  if (denom <= 0) return null;
+  return Number(((intra / denom) * 100).toFixed(1));
+}
+
+/**
+ * Escenario 614: Desglose determinístico de disposiciones de Caja Roja + Recuperación a Proveedor (%).
+ */
+export function computeRedBoxDispositionBreakdown(
+  items: Array<{ status?: string | null }>
+): RedBoxDispositionBreakdown {
+  let openCount = 0;
+  let clearedOk = 0;
+  let donated = 0;
+  let scrappedMerma = 0;
+  let cleanedWaste = 0;
+  let returnedToProvider = 0;
+  let replacementRequested = 0;
+
+  for (const item of items || []) {
+    switch (item?.status) {
+      case 'open_quarantine':
+        openCount += 1;
+        break;
+      case 'cleared_ok':
+        clearedOk += 1;
+        break;
+      case 'donated':
+        donated += 1;
+        break;
+      case 'scrapped_merma':
+        scrappedMerma += 1;
+        break;
+      case 'cleaned_waste':
+        cleanedWaste += 1;
+        break;
+      case 'returned_to_provider':
+        returnedToProvider += 1;
+        break;
+      case 'replacement_requested':
+        replacementRequested += 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  const closedCount =
+    clearedOk + donated + scrappedMerma + cleanedWaste + returnedToProvider + replacementRequested;
+  const total = openCount + closedCount;
+  const providerRecoveryRatePct =
+    closedCount > 0 ? Number(((returnedToProvider / closedCount) * 100).toFixed(1)) : null;
+
+  return {
+    total,
+    openCount,
+    closedCount,
+    clearedOk,
+    donated,
+    scrappedMerma,
+    cleanedWaste,
+    returnedToProvider,
+    replacementRequested,
+    providerRecoveryRatePct,
+  };
 }

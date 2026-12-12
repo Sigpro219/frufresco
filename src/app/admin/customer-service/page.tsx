@@ -9,8 +9,9 @@ import {
     Camera, Truck, BarChart2, Sparkles, HelpCircle, Store, Warehouse,
     Layers, User, Building2, ChevronDown, ChevronUp, RefreshCw,
     Maximize2, MessageCircle, ExternalLink, X, DollarSign, Percent,
-    PackageMinus, Sliders, Settings, Check, Bell, FileSpreadsheet
+    PackageMinus, Sliders, Settings, Check, Bell, FileSpreadsheet, AlertOctagon
 } from 'lucide-react';
+import QualityTowerInternalTab from './components/QualityTowerInternalTab';
 import Link from 'next/link';
 import { GalleryOmnibox } from '@/components/common/GalleryOmnibox';
 import FinancialAdjustmentModal from '@/components/FinancialAdjustmentModal';
@@ -69,7 +70,7 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
     const [customTaxonomy, setCustomTaxonomy] = useState<DefectCategoryL1[]>([]);
 
     // Navigation & Filtering
-    const [mainView, setMainView] = useState<'cases' | 'lean_dashboard' | 'daily_report' | 'missing_orders'>('cases');
+    const [mainView, setMainView] = useState<'cases' | 'lean_dashboard' | 'daily_report' | 'missing_orders' | 'internal_red_box'>('cases');
     const [searchTerm, setSearchTerm] = useState('');
     const [activeTab, setActiveTab] = useState<'all' | 'pending' | 'in_progress' | 'resolved' | 'rejected' | 'novelties'>(initialTab || 'pending');
     const [showKpis, setShowKpis] = useState(true);
@@ -88,7 +89,7 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                 setActiveTab(tab as any);
             }
             const view = params.get('view');
-            if (view && ['cases', 'lean_dashboard', 'daily_report', 'missing_orders'].includes(view)) {
+            if (view && ['cases', 'lean_dashboard', 'daily_report', 'missing_orders', 'internal_red_box'].includes(view)) {
                 setMainView(view as any);
             }
         }
@@ -624,6 +625,29 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                                 <Bell size={14} />
                                 <span>Pedidos Pendientes</span>
                             </button>
+
+                            <button
+                                type="button"
+                                onClick={() => setMainView('internal_red_box')}
+                                style={{
+                                    padding: '7px 14px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: mainView === 'internal_red_box' ? '800' : '600',
+                                    color: mainView === 'internal_red_box' ? '#FFFFFF' : '#475569',
+                                    backgroundColor: mainView === 'internal_red_box' ? '#DC2626' : 'transparent',
+                                    borderRadius: '9px',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    boxShadow: mainView === 'internal_red_box' ? '0 2px 6px rgba(220, 38, 38, 0.3)' : 'none',
+                                    transition: 'all 0.15s ease'
+                                }}
+                            >
+                                <AlertOctagon size={14} />
+                                <span>Calidad Interna (Caja Roja)</span>
+                            </button>
                         </div>
 
                         <button
@@ -719,6 +743,8 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                             window.location.href = `/admin/orders/create?clientId=${profileId}`;
                         }}
                     />
+                ) : mainView === 'internal_red_box' ? (
+                    <QualityTowerInternalTab showToast={showToast} />
                 ) : (
                     <>
                         {/* 2. Collapsible KPI Cockpit */}
