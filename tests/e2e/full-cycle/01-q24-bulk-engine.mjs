@@ -11,7 +11,10 @@ function parseArgs(argv) {
   for (const arg of argv.slice(2)) {
     if (arg.startsWith('--mode=')) mode = arg.slice('--mode='.length).trim();
     if (arg.startsWith('--date=')) targetDate = arg.slice('--date='.length).trim();
-    if (arg.startsWith('--keep-tail=')) keepTail = Number(arg.slice('--keep-tail='.length)) || 16;
+    if (arg.startsWith('--keep-tail=')) {
+      const parsed = Number(arg.slice('--keep-tail='.length));
+      keepTail = Number.isFinite(parsed) ? parsed : 16;
+    }
   }
   return { mode, targetDate, keepTail };
 }
@@ -28,15 +31,15 @@ async function runProcurementQ24(sbx, targetDate, keepTail) {
   const q24Count = Math.max(0, pending.length - keepTail);
   const q24Tasks = pending.slice(0, q24Count);
 
-  const prods = await fetchAll(sbx, 'products', 'id, parent_product_id, name');
+  const prods = await fetchAll(sbx, 'products', 'id, parent_id, name');
   const prodMap = new Map(prods.map((p) => [p.id, p]));
   const resolveRoot = (pid) => {
     let cur = pid;
     const seen = new Set([cur]);
     for (let i = 0; i < 6; i++) {
       const p = prodMap.get(cur);
-      if (!p || !p.parent_product_id || seen.has(p.parent_product_id)) break;
-      cur = p.parent_product_id;
+      if (!p || !p.parent_id || seen.has(p.parent_id)) break;
+      cur = p.parent_id;
       seen.add(cur);
     }
     return cur;

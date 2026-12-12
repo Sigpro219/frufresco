@@ -61,6 +61,7 @@ async function main() {
   try {
     const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
     const page = await context.newPage();
+    page.on('dialog', (d) => d.accept().catch(() => {}));
     page.on('response', (res) => {
       if (res.status() >= 400 && res.url().startsWith(BASE_URL)) {
         httpErrors.push({ status: res.status(), url: res.url() });
@@ -73,9 +74,10 @@ async function main() {
     // PARTE 1A: Lanzamiento Operativo (/admin/orders/loading)
     await page.goto(`${BASE_URL}/admin/orders/loading`, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForTimeout(2500);
-    const tomorrowBtn = page.getByRole('button', { name: /Mañana/i }).first();
-    if ((await tomorrowBtn.count()) > 0) {
-      await tomorrowBtn.click();
+    const isTodayTarget = targetDate === getBogotaDate(0);
+    const datePresetBtn = page.getByRole('button', { name: isTodayTarget ? /Hoy/i : /Mañana/i }).first();
+    if ((await datePresetBtn.count()) > 0) {
+      await datePresetBtn.click();
       await page.waitForTimeout(1500);
     }
 

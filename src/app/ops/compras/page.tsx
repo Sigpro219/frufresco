@@ -504,16 +504,42 @@ export default function ProcurementPage() {
       ]);
 
       // Consolidación delta acotada (>= hoy Bogotá) en segundo plano sin bloquear UI
+      const hasValidUrlDate = Boolean(urlDateParam && /^\d{4}-\d{2}-\d{2}$/.test(urlDateParam));
       runConsolidation(signal)
         .then(async (res) => {
           if (!isMounted.current || signal.aborted) return;
-          const addedNewDate = res.syncedDates.some(d => d >= todayBogotaInit && !uniqueDates.includes(d));
+          const futureSyncedDates = res.syncedDates.filter(d => d >= todayBogotaInit);
+          const addedNewDate = futureSyncedDates.some(d => !uniqueDates.includes(d));
+          const mergedDates = addedNewDate
+            ? Array.from(new Set([...uniqueDates, ...futureSyncedDates])).sort()
+            : uniqueDates;
           if (addedNewDate) {
-            const mergedDates = Array.from(new Set([...uniqueDates, ...res.syncedDates.filter(d => d >= todayBogotaInit)])).sort();
             setAvailableDates(mergedDates);
           }
+
+          let targetRefreshDate = selectedDateRef.current || dateToUse;
+          if (
+            !hasValidUrlDate &&
+            !uniqueDates.includes(targetRefreshDate) &&
+            mergedDates.length > 0
+          ) {
+            const preferredDate = mergedDates.includes(todayBogotaInit)
+              ? todayBogotaInit
+              : mergedDates[0];
+            if (preferredDate && preferredDate !== targetRefreshDate) {
+              targetRefreshDate = preferredDate;
+              setSelectedDate(preferredDate);
+              selectedDateRef.current = preferredDate;
+              await Promise.all([
+                fetchTasks(signal, filterCategoryRef.current, preferredDate, { silent: true }),
+                fetchCashBudgets(preferredDate, signal),
+              ]);
+              return;
+            }
+          }
+
           if (res.hasChanges || addedNewDate) {
-            await fetchTasks(signal, filterCategoryRef.current, selectedDateRef.current || dateToUse, { silent: true });
+            await fetchTasks(signal, filterCategoryRef.current, targetRefreshDate, { silent: true });
           }
         })
         .catch((err) => {
@@ -1830,6 +1856,22 @@ export default function ProcurementPage() {
     if (paymentMethod === 'cash' && pendingAcceptanceBudgets.length > 0) {
       setFormError("Debes aceptar primero el efectivo entregado por Tesorería antes de registrar compras en efectivo.");
       return;
+    }
+    const parsedQty = parseFloat(qty);
+    const parsedPrice = parseFloat(price);
+    const plannedCost = (Number.isFinite(parsedQty) ? parsedQty : 0) * (Number.isFinite(parsedPrice) ? parsedPrice : 0);
+    if (!Number.isFinite(parsedQty) || parsedQty <= 0 || !Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      setFormError("Indica una cantidad (> 0) y un precio unitario válidos.");
+      return;
+    }
+    if (paymentMethod === 'cash') {
+      const availableCash = receivedCash - spentCash;
+      if (plannedCost > availableCash) {
+        setFormError(
+          `Saldo en efectivo insuficiente (${formatMoney(availableCash)} disponible vs ${formatMoney(plannedCost)} requerido). Solicita refuerzo o cambia a Crédito.`
+        );
+        return;
+      }
     }
     if (isFutureReadOnlyDate) {
       setFormError("Fecha futura en modo solo consulta. Selecciona Hoy o Mañana para registrar compras.");

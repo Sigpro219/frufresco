@@ -109,6 +109,12 @@ async function main() {
   }
 
   console.log('[4/5] Alineando inventory_stocks 1:1 con cierre de inventario...');
+  // Clean any trigger-reversal movements generated when Step 3 reset order_items.picked_quantity = null
+  await sbx
+    .from('inventory_movements')
+    .delete()
+    .gte('created_at', `${targetDate}T05:00:00Z`)
+    .neq('reference_type', 'blind_count_shift_close');
   const { data: cl, error: clErr } = await sbx
     .from('daily_inventory_closings')
     .select('closing_date, total_physical, snapshot_items')

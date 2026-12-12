@@ -22,7 +22,7 @@ function parseArgs(argv) {
 
 async function main() {
   const { targetDate, closingDate } = parseArgs(process.argv);
-  const sinceUtc = `${closingDate}T05:00:00Z`;
+  const sinceUtc = `${targetDate}T05:00:00Z`;
   const { sbx } = createStrictSandboxClients();
 
   const { data: cl, error: clErr } = await sbx

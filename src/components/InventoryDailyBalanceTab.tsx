@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react';
 import { supabase } from '@/lib/supabase';
 import { parseBlindCountQuantity } from '@/lib/pricingUtils';
 import {
@@ -986,6 +986,7 @@ export default function InventoryDailyBalanceTab({
     }, [cellOptions, selectedCell]);
 
     const [searchQuery, setSearchQuery] = useState<string>('');
+    const deferredSearchQuery = useDeferredValue(searchQuery);
     const [showHelpTooltip, setShowHelpTooltip] = useState<boolean>(false);
     const [loading, setLoading] = useState<boolean>(true);
     const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -2183,7 +2184,7 @@ interface CommittedSaleData {
 
     // Filtrado interactivo sobre las familias
     const filteredFamilies = useMemo(() => {
-        const query = searchQuery.trim().toLowerCase();
+        const query = deferredSearchQuery.trim().toLowerCase();
         const segments = query ? query.split(',').map(s => s.trim()).filter(Boolean) : [];
         const result: DailyFamily[] = [];
 
@@ -2233,7 +2234,7 @@ interface CommittedSaleData {
         }
 
         return result;
-    }, [dailyFamilies, selectedCell, searchQuery, onlyWithMovement, hasFamilyMovement]);
+    }, [dailyFamilies, selectedCell, deferredSearchQuery, onlyWithMovement, hasFamilyMovement]);
 
     // Total de SKUs activos representados (padres + hijos)
     const totalActiveSkusCount = useMemo(() => {

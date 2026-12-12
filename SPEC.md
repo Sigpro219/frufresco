@@ -22719,3 +22719,23 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-621-6`: `certify/route.ts` sobre orden sin `dispatch_snapshot` (`!dbIsFacImp && !dbIsOffAgreementSplit`) rebaja `order_items.quantity` y omite `order_unshipped` (cero doble impacto), y `02-reconcile-mass-balance.mjs` excluye movimientos neutros (`status_from == null && status_to == null`).
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit`, `node scripts/bdd-guard.mjs`, `npm.cmd run audit:dates`, `npm.cmd test`, smoke test en vivo en Sandbox (`http://localhost:3015`), reconciliación E2E de Balance de Masas y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 622 — Blindaje de Caja en Compras, Carga Inicial Operativa y Buscador Diferido en Sábana (QA Híbrido `2026-12-12`)
+- **Contexto / Origen:** Hallazgos `P1` y `P2` detectados durante la auditoría E2E híbrida (`2026-12-12`) sobre `/ops/compras` y `/admin/commercial/inventory`.
+- **Reglas de Negocio y Contratos:**
+  1. **Bloqueo Estricto de Sobregiro en Efectivo (`src/app/ops/compras/page.tsx`, `handleSavePurchase`):**
+     - Si `paymentMethod === 'cash'`, calcular `cost = parseFloat(qty) * parseFloat(price)` y `availableCash = receivedCash - spentCash`.
+     - Si `cost > availableCash` (incluyendo cuando `receivedCash === 0` o el saldo disponible no alcanza), **bloquear el guardado** con `setFormError(...)` indicando el saldo disponible y sugiriendo cambiar a `Crédito` o solicitar refuerzo de caja.
+     - Si `paymentMethod === 'credit'`, el registro permanece habilitado sin restricción de caja.
+  2. **Sincronía Inicial de Jornada en `/ops/compras` (`src/app/ops/compras/page.tsx`, `init` + `runConsolidation`):**
+     - Cuando `/ops/compras` abre sin `?date=` explícito y la consolidación en segundo plano (`runConsolidation`) genera o sincroniza tareas para `todayBogotaInit` mientras `selectedDateRef.current` apuntaba a una fecha sin tareas (`!uniqueDates.includes(selectedDateRef.current)`), actualizar automáticamente `selectedDate` y `selectedDateRef.current` a `todayBogotaInit` (si está en `syncedDates`, o al primer día de `mergedDates`) y recargar `fetchTasks` + `fetchCashBudgets` para esa fecha, evitando pantalla vacía `0/0` hasta pulsar `Hoy`.
+  3. **Buscador Diferido en Sábana (`src/components/InventoryDailyBalanceTab.tsx`):**
+     - Mantener `searchQuery` síncrono en el `<input>` y derivar `deferredSearchQuery = useDeferredValue(searchQuery)` para filtrar `filteredFamilies` (sin pérdida de foco ni bloqueo de escritura sobre 500+ familias).
+- **Golden Cases (`GC-622-1` a `GC-622-3`):**
+  - `GC-622-1`: Usuario con `availableCash = 0` (o `50.000`) intenta registrar compra `cash` por `$90.000` -> `handleSavePurchase` bloquea con error visible y no inserta en `purchases`; al cambiar a `credit` permite guardar.
+  - `GC-622-2`: Al abrir `/ops/compras` sin `?date=` cuando `procurement_tasks` estaba vacío antes de `runConsolidation` y `runConsolidation` sincroniza tareas para `Hoy` (`todayBogotaInit`), la vista cambia automáticamente a `Hoy` y muestra las tareas sin requerir clic manual.
+  - `GC-622-3`: Escribir rápido en el buscador de `InventoryDailyBalanceTab.tsx` mantiene el foco y actualiza el listado filtrado mediante `deferredSearchQuery`.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), certificación `/goldfish` Modo 1 y Modo 2, y re-corrida de verificación en Sandbox (`2026-12-12`).
