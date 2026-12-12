@@ -711,15 +711,42 @@ export function computeLineWeightKg(params: {
       : parseFloat(String(params.quantity ?? '0').replace(',', '.')) || 0;
   if (!Number.isFinite(qty) || qty <= 0) return 0;
 
-  // Priority: productUnitOfMeasure when Kg, or explicit billingUnit when Kg (quantity is already Kg!)
+  const isGramUnitName = (u: string): boolean => /^(?:g|gr|grs|gramo|gramos|gm|gms)$/i.test(u.trim());
+  const billingUnitTrimmed = (params.billingUnit || '').trim();
+  const billingPackKg = billingUnitTrimmed ? extractPackWeightKgFromText(billingUnitTrimmed) : null;
+
+  // Explicit non-Kg billingUnit (e.g. 'Lb', 'g', 'Paquete 500g') must convert even when productUnitOfMeasure is 'Kg'
+  if (billingUnitTrimmed) {
+    if (isKgUnitName(billingUnitTrimmed)) {
+      return parseFloat(qty.toFixed(3));
+    }
+    if (isLibraUnitName(billingUnitTrimmed)) {
+      return parseFloat((qty * 0.5).toFixed(3));
+    }
+    if (isGramUnitName(billingUnitTrimmed)) {
+      return parseFloat((qty / 1000).toFixed(4));
+    }
+    if (billingPackKg !== null && billingPackKg > 0) {
+      return parseFloat((qty * billingPackKg).toFixed(3));
+    }
+  }
+
+  // Priority: productUnitOfMeasure when Kg (quantity is already Kg!)
   const primaryUnit = (params.productUnitOfMeasure || params.billingUnit || '').trim();
-  if (isKgUnitName(primaryUnit) || isKgUnitName(params.billingUnit)) {
+  if (isKgUnitName(primaryUnit)) {
     return parseFloat(qty.toFixed(3));
   }
 
-  const effectiveUnit = (params.billingUnit || params.productUnitOfMeasure || '').trim();
+  const effectiveUnit = (billingUnitTrimmed || params.productUnitOfMeasure || '').trim();
   if (isLibraUnitName(effectiveUnit)) {
     return parseFloat((qty * 0.5).toFixed(3));
+  }
+  if (isGramUnitName(effectiveUnit)) {
+    return parseFloat((qty / 1000).toFixed(4));
+  }
+  const effectivePackKg = extractPackWeightKgFromText(effectiveUnit);
+  if (effectivePackKg !== null && effectivePackKg > 0) {
+    return parseFloat((qty * effectivePackKg).toFixed(3));
   }
 
   const pw = Number(params.productWeightKg);

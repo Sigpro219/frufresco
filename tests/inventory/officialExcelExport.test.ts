@@ -239,7 +239,7 @@ test('Escenario 600: Vta. No Remis. (Col M2) se exporta después de Venta Adicio
     assert.equal(rowsForExcel[0]['Venta Adicional'], 10);
     assert.equal(rowsForExcel[0]['Vta. No Remis.'], 5);
     assert.equal(rowCells[0].S.f, 'K2+M2+P2+Q2+R2');
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2-N2+O2+T2-U2-V2-W2-X2-AD2');
+    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
 });
 
 test('Escenario 601: Venta Total (Col S) consolida ventas y Col Y (Inventario calculado) resta -S2 en formato A1:AD', () => {
@@ -260,7 +260,7 @@ test('Escenario 601: Venta Total (Col S) consolida ventas y Col Y (Inventario ca
     assert.equal(rowsForExcel[0]['Venta Total'], 24);
     assert.equal(rowCells[0].S.f, 'K2+M2+P2+Q2+R2');
     assert.equal(rowCells[0].S.v, 24);
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2-N2+O2+T2-U2-V2-W2-X2-AD2');
+    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
     assert.equal(rowCells[0].Y.v, 26);
 });
 
@@ -280,6 +280,6 @@ test('Escenario 602: Dev. Compra (Col I) y Compra Real (Col J = H-I) alimentan I
     assert.equal(rowsForExcel[0]['Compra Real'], 85);
     assert.equal(rowCells[0].J.f, 'H2-I2');
     assert.equal(rowCells[0].J.v, 85);
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2-N2+O2+T2-U2-V2-W2-X2-AD2');
+    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
     assert.equal(rowCells[0].Y.v, 55);
 });

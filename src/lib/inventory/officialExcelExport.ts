@@ -130,7 +130,11 @@ function buildBaseRowPayload(
     productLabel: string
 ): OfficialExcelRowData {
     const isPresentation = tipoRegistro === '↳ Presentación';
-    const calcU = round2(metricSource.colS_calculated);
+    const rawKL = (metricSource.colK_shortage || 0) + (metricSource.colL_unshipped || 0);
+    const effectiveKL = Math.min(rawKL, Math.max(0, metricSource.colVT_totalSales || 0));
+    const calcU = isPresentation
+        ? round2(metricSource.colS_calculated - rawKL + effectiveKL)
+        : round2(metricSource.colS_calculated);
     const hasCount = metricSource.colT_physicalCount !== null;
     const effectiveV = hasCount ? round2(metricSource.colT_physicalCount as number) : 0;
 
@@ -192,7 +196,7 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
 
     for (const f of sortedFamilies) {
         const p = f.parent;
-        const rowObj = f.isParent ? f.consolidated : p;
+        const rowObj = f.consolidated;
 
         rowsForExcel.push(
             buildBaseRowPayload(
@@ -227,7 +231,7 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
             f: vtFormula,
             v: row['Venta Total'],
         };
-        const calcFormula = `F${rNum}+G${rNum}+J${rNum}-S${rNum}-N${rNum}+O${rNum}+T${rNum}-U${rNum}-V${rNum}-W${rNum}-X${rNum}-AD${rNum}`;
+        const calcFormula = `F${rNum}+G${rNum}+J${rNum}-S${rNum}+MIN(N${rNum}+O${rNum},MAX(0,S${rNum}))+T${rNum}-U${rNum}-V${rNum}-W${rNum}-X${rNum}-AD${rNum}`;
         const cellY: ExcelNumericCell = {
             t: 'n',
             f: calcFormula,

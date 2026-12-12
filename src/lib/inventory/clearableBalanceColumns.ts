@@ -42,6 +42,7 @@ export interface ClearableMovementLike {
     quantity?: number | null;
     type?: string | null;
     reference_type?: string | null;
+    reference_id?: string | null;
     status_to?: string | null;
     notes?: string | null;
     created_at?: string;

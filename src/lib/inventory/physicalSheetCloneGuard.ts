@@ -17,11 +17,15 @@ export interface CrossColumnCloneResult {
 }
 
 export interface RawDayMovementForCloneCheck {
+    id?: string | null;
     product_id: string | null;
+    type?: string | null;
     reference_type: string | null;
+    reference_id?: string | null;
     quantity: number | string | null;
     notes: string | null;
     status_to?: string | null;
+    created_at?: string | null;
 }
 
 const BLIND_COUNT_REFS = new Set(['blind_count_shift_close', 'blind_count']);

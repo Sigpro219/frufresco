@@ -111,7 +111,8 @@ import {
 import { isBaseDiscreteInventoryUnit, type DailySalesApiPayload, type SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
 import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
 import { buildOfficialExcelExportData } from '@/lib/inventory/officialExcelExport';
-import { getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
+import { addBogotaDays, getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
+import { fetchPurchaseReceptionTaskDeliveryDates, isMovementInOperationalDay } from '@/lib/inventory/purchaseReceptionDate';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
 import InventoryPayrollModal from '@/components/InventoryPayrollModal';
 import InventoryAdditionalSalesModal from '@/components/InventoryAdditionalSalesModal';
@@ -279,7 +280,7 @@ export const COLUMN_METADATA: Record<string, {
     H: { letter: 'H', title: 'Venta (Kg)', shortName: 'Venta (Kg)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas a clientes en kilogramos puros (-)', color: '#60A5FA' },
     I: { letter: 'I', title: 'Venta (Und)', shortName: 'Venta (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas en unidades con peso en Kg deducido (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
     J: { letter: 'J', title: 'Peso (Und)', shortName: 'Peso (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Kilogramos equivalentes de productos vendidos por unidad (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
-    K: { letter: 'K', title: 'Escasos', shortName: 'Escasos', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Faltante de despacho en alistamiento (-)', color: '#F87171' },
+    K: { letter: 'K', title: 'Escasos', shortName: 'Escasos', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Producto escaso no despachado (+)', color: '#34D399' },
     L: { letter: 'L', title: 'Sin Enviar', shortName: 'Sin Enviar', sign: '(+)', block: 'EXCEPCIONES (+)', effect: 'Producto alistado que no salió en ruta (+)', color: '#34D399' },
     M: { letter: 'M', title: 'Venta Adicional', shortName: 'Vta. Adicional', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional extemporánea que ingresa con posterioridad a la hora de corte (-)', color: '#C084FC' },
     M2: { letter: 'M2', title: 'Venta Adic. No Remisionada', shortName: 'Vta. No Remis.', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional adjunta manualmente sin remisión en sistema (-)', color: '#A855F7' },
@@ -290,7 +291,7 @@ export const COLUMN_METADATA: Record<string, {
     P: { letter: 'P', title: 'Merma Pesada', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Merma por merma de peso, calibración o humedad (-)', color: '#FBBF24' },
     Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Daño, maduración o pérdida en selección (-)', color: '#F87171' },
     R: { letter: 'R', title: 'Basura', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte total no aprovechable (-)', color: '#FBBF24', borderRight: '2px solid #334155' },
-    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + GR - VT - K + L + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
+    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + GR - VT + K + L + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
     T: { letter: 'T', title: 'Conteo Físico', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Inventario físico real contado en bodega al cierre de jornada', color: '#34D399', borderRight: '2px solid #334155' },
     U: { letter: 'U', title: 'Inventario Bodega', shortName: 'Inv. Bodega', sign: '(= T)', block: 'CIERRE & BODEGA', formula: 'U = T', effect: 'Unificado 1:1 con Conteo Físico (Col T) — SDD DT-19', color: '#F8FAFC', borderRight: '2px solid #334155' },
     V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'V = Max(0, S - T)', effect: 'Descuadre en contra: Falta producto físico respecto al calculado (-)', color: '#F87171' },
@@ -1121,6 +1122,7 @@ interface CommittedSaleData {
     const [closingNotes, setClosingNotes] = useState('');
     const [isSubmittingClosing, setIsSubmittingClosing] = useState(false);
     const [previousClosingMap, setPreviousClosingMap] = useState<Record<string, number>>({});
+    const [purchaseTaskDeliveryMap, setPurchaseTaskDeliveryMap] = useState<Map<string, string>>(new Map());
 
     const [editingCell, setEditingCell] = useState<{
         rowKey: string;
@@ -1450,8 +1452,9 @@ interface CommittedSaleData {
                 console.warn('Error cargando commercial_cost_matrix en balance diario:', cmErr);
             }
 
-            // 2. Cargar movimientos desde el inicio del día seleccionado (hora Bogotá -05:00) hasta el presente (con paginación exhaustiva anti-corte 1000)
-            const { startUtcIso: startOfDayIso } = getBogotaDayRangeUtcIso(balanceDate);
+            // 2. Cargar movimientos desde ventana nocturna operativa (D-1 17:00 COT) hasta el cierre de balanceDate (con paginación exhaustiva anti-corte 1000)
+            const { endUtcIso: endOfDayIso } = getBogotaDayRangeUtcIso(balanceDate);
+            const prevWindowStartIso = `${addBogotaDays(balanceDate, -1)}T17:00:00.000-05:00`;
 
             let allMovData: any[] = [];
             let fromMov = 0;
@@ -1464,7 +1467,8 @@ interface CommittedSaleData {
                     .select(`
                         id, product_id, warehouse_id, quantity, type, reference_type, reference_id, notes, evidence_url, status_to, created_at
                     `)
-                    .gte('created_at', startOfDayIso)
+                    .gte('created_at', prevWindowStartIso)
+                    .lte('created_at', endOfDayIso)
                     .order('created_at', { ascending: false })
                     .range(fromMov, fromMov + movStep - 1);
 
@@ -1485,6 +1489,9 @@ interface CommittedSaleData {
                 return isSandbox ? true : !isSbMov;
             });
             if (reqId !== loadRequestIdRef.current) return;
+            const taskDeliveryMap = await fetchPurchaseReceptionTaskDeliveryDates(supabase, segregatedMovs, isSandbox);
+            if (reqId !== loadRequestIdRef.current) return;
+            setPurchaseTaskDeliveryMap(taskDeliveryMap);
             setMovements(segregatedMovs);
 
             // 3. Cargar ventas diarias desde endpoint server-side determinista (Escenario 529)
@@ -1601,7 +1608,7 @@ interface CommittedSaleData {
 
         movements.forEach(m => {
             const createdMs = new Date(m.created_at).getTime();
-            if (createdMs >= startMs && createdMs <= endMs) {
+            if (isMovementInOperationalDay(m, balanceDate, purchaseTaskDeliveryMap, isSandbox)) {
                 const list = dayMovementsByProduct.get(m.product_id) || [];
                 list.push(m);
                 dayMovementsByProduct.set(m.product_id, list);
@@ -1702,7 +1709,7 @@ interface CommittedSaleData {
                     f_corrections += signedQty;
                 }
                 // G: Compra del día (+) — Excluye cuarentenas/excedentes 'in_process' y 'rejected' hasta aprobación
-                else if (m.type === 'entry' && (ref === 'purchase_reception' || ref === 'purchase' || ref === 'entry') && m.status_to !== 'in_process' && m.status_to !== 'rejected') {
+                else if (m.type === 'entry' && (ref === 'purchase_reception' || (isSandbox && ref === 'sandbox_purchase_reception') || ref === 'purchase' || ref === 'entry') && m.status_to !== 'in_process' && m.status_to !== 'rejected') {
                     g_purchases += rawQty;
                     if ((m.notes || '').includes('AJUSTE AUTORIZADO') || (m.notes || '').includes('CONCILIACION_REEMPLAZO_OPS')) {
                         hasManualOrSheetPurchaseOverride = true;
@@ -1735,12 +1742,12 @@ interface CommittedSaleData {
                         h_salesKg += rawQty;
                     }
                 }
-                // K: Producto escaso (-)
-                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE || ref === 'shortage') {
+                // K: Producto escaso (+)
+                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE}`) || ref === 'shortage') {
                     k_shortage += rawQty;
                 }
                 // L: Producto sin enviar (+)
-                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED || ref === 'unshipped') {
+                else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED}`) || ref === 'unshipped') {
                     l_unshipped += rawQty;
                 }
                 // M: Venta adicional cliente (-)
@@ -1844,9 +1851,9 @@ interface CommittedSaleData {
             // VT: Venta Total (-) = H + J + M + M2 + N
             const vt_totalSales = h_salesKg + j_weightSalesUnits + m_additionalSales + m2_unremissionedSales + n_employeeSales;
 
-            // S: Inventario Calculado (SDD DT-17 & DT-19 + Escenario 601/602 sobre GR y VT)
-            // S = E + F + GR - VT - K + L + O - O2 - P - Q - R - X
-            const calculatedStock = initialStock + f_corrections + gr_realPurchases - vt_totalSales - k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
+            // S: Inventario Calculado lineal por SKU (acotación effectiveKL se aplica al consolidar en dailyFamilies)
+            // S_lineal = E + F + GR - VT + K + L + O - O2 - P - Q - R - X
+            const calculatedStock = initialStock + f_corrections + gr_realPurchases - vt_totalSales + k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
 
             // U: Unificado 1:1 con Conteo Físico T (SDD DT-19: Col U suprimida en UI, nunca hereda Cálculo S)
             const bodegaPost10 = physicalCount !== null ? physicalCount : 0;
@@ -1915,7 +1922,7 @@ interface CommittedSaleData {
                 evidencePhotosX: evidenceX
             };
         });
-    }, [balanceDate, products, movements, previousClosingMap, costMatrixMap, committedSalesMap, postCutoffSalesMap]);
+    }, [balanceDate, products, movements, previousClosingMap, costMatrixMap, committedSalesMap, postCutoffSalesMap, purchaseTaskDeliveryMap, isSandbox]);
 
     // Mapa en vivo para arbitraje Anti-Colisión OPS en Lector Multimodal de Planillas Físicas (SDD Escenario 391 / DT-19)
     const opsCurrentByProductAndCol = useMemo(() => {
@@ -1978,8 +1985,8 @@ interface CommittedSaleData {
             const hasChildren = childrenByParent.has(row.productId);
             const children = (childrenByParent.get(row.productId) || []).sort(compareChildProducts);
 
-            // Calcular consolidado de la familia para las 24 columnas
-            const consolidated: InventoryDailyRow = hasChildren ? {
+            // Calcular consolidado de la familia (o independiente) y aplicar effectiveKL = min(K + L, max(0, VT))
+            const baseConsolidated: InventoryDailyRow = hasChildren ? {
                 ...row,
                 colD_productName: row.colD_productName,
                 colE_initialStock: row.colE_initialStock + children.reduce((s, c) => s + c.colE_initialStock, 0),
@@ -2019,21 +2026,31 @@ interface CommittedSaleData {
                 colU_bodegaPost10am: (row.hasPhysicalCount || children.some(c => c.hasPhysicalCount))
                     ? ((row.colT_physicalCount || 0) + children.reduce((s, c) => s + (c.colT_physicalCount || 0), 0))
                     : 0,
-                colV_missing: (row.hasPhysicalCount || children.some(c => c.hasPhysicalCount))
-                    ? Math.max(0, (row.colS_calculated + children.reduce((s, c) => s + c.colS_calculated, 0)) - ((row.colT_physicalCount || 0) + children.reduce((s, c) => s + (c.colT_physicalCount || 0), 0)))
-                    : 0,
-                colW_surplus: (row.hasPhysicalCount || children.some(c => c.hasPhysicalCount))
-                    ? Math.max(0, ((row.colT_physicalCount || 0) + children.reduce((s, c) => s + (c.colT_physicalCount || 0), 0)) - (row.colS_calculated + children.reduce((s, c) => s + c.colS_calculated, 0)))
-                    : 0,
+                colV_missing: 0,
+                colW_surplus: 0,
                 colX_foodBank: row.colX_foodBank + children.reduce((s, c) => s + c.colX_foodBank, 0),
                 evidencePhotosQ: [...row.evidencePhotosQ, ...children.flatMap(c => c.evidencePhotosQ)],
                 evidencePhotosR: [...row.evidencePhotosR, ...children.flatMap(c => c.evidencePhotosR)],
                 evidencePhotosX: [...row.evidencePhotosX, ...children.flatMap(c => c.evidencePhotosX)]
             } : row;
 
+            const rawKL = baseConsolidated.colK_shortage + baseConsolidated.colL_unshipped;
+            const effectiveKL = Math.min(rawKL, Math.max(0, baseConsolidated.colVT_totalSales));
+            const boundedCalcStock = baseConsolidated.colS_calculated - rawKL + effectiveKL;
+            const consolidatedPhysical = baseConsolidated.hasPhysicalCount ? (baseConsolidated.colT_physicalCount || 0) : null;
+            const consolidatedMissing = consolidatedPhysical !== null ? Math.max(0, boundedCalcStock - consolidatedPhysical) : 0;
+            const consolidatedSurplus = consolidatedPhysical !== null ? Math.max(0, consolidatedPhysical - boundedCalcStock) : 0;
+
+            const consolidated: InventoryDailyRow = {
+                ...baseConsolidated,
+                colS_calculated: boundedCalcStock,
+                colV_missing: consolidatedMissing,
+                colW_surplus: consolidatedSurplus
+            };
+
             families.push({
                 id: row.productId,
-                parent: row,
+                parent: hasChildren ? row : consolidated,
                 isParent: hasChildren,
                 isP: Boolean(row.isP),
                 isH: Boolean(row.isH),
@@ -2619,8 +2636,9 @@ interface CommittedSaleData {
 
         filteredFamilies.forEach(f => {
             const r = f.isParent ? f.consolidated : f.parent;
-            const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colGR_realPurchases + r.colL_unshipped + r.colO_returns;
-            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colK_shortage + r.colM_additionalSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
+            const effectiveKL = Math.min(r.colK_shortage + r.colL_unshipped, Math.max(0, r.colVT_totalSales));
+            const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colGR_realPurchases + effectiveKL + r.colO_returns;
+            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colM_additionalSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
 
             totalEntradas += entradas;
             totalSalidas += salidas;
@@ -2703,6 +2721,10 @@ interface CommittedSaleData {
 
     // Realizar Cierre Diario (Parcial Operativo o Definitivo Contable - SPEC.md Escenario 486)
     const handleOfficialClosing = async (mode: 'partial' | 'definitive' = 'definitive') => {
+        if (closingRecord?.is_locked) {
+            notify(`La jornada ${balanceDate} ya tiene Cierre Definitivo sellado (is_locked=true) y es inmutable.`, 'error');
+            return;
+        }
         if (salesLoadError || loading || !salesLoaded) {
             notify('Bloqueado: no se puede cerrar el día mientras las ventas de pedidos no hayan cargado al 100%.', 'error');
             return;
@@ -2722,25 +2744,32 @@ interface CommittedSaleData {
         try {
             setIsSubmittingClosing(true);
 
-            const totalCalculated = dailyRows.reduce((acc, r) => acc + (r.colS_calculated || 0), 0);
+            const closingConsolidatedRows = dailyFamilies.map(f => f.consolidated);
+            const totalCalculated = closingConsolidatedRows.reduce((acc, r) => acc + (r.colS_calculated || 0), 0);
             const totalPhysical = dailyRows.reduce((acc, r) => acc + (r.colT_physicalCount !== null ? r.colT_physicalCount : 0), 0);
             if (!isSandbox && totalPhysical <= 0.0001) {
                 notify('No se puede cerrar la jornada oficial con Conteo Físico en 0. Carga primero la Columna T (Conteo Físico).', 'warning');
                 return;
             }
-            const closingConsolidatedRows = dailyFamilies.map(f => f.isParent ? f.consolidated : f.parent);
             const totalMissing = closingConsolidatedRows.reduce((acc, r) => acc + (r.colV_missing || 0), 0);
             const totalSurplus = closingConsolidatedRows.reduce((acc, r) => acc + (r.colW_surplus || 0), 0);
 
-            const familyConcMap = new Map<string, { missing: number; surplus: number }>();
+            const familyConcMap = new Map<string, { missing: number; surplus: number; deltaKL: number }>();
+            const standaloneCalcMap = new Map<string, number>();
             const familyChildIds = new Set<string>();
             dailyFamilies.forEach(f => {
+                const rawKL = f.consolidated.colK_shortage + f.consolidated.colL_unshipped;
+                const effKL = Math.min(rawKL, Math.max(0, f.consolidated.colVT_totalSales));
+                const deltaKL = effKL - rawKL;
                 if (f.isParent) {
                     familyConcMap.set(f.parent.productId, {
                         missing: f.consolidated.colV_missing,
-                        surplus: f.consolidated.colW_surplus
+                        surplus: f.consolidated.colW_surplus,
+                        deltaKL
                     });
                     f.children.forEach(c => familyChildIds.add(c.productId));
+                } else {
+                    standaloneCalcMap.set(f.parent.productId, f.consolidated.colS_calculated);
                 }
             });
 
@@ -2748,6 +2777,9 @@ interface CommittedSaleData {
             const snapshotItems = dailyRows.map(r => {
                 const concOverride = familyConcMap.get(r.productId);
                 const isFamilyChild = familyChildIds.has(r.productId);
+                const adjustedCalculated = concOverride
+                    ? r.colS_calculated + concOverride.deltaKL
+                    : (standaloneCalcMap.get(r.productId) ?? r.colS_calculated);
                 return {
                     productId: r.productId,
                     sku: r.sku,
@@ -2773,7 +2805,7 @@ interface CommittedSaleData {
                     weighingWaste: r.colP_weighingWaste,
                     damageWaste: r.colQ_damageWaste,
                     cleaningWaste: r.colR_cleaningWaste,
-                    calculatedStock: r.colS_calculated,
+                    calculatedStock: adjustedCalculated,
                     physicalCount: r.colT_physicalCount,
                     bodegaPost10am: r.colU_bodegaPost10am,
                     missing: concOverride ? concOverride.missing : (isFamilyChild ? 0 : r.colV_missing),
@@ -3178,9 +3210,9 @@ interface CommittedSaleData {
                 qty = -newVal;
                 noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Venta UN: ${newVal} un`;
             } else if (colKey === 'K') {
-                movType = 'exit';
+                movType = 'entry';
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE;
-                qty = -newVal;
+                qty = newVal;
             } else if (colKey === 'L') {
                 movType = 'entry';
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED;
@@ -3257,12 +3289,18 @@ interface CommittedSaleData {
                 const ms = new Date(createdAt).getTime();
                 return ms >= new Date(dayStartUtcIso).getTime() && ms <= new Date(dayEndUtcIso).getTime();
             };
+            const effectiveRefType = isSandbox ? `sandbox_${refType}` : refType;
+            const effectiveNote = isSandbox ? `[SANDBOX] ${noteDesc}` : noteDesc;
+            const timestampIso = `${balanceDate}T12:00:00.000-05:00`;
+            const isNeutralKL = colKey === 'K' || colKey === 'L';
+
+            // Actualización optimista inmediata para retroalimentación fluida en tabla
             const optimisticId = `opt-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             if (Math.abs(effectiveNewVal) < 0.0001) {
-                setMovements(prev => prev.filter(m => !(m.product_id === productId && m.reference_type === refType && inCurrentBogotaDay(m.created_at))));
+                setMovements(prev => prev.filter(m => !(m.product_id === productId && (m.reference_type === effectiveRefType || m.reference_type === refType) && inCurrentBogotaDay(m.created_at))));
             } else {
                 setMovements(prev => {
-                    const existingIdx = prev.findIndex(m => m.product_id === productId && m.reference_type === refType && inCurrentBogotaDay(m.created_at));
+                    const existingIdx = prev.findIndex(m => m.product_id === productId && (m.reference_type === effectiveRefType || m.reference_type === refType) && inCurrentBogotaDay(m.created_at));
                     if (existingIdx >= 0) {
                         const updated = [...prev];
                         updated[existingIdx] = {
@@ -3271,16 +3309,16 @@ interface CommittedSaleData {
                             type: movType,
                             notes: noteDesc
                         };
-                        return updated.filter((m, idx) => idx === existingIdx || !(m.product_id === productId && m.reference_type === refType && inCurrentBogotaDay(m.created_at)));
+                        return updated.filter((m, idx) => idx === existingIdx || !(m.product_id === productId && (m.reference_type === effectiveRefType || m.reference_type === refType) && inCurrentBogotaDay(m.created_at)));
                     } else {
                         const newOptMov: RawMovement = {
                             id: optimisticId,
                             product_id: productId,
                             quantity: qty,
                             type: movType,
-                            reference_type: refType,
+                            reference_type: effectiveRefType,
                             notes: noteDesc,
-                            created_at: `${balanceDate}T12:00:00.000Z`
+                            created_at: timestampIso
                         };
                         return [newOptMov, ...prev];
                     }
@@ -3288,11 +3326,8 @@ interface CommittedSaleData {
             }
 
             // Persistencia en Supabase
-            const { data: whData } = await supabase.from('warehouses').select('id').limit(1).single();
+            const { data: whData } = await supabase.from('warehouses').select('id').order('id', { ascending: true }).limit(1).single();
             const warehouseId = whData?.id;
-            const timestampIso = `${balanceDate}T12:00:00.000Z`;
-            const effectiveRefType = isSandbox ? `sandbox_${refType}` : refType;
-            const effectiveNote = isSandbox ? `[SANDBOX] ${noteDesc}` : noteDesc;
 
             if (Math.abs(effectiveNewVal) < 0.0001) {
                 const { error: delErr } = await supabase
@@ -3321,7 +3356,8 @@ interface CommittedSaleData {
                         .update({
                             quantity: qty,
                             type: movType,
-                            notes: effectiveNote
+                            notes: effectiveNote,
+                            ...(isNeutralKL ? { status_from: null, status_to: null } : {})
                         })
                         .eq('id', targetId)
                         .select()
@@ -3353,6 +3389,7 @@ interface CommittedSaleData {
                             quantity: qty,
                             type: movType,
                             reference_type: effectiveRefType,
+                            ...(isNeutralKL ? { status_from: null, status_to: null } : {}),
                             notes: effectiveNote,
                             created_at: timestampIso
                         }])
@@ -8213,13 +8250,9 @@ interface CommittedSaleData {
             {/* MODAL DE LIMPIEZA / REVERSIÓN POR LOTE O COLUMNA COMPLETA (ESCENARIO 568) */}
             {columnClearModal && (() => {
                 const colMeta = CLEARABLE_COLUMN_META[columnClearModal];
-                const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
-                const startMs = new Date(startUtcIso).getTime();
-                const endMs = new Date(endUtcIso).getTime();
-                const dayMovs = movements.filter((m) => {
-                    const ms = new Date(m.created_at).getTime();
-                    return ms >= startMs && ms <= endMs;
-                });
+                const dayMovs = movements.filter((m) =>
+                    isMovementInOperationalDay(m, balanceDate, purchaseTaskDeliveryMap, isSandbox)
+                );
                 const batches = groupMovementsByClearableBatch(dayMovs, columnClearModal, isSandbox);
                 const totalRecords = batches.reduce((acc, b) => acc + b.count, 0);
                 const totalQty = batches.reduce((acc, b) => acc + b.totalQuantity, 0);

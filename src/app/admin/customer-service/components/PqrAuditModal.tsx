@@ -1220,8 +1220,10 @@ export default function PqrAuditModal({
                 await supabase.from('inventory_movements').insert([{
                     product_id: prodId,
                     quantity: qty,
-                    type: 'exit',
+                    type: 'entry',
                     reference_type: 'order_shortage',
+                    status_from: null,
+                    status_to: null,
                     notes: `[COLUMNA K - ESCASEZ EN PLAZA]: ${isAutoRelease ? 'Auto-liberación por timeout' : 'Retiro limpio acordado con cliente'} | PQR #${pqr.id.substring(0, 8)} | Pedido #${pqr.orders?.sequence_id || 'N/A'}`
                 }]);
             }
@@ -1341,8 +1343,10 @@ export default function PqrAuditModal({
                 await supabase.from('inventory_movements').insert([{
                     product_id: targetItem.product_id,
                     quantity: Number(targetItem.quantity) || 1,
-                    type: 'exit',
+                    type: 'entry',
                     reference_type: 'order_shortage',
+                    status_from: null,
+                    status_to: null,
                     notes: `[COLUMNA K - REPROGRAMADO EN PRÓXIMO PEDIDO]: Anexado al siguiente pedido programado ${destOrderSeq} | PQR #${pqr.id.substring(0, 8)}`
                 }]);
             }

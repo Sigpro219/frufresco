@@ -1,5 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { addBogotaDays, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import {
+    fetchPurchaseReceptionTaskDeliveryDates,
+    isMovementInOperationalDay,
+} from '@/lib/inventory/purchaseReceptionDate';
 import { parseBlindCountQuantity } from '@/lib/pricingUtils';
 import { LAUNCHED_OPERATIONAL_STATUSES } from '@/lib/constants';
 
@@ -268,18 +272,40 @@ export async function findLastOperatedDate(
             .maybeSingle(),
         supabase
             .from('inventory_movements')
-            .select('created_at')
+            .select('id, type, reference_type, reference_id, status_to, created_at')
             .lt('created_at', beforeStartUtcIso)
             .in('reference_type', [...OPERATIONAL_INVENTORY_REF_TYPES])
             .order('created_at', { ascending: false })
-            .limit(1)
-            .maybeSingle(),
+            .limit(200),
     ]);
 
     const lastOrderDate = (ordersRes.data?.delivery_date as string | undefined) || null;
-    const lastMovDate = movsRes.data?.created_at
-        ? getBogotaDateString(movsRes.data.created_at as string)
-        : null;
+    const rawMovs = (movsRes.data || []) as Array<{
+        id: string;
+        type: string | null;
+        reference_type: string | null;
+        reference_id: string | null;
+        status_to: string | null;
+        created_at: string | null;
+    }>;
+    const taskDeliveryMap = await fetchPurchaseReceptionTaskDeliveryDates(supabase, rawMovs);
+    let lastMovDate: string | null = null;
+    for (const m of rawMovs) {
+        if (!m.created_at) continue;
+        if (m.reference_type === 'purchase_reception') {
+            if (m.type !== 'entry' || m.status_to === 'in_process' || m.status_to === 'rejected') continue;
+            const taskDate = m.id ? taskDeliveryMap.get(String(m.id)) : undefined;
+            const opDate = taskDate || getBogotaDateString(m.created_at);
+            if (opDate < beforeDate && (!lastMovDate || opDate > lastMovDate)) {
+                lastMovDate = opDate;
+            }
+        } else {
+            const opDate = getBogotaDateString(m.created_at);
+            if (opDate < beforeDate && (!lastMovDate || opDate > lastMovDate)) {
+                lastMovDate = opDate;
+            }
+        }
+    }
 
     if (lastOrderDate && lastMovDate) {
         return lastOrderDate >= lastMovDate ? lastOrderDate : lastMovDate;
@@ -406,14 +432,15 @@ export async function getDailyManualChecklistStatus(
     supabase: SupabaseClient,
     balanceDate: string
 ): Promise<DailyChecklistStatus> {
-    const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
+    const { endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
+    const prevWindowStartIso = `${addBogotaDays(balanceDate, -1)}T17:00:00.000-05:00`;
 
     const [movsRes, novRes, closingRes] = await Promise.all([
         supabase
             .from('inventory_movements')
-            .select('reference_type')
+            .select('id, type, reference_type, reference_id, status_to, created_at')
             .in('reference_type', [...OPERATIONAL_INVENTORY_REF_TYPES])
-            .gte('created_at', startUtcIso)
+            .gte('created_at', prevWindowStartIso)
             .lte('created_at', endUtcIso)
             .range(0, 4999),
         supabase
@@ -428,9 +455,24 @@ export async function getDailyManualChecklistStatus(
             .maybeSingle(),
     ]);
 
+    const rawMovs = (movsRes.data || []) as Array<{
+        id: string;
+        type: string | null;
+        reference_type: string | null;
+        reference_id: string | null;
+        status_to: string | null;
+        created_at: string | null;
+    }>;
+    const taskDeliveryMap = await fetchPurchaseReceptionTaskDeliveryDates(supabase, rawMovs);
+    const dayMovs = rawMovs.filter((m) => isMovementInOperationalDay(m, balanceDate, taskDeliveryMap));
+
     const counts = { G: 0, QR: 0, X: 0, T: 0 };
-    for (const m of (movsRes.data || []) as Array<{ reference_type: string | null }>) {
-        if (m.reference_type === 'purchase_reception') counts.G++;
+    for (const m of dayMovs) {
+        if (m.reference_type === 'purchase_reception') {
+            if (m.type === 'entry' && m.status_to !== 'in_process' && m.status_to !== 'rejected') {
+                counts.G++;
+            }
+        }
         else if (m.reference_type === 'waste_damage' || m.reference_type === 'waste_cleaning') counts.QR++;
         else if (m.reference_type === 'food_bank') counts.X++;
         else if (m.reference_type === 'blind_count' || m.reference_type === 'blind_count_shift_close') counts.T++;

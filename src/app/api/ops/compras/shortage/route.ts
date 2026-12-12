@@ -121,15 +121,17 @@ export async function POST(request: Request) {
       }
       const shortageReason = (body.reason || 'Agotado en plaza / No lo hay').trim();
 
-      // 1. Obtener almacén por defecto
-      const { data: whData } = await admin.from('warehouses').select('id').limit(1).maybeSingle();
+      // 1. Obtener almacén por defecto determinista (ORDER BY id ASC LIMIT 1)
+      const { data: whData } = await admin.from('warehouses').select('id').order('id', { ascending: true }).limit(1).maybeSingle();
 
-      // 2. Registrar en inventory_movements (Columna K de Sábana Diaria)
+      // 2. Registrar en inventory_movements (Columna K de Sábana Diaria - neutro en stock)
       const movementPayload: Record<string, any> = {
         product_id: task.product_id,
         quantity: qtyToDeclare,
-        type: 'exit',
+        type: 'entry',
         reference_type: 'order_shortage',
+        status_from: null,
+        status_to: null,
         notes: `[ESCASEZ EN PLAZA]: ${shortageReason} | Declarado por comprador (${actorName}) | Tarea #${shortTaskId}`,
         created_at: `${targetDate}T10:00:00.000Z`,
       };

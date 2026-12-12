@@ -268,9 +268,13 @@ export default function InventoryWasteModal({
             let finalDelta = 0;
             let movementType: 'entry' | 'exit' | 'adjustment' = 'exit';
 
-            if (subtype === INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED) {
+            const isInformationalKL =
+                subtype === INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED ||
+                subtype === INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE;
+
+            if (isInformationalKL) {
                 movementType = 'entry';
-                finalDelta = qtyNum; // Reingreso a stock
+                finalDelta = qtyNum; // Registro informativo Col K / Col L (neutro en stock)
             } else if (subtype === INVENTORY_MOVEMENT_SUBTYPES.CORRECTION) {
                 movementType = 'adjustment';
                 finalDelta = correctionSign === '+' ? qtyNum : -qtyNum;
@@ -317,13 +321,15 @@ export default function InventoryWasteModal({
                 reference_type: subtype,
                 evidence_url: evidenceUrl,
                 notes: finalNote,
-                status_to: 'available'
+                status_from: isInformationalKL ? null : undefined,
+                status_to: isInformationalKL ? null : 'available'
             }]);
 
             if (movError) throw movError;
 
             // 4. Actualizar stock de forma atómica en inventory_stocks (DEBT-001: RPC FOR UPDATE + JIT Fallback)
-            if (effectiveWarehouseId) {
+            // Escenario 621: Col K (order_shortage) y Col L (order_unshipped) son neutros en stock
+            if (effectiveWarehouseId && !isInformationalKL) {
                 await adjustInventoryStockAtomic({
                     productId: selectedProduct.id,
                     warehouseId: effectiveWarehouseId,

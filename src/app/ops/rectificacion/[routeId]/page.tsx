@@ -413,7 +413,7 @@ export default function RouteRectificationDetailPage() {
         shortagesPayload: Array<Record<string, unknown>>
     ) => {
         if (orderIds.length === 0) return;
-        if (!isCertifiedReadOnly && shortagesPayload.length > 0) {
+        if (!isCertifiedReadOnly) {
             try {
                 const { data: { session } } = await supabase.auth.getSession();
                 const res = await fetch('/api/ops/rectificacion/certify', {
@@ -426,6 +426,7 @@ export default function RouteRectificationDetailPage() {
                         routeId: String(routeId),
                         action: 'save_shortages',
                         vehiclePlate,
+                        orderIds,
                         shortages: shortagesPayload,
                     }),
                 });

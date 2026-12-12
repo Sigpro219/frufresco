@@ -85,7 +85,7 @@ export const INVENTORY_SUBTYPE_LABELS: Record<string, { label: string; icon: str
     waste_weighing: { label: 'Pesada (Ajuste ≤ 2kg)', icon: 'Scale', requiresPhoto: false, operation: 'subtract' },
     food_bank: { label: 'Banco de Alimentos', icon: 'HeartHandshake', requiresPhoto: true, operation: 'subtract' },
     employee_sale: { label: 'Venta a Empleado (Nómina)', icon: 'UserCheck', requiresPhoto: false, operation: 'subtract' },
-    order_shortage: { label: 'Producto Escaso en Plaza', icon: 'AlertTriangle', requiresPhoto: false, operation: 'subtract' },
+    order_shortage: { label: 'Producto Escaso en Plaza', icon: 'AlertTriangle', requiresPhoto: false, operation: 'add' },
     order_unshipped: { label: 'Producto Sin Enviar (Cancelación)', icon: 'Undo2', requiresPhoto: false, operation: 'add' },
     additional_sale: { label: 'Venta Adicional Cliente', icon: 'ShoppingCart', requiresPhoto: false, operation: 'subtract' },
     additional_unremissioned_sale: { label: 'Venta Adic. No Remisionada', icon: 'FilePlus2', requiresPhoto: false, operation: 'subtract' },

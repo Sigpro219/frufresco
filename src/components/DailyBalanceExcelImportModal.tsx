@@ -461,20 +461,22 @@ export default function DailyBalanceExcelImportModal({
                     });
                 }
 
-                // K: Escaso (-)
+                // K: Escaso (+) - Neutro en stock (Escenario 621)
                 if (row.shortage > 0.0001) {
                     movementsToInsert.push({
                         product_id: row.productId,
                         warehouse_id: warehouseId,
-                        quantity: -row.shortage,
-                        type: 'exit',
+                        quantity: row.shortage,
+                        type: 'entry',
                         reference_type: INVENTORY_MOVEMENT_SUBTYPES.ORDER_SHORTAGE,
-                        notes: `[SIMULACIÓN] Producto escaso reportado (-${formatNumber(row.shortage, 2)} kg)`,
+                        status_from: null,
+                        status_to: null,
+                        notes: `[SIMULACIÓN] Producto escaso reportado (+${formatNumber(row.shortage, 2)} kg)`,
                         created_at: timestampIso
                     });
                 }
 
-                // L: Sin Enviar (+)
+                // L: Sin Enviar (+) - Neutro en stock (Escenario 621)
                 if (row.unshipped > 0.0001) {
                     movementsToInsert.push({
                         product_id: row.productId,
@@ -482,6 +484,8 @@ export default function DailyBalanceExcelImportModal({
                         quantity: row.unshipped,
                         type: 'entry',
                         reference_type: INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED,
+                        status_from: null,
+                        status_to: null,
                         notes: `[SIMULACIÓN] Producto retenido / sin enviar (+${formatNumber(row.unshipped, 2)} kg)`,
                         created_at: timestampIso
                     });
@@ -667,10 +671,21 @@ export default function DailyBalanceExcelImportModal({
                     snapshot_items: snapshotItems
                 };
 
-                const { error: closeErr } = await supabase
+                // Escenario 621: Inmutabilidad de cierres históricos sellados (is_locked === true)
+                const { data: existingClosing } = await supabase
                     .from('daily_inventory_closings')
-                    .upsert(closingPayload, { onConflict: 'closing_date' });
-                if (closeErr) console.warn('Warning guardando cierre previo inicial:', closeErr);
+                    .select('is_locked')
+                    .eq('closing_date', prevDateStr)
+                    .maybeSingle();
+
+                if (existingClosing?.is_locked) {
+                    console.warn(`Cierre histórico ${prevDateStr} está bloqueado (is_locked=true); se omite sobreescritura.`);
+                } else {
+                    const { error: closeErr } = await supabase
+                        .from('daily_inventory_closings')
+                        .upsert(closingPayload, { onConflict: 'closing_date' });
+                    if (closeErr) console.warn('Warning guardando cierre previo inicial:', closeErr);
+                }
             }
 
             setSuccessMessage(`¡Simulación inyectada con éxito! Se registraron ${movementsToInsert.length} transacciones operativas para la fecha ${targetDate}.`);

@@ -3,7 +3,11 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { X, UploadCloud, Sparkles, Truck, ClipboardCheck, Trash2, AlertTriangle, ZoomIn, ZoomOut, RotateCw, FileText, RefreshCw, ArrowRight, ShieldCheck, CheckCircle2, MessageSquare, Zap, Maximize2, Loader2, Plus, ChevronUp, ChevronDown } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
-import { getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import {
+  fetchPurchaseReceptionTaskDeliveryDates,
+  isMovementInOperationalDay,
+} from '@/lib/inventory/purchaseReceptionDate';
 import PdfCanvasViewer from '@/components/PdfCanvasViewer';
 import ExcelTableViewer from '@/components/ExcelTableViewer';
 import PhysicalSheetStagingTable from '@/components/PhysicalSheetStagingTable';
@@ -678,7 +682,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       });
 
       const validItems = Array.from(grouped.values()).filter(item => item.totalQuantity > 0);
-      const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(balanceDate);
+      const { endUtcIso: endIso } = getBogotaDayRangeUtcIso(balanceDate);
+      const prevWindowStartIso = `${addBogotaDays(balanceDate, -1)}T17:00:00.000-05:00`;
       const timestampIso = new Date(`${balanceDate}T12:00:00.000-05:00`).toISOString();
 
       // Poka-Yoke Anti-Clon Cruzado (Escenario 548): evitar inyectar la misma planilla en Col G y Col T por error
@@ -690,16 +695,32 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           const oppRefTypes = oppCol === 'T'
             ? [INVENTORY_MOVEMENT_SUBTYPES.BLIND_COUNT, 'blind_count']
             : ['purchase_reception'];
-          const { data: oppMovs } = await supabase
+          const { data: oppMovsRaw } = await supabase
             .from('inventory_movements')
-            .select('product_id, reference_type, quantity, notes, status_to')
+            .select('id, product_id, type, reference_type, reference_id, quantity, notes, status_to, created_at')
             .in('product_id', itemsForCol.map(i => i.productId))
             .in('reference_type', oppRefTypes)
-            .gte('created_at', startIso)
+            .gte('created_at', prevWindowStartIso)
             .lte('created_at', endIso)
             .order('created_at', { ascending: false });
 
-          const oppQuantities = extractOppositeColumnQuantities(oppMovs || [], oppCol);
+          const oppTaskMap = await fetchPurchaseReceptionTaskDeliveryDates(supabase, oppMovsRaw || []);
+          const oppMovs = (oppMovsRaw || []).filter((m: {
+            id?: string | null;
+            type?: string | null;
+            reference_type?: string | null;
+            reference_id?: string | null;
+            status_to?: string | null;
+            created_at?: string | null;
+          }) => {
+            if (!isMovementInOperationalDay(m, balanceDate, oppTaskMap)) return false;
+            if (oppCol === 'G' && m.reference_type === 'purchase_reception') {
+              return m.type === 'entry' && m.status_to !== 'in_process' && m.status_to !== 'rejected';
+            }
+            return true;
+          });
+
+          const oppQuantities = extractOppositeColumnQuantities(oppMovs, oppCol);
           const cloneCheck = detectCrossColumnClone({
             items: itemsForCol,
             oppositeQuantitiesByProductId: oppQuantities,
@@ -738,16 +759,29 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
 
       // 1. Consultar en 1 sola petición todos los movimientos existentes de la jornada para los productos afectados
       const uniqueProductIds = Array.from(new Set(validItems.map(i => i.productId)));
-      const { data: allExistingDayMovs } = await supabase
+      const { data: allExistingWindowMovs } = await supabase
         .from('inventory_movements')
-        .select('id, product_id, reference_type')
+        .select('id, product_id, type, reference_type, reference_id, status_to, created_at')
         .in('product_id', uniqueProductIds)
-        .gte('created_at', startIso)
+        .gte('created_at', prevWindowStartIso)
         .lte('created_at', endIso);
 
+      const existingTaskMap = await fetchPurchaseReceptionTaskDeliveryDates(supabase, allExistingWindowMovs || []);
       const existingByProdAndRef = new Map<string, string[]>();
-      (allExistingDayMovs || []).forEach((m: { id: string; product_id: string | null; reference_type: string | null }) => {
+      (allExistingWindowMovs || []).forEach((m: {
+        id: string;
+        product_id: string | null;
+        type?: string | null;
+        reference_type: string | null;
+        reference_id?: string | null;
+        status_to?: string | null;
+        created_at?: string | null;
+      }) => {
         if (!m.product_id || !m.reference_type) return;
+        if (!isMovementInOperationalDay(m, balanceDate, existingTaskMap)) return;
+        if (m.reference_type === 'purchase_reception') {
+          if (m.type !== 'entry' || m.status_to === 'in_process' || m.status_to === 'rejected') return;
+        }
         const k = `${m.product_id}__${m.reference_type}`;
         const arr = existingByProdAndRef.get(k) || [];
         arr.push(m.id);

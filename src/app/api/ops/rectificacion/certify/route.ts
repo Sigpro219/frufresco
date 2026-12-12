@@ -6,6 +6,10 @@ import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
 import { resolveRectificationShortageRca } from '@/lib/ops/rectificacionHelpers';
 import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
+import { extractDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
+import { resolveFamilyRoot, convertQtyToFamilyRoot, type FamilyHierarchyProduct } from '@/lib/inventory/productFamilyHierarchy';
+import { isBaseDiscreteInventoryUnit } from '@/lib/inventory/dailySalesAggregator';
+import { getBogotaDateString } from '@/lib/dateUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,6 +40,7 @@ interface CertifyRequestBody {
   checkerName?: string;
   paperPhotoUrl?: string | null;
   checkMode?: 'digital' | 'paper';
+  orderIds?: string[];
   shortages?: RectificationShortageInput[];
 }
 
@@ -101,9 +106,69 @@ export async function POST(request: Request) {
     if (shiftErr) throw shiftErr;
     const isMirrorMode = activeShift?.mode === 'manual_mirror';
 
-    // 1. Radicación idempotente de novedades y ajuste de remisiones
-    if (!isMirrorMode && shortages.length > 0) {
+    // 1. Radicación idempotente de novedades, ajuste de remisiones y puente idempotente a Col L (order_unshipped)
+    const scopedOrderIds = Array.isArray(body?.orderIds)
+      ? body.orderIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : [];
+
+    if (!isMirrorMode) {
       const ordersToRecalc = new Set<string>();
+      const allOrderIdsForLookup = Array.from(
+        new Set([
+          ...scopedOrderIds,
+          ...shortages.map((s) => s.order_id).filter((id): id is string => Boolean(id)),
+        ])
+      );
+
+      interface OrderRectInfo {
+        id: string;
+        logistics_data?: Record<string, unknown> | null;
+        created_at?: string | null;
+        delivery_date?: string | null;
+        billing_cut_id?: string | null;
+        invoice_id?: string | null;
+      }
+      const ordersById = new Map<string, OrderRectInfo>();
+      if (allOrderIdsForLookup.length > 0) {
+        const { data: orderRows, error: ordLookupErr } = await admin
+          .from('orders')
+          .select('id, logistics_data, created_at, delivery_date, billing_cut_id, invoice_id')
+          .in('id', allOrderIdsForLookup);
+        if (ordLookupErr) throw ordLookupErr;
+        (orderRows || []).forEach((o: OrderRectInfo) => {
+          if (o?.id) ordersById.set(o.id, o);
+        });
+      }
+
+      const { data: whRow } = await admin
+        .from('warehouses')
+        .select('id')
+        .order('id', { ascending: true })
+        .limit(1)
+        .maybeSingle();
+      const defaultWarehouseId: string | null = whRow?.id || null;
+
+      const productsById = new Map<string, FamilyHierarchyProduct & { weight_kg?: number | null }>();
+      if (shortages.some((s) => Boolean(s.product_id))) {
+        const { data: prodRows, error: prodErr } = await admin
+          .from('products')
+          .select('id, parent_id, unit_of_measure, weight_kg, web_conversion_factor');
+        if (prodErr) throw prodErr;
+        (prodRows || []).forEach((p: FamilyHierarchyProduct & { weight_kg?: number | null }) => {
+          if (p?.id) productsById.set(p.id, p);
+        });
+      }
+
+      const desiredUnshipped = new Map<
+        string,
+        {
+          rectKey: string;
+          productId: string;
+          quantity: number;
+          referenceId: string | null;
+          createdAt: string;
+        }
+      >();
 
       for (const shortage of shortages) {
         if (!shortage.order_id) continue;
@@ -112,11 +177,24 @@ export async function POST(request: Request) {
         const dedupKey = `rectificacion_${shortage.order_id}_${shortage.product_id || shortage.item_id || shortage.product_name}`;
         const rca = resolveRectificationShortageRca(shortage.reason);
 
+        const ordInfo = ordersById.get(shortage.order_id);
+        const snapshot = ordInfo ? extractDispatchSnapshot(ordInfo.logistics_data, ordInfo.created_at) : null;
+        const dbIsFacImp = ordInfo
+          ? Boolean(ordInfo.billing_cut_id || ordInfo.invoice_id)
+          : Boolean(shortage.is_invoiced_fac_imp);
+        const dbIsOffAgreementSplit = ordInfo
+          ? Boolean(
+              ordInfo.logistics_data &&
+                typeof ordInfo.logistics_data === 'object' &&
+                (ordInfo.logistics_data as Record<string, unknown>).is_off_agreement_split
+            )
+          : Boolean(shortage.is_off_agreement_split);
+
         const brPayload: Record<string, unknown> = {
           order_id: shortage.order_id,
           product_id: shortage.product_id || null,
           quantity_returned: missingQty,
-          reason: `[Faltante Cargue Muelle${shortage.is_invoiced_fac_imp ? ' · FAC-IMP Nota Crédito ADJ' : ''}]: ${shortage.reason || rca.label} | Parada #${shortage.stop_number || 0} | Ruta ${vehiclePlate}`,
+          reason: `[Faltante Cargue Muelle${dbIsFacImp ? ' · FAC-IMP Nota Crédito ADJ' : ''}]: ${shortage.reason || rca.label} | Parada #${shortage.stop_number || 0} | Ruta ${vehiclePlate}`,
           status: 'pending_review',
           source: 'rectificacion_muelle',
           dedup_key: dedupKey,
@@ -160,7 +238,7 @@ export async function POST(request: Request) {
             categoryL1: rca.categoryL1,
             subtypeL2: rca.subtypeL2,
             responsible: rca.responsible,
-            notes: `Faltante en rectificación de muelle (${shortage.is_invoiced_fac_imp ? 'FAC-IMP inmutable -> NC ADJ' : 'Remisión ajustada'})`,
+            notes: `Faltante en rectificación de muelle (${dbIsFacImp ? 'FAC-IMP inmutable -> NC ADJ' : 'Remisión ajustada'})`,
           });
 
           const { error: pqrsErr } = await admin.from('customer_service_pqrs').insert({
@@ -179,7 +257,7 @@ export async function POST(request: Request) {
           if (pqrsErr) throw pqrsErr;
         }
 
-        if (!shortage.is_invoiced_fac_imp && !shortage.is_off_agreement_split && shortage.item_id) {
+        if (!dbIsFacImp && !dbIsOffAgreementSplit && shortage.item_id) {
           const { error: itemUpdErr } = await admin
             .from('order_items')
             .update({
@@ -189,6 +267,159 @@ export async function POST(request: Request) {
             .eq('id', shortage.item_id);
           if (itemUpdErr) throw itemUpdErr;
           ordersToRecalc.add(shortage.order_id);
+        }
+
+        // Emisión Col L (order_unshipped) solo si la venta permanece congelada en VT (dispatch_snapshot / FAC-IMP / off_agreement)
+        if (
+          defaultWarehouseId &&
+          shortage.product_id &&
+          missingQty > 0 &&
+          (snapshot !== null || dbIsFacImp || dbIsOffAgreementSplit)
+        ) {
+          const prodInfo = productsById.get(shortage.product_id);
+          const resolvedRoot = prodInfo ? resolveFamilyRoot(prodInfo.id, productsById) : null;
+          const rootProduct = resolvedRoot?.rootProduct ?? null;
+          const rootWithWeight = resolvedRoot?.rootId ? productsById.get(resolvedRoot.rootId) : undefined;
+          const targetProductId = rootProduct?.id || resolvedRoot?.rootId || shortage.product_id;
+          const rootUnit = (rootProduct?.unit_of_measure || prodInfo?.unit_of_measure || shortage.unit || 'Kg').trim();
+          const rootWeightKg = rootWithWeight?.weight_kg ?? prodInfo?.weight_kg ?? null;
+
+          const scaleKgToWeightRoot = (weightKg: number): number => {
+            const normalizedRoot = rootUnit.toLowerCase();
+            if (normalizedRoot === 'lb' || normalizedRoot === 'libra' || normalizedRoot === 'libras') {
+              return Number((weightKg * 2).toFixed(3));
+            }
+            if (normalizedRoot === 'g' || normalizedRoot === 'gr' || normalizedRoot === 'gramo' || normalizedRoot === 'gramos') {
+              return Number((weightKg * 1000).toFixed(3));
+            }
+            return weightKg;
+          };
+
+          let missingRootQty = missingQty;
+          if (prodInfo && rootProduct && prodInfo.id !== rootProduct.id) {
+            const conv = convertQtyToFamilyRoot(missingQty, prodInfo, rootProduct);
+            if (!conv.blocked) {
+              missingRootQty = conv.qty;
+            } else if (!isBaseDiscreteInventoryUnit(rootUnit)) {
+              const weightKg = computeLineWeightKg({
+                quantity: missingQty,
+                billingUnit: shortage.unit,
+                productUnitOfMeasure: shortage.unit || prodInfo.unit_of_measure,
+                productWeightKg: prodInfo.weight_kg,
+              });
+              missingRootQty = scaleKgToWeightRoot(weightKg);
+            }
+          } else if (!isBaseDiscreteInventoryUnit(rootUnit)) {
+            const weightKg = computeLineWeightKg({
+              quantity: missingQty,
+              billingUnit: shortage.unit,
+              productUnitOfMeasure: shortage.unit || rootUnit,
+              productWeightKg: rootWeightKg,
+            });
+            missingRootQty = scaleKgToWeightRoot(weightKg);
+          }
+
+          if (missingRootQty > 0) {
+            const rectKey = `[RECT_UNSHIPPED:${routeId}:${shortage.order_id}:${shortage.item_id || shortage.product_id}]`;
+            const opDate = ordInfo?.delivery_date || getBogotaDateString();
+            const existingAgg = desiredUnshipped.get(rectKey);
+            if (existingAgg) {
+              existingAgg.quantity = Number((existingAgg.quantity + missingRootQty).toFixed(3));
+            } else {
+              desiredUnshipped.set(rectKey, {
+                rectKey,
+                productId: targetProductId,
+                quantity: Number(missingRootQty.toFixed(3)),
+                referenceId: shortage.item_id ?? null,
+                createdAt: `${opDate}T12:00:00.000-05:00`,
+              });
+            }
+          }
+        }
+      }
+
+      // Sincronización idempotente de Col L (order_unshipped) en inventory_movements
+      if (defaultWarehouseId) {
+        const rectPrefix = `[RECT_UNSHIPPED:${routeId}:`;
+        const { data: existingRectMovs, error: rectLookupErr } = await admin
+          .from('inventory_movements')
+          .select('id, notes')
+          .eq('reference_type', 'order_unshipped')
+          .like('notes', `${rectPrefix}%`);
+        if (rectLookupErr) throw rectLookupErr;
+
+        const allowedSaveOrderIds = new Set<string>([
+          ...scopedOrderIds,
+          ...shortages.map((s) => s.order_id).filter((id): id is string => Boolean(id)),
+        ]);
+
+        const existingByKey = new Map<string, string[]>();
+        const idsToDelete: string[] = [];
+
+        for (const mov of (existingRectMovs || []) as Array<{ id: string; notes: string | null }>) {
+          const noteStr = mov.notes || '';
+          const endBracketIdx = noteStr.indexOf(']');
+          const key = endBracketIdx > 0 ? noteStr.slice(0, endBracketIdx + 1) : noteStr;
+          const parts = key.replace(/^\[RECT_UNSHIPPED:/, '').replace(/\]$/, '').split(':');
+          const movOrderId = parts[1] || '';
+
+          if (action === 'save_shortages' && !allowedSaveOrderIds.has(movOrderId)) {
+            continue;
+          }
+
+          if (!desiredUnshipped.has(key)) {
+            idsToDelete.push(mov.id);
+          } else {
+            const arr = existingByKey.get(key) || [];
+            arr.push(mov.id);
+            existingByKey.set(key, arr);
+          }
+        }
+
+        for (const [key, desired] of Array.from(desiredUnshipped.entries())) {
+          const existingIds = existingByKey.get(key) || [];
+          if (existingIds.length > 0) {
+            const [keepId, ...dupIds] = existingIds;
+            const { error: updMovErr } = await admin
+              .from('inventory_movements')
+              .update({
+                product_id: desired.productId,
+                quantity: desired.quantity,
+                reference_id: desired.referenceId,
+                warehouse_id: defaultWarehouseId,
+                notes: desired.rectKey,
+                status_from: null,
+                status_to: null,
+                created_at: desired.createdAt,
+              })
+              .eq('id', keepId);
+            if (updMovErr) throw updMovErr;
+            if (dupIds.length > 0) idsToDelete.push(...dupIds);
+          } else {
+            const { error: insMovErr } = await admin
+              .from('inventory_movements')
+              .insert({
+                product_id: desired.productId,
+                warehouse_id: defaultWarehouseId,
+                quantity: desired.quantity,
+                type: 'entry',
+                status_from: null,
+                status_to: null,
+                reference_type: 'order_unshipped',
+                reference_id: desired.referenceId,
+                notes: desired.rectKey,
+                created_at: desired.createdAt,
+              });
+            if (insMovErr) throw insMovErr;
+          }
+        }
+
+        if (idsToDelete.length > 0) {
+          const { error: delMovErr } = await admin
+            .from('inventory_movements')
+            .delete()
+            .in('id', idsToDelete);
+          if (delMovErr) throw delMovErr;
         }
       }
 

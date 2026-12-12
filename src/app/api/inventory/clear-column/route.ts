@@ -1,7 +1,11 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient, fetchAllRows } from '@/lib/supabase';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
-import { getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import {
+    fetchPurchaseReceptionTaskDeliveryDates,
+    isMovementInOperationalDay,
+} from '@/lib/inventory/purchaseReceptionDate';
 import {
     ClearableBalanceColumn,
     ClearableMovementLike,
@@ -162,14 +166,15 @@ export async function POST(req: Request) {
             }
         }
 
-        // Fetch authoritative day movements from Supabase within Bogota day bounds
-        const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
-        const { data: dayMovs, error: movErr } = await fetchAllRows<ClearableMovementLike>(
+        // Fetch authoritative day movements from Supabase within operational window (D-1 17:00 COT .. D 23:59:59.999 COT)
+        const { endUtcIso } = getBogotaDayRangeUtcIso(balanceDate);
+        const prevWindowStartIso = `${addBogotaDays(balanceDate, -1)}T17:00:00.000-05:00`;
+        const { data: rawWindowMovs, error: movErr } = await fetchAllRows<ClearableMovementLike>(
             (from, to) =>
                 supabaseAdmin
                     .from('inventory_movements')
-                    .select('id, product_id, quantity, type, reference_type, status_to, notes, created_at')
-                    .gte('created_at', startUtcIso)
+                    .select('id, product_id, quantity, type, reference_type, reference_id, status_to, notes, created_at')
+                    .gte('created_at', prevWindowStartIso)
                     .lte('created_at', endUtcIso)
                     .order('id', { ascending: true })
                     .range(from, to),
@@ -180,6 +185,11 @@ export async function POST(req: Request) {
             const msg = movErr instanceof Error ? movErr.message : String((movErr as any)?.message || movErr);
             throw new Error(`Error consultando movimientos del día: ${msg}`);
         }
+
+        const taskDeliveryMap = await fetchPurchaseReceptionTaskDeliveryDates(supabaseAdmin, rawWindowMovs, isSandbox);
+        const dayMovs = rawWindowMovs.filter((m) =>
+            isMovementInOperationalDay(m, balanceDate, taskDeliveryMap, isSandbox)
+        );
 
         const matched = dayMovs.filter((m) => {
             if (!matchesClearableBalanceColumn(m, columnKey, isSandbox)) return false;
