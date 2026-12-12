@@ -22599,7 +22599,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ### Escenario 618: Hotfix de Signo Kardex en `reconcile/route.ts` y Migración Completa de Recepción, Supervisor y Donaciones a Opción A (1x)
 - **Fecha:** 2026-12-11
-- **Estado:** `🟡 EN IMPLEMENTACIÓN`
+- **Estado:** `🟢 CERTIFICADO`
 - **Contexto:** La auditoría `/goldfish` de Bloque B detectó que `reconcile/route.ts` (`Col O2` `return_shortage` y `Col Q` `waste_damage`) insertaba `type: 'exit'` con `quantity: Math.abs(...)` positivo (sumando stock en vez de restar vía `trg_update_inventory_stock`), y que `recepcion/page.tsx` (4 llamadas), `recepcion/supervisor/page.tsx` (4 llamadas) y `SupervisorDonationsSubmodule.tsx` (1 llamada) seguían invocando `rpc('handle_inventory_movement')` (`2x` en entradas/transfers, `0x` en salidas).
 - **Contratos y Reglas:**
   1. **Hotfix `src/app/api/ops/devoluciones/reconcile/route.ts`:** `Col O2` (`return_shortage`) y `Col Q` (`waste_damage`) insertan `quantity: -Math.abs(...)` negativo en `type: 'exit'` con `status_from: 'available'`, `status_to: ''`.

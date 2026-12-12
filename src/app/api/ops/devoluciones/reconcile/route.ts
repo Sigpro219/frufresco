@@ -265,7 +265,7 @@ export async function POST(request: Request) {
       const { error: colO2Err } = await admin.from('inventory_movements').insert({
         product_id: targetProductId,
         warehouse_id: resolvedWarehouseId,
-        quantity: Math.abs(targetShortage),
+        quantity: -Math.abs(targetShortage),
         type: 'exit',
         status_from: 'available',
         status_to: '',
@@ -282,7 +282,7 @@ export async function POST(request: Request) {
       const { error: colQErr } = await admin.from('inventory_movements').insert({
         product_id: targetProductId,
         warehouse_id: resolvedWarehouseId,
-        quantity: Math.abs(targetWaste),
+        quantity: -Math.abs(targetWaste),
         type: 'exit',
         status_from: 'available',
         status_to: '',

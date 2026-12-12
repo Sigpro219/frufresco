@@ -418,17 +418,17 @@ export default function SupervisorDashboard() {
 
         // 2. Transfer stock from in_process to available
         // Call handle_inventory_movement using RPC
-        const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: targetProductId,
-          p_warehouse_id: warehouseId,
-          p_quantity: targetQty,
-          p_type: 'transfer',
-          p_status_from: 'in_process',
-          p_status_to: 'available',
-          p_notes: `Liberado de cuarentena por supervisor. Notas: ${notes || 'Sin observaciones'}`,
-          p_reference_type: 'purchase_reception',
-          p_reference_id: selectedQuarantine.id,
-          p_created_at: new Date().toISOString()
+        const { error: rpcErr } = await supabase.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: warehouseId,
+          quantity: Math.abs(targetQty),
+          type: 'transfer',
+          status_from: 'in_process',
+          status_to: 'available',
+          notes: `Liberado de cuarentena por supervisor. Notas: ${notes || 'Sin observaciones'}`,
+          reference_type: 'purchase_reception',
+          reference_id: selectedQuarantine.id,
+          created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -463,17 +463,17 @@ export default function SupervisorDashboard() {
         if (novRejErr) throw novRejErr;
 
         // 2. Discard/Exit from in_process stock
-        const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: targetProductId,
-          p_warehouse_id: warehouseId,
-          p_quantity: targetQty,
-          p_type: 'exit',
-          p_status_from: 'in_process',
-          p_status_to: '',
-          p_notes: `Rechazado en cuarentena. Notas: ${notes || 'Sin observaciones'}. Motivo: ${finalReason}`,
-          p_reference_type: 'purchase_reception',
-          p_reference_id: selectedQuarantine.id,
-          p_created_at: new Date().toISOString()
+        const { error: rpcErr } = await supabase.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: warehouseId,
+          quantity: -Math.abs(targetQty),
+          type: 'exit',
+          status_from: 'in_process',
+          status_to: '',
+          notes: `Rechazado en cuarentena. Notas: ${notes || 'Sin observaciones'}. Motivo: ${finalReason}`,
+          reference_type: 'purchase_reception',
+          reference_id: selectedQuarantine.id,
+          created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -593,17 +593,17 @@ export default function SupervisorDashboard() {
         if (dErr) throw dErr;
 
         // 2. Transfer excess quantity from in_process to available
-        const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: targetProductId,
-          p_warehouse_id: warehouseId,
-          p_quantity: targetExcessQty,
-          p_type: 'transfer',
-          p_status_from: 'in_process',
-          p_status_to: 'available',
-          p_notes: `Excedente autorizado por supervisor: +${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
-          p_reference_type: 'purchase_reception',
-          p_reference_id: selectedDiscrepancy.purchase_id,
-          p_created_at: new Date().toISOString()
+        const { error: rpcErr } = await supabase.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: warehouseId,
+          quantity: Math.abs(targetExcessQty),
+          type: 'transfer',
+          status_from: 'in_process',
+          status_to: 'available',
+          notes: `Excedente autorizado por supervisor: +${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
+          reference_type: 'purchase_reception',
+          reference_id: selectedDiscrepancy.purchase_id,
+          created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;
@@ -634,17 +634,17 @@ export default function SupervisorDashboard() {
         if (dErr) throw dErr;
 
         // 2. Discard/Exit excess quantity from in_process stock
-        const { error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-          p_product_id: targetProductId,
-          p_warehouse_id: warehouseId,
-          p_quantity: targetExcessQty,
-          p_type: 'exit',
-          p_status_from: 'in_process',
-          p_status_to: '',
-          p_notes: `Excedente rechazado por supervisor: -${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
-          p_reference_type: 'purchase_reception',
-          p_reference_id: selectedDiscrepancy.purchase_id,
-          p_created_at: new Date().toISOString()
+        const { error: rpcErr } = await supabase.from('inventory_movements').insert({
+          product_id: targetProductId,
+          warehouse_id: warehouseId,
+          quantity: -Math.abs(targetExcessQty),
+          type: 'exit',
+          status_from: 'in_process',
+          status_to: '',
+          notes: `Excedente rechazado por supervisor: -${excessQty} ${selectedDiscrepancy.product.unit_of_measure}. Notas: ${notes}`,
+          reference_type: 'purchase_reception',
+          reference_id: selectedDiscrepancy.purchase_id,
+          created_at: new Date().toISOString()
         });
 
         if (rpcErr) throw rpcErr;

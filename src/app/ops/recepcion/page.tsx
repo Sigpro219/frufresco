@@ -583,33 +583,33 @@ export default function ReceptionPage() {
                 if (receivedQty > expected) {
                     const excessQty = parseFloat((receivedQty - expected).toFixed(2));
 
-                    // 2a. Expected quantity goes to active inventory (available/in_process)
-                    const { error: movExpectedErr } = await supabase.rpc('handle_inventory_movement', {
-                        p_product_id: targetProductId,
-                        p_warehouse_id: warehouseData.id,
-                        p_quantity: toTargetMass(expected),
-                        p_type: 'entry',
-                        p_status_from: '',
-                        p_status_to: statusTo,
-                        p_notes: `Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- OK (Cantidad Esperada)${originTag}`,
-                        p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id,
-                        p_created_at: new Date().toISOString()
+                    // 2a. Expected quantity goes to active inventory (available/in_process) - Opción A 1x
+                    const { error: movExpectedErr } = await supabase.from('inventory_movements').insert({
+                        product_id: targetProductId,
+                        warehouse_id: warehouseData.id,
+                        quantity: Math.abs(toTargetMass(expected)),
+                        type: 'entry',
+                        status_from: '',
+                        status_to: statusTo,
+                        notes: `Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- OK (Cantidad Esperada)${originTag}`,
+                        reference_type: 'purchase_reception',
+                        reference_id: selectedItem.id,
+                        created_at: new Date().toISOString()
                     });
                     if (movExpectedErr) throw movExpectedErr;
 
-                    // 2b. Excess quantity goes to quarantine (in_process)
-                    const { error: movExcessErr } = await supabase.rpc('handle_inventory_movement', {
-                        p_product_id: targetProductId,
-                        p_warehouse_id: warehouseData.id,
-                        p_quantity: toTargetMass(excessQty),
-                        p_type: 'entry',
-                        p_status_from: '',
-                        p_status_to: 'in_process',
-                        p_notes: `[Excedente: +${excessQty} ${selectedItem.product.unit_of_measure}] Pendiente de aprobación por supervisor${originTag}`,
-                        p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id,
-                        p_created_at: new Date().toISOString()
+                    // 2b. Excess quantity goes to quarantine (in_process) - Opción A 1x
+                    const { error: movExcessErr } = await supabase.from('inventory_movements').insert({
+                        product_id: targetProductId,
+                        warehouse_id: warehouseData.id,
+                        quantity: Math.abs(toTargetMass(excessQty)),
+                        type: 'entry',
+                        status_from: '',
+                        status_to: 'in_process',
+                        notes: `[Excedente: +${excessQty} ${selectedItem.product.unit_of_measure}] Pendiente de aprobación por supervisor${originTag}`,
+                        reference_type: 'purchase_reception',
+                        reference_id: selectedItem.id,
+                        created_at: new Date().toISOString()
                     });
                     if (movExcessErr) throw movExcessErr;
 
@@ -623,34 +623,34 @@ export default function ReceptionPage() {
                     }]);
                     if (discrepancyError) throw discrepancyError;
                 } else {
-                    // Normal or partial reception without excess
-                    const { error: movNormalErr } = await supabase.rpc('handle_inventory_movement', {
-                        p_product_id: targetProductId,
-                        p_warehouse_id: warehouseData.id,
-                        p_quantity: toTargetMass(receivedQty),
-                        p_type: 'entry',
-                        p_status_from: '',
-                        p_status_to: statusTo,
-                        p_notes: `${notePrefix}Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'OK'}${originTag}`,
-                        p_reference_type: 'purchase_reception',
-                        p_reference_id: selectedItem.id,
-                        p_created_at: new Date().toISOString()
+                    // Normal or partial reception without excess - Opción A 1x
+                    const { error: movNormalErr } = await supabase.from('inventory_movements').insert({
+                        product_id: targetProductId,
+                        warehouse_id: warehouseData.id,
+                        quantity: Math.abs(toTargetMass(receivedQty)),
+                        type: 'entry',
+                        status_from: '',
+                        status_to: statusTo,
+                        notes: `${notePrefix}Ingreso por recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'OK'}${originTag}`,
+                        reference_type: 'purchase_reception',
+                        reference_id: selectedItem.id,
+                        created_at: new Date().toISOString()
                     });
                     if (movNormalErr) throw movNormalErr;
                 }
             } else {
-                // Record absolute rejection in inventory movements with quantity 0
-                const { error: movRejErr } = await supabase.rpc('handle_inventory_movement', {
-                    p_product_id: targetProductId,
-                    p_warehouse_id: warehouseData.id,
-                    p_quantity: 0,
-                    p_type: 'entry',
-                    p_status_from: '',
-                    p_status_to: 'rejected',
-                    p_notes: `Rechazo en recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'Motivo no especificado'}${originTag}`,
-                    p_reference_type: 'purchase_reception',
-                    p_reference_id: selectedItem.id,
-                    p_created_at: new Date().toISOString()
+                // Record absolute rejection in inventory movements with quantity 0 - Opción A 1x
+                const { error: movRejErr } = await supabase.from('inventory_movements').insert({
+                    product_id: targetProductId,
+                    warehouse_id: warehouseData.id,
+                    quantity: 0,
+                    type: 'entry',
+                    status_from: '',
+                    status_to: 'rejected',
+                    notes: `Rechazo en recepción: ${selectedItem.variant_label ? `(${selectedItem.variant_label}) ` : ''}- ${finalReason || 'Motivo no especificado'}${originTag}`,
+                    reference_type: 'purchase_reception',
+                    reference_id: selectedItem.id,
+                    created_at: new Date().toISOString()
                 });
                 if (movRejErr) throw movRejErr;
             }

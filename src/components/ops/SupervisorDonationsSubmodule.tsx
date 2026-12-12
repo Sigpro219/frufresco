@@ -253,7 +253,12 @@ export default function SupervisorDonationsSubmodule({
 
         setSubmitting(true);
         try {
-            const { data: whData, error: whErr } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
+            const { data: whData, error: whErr } = await supabase
+                .from('warehouses')
+                .select('id')
+                .order('id', { ascending: true })
+                .limit(1)
+                .maybeSingle();
             const warehouseId = whData?.id;
             if (whErr || !warehouseId) {
                 throw new Error(whErr?.message || 'No se encontró bodega activa para registrar donaciones.');
@@ -265,27 +270,20 @@ export default function SupervisorDonationsSubmodule({
                     : '';
                 const donationNotes = `[DONACIÓN AUTORIZADA POR SUPERVISOR DE PLANTA: ${resolvedSupervisorName} (${effectiveRole})] Entidad: ${recipientEntity} | Cant: ${line.quantity} ${line.uom} (Kardex: ${line.targetMass} ${line.targetUom})${originTag} | Foto Producto: ${line.productPhotoUrl || 'Adjunta'} | Doc Soporte: ${supportDocUrl}` + (notes ? ` | Obs: ${notes}` : '');
 
-                const { data: movementId, error: rpcErr } = await supabase.rpc('handle_inventory_movement', {
-                    p_product_id: line.targetProductId,
-                    p_warehouse_id: warehouseId,
-                    p_quantity: Math.abs(line.targetMass),
-                    p_type: 'exit',
-                    p_status_from: 'available',
-                    p_status_to: '',
-                    p_notes: donationNotes,
-                    p_reference_type: 'food_bank',
-                    p_reference_id: null,
-                    p_created_at: new Date().toISOString(),
+                const { error: movErr } = await supabase.from('inventory_movements').insert({
+                    product_id: line.targetProductId,
+                    warehouse_id: warehouseId,
+                    quantity: -Math.abs(line.targetMass),
+                    type: 'exit',
+                    status_from: 'available',
+                    status_to: '',
+                    notes: donationNotes,
+                    reference_type: 'food_bank',
+                    reference_id: null,
+                    evidence_url: supportDocUrl,
+                    created_at: new Date().toISOString(),
                 });
-                if (rpcErr) throw rpcErr;
-
-                if (movementId && supportDocUrl) {
-                    const { error: evErr } = await supabase
-                        .from('inventory_movements')
-                        .update({ evidence_url: supportDocUrl })
-                        .eq('id', movementId);
-                    if (evErr) throw evErr;
-                }
+                if (movErr) throw movErr;
             }
 
             const donatedCount = lines.length;
