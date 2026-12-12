@@ -188,6 +188,12 @@ export async function POST(request: Request) {
             { status: 409 }
           );
         }
+        if (errBlob.includes('uq_red_box_open_billing_return') || errBlob.includes('billing_return_id')) {
+          return NextResponse.json(
+            { error: 'Ya existe una Caja Roja abierta para esta devolución.' },
+            { status: 409 }
+          );
+        }
         continue;
       }
       break;

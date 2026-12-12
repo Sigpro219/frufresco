@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase';
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
 import { verifyRedBoxStaff } from '@/lib/ops/redBoxAuth';
 import {
+  computePartialRefundAmount,
   EVIDENCE_AND_RCA_REQUIRED_ACTIONS,
   isValidRedBoxTransition,
   RedBoxStage,
@@ -226,13 +227,32 @@ export async function POST(
 
     // Registrar novedad en provider_novelties si se devuelve a proveedor con purchase_id
     if (action === 'returned_provider' && current.purchase_id) {
+      const { data: purchaseRow } = await admin
+        .from('purchases')
+        .select('task_id, unit_cost, total_cost, quantity')
+        .eq('id', current.purchase_id)
+        .maybeSingle();
+
+      const retQty = Number(current.quantity || 0);
+      const { unitCost, refundAmount } = computePartialRefundAmount({
+        returnedQty: retQty,
+        purchaseUnitCost: purchaseRow?.unit_cost,
+        purchaseTotalCost: purchaseRow?.total_cost,
+        purchaseQuantity: purchaseRow?.quantity,
+      });
+
       const { error: novErr } = await admin.from('provider_novelties').insert({
+        task_id: purchaseRow?.task_id || null,
         purchase_id: current.purchase_id,
         provider_id: current.provider_id || null,
         product_id: current.product_id,
+        red_box_id: redBoxId,
         novelty_type: 'rejection',
-        quantity: Number(current.quantity || 0),
+        quantity: retQty,
         unit: current.unit || 'Kg',
+        unit_cost: unitCost,
+        refund_amount: refundAmount,
+        settlement_status: 'pending',
         reason: resolvedRcaL2 || resolvedRcaL1 || current.reason || 'calidad_fuera_estandar',
         description: notes || `Caja Roja ${current.red_box_code}`,
         evidence_url: resolvedEvidenceUrl,

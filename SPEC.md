@@ -22636,3 +22636,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - `wasAlreadyRejected` incluye `['rejected', 'received_rejected']` para no descontar `procurement_tasks.total_purchased` dos veces.
      - Cuando `prevPurchaseRow?.status === 'received_rejected'`, conserva `status: 'received_rejected'` actualizando únicamente `voided_at` y `void_reason`.
 - **Golden Cases:** `GC-619-1..10` (transfer 1x vía Caja Roja Opción B, 409 idempotente, reversión rojo→verde con `voided` vs bloqueo cerrado, cero PQR `producto_agotado_plaza` en picking rojo, Donar Col X con foto obligatoria y suma válida, `received_rejected` sin doble descuento ni pisado de status, y migración compensatoria `in_process < 0` neutral).
+
+### Escenario 620: Descongelamiento UI Caja Roja (`RED_BOX_UI_FROZEN = false`), Reembolso Parcial a Proveedor y Puente Devoluciones
+- **Fecha:** 2026-12-11
+- **Estado:** 🟢 CERTIFICADO
+- **Contexto:** Etapa final de acoplamiento Caja Roja (`Escenario 614` / `619`), resolviendo los 4 bloqueos levantados por Goldfish Modo 1 antes de activar la UI en `/ops/*`.
+- **Contratos y Reglas:**
+  1. **Migración Expand-Only ([`20261211180000_escenario_620_red_box_partial_refund_and_billing_return_uq.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261211180000_escenario_620_red_box_partial_refund_and_billing_return_uq.sql)):**
+     - Índice único parcial `uq_red_box_open_billing_return` en `public.red_box_items (billing_return_id) WHERE status = 'open_quarantine' AND billing_return_id IS NOT NULL`.
+     - Columnas aditivas en `public.provider_novelties`: `red_box_id`, `unit_cost`, `refund_amount`, `settlement_status` (`pending | settled_cash | settled_credit | dismissed`), `settled_at`, `settled_by`.
+  2. **Drawer & Modal Caja Roja (`RedBoxDrawerButton.tsx` + `SendToRedBoxModal.tsx`):**
+     - `RED_BOX_UI_FROZEN = false`.
+     - Incluye botones para todas las disposiciones (`donated`, `scrapped_cleaning`, `scrapped_merma`, `cleared_ok`, `replacement_triggered`, `returned_provider`).
+     - Para `EVIDENCE_AND_RCA_REQUIRED_ACTIONS`, abre modal de cierre que exige foto (`evidenceUrl` subida a Storage), `rcaCategoryL1`, `rcaCategoryL2` y `imputedResponsible` (`src/lib/rcaTaxonomy.ts`) antes de llamar `POST /api/ops/red-box/[id]/transition`.
+     - Muestra banner de error visible ante `!res.ok` (`400`/`409`), envía `Authorization: Bearer` y propaga `orderId`, `orderItemId`, `purchaseId`, `providerId`, `warehouseId`, `billingReturnId`, `pqrId` e `isSandbox`.
+  3. **Reembolso Parcial `returned_provider` ([`transition/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/red-box/%5Bid%5D/transition/route.ts) + [`settle-novelty/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/compras/settle-novelty/route.ts) + [`ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx)):**
+     - `transition/route.ts` calcula `unit_cost` y `refund_amount = ROUND(quantity * unit_cost, 2)` desde `purchases` e inserta `provider_novelties` con `task_id`, `red_box_id`, `settlement_status: 'pending'`.
+     - `POST /api/ops/compras/settle-novelty` liquida parcialmente (`settled_cash` / `settled_credit`) con bloqueo optimista (`WHERE id = ... AND settlement_status = 'pending'`) sin mutar `purchases.voided_at`.
+     - En `ops/compras/page.tsx`, evita solapamiento con el botón `"Subir"` (`bottom: '5.5rem'`) y muestra el panel de reembolsos parciales Caja Roja pendientes.
+  4. **Puente Idempotente Devoluciones → Caja Roja ([`red-box/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/red-box/route.ts) + [`ops/devoluciones/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/devoluciones/page.tsx)):**
+     - `red-box/route.ts` retorna `409 Conflict` ante colisión `23505` en `uq_red_box_open_billing_return`.
+     - `ops/devoluciones/page.tsx` monta `<RedBoxDrawerButton stage="devoluciones" />` y acción para escalar un retorno pendiente a Caja Roja (`originStage: 'devoluciones'`, `billingReturnId`, `quarantineFromAvailableStock: false`).
+- **Golden Cases:** `GC-620-1` (cierre con foto + RCA obligatorio), `GC-620-2` (error visible `400`/`409` en Drawer), `GC-620-3` (reembolso parcial `cantidad × unit_cost` sin `voided_at` total), `GC-620-4` (puente `devoluciones` con `quarantine_applied = false` y `409` en duplicado), `GC-620-5` (cero solapamiento con `"Subir"` en `/ops/compras`).

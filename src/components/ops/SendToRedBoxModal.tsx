@@ -31,7 +31,10 @@ interface SendToRedBoxModalProps {
   purchaseId?: string | null;
   providerId?: string | null;
   warehouseId?: string | null;
+  billingReturnId?: string | null;
+  pqrId?: string | null;
   quarantineFromAvailableStock?: boolean;
+  isSandbox?: boolean;
   onClose: () => void;
   onSuccess?: (item: Record<string, unknown>) => void;
 }
@@ -48,7 +51,10 @@ export default function SendToRedBoxModal({
   purchaseId,
   providerId,
   warehouseId,
+  billingReturnId,
+  pqrId,
   quarantineFromAvailableStock,
+  isSandbox,
   onClose,
   onSuccess,
 }: SendToRedBoxModalProps) {
@@ -136,9 +142,13 @@ export default function SendToRedBoxModal({
     setSubmitting(true);
     setErrorMsg(null);
     try {
+      const { data: { session } } = await supabase.auth.getSession();
       const res = await fetch('/api/ops/red-box', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
         body: JSON.stringify({
           productId,
           quantity: qtyNum,
@@ -152,12 +162,15 @@ export default function SendToRedBoxModal({
           purchaseId: purchaseId || null,
           providerId: providerId || null,
           warehouseId: warehouseId || null,
+          billingReturnId: billingReturnId || null,
+          pqrId: pqrId || null,
           quarantineFromAvailableStock: quarantineStock,
+          isSandbox: Boolean(isSandbox),
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setErrorMsg(json?.error || 'Error enviando a Caja Roja.');
+        setErrorMsg(json?.error || `Error enviando a Caja Roja (HTTP ${res.status}).`);
         return;
       }
       onSuccess?.(json.item);

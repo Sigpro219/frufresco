@@ -274,3 +274,29 @@ export function computeRedBoxDispositionBreakdown(
     providerRecoveryRatePct,
   };
 }
+
+/**
+ * Calcula costo unitario y monto de reembolso parcial para devoluciones a proveedor
+ * originadas en Caja Roja (sin anular la compra completa con voided_at).
+ */
+export function computePartialRefundAmount(params: {
+  returnedQty: number;
+  purchaseUnitCost?: number | null;
+  purchaseTotalCost?: number | null;
+  purchaseQuantity?: number | null;
+}): { unitCost: number; refundAmount: number } {
+  const retQty = Math.max(0, Number(params.returnedQty || 0));
+  const explicitUnit = Number(params.purchaseUnitCost || 0);
+  const purQty = Number(params.purchaseQuantity || 0);
+  const purTotal = Number(params.purchaseTotalCost || 0);
+
+  const unitCost =
+    explicitUnit > 0
+      ? explicitUnit
+      : purQty > 0 && purTotal > 0
+        ? Math.round((purTotal / purQty) * 100) / 100
+        : 0;
+
+  const refundAmount = Math.round(retQty * unitCost * 100) / 100;
+  return { unitCost, refundAmount };
+}

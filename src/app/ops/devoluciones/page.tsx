@@ -23,6 +23,8 @@ import {
 } from 'lucide-react';
 import { CATEGORY_MAP } from '@/lib/constants';
 import { getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import RedBoxDrawerButton from '@/components/ops/RedBoxDrawerButton';
+import { isSandboxMode } from '@/lib/sandboxGuard';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 
@@ -114,6 +116,7 @@ export default function OpsDevolucionesPage() {
     const [donateQty, setDonateQty] = useState<string>('0');
     const [donationEvidenceUrl, setDonationEvidenceUrl] = useState<string>('');
     const [uploadingDonationPhoto, setUploadingDonationPhoto] = useState<boolean>(false);
+    const [escalatingRedBox, setEscalatingRedBox] = useState<boolean>(false);
     const [cratesReturned, setCratesReturned] = useState<string>('0');
     const [inspectorNotes, setInspectorNotes] = useState<string>('');
 
@@ -331,6 +334,55 @@ export default function OpsDevolucionesPage() {
         setDonateQty('0');
         setDonationEvidenceUrl('');
         setInspectorNotes(item.reason || '');
+    };
+
+    const handleEscalateReturnToRedBox = async () => {
+        if (!selectedReturnId || !selectedProductId || numReported <= 0) {
+            setFeedbackBanner({ type: 'error', message: 'Selecciona primero una devolución pendiente para escalar a Caja Roja.' });
+            return;
+        }
+        setEscalatingRedBox(true);
+        setFeedbackBanner(null);
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const res = await fetch('/api/ops/red-box', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                    productId: selectedProductId,
+                    quantity: numReported,
+                    originStage: 'devoluciones',
+                    reason: 'calidad_fuera_estandar',
+                    notes: inspectorNotes.trim() || `Escalamiento desde Devoluciones (${orderReferenceText || 'Retorno'})`,
+                    orderId: selectedOrderId || null,
+                    billingReturnId: selectedReturnId,
+                    quarantineFromAvailableStock: false,
+                    isSandbox: isSandboxMode(),
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (res.status === 409) {
+                setFeedbackBanner({ type: 'success', message: json?.error || 'Esta devolución ya tiene un ticket abierto en Caja Roja.' });
+                return;
+            }
+            if (!res.ok) {
+                throw new Error(json?.error || `HTTP ${res.status}`);
+            }
+            setFeedbackBanner({
+                type: 'success',
+                message: `Retorno escalado a Caja Roja (${String(json?.item?.red_box_code || 'CR')}) hacia Compras.`,
+            });
+        } catch (err: unknown) {
+            setFeedbackBanner({
+                type: 'error',
+                message: `Error escalando a Caja Roja: ${err instanceof Error ? err.message : 'Error de red'}`,
+            });
+        } finally {
+            setEscalatingRedBox(false);
+        }
     };
 
     const handleSaveReconciliation = async (e: React.FormEvent) => {
@@ -1194,6 +1246,9 @@ export default function OpsDevolucionesPage() {
                                 <span>Col O: +{numReported.toFixed(2)}</span>
                                 <span style={{ color: '#EF4444' }}>Col O2 (Faltante): -{numShortageColO2.toFixed(2)}</span>
                                 <span style={{ color: '#F59E0B' }}>Col Q (Desperdicio): -{numWaste.toFixed(2)}</span>
+                                {numDonate > 0 && (
+                                    <span style={{ color: '#A78BFA' }}>Col X (Donación): -{numDonate.toFixed(2)}</span>
+                                )}
                                 <span style={{ color: '#10B981', fontWeight: 900 }}>
                                     = Neto Apto: +{numApprovedNetReentry.toFixed(2)}
                                 </span>
@@ -1218,8 +1273,33 @@ export default function OpsDevolucionesPage() {
                                 }}
                             >
                                 <PackageCheck size={18} />
-                                {saving ? 'Guardando Conciliación...' : 'Confirmar e Inyectar a Sábana D+1 (Cols O, O2 y Q)'}
+                                {saving ? 'Guardando Conciliación...' : 'Confirmar e Inyectar a Sábana D+1 (Cols O, O2, Q y X)'}
                             </button>
+
+                            {selectedReturnId && (
+                                <button
+                                    type="button"
+                                    onClick={handleEscalateReturnToRedBox}
+                                    disabled={escalatingRedBox || saving}
+                                    style={{
+                                        height: '42px',
+                                        borderRadius: '12px',
+                                        backgroundColor: 'rgba(239, 68, 68, 0.12)',
+                                        color: '#FCA5A5',
+                                        border: '1px solid rgba(239, 68, 68, 0.45)',
+                                        fontWeight: 800,
+                                        fontSize: '0.82rem',
+                                        cursor: escalatingRedBox ? 'not-allowed' : 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: '8px'
+                                    }}
+                                >
+                                    <AlertTriangle size={15} />
+                                    {escalatingRedBox ? 'Escalando a Caja Roja...' : 'Escalar Falla de Proveedor a Caja Roja'}
+                                </button>
+                            )}
                         </form>
                     </div>
 
@@ -1390,6 +1470,14 @@ export default function OpsDevolucionesPage() {
                 </>
                 )}
             </div>
+            <RedBoxDrawerButton
+                stage="devoluciones"
+                billingReturnId={selectedReturnId}
+                orderId={selectedOrderId || null}
+                quarantineDefault={false}
+                floating
+                floatingBottom="3.5rem"
+            />
         </div>
     );
 }

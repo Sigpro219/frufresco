@@ -194,6 +194,7 @@ export default function ProcurementPage() {
   const [tasks, setTasks] = useState<ProcurementTask[]>([]);
   const [taskPurchases, setTaskPurchases] = useState<any[]>([]);
   const [novelties, setNovelties] = useState<any[]>([]);
+  const [settlingNoveltyId, setSettlingNoveltyId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [isConsolidating, setIsConsolidating] = useState(false);
   const [selectedTask, setSelectedTask] = useState<ProcurementTask | null>(
@@ -1527,6 +1528,34 @@ export default function ProcurementPage() {
       showToast("Error reportando diferencia: " + (err?.message || err), "error");
     } finally {
       setCashActionLoading(false);
+    }
+  };
+
+  const handleSettleRedBoxNovelty = async (
+    noveltyId: string,
+    settlementStatus: 'settled_cash' | 'settled_credit'
+  ) => {
+    setSettlingNoveltyId(noveltyId);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/ops/compras/settle-novelty', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+        },
+        body: JSON.stringify({ noveltyId, settlementStatus }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(json?.error || `Error liquidando reembolso parcial (HTTP ${res.status})`);
+        return;
+      }
+      setNovelties((prev) => prev.filter((n) => n.id !== noveltyId));
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : 'Error de red liquidando reembolso parcial.');
+    } finally {
+      setSettlingNoveltyId(null);
     }
   };
 
@@ -6191,7 +6220,7 @@ export default function ProcurementPage() {
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           style={{
             position: 'fixed',
-            bottom: '5.25rem',
+            bottom: '7.5rem',
             right: '1.1rem',
             zIndex: 90,
             minHeight: '44px',
@@ -6213,7 +6242,59 @@ export default function ProcurementPage() {
           <span>Subir</span>
         </button>
       )}
-      <RedBoxDrawerButton stage="compras" allowCreate={false} floating />
+      {novelties.filter((n) => n.red_box_id && (n.settlement_status || 'pending') === 'pending').length > 0 && (
+        <div
+          className="no-print"
+          style={{
+            position: 'fixed',
+            bottom: '3.5rem',
+            left: '1rem',
+            zIndex: 85,
+            maxWidth: '380px',
+            backgroundColor: 'var(--ops-surface)',
+            border: '1.5px solid #F59E0B',
+            borderRadius: '14px',
+            padding: '0.75rem 0.9rem',
+            boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '0.5rem',
+          }}
+        >
+          <div style={{ fontSize: '0.74rem', fontWeight: 900, color: '#FBBF24' }}>
+            Reembolsos Parciales Caja Roja ({novelties.filter((n) => n.red_box_id && (n.settlement_status || 'pending') === 'pending').length})
+          </div>
+          {novelties
+            .filter((n) => n.red_box_id && (n.settlement_status || 'pending') === 'pending')
+            .slice(0, 3)
+            .map((nov: any) => (
+              <div key={nov.id} style={{ fontSize: '0.72rem', borderTop: '1px solid var(--ops-border)', paddingTop: '0.4rem', display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                <div style={{ fontWeight: 800, color: 'var(--ops-text)' }}>
+                  {nov.description || 'Devolución Caja Roja'} · {nov.quantity} {nov.unit || 'Kg'} · ${Number(nov.refund_amount || 0).toLocaleString('es-CO')}
+                </div>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    disabled={settlingNoveltyId === nov.id}
+                    onClick={() => void handleSettleRedBoxNovelty(nov.id, 'settled_cash')}
+                    style={{ flex: 1, padding: '0.3rem 0.5rem', borderRadius: '7px', border: 'none', backgroundColor: '#10B981', color: '#031810', fontWeight: 900, fontSize: '0.68rem', cursor: 'pointer' }}
+                  >
+                    Efectivo
+                  </button>
+                  <button
+                    type="button"
+                    disabled={settlingNoveltyId === nov.id}
+                    onClick={() => void handleSettleRedBoxNovelty(nov.id, 'settled_credit')}
+                    style={{ flex: 1, padding: '0.3rem 0.5rem', borderRadius: '7px', border: '1px solid var(--ops-border)', backgroundColor: 'var(--ops-bg)', color: 'var(--ops-text)', fontWeight: 800, fontSize: '0.68rem', cursor: 'pointer' }}
+                  >
+                    Nota Crédito
+                  </button>
+                </div>
+              </div>
+            ))}
+        </div>
+      )}
+      <RedBoxDrawerButton stage="compras" allowCreate={false} floating floatingBottom="3.5rem" />
     </div>
   );
 }
