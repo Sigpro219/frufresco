@@ -1532,7 +1532,7 @@ export default function ProcurementPage() {
 
   const isPurchaseResolvableForCancel = (p: any): boolean => {
     if (!p || p.voided_at) return false;
-    if (['received_ok', 'received_partial', 'received_rejected'].includes(p.status || '')) return false;
+    if (['received_ok', 'received_partial'].includes(p.status || '')) return false;
     if (p.status === 'rejected' && String(p.rejection_reason || '').includes('[COQ_ESCALADO]')) return false;
     return true;
   };
@@ -1567,7 +1567,8 @@ export default function ProcurementPage() {
         .select('status')
         .eq('id', purchase.id)
         .maybeSingle();
-      const wasAlreadyRejected = prevPurchaseRow?.status === 'rejected';
+      const prevStatus = String(prevPurchaseRow?.status || '');
+      const wasAlreadyRejected = ['rejected', 'received_rejected'].includes(prevStatus);
 
       const nowIso = new Date().toISOString();
       let voidedDispatchId: string | null = null;
@@ -1579,7 +1580,7 @@ export default function ProcurementPage() {
         const { data: updRow, error: uErr } = await supabase
           .from('purchases')
           .update({
-            status: 'rejected',
+            ...(prevStatus === 'received_rejected' ? {} : { status: 'rejected' }),
             voided_at: nowIso,
             void_reason: voidReason,
           })
@@ -3927,7 +3928,7 @@ export default function ProcurementPage() {
                                   }}
                                 >
                                   <RotateCcw size={12} />
-                                  {purchase.status === 'rejected' ? 'Liquidar Rechazo' : 'Devolver / Anular'}
+                                  {purchase.status === 'rejected' || purchase.status === 'received_rejected' ? 'Liquidar Rechazo' : 'Devolver / Anular'}
                                 </button>
                               )}
                             </div>

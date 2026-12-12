@@ -16,7 +16,8 @@ export type RedBoxStatus =
   | 'scrapped_merma'
   | 'cleaned_waste'
   | 'cleared_ok'
-  | 'donated';
+  | 'donated'
+  | 'voided';
 
 export type RedBoxReason =
   | 'calidad_fuera_estandar'
@@ -33,7 +34,8 @@ export type RedBoxAction =
   | 'scrapped_merma'
   | 'scrapped_cleaning'
   | 'cleared_ok'
-  | 'donated';
+  | 'donated'
+  | 'voided';
 
 export type RedBoxImputedResponsible =
   | 'proveedor'
@@ -63,6 +65,7 @@ export interface CreateRedBoxInput {
   billingReturnId?: string | null;
   pqrId?: string | null;
   quarantineFromAvailableStock?: boolean;
+  isSandbox?: boolean;
 }
 
 export interface TransitionRedBoxInput {
@@ -73,6 +76,7 @@ export interface TransitionRedBoxInput {
   rcaCategoryL1?: string | null;
   rcaCategoryL2?: string | null;
   imputedResponsible?: RedBoxImputedResponsible | null;
+  isSandbox?: boolean;
 }
 
 export interface RedBoxDispositionBreakdown {
@@ -116,6 +120,7 @@ export const RED_BOX_STATUS_LABELS: Record<RedBoxStatus, string> = {
   cleaned_waste: 'Basura / Descapote (Col R)',
   cleared_ok: 'Liberado OK',
   donated: 'Donado (Banco de Alimentos)',
+  voided: 'Anulado (Revertido)',
 };
 
 export const UPSTREAM_STAGE_MAP: Record<RedBoxStage, RedBoxStage[]> = {
@@ -137,6 +142,7 @@ export const CLOSING_ACTIONS: RedBoxAction[] = [
   'scrapped_cleaning',
   'cleared_ok',
   'donated',
+  'voided',
 ];
 
 /**
@@ -167,6 +173,8 @@ export function resolveTransitionOutcome(
       return { status: 'cleared_ok', currentStage: 'cerrado', isClosed: true };
     case 'donated':
       return { status: 'donated', currentStage: 'cerrado', isClosed: true };
+    case 'voided':
+      return { status: 'voided', currentStage: 'cerrado', isClosed: true };
     case 'created':
     case 'escalated_upstream':
     default:

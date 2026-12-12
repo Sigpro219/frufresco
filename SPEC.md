@@ -22609,3 +22609,30 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - `src/components/ops/SupervisorDonationsSubmodule.tsx`: ordena `warehouses` por `id ASC` y reemplaza `rpc('handle_inventory_movement')` por `INSERT` directo `type: 'exit'`, `status_from: 'available'`, `status_to: ''`, `quantity: -Math.abs(line.targetMass)`, `reference_type: 'food_bank'`, `evidence_url: supportDocUrl`.
 - **Golden Cases:** `GC-618-1` (`reconcile` Col O2/Q resta 1x en `available`), `GC-618-2` (`recepcion` suma 1x, nunca 2x), `GC-618-3` (`supervisor` libera 1x y rechaza `-1x` en `in_process`), `GC-618-4` (`SupervisorDonationsSubmodule` descuenta `-1x` de `available` con `evidence_url`).
 - **Criterios de Aceptación:** `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test`, verificación SQL en Sandbox (`1x` exacto en entrada/transfer/exit) y certificación `/goldfish` Modo 2.
+
+### Escenario 619: Acoplamiento Backend OPS ↔ Caja Roja (Opción B Picking, Donar Col X Devoluciones, `received_rejected` Compras y Saneamiento `in_process`)
+- **Fecha:** 2026-12-11
+- **Estado:** 🟢 CERTIFICADO
+- **Contexto:** Primera etapa de integración de Fase 2 tras el `Escenario 614` (Caja Roja) y el dictamen Goldfish Modo 1. Mantiene `RED_BOX_UI_FROZEN = true` hasta completar la captura de evidencia/RCA en el Drawer (`Escenario 620`), y deja `status_to: 'returned'` y la liquidación parcial `returned_provider` en **PARKING LOT**.
+- **Contratos y Reglas:**
+  1. **Migración Expand-Only ([`20261211170000_escenario_619_red_box_voided_and_in_process_reconciliation.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261211170000_escenario_619_red_box_voided_and_in_process_reconciliation.sql)):**
+     - Amplía `red_box_items_status_check` y `red_box_transitions_action_check` agregando `'voided'`.
+     - Compensa saldos negativos históricos en `inventory_stocks` con `status = 'in_process' AND quantity < 0` mediante `type: 'entry'`, `status_from: ''`, `status_to: 'in_process'`, `quantity: +ABS(quantity)`, `reference_type: 'red_box_legacy_in_process_reconciliation'` (idempotente con `NOT EXISTS`, neutral en Balance Diario).
+  2. **Anulación (`voided`) y Aislamiento Sandbox en Motor Caja Roja (`redBoxEngine.ts`, `red-box/route.ts`, `red-box/[id]/transition/route.ts`):**
+     - `RedBoxStatus` y `RedBoxAction` incorporan `'voided'`; `isValidRedBoxTransition` permite `action: 'voided'` hacia `toStage: 'cerrado'` cuando `currentStage !== 'cerrado'`.
+     - En `transition/route.ts`, `action === 'voided'` con `quarantine_applied && warehouse_id` revierte `in_process → available` vía `INSERT` `1x` (`reference_type: 'red_box_voided'` o `'sandbox_red_box_voided'`).
+     - `CreateRedBoxInput` y `TransitionRedBoxInput` aceptan `isSandbox?: boolean`; cuando `isSandbox === true`, usan prefijo `sandbox_` en `reference_type` de `inventory_movements` para no contaminar Col G2/Q/R/X de producción.
+  3. **Picking Botón Rojo → Caja Roja Opción B ([`usePickingCockpitData.ts`](file:///c:/Projects/frufresco/src/hooks/usePickingCockpitData.ts)):**
+     - Picking deja de escribir un `transfer` manual de `available → in_process` y delega 100% en `POST /api/ops/red-box` (`originStage: 'alistar'`, `orderId`, `orderItemId`, `quarantineFromAvailableStock: true`, `isSandbox`).
+     - Trata `HTTP 409` (`uq_red_box_open_order_item`) como éxito idempotente; otros fallos muestran toast `warning`.
+     - Cuando `qualityStatus === 'red'`, Picking **no** inserta PQR de `"producto_agotado_plaza"`.
+     - Reversión `red → green/yellow`: consulta `red_box_items` por `order_item_id`; si existe ticket cerrado (`status NOT IN ('open_quarantine', 'voided')`), bloquea la reversión con error; si existe ticket abierto (`open_quarantine`), llama `POST /api/ops/red-box/[id]/transition` con `{ action: 'voided', toStage: 'cerrado', isSandbox }`.
+  4. **Devoluciones — Donar Col X ([`reconcile/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/devoluciones/reconcile/route.ts) + [`ops/devoluciones/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/devoluciones/page.tsx)):**
+     - `ReconcileRequestBody` agrega `donateQty?: number` y `donationEvidenceUrl?: string | null`.
+     - Valida `numWaste + numDonate <= numReceived` (`400`) y exige `donationEvidenceUrl` si `numDonate > 0` (`400`).
+     - Ordena `warehouses` por `id ASC`; cuando `targetDonate > 0`, inserta `type: 'exit'`, `status_from: 'available'`, `status_to: ''`, `quantity: -Math.abs(targetDonate)`, `reference_type: 'food_bank'`, `evidence_url: donationEvidenceUrl`, e incluye `donated_qty` (`Col X`) en `metaPayload`, `[CONCILIADO_D1_MUELLE]` y la bitácora UI.
+  5. **Compras — Liquidar Rechazo `received_rejected` ([`ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx)):**
+     - `isPurchaseResolvableForCancel` permite `received_rejected` (si `!voided_at`).
+     - `wasAlreadyRejected` incluye `['rejected', 'received_rejected']` para no descontar `procurement_tasks.total_purchased` dos veces.
+     - Cuando `prevPurchaseRow?.status === 'received_rejected'`, conserva `status: 'received_rejected'` actualizando únicamente `voided_at` y `void_reason`.
+- **Golden Cases:** `GC-619-1..10` (transfer 1x vía Caja Roja Opción B, 409 idempotente, reversión rojo→verde con `voided` vs bloqueo cerrado, cero PQR `producto_agotado_plaza` en picking rojo, Donar Col X con foto obligatoria y suma válida, `received_rejected` sin doble descuento ni pisado de status, y migración compensatoria `in_process < 0` neutral).

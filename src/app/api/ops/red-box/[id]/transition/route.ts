@@ -29,6 +29,8 @@ export async function POST(
     const body = (await request.json()) as TransitionRedBoxInput;
     const toStage = body?.toStage;
     const action = body?.action;
+    const isSandbox = Boolean(body?.isSandbox);
+    const refPrefix = isSandbox ? 'sandbox_' : '';
     const notes = typeof body?.notes === 'string' && body.notes.trim() ? body.notes.trim() : null;
 
     if (!toStage || !action) {
@@ -140,27 +142,27 @@ export async function POST(
     const targetRootQty = Number(current.root_quantity ?? current.quantity ?? 0);
 
     if (current.quarantine_applied && current.warehouse_id && targetProductId && targetRootQty > 0) {
-      if (action === 'cleared_ok') {
+      if (action === 'cleared_ok' || action === 'voided') {
         const { error: movErr } = await admin.from('inventory_movements').insert({
           product_id: targetProductId,
           warehouse_id: current.warehouse_id,
           type: 'transfer',
-          reference_type: 'red_box_cleared',
+          reference_type: `${refPrefix}${action === 'voided' ? 'red_box_voided' : 'red_box_cleared'}`,
           reference_id: redBoxId,
           status_from: 'in_process',
           status_to: 'available',
           quantity: targetRootQty,
-          notes: `Liberación Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
+          notes: `${action === 'voided' ? 'Anulación' : 'Liberación'} Caja Roja ${current.red_box_code}${notes ? `: ${notes}` : ''}`,
         });
         if (movErr) {
-          return NextResponse.json({ error: `Error Kardex (cleared_ok): ${movErr.message}` }, { status: 500 });
+          return NextResponse.json({ error: `Error Kardex (${action}): ${movErr.message}` }, { status: 500 });
         }
       } else if (action === 'scrapped_merma' || action === 'replacement_triggered') {
         const { error: movErr } = await admin.from('inventory_movements').insert({
           product_id: targetProductId,
           warehouse_id: current.warehouse_id,
           type: 'exit',
-          reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE,
+          reference_type: `${refPrefix}${INVENTORY_MOVEMENT_SUBTYPES.WASTE_DAMAGE}`,
           reference_id: redBoxId,
           status_from: 'in_process',
           status_to: null,
@@ -176,7 +178,7 @@ export async function POST(
           product_id: targetProductId,
           warehouse_id: current.warehouse_id,
           type: 'exit',
-          reference_type: INVENTORY_MOVEMENT_SUBTYPES.WASTE_CLEANING,
+          reference_type: `${refPrefix}${INVENTORY_MOVEMENT_SUBTYPES.WASTE_CLEANING}`,
           reference_id: redBoxId,
           status_from: 'in_process',
           status_to: null,
@@ -192,7 +194,7 @@ export async function POST(
           product_id: targetProductId,
           warehouse_id: current.warehouse_id,
           type: 'exit',
-          reference_type: INVENTORY_MOVEMENT_SUBTYPES.FOOD_BANK,
+          reference_type: `${refPrefix}${INVENTORY_MOVEMENT_SUBTYPES.FOOD_BANK}`,
           reference_id: redBoxId,
           status_from: 'in_process',
           status_to: null,
@@ -208,7 +210,7 @@ export async function POST(
           product_id: targetProductId,
           warehouse_id: current.warehouse_id,
           type: 'exit',
-          reference_type: INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT,
+          reference_type: `${refPrefix}${INVENTORY_MOVEMENT_SUBTYPES.PURCHASE_RETURN_DISCOUNT}`,
           reference_id: redBoxId,
           status_from: 'in_process',
           status_to: null,

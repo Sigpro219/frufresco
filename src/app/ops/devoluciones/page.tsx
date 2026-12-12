@@ -67,6 +67,7 @@ interface ReconciledReturnLog {
     missing_return_qty: number;
     approved_reentry_qty: number;
     waste_damage_qty: number;
+    donated_qty: number;
     crates_returned: number;
     order_ref: string;
     created_at: string;
@@ -110,6 +111,9 @@ export default function OpsDevolucionesPage() {
     const [reportedReturnQty, setReportedReturnQty] = useState<string>('');
     const [receivedInWarehouseQty, setReceivedInWarehouseQty] = useState<string>('');
     const [wasteDamageQty, setWasteDamageQty] = useState<string>('0');
+    const [donateQty, setDonateQty] = useState<string>('0');
+    const [donationEvidenceUrl, setDonationEvidenceUrl] = useState<string>('');
+    const [uploadingDonationPhoto, setUploadingDonationPhoto] = useState<boolean>(false);
     const [cratesReturned, setCratesReturned] = useState<string>('0');
     const [inspectorNotes, setInspectorNotes] = useState<string>('');
 
@@ -208,7 +212,8 @@ export default function OpsDevolucionesPage() {
                 const recQ = Number(parsedMeta.received_in_warehouse_qty ?? repQ) || 0;
                 const missQ = Number(parsedMeta.missing_return_qty ?? Math.max(0, repQ - recQ)) || 0;
                 const wasteQ = Number(parsedMeta.waste_damage_qty ?? 0) || 0;
-                const netQ = Number(parsedMeta.approved_reentry_qty ?? Math.max(0, recQ - wasteQ)) || 0;
+                const donatedQ = Number(parsedMeta.donated_qty ?? 0) || 0;
+                const netQ = Number(parsedMeta.approved_reentry_qty ?? Math.max(0, recQ - wasteQ - donatedQ)) || 0;
 
                 logs.push({
                     id: String(m.id),
@@ -221,6 +226,7 @@ export default function OpsDevolucionesPage() {
                     missing_return_qty: missQ,
                     approved_reentry_qty: netQ,
                     waste_damage_qty: wasteQ,
+                    donated_qty: donatedQ,
                     crates_returned: Number(parsedMeta.crates_returned || 0),
                     order_ref: String(parsedMeta.order_ref || 'Retorno de Ruta'),
                     created_at: String(m.created_at || '')
@@ -286,10 +292,32 @@ export default function OpsDevolucionesPage() {
     const numReported = Math.max(0, parseFloat(reportedReturnQty) || 0);
     const numReceived = Math.max(0, parseFloat(receivedInWarehouseQty) || 0);
     const numWaste = Math.max(0, parseFloat(wasteDamageQty) || 0);
+    const numDonate = Math.max(0, parseFloat(donateQty) || 0);
     const numShortageColO2 = Math.max(0, Math.round((numReported - numReceived) * 100) / 100);
-    const numApprovedNetReentry = Math.max(0, Math.round((numReceived - numWaste) * 100) / 100);
-    const isWasteExceedingReceived = numWaste > numReceived + 0.001;
+    const numApprovedNetReentry = Math.max(0, Math.round((numReceived - numWaste - numDonate) * 100) / 100);
+    const isWasteExceedingReceived = numWaste + numDonate > numReceived + 0.001;
     const isReceivedExceedingReported = numReceived > numReported + 0.001;
+
+    const handleUploadDonationPhoto = async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        setUploadingDonationPhoto(true);
+        try {
+            const ext = file.name.split('.').pop() || 'jpg';
+            const path = `donations/devoluciones_${Date.now()}.${ext}`;
+            const { error: upErr } = await supabase.storage.from('delivery-evidence').upload(path, file);
+            if (upErr) throw upErr;
+            const { data: { publicUrl } } = supabase.storage.from('delivery-evidence').getPublicUrl(path);
+            setDonationEvidenceUrl(publicUrl);
+        } catch (err: unknown) {
+            setFeedbackBanner({
+                type: 'error',
+                message: `Error subiendo foto de donación: ${err instanceof Error ? err.message : 'Error de red'}`,
+            });
+        } finally {
+            setUploadingDonationPhoto(false);
+        }
+    };
 
     const handleSelectPendingReturn = (item: PendingRouteReturn) => {
         setSelectedReturnId(item.id);
@@ -300,6 +328,8 @@ export default function OpsDevolucionesPage() {
         setReportedReturnQty(String(item.reported_qty));
         setReceivedInWarehouseQty(String(item.reported_qty));
         setWasteDamageQty('0');
+        setDonateQty('0');
+        setDonationEvidenceUrl('');
         setInspectorNotes(item.reason || '');
     };
 
@@ -320,7 +350,11 @@ export default function OpsDevolucionesPage() {
             return;
         }
         if (isWasteExceedingReceived) {
-            setFeedbackBanner({ type: 'error', message: 'La cantidad dañada (Col Q) no puede superar la masa física recibida del camión.' });
+            setFeedbackBanner({ type: 'error', message: 'La suma de Dañado (Col Q) + Donado (Col X) no puede superar la masa física recibida.' });
+            return;
+        }
+        if (numDonate > 0 && !donationEvidenceUrl.trim()) {
+            setFeedbackBanner({ type: 'error', message: 'La donación a Banco de Alimentos (Col X) requiere foto de evidencia obligatoria.' });
             return;
         }
 
@@ -347,6 +381,8 @@ export default function OpsDevolucionesPage() {
                     reportedQty: numReported,
                     receivedQty: numReceived,
                     wasteQty: numWaste,
+                    donateQty: numDonate,
+                    donationEvidenceUrl: donationEvidenceUrl.trim() || null,
                     cratesReturned: cratesNum,
                     inspectorNotes,
                 }),
@@ -358,7 +394,7 @@ export default function OpsDevolucionesPage() {
 
             setFeedbackBanner({
                 type: 'success',
-                message: `Devolución conciliada en Balance D+1 (${selectedProd?.name || 'Producto'}): Col O +${numReported} | Col O2 -${numShortageColO2} | Col Q -${numWaste} => Neto Disponible +${numApprovedNetReentry}`
+                message: `Devolución conciliada en Balance D+1 (${selectedProd?.name || 'Producto'}): Col O +${numReported} | Col O2 -${numShortageColO2} | Col Q -${numWaste}${numDonate > 0 ? ` | Col X -${numDonate}` : ''} => Neto Disponible +${numApprovedNetReentry}`
             });
 
             // Reset form
@@ -370,6 +406,8 @@ export default function OpsDevolucionesPage() {
             setReportedReturnQty('');
             setReceivedInWarehouseQty('');
             setWasteDamageQty('0');
+            setDonateQty('0');
+            setDonationEvidenceUrl('');
             setCratesReturned('0');
             setInspectorNotes('');
 
@@ -1023,6 +1061,52 @@ export default function OpsDevolucionesPage() {
 
                                 <div>
                                     <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-muted)', marginBottom: '4px' }}>
+                                        4. DONAR BANCO ALIMENTOS (COL X -)
+                                    </label>
+                                    <input
+                                        type="text"
+                                        inputMode="decimal"
+                                        placeholder="Ej. 0"
+                                        value={donateQty}
+                                        onChange={e => setDonateQty(e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.').replace(/^0+(?=\d)/, ''))}
+                                        style={{
+                                            width: '100%',
+                                            height: '44px',
+                                            padding: '0 0.85rem',
+                                            borderRadius: '10px',
+                                            backgroundColor: 'var(--ops-bg)',
+                                            border: '1px solid var(--ops-border)',
+                                            color: 'var(--ops-text)',
+                                            fontWeight: 800,
+                                            fontSize: '0.95rem'
+                                        }}
+                                    />
+                                </div>
+
+                                {numDonate > 0 && (
+                                    <div style={{ gridColumn: '1 / -1' }}>
+                                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 800, color: '#FBBF24', marginBottom: '4px' }}>
+                                            FOTO EVIDENCIA DONACIÓN (OBLIGATORIA COL X)
+                                        </label>
+                                        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', flexWrap: 'wrap' }}>
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                onChange={handleUploadDonationPhoto}
+                                                disabled={uploadingDonationPhoto}
+                                                style={{ fontSize: '0.78rem', color: 'var(--ops-text-muted)' }}
+                                            />
+                                            {donationEvidenceUrl && (
+                                                <span style={{ fontSize: '0.74rem', fontWeight: 800, color: '#10B981' }}>
+                                                    Foto cargada OK
+                                                </span>
+                                            )}
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div>
+                                    <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 800, color: 'var(--ops-text-muted)', marginBottom: '4px' }}>
                                         CANASTILLAS RETORNADAS
                                     </label>
                                     <input
@@ -1291,6 +1375,9 @@ export default function OpsDevolucionesPage() {
                                                 <span style={{ color: '#3B82F6' }}>Col O: +{log.reported_return_qty}</span>
                                                 <span style={{ color: '#EF4444' }}>Col O2: -{log.missing_return_qty}</span>
                                                 <span style={{ color: '#F59E0B' }}>Col Q: -{log.waste_damage_qty}</span>
+                                                {log.donated_qty > 0 && (
+                                                    <span style={{ color: '#A78BFA' }}>Col X: -{log.donated_qty}</span>
+                                                )}
                                                 <span style={{ color: '#10B981' }}>Neto: +{log.approved_reentry_qty}</span>
                                             </div>
                                         </div>

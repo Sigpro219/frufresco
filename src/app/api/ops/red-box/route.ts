@@ -220,7 +220,7 @@ export async function POST(request: Request) {
           product_id: rootProductId,
           warehouse_id: resolvedWarehouseId,
           type: 'transfer',
-          reference_type: 'quarantine_red_box',
+          reference_type: body?.isSandbox ? 'sandbox_quarantine_red_box' : 'quarantine_red_box',
           reference_id: createdId,
           status_from: 'available',
           status_to: 'in_process',

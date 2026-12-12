@@ -711,6 +711,49 @@ export function usePickingCockpitData(params: {
 
             setSavingId(item.id);
             try {
+                const isSandbox = isSandboxMode();
+
+                // Escenario 619: Reversión rojo -> verde/amarillo frente a Caja Roja
+                if (item.qualityStatus === 'red' && qualityStatus !== 'red') {
+                    const { data: crRows, error: crErr } = await supabase
+                        .from('red_box_items')
+                        .select('id, red_box_code, status')
+                        .eq('order_item_id', item.id)
+                        .neq('status', 'voided')
+                        .order('created_at', { ascending: false })
+                        .limit(1);
+                    if (crErr) throw crErr;
+
+                    const activeCr = crRows?.[0];
+                    if (activeCr) {
+                        if (activeCr.status !== 'open_quarantine') {
+                            pushToast(
+                                `Este rechazo ya fue cerrado en Calidad (${activeCr.red_box_code}). No puede revertirse.`,
+                                'error'
+                            );
+                            return false;
+                        }
+                        const voidRes = await fetch(`/api/ops/red-box/${activeCr.id}/transition`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                action: 'voided',
+                                toStage: 'cerrado',
+                                isSandbox,
+                                notes: 'Revertido a apto desde picking',
+                            }),
+                        });
+                        if (!voidRes.ok) {
+                            const voidJson = await voidRes.json().catch(() => ({}));
+                            pushToast(
+                                `No se pudo anular Caja Roja (${activeCr.red_box_code}): ${voidJson?.error || `HTTP ${voidRes.status}`}`,
+                                'error'
+                            );
+                            return false;
+                        }
+                    }
+                }
+
                 const nowIso = new Date().toISOString();
                 let nextNotes = (qualityNoteInput || '').trim() || item.qualityNotes || null;
                 if (item.hasNoStock) {
@@ -773,10 +816,9 @@ export function usePickingCockpitData(params: {
                     ]);
                 if (delMovErr) throw delMovErr;
 
-                const isSandbox = isSandboxMode();
                 const opCreatedAt = parseBogotaDate(targetOpDate).toISOString();
 
-                if (qualityStatus === 'red' || pickedQuantity > item.quantity) {
+                if (pickedQuantity > item.quantity) {
                     const { data: wh, error: whErr } = await supabase
                         .from('warehouses')
                         .select('id')
@@ -793,49 +835,63 @@ export function usePickingCockpitData(params: {
                         unit_of_measure: item.productUnit,
                     };
                     const resolvedRoot = resolveFamilyRoot(item.productId, familyCatalogMapRef.current);
-
-                    if (qualityStatus === 'red') {
-                        const convRed = convertQtyToFamilyRoot(item.quantity, prodNode, resolvedRoot.rootProduct);
+                    const delta = Number((pickedQuantity - item.quantity).toFixed(2));
+                    if (delta > 0) {
+                        const convDelta = convertQtyToFamilyRoot(delta, prodNode, resolvedRoot.rootProduct);
                         const { error: insErr } = await supabase.from('inventory_movements').insert([
                             {
-                                product_id: convRed.targetProductId,
+                                product_id: convDelta.targetProductId,
                                 warehouse_id: wh.id,
-                                quantity: convRed.qty,
-                                type: 'transfer',
-                                status_from: 'available',
-                                status_to: 'in_process',
-                                notes: `Rechazo por calidad en alistamiento (${item.branchName})${convRed.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}${nextNotes ? `: ${nextNotes}` : ''}`,
-                                reference_type: isSandbox ? 'sandbox_order_picking' : 'order_picking',
+                                quantity: -convDelta.qty,
+                                type: 'exit',
+                                status_from: null,
+                                status_to: null,
+                                notes: `[EXCEDENTE BÁSCULA COCKPIT] ${item.productName} (+${delta} ${item.remisionUnit})${convDelta.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}`,
+                                reference_type: isSandbox ? 'sandbox_waste_weighing' : 'waste_weighing',
                                 reference_id: item.id,
                                 created_at: opCreatedAt,
                             },
                         ]);
                         if (insErr) throw insErr;
-                    } else {
-                        const delta = Number((pickedQuantity - item.quantity).toFixed(2));
-                        if (delta > 0) {
-                            const convDelta = convertQtyToFamilyRoot(delta, prodNode, resolvedRoot.rootProduct);
-                            const { error: insErr } = await supabase.from('inventory_movements').insert([
-                                {
-                                    product_id: convDelta.targetProductId,
-                                    warehouse_id: wh.id,
-                                    quantity: -convDelta.qty,
-                                    type: 'exit',
-                                    status_from: null,
-                                    status_to: null,
-                                    notes: `[EXCEDENTE BÁSCULA COCKPIT] ${item.productName} (+${delta} ${item.remisionUnit})${convDelta.targetProductId !== item.productId ? ` [Hijo: #${item.accountingId ?? item.productId}]` : ''}`,
-                                    reference_type: isSandbox ? 'sandbox_waste_weighing' : 'waste_weighing',
-                                    reference_id: item.id,
-                                    created_at: opCreatedAt,
-                                },
-                            ]);
-                            if (insErr) throw insErr;
-                        }
                     }
                 }
 
-                // Portabilidad cliente/[id]: PQR automática no bloqueante si pickedQuantity < item.quantity (Single-Write, sin order_shortage)
-                if (pickedQuantity < item.quantity) {
+                // Escenario 619 Opción B: Picking delega cuarentena available -> in_process 100% en Caja Roja
+                if (qualityStatus === 'red') {
+                    try {
+                        const rbRes = await fetch('/api/ops/red-box', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                                productId: item.productId,
+                                quantity: item.quantity,
+                                unit: item.remisionUnit,
+                                originStage: 'alistar',
+                                reason: 'calidad_fuera_estandar',
+                                orderId: item.orderId,
+                                orderItemId: item.id,
+                                notes: nextNotes || `Rechazo por calidad en alistamiento (${item.branchName})`,
+                                quarantineFromAvailableStock: true,
+                                isSandbox,
+                            }),
+                        });
+                        if (!rbRes.ok && rbRes.status !== 409) {
+                            const rbJson = await rbRes.json().catch(() => ({}));
+                            pushToast(
+                                `Rechazo guardado; aviso Caja Roja: ${rbJson?.error || `HTTP ${rbRes.status}`}`,
+                                'warning'
+                            );
+                        }
+                    } catch (rbErr: unknown) {
+                        pushToast(
+                            `Rechazo guardado; aviso Caja Roja: ${rbErr instanceof Error ? rbErr.message : 'Error de red'}`,
+                            'warning'
+                        );
+                    }
+                }
+
+                // Portabilidad cliente/[id]: PQR automática no bloqueante solo si es faltante real (no rechazo calidad)
+                if (qualityStatus !== 'red' && pickedQuantity < item.quantity) {
                     const missingQty = Number((item.quantity - pickedQuantity).toFixed(2));
                     const subjectPrefix = `[Faltante Alistamiento - Escasez]: ${item.productName} (`;
                     const { data: existingPqrs, error: pqrQueryErr } = await supabase

@@ -15,6 +15,7 @@ const INVENTORY_MOVEMENT_SUBTYPES = {
   ROUTE_RETURN: 'route_return',
   RETURN_SHORTAGE: 'return_shortage',
   WASTE_DAMAGE: 'waste_damage',
+  FOOD_BANK: 'food_bank',
 } as const;
 
 interface ReconcileRequestBody {
@@ -32,6 +33,8 @@ interface ReconcileRequestBody {
   reportedQty?: number;
   receivedQty?: number;
   wasteQty?: number;
+  donateQty?: number;
+  donationEvidenceUrl?: string | null;
   cratesReturned?: number;
   inspectorNotes?: string | null;
 }
@@ -129,6 +132,8 @@ export async function POST(request: Request) {
     const numReported = Number(body.reportedQty || 0);
     const numReceived = Number(body.receivedQty ?? 0);
     const numWaste = Number(body.wasteQty ?? 0);
+    const numDonate = Number(body.donateQty ?? 0);
+    const donationEvidenceUrl = body.donationEvidenceUrl ? String(body.donationEvidenceUrl).trim() : null;
     const cratesNum = Math.max(0, Math.trunc(Number(body.cratesReturned || 0)));
     const selectedReturnId = body.selectedReturnId ? String(body.selectedReturnId).trim() : null;
     const orderId = body.orderId ? String(body.orderId).trim() : null;
@@ -159,12 +164,25 @@ export async function POST(request: Request) {
         { status: 400 }
       );
     }
+    if (!Number.isFinite(numDonate) || numDonate < 0 || numWaste + numDonate > numReceived) {
+      return NextResponse.json(
+        { error: 'wasteQty + donateQty no puede superar receivedQty' },
+        { status: 400 }
+      );
+    }
+    if (numDonate > 0 && !donationEvidenceUrl) {
+      return NextResponse.json(
+        { error: 'donationEvidenceUrl es obligatoria para registrar donación a Banco de Alimentos (Col X)' },
+        { status: 400 }
+      );
+    }
 
     let resolvedWarehouseId = body.warehouseId ? String(body.warehouseId).trim() : '';
     if (!resolvedWarehouseId) {
       const { data: whData, error: whErr } = await admin
         .from('warehouses')
         .select('id')
+        .order('id', { ascending: true })
         .limit(1)
         .maybeSingle();
       if (whErr) throw whErr;
@@ -228,11 +246,12 @@ export async function POST(request: Request) {
         : '';
 
     const numShortageColO2 = parseFloat(Math.max(0, numReported - numReceived).toFixed(3));
-    const numApprovedNetReentry = parseFloat(Math.max(0, numReceived - numWaste).toFixed(3));
+    const numApprovedNetReentry = parseFloat(Math.max(0, numReceived - numWaste - numDonate).toFixed(3));
 
     const targetReported = toTargetMass(numReported);
     const targetShortage = toTargetMass(numShortageColO2);
     const targetWaste = toTargetMass(numWaste);
+    const targetDonate = toTargetMass(numDonate);
     const timestampIso = `${balanceDate}T12:00:00-05:00`;
 
     const metaPayload = {
@@ -241,6 +260,7 @@ export async function POST(request: Request) {
       missing_return_qty: numShortageColO2,
       approved_reentry_qty: numApprovedNetReentry,
       waste_damage_qty: numWaste,
+      donated_qty: numDonate,
       crates_returned: cratesNum,
       order_ref: orderReferenceText,
     };
@@ -294,6 +314,24 @@ export async function POST(request: Request) {
       if (colQErr) throw colQErr;
     }
 
+    // 2c-bis. Col X: DONACIÓN BANCO DE ALIMENTOS (-) -> INSERT directo 1x
+    if (targetDonate > 0) {
+      const { error: colXErr } = await admin.from('inventory_movements').insert({
+        product_id: targetProductId,
+        warehouse_id: resolvedWarehouseId,
+        quantity: -Math.abs(targetDonate),
+        type: 'exit',
+        status_from: 'available',
+        status_to: '',
+        evidence_url: donationEvidenceUrl,
+        notes: `[DONACIÓN BANCO ALIMENTOS -> COL X (-${numDonate})] Retorno apto donado (${orderReferenceText})${originTag}`,
+        reference_type: INVENTORY_MOVEMENT_SUBTYPES.FOOD_BANK,
+        reference_id: orderId || null,
+        created_at: timestampIso,
+      });
+      if (colXErr) throw colXErr;
+    }
+
     // 2d. Registro físico completo de canastillas devueltas en asset_movements + profiles.crate_balance
     if (cratesNum > 0) {
       let profileId: string | null = null;
@@ -343,7 +381,7 @@ export async function POST(request: Request) {
     // 2e. Sellar billing_returns con [CONCILIADO_D1_MUELLE]
     if (selectedReturnId) {
       const baseNote = existingReturnRecord?.notes || existingReturnRecord?.reason || '';
-      const reconciledTag = `[CONCILIADO_D1_MUELLE: ${balanceDate} | Col O: +${numReported}, Col O2: -${numShortageColO2}, Col Q: -${numWaste}, Neto: +${numApprovedNetReentry}]`;
+      const reconciledTag = `[CONCILIADO_D1_MUELLE: ${balanceDate} | Col O: +${numReported}, Col O2: -${numShortageColO2}, Col Q: -${numWaste}, Col X: -${numDonate}, Neto: +${numApprovedNetReentry}]`;
       const { error: brNoteErr } = await admin
         .from('billing_returns')
         .update({
