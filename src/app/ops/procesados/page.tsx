@@ -97,6 +97,10 @@ export default function OpsProcesadosPage() {
             const prodMap = new Map<string, CatalogProduct>();
             allProds.forEach(p => prodMap.set(p.id, p));
 
+            if (!operationDate || !/^\d{4}-\d{2}-\d{2}$/.test(operationDate)) {
+                setLoading(false);
+                return;
+            }
             const { startUtcIso: startIso, endUtcIso: endIso } = getBogotaDayRangeUtcIso(operationDate);
 
             const { data: movsData } = await supabase

@@ -104,7 +104,23 @@ export default function OpsControlCajaPage() {
 
   // Vouchers modal & image zoom
   const [activeReceiptsBuyer, setActiveReceiptsBuyer] = useState<BuyerSummary | null>(null);
+  const [receiptsFilter, setReceiptsFilter] = useState<'cash' | 'all'>('cash');
   const [zoomedImage, setZoomedImage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!zoomedImage && !activeReceiptsBuyer) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (zoomedImage) {
+          setZoomedImage(null);
+        } else if (activeReceiptsBuyer) {
+          setActiveReceiptsBuyer(null);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [zoomedImage, activeReceiptsBuyer]);
 
   // Reconcile inline confirmation & toast (zero window.confirm / alert)
   const [confirmReconcileBuyer, setConfirmReconcileBuyer] = useState<BuyerSummary | null>(null);
@@ -146,7 +162,7 @@ export default function OpsControlCajaPage() {
       const purchaseSelect = `
         id, task_id, product_id, provider_id, quantity, unit_price, purchase_unit, total_cost,
         voucher_image_url, payment_method, budget_id, created_at, notes, status, rejection_reason,
-        products(name, unit_of_measure),
+        products(name, unit_of_measure, accounting_id),
         providers(name)
       `;
 
@@ -301,7 +317,9 @@ export default function OpsControlCajaPage() {
 
         const vouchers: BuyerVoucher[] = g.purchases.map((p: any) => ({
           id: p.id,
-          product_name: p.products?.name || 'Producto Agrícola',
+          product_name: p.products?.accounting_id
+            ? `#${p.products.accounting_id} ${p.products?.name || 'Producto Agrícola'}`
+            : (p.products?.name || 'Producto Agrícola'),
           provider_name: p.providers?.name || 'Proveedor de Plaza',
           quantity: Number(p.quantity) || 0,
           unit_price: Number(p.unit_price) || 0,
@@ -1148,8 +1166,7 @@ export default function OpsControlCajaPage() {
                   Recibos de {activeReceiptsBuyer.buyerName}
                 </h3>
                 <p style={{ margin: 0, fontSize: '0.74rem', color: 'var(--ops-text-muted)' }}>
-                  {activeReceiptsBuyer.vouchers.length} compras • Efectivo:{' '}
-                  {formatMoney(activeReceiptsBuyer.cashPurchasesTotal)}
+                  {activeReceiptsBuyer.cashPurchasesCount} en efectivo ({formatMoney(activeReceiptsBuyer.cashPurchasesTotal)}) · {activeReceiptsBuyer.vouchers.length} compras totales
                 </p>
               </div>
               <button
@@ -1161,13 +1178,54 @@ export default function OpsControlCajaPage() {
               </button>
             </div>
 
+            <div style={{ padding: '0.65rem 1.25rem 0', display: 'flex', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setReceiptsFilter('cash')}
+                style={{
+                  padding: '0.35rem 0.75rem',
+                  borderRadius: '8px',
+                  border: receiptsFilter === 'cash' ? '1.5px solid var(--ops-primary)' : '1px solid var(--ops-border)',
+                  backgroundColor: receiptsFilter === 'cash' ? 'rgba(16,185,129,0.16)' : 'var(--ops-chip-bg)',
+                  color: receiptsFilter === 'cash' ? 'var(--ops-primary)' : 'var(--ops-text-muted)',
+                  fontSize: '0.74rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Solo Efectivo ({activeReceiptsBuyer.cashPurchasesCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => setReceiptsFilter('all')}
+                style={{
+                  padding: '0.35rem 0.75rem',
+                  borderRadius: '8px',
+                  border: receiptsFilter === 'all' ? '1.5px solid #0EA5E9' : '1px solid var(--ops-border)',
+                  backgroundColor: receiptsFilter === 'all' ? 'rgba(14,165,233,0.16)' : 'var(--ops-chip-bg)',
+                  color: receiptsFilter === 'all' ? '#0EA5E9' : 'var(--ops-text-muted)',
+                  fontSize: '0.74rem',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                Todas ({activeReceiptsBuyer.vouchers.length})
+              </button>
+            </div>
+
             <div style={{ flex: 1, overflowY: 'auto', padding: '1rem 1.25rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
-              {activeReceiptsBuyer.vouchers.length === 0 ? (
-                <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--ops-text-muted)' }}>
-                  No hay compras registradas aún.
-                </div>
-              ) : (
-                activeReceiptsBuyer.vouchers.map((v, i) => (
+              {(() => {
+                const visibleVouchers = receiptsFilter === 'cash'
+                  ? activeReceiptsBuyer.vouchers.filter((v) => !v.payment_method || v.payment_method === 'cash')
+                  : activeReceiptsBuyer.vouchers;
+                if (visibleVouchers.length === 0) {
+                  return (
+                    <div style={{ textAlign: 'center', padding: '2rem', color: 'var(--ops-text-muted)' }}>
+                      No hay compras en este filtro.
+                    </div>
+                  );
+                }
+                return visibleVouchers.map((v, i) => (
                   <div
                     key={v.id || i}
                     style={{
@@ -1260,8 +1318,8 @@ export default function OpsControlCajaPage() {
                       </div>
                     )}
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
 
             <div
