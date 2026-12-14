@@ -22791,3 +22791,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Fijar `sinceUtc = `${addDays(cl.closing_date || closingDate, 1)}T05:00:00Z`` tras consultar `daily_inventory_closings` (inicio del día siguiente al cierre real, `00:00` COT) para cubrir corridas nocturnas ejecutadas el día previo a `targetDate`.
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 625 — Trazabilidad Omnibox de IDs Amigables en Gobernanza y Regla de 3 Niveles Anti-Despacho Fantasma (`2026-12-14`)
+- **Contexto / Origen:** Caso real de producción (remisión `#1211_1647`, OC `7900425446` de Colsubsidio El Cubo): creada el `12/11/2026` con `delivery_date = 2026-12-12` (+1 mes) en `pending_approval`, despachada un mes después (`12/12/2026`) y devuelta en puerta; al buscar `1211_1647` en Gobernanza (`admin/audit`) no devolvía resultados porque `details->>sequence_id` almacena solo `1647`.
+- **Reglas de Negocio y Contratos:**
+  1. **Buscador de Gobernanza (`src/lib/audit/auditOmnibox.ts`):**
+     - `extractOrderSequenceFromToken(raw)` extrae el consecutivo puro (`\d{3,6}`) desde formatos `DDMM_XXXX`, `DDMM-XXXX`, `REM-DDMM-XXXX` o `REM-XXXX` (con o sin `#` inicial) y se reutiliza sin duplicación en `buildAuditOrClause` y `matchesSingleToken`.
+     - `buildAuditOrClause` añade el consecutivo extraído a `searchVariants` e incluye `details->>purchase_order_number` en `textCols`.
+     - `matchesSingleToken` hace match en memoria contra `sequence_id <seq>` cuando `extractOrderSequenceFromToken` extrae un consecutivo válido, evitando descartar eventos `UPDATE_orders` / `DELETE_orders` cuya fecha de auditoría difiere de la fecha de creación del pedido.
+  2. **Regla de 3 Niveles en Creación (`src/app/admin/orders/create/page.tsx` — `handleCreateMultiOrders` y `handleSubmit`):**
+     - Evaluando `daysAhead = diffBogotaDays(hoyBogota, normalizeDateOnly(deliveryDate))` (validando `Number.isFinite(daysAhead)`):
+       - **`<= 7` días:** Procede sin fricción.
+       - **`8` a `15` días:** Avisa y exige confirmación (`window.confirm`).
+       - **`> 15` días:** Avisa y **bloquea** (`showToast(..., 'error')` + `return`). En `handleCreateMultiOrders`, los bloqueos `> 15` días de todas las fechas se evalúan antes de cualquier `window.confirm` (`8..15`).
+  3. **Regla de 3 Niveles en Lanzamiento a Compra (`src/app/admin/orders/loading/page.tsx` — `handleOpenLogisticsLaunch` y `handleBulkAction`):**
+     - Evaluando `ageDays = diffBogotaDays(getBogotaDateString(o.created_at), todayStr)` (con `Number.isFinite(ageDays)`):
+       - **`<= 7` días:** Procede sin fricción.
+       - **`8` a `15` días:** Avisa y exige confirmación (`confirm`, respetando `skipNativeConfirm` en `handleBulkAction`).
+       - **`> 15` días:** Avisa y **bloquea** el lanzamiento (`alert` + `return`), colocado **fuera** de `if (!skipNativeConfirm)` en `handleBulkAction` para impedir bypass desde `showLockWarningModal`.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones) y certificación `/goldfish` Modo 2.

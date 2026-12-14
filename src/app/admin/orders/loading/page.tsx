@@ -20,7 +20,7 @@ import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { getDocumentBadgeStyle } from '@/components/ClientsModule';
 import { GalleryOmnibox, normalizeSearchText } from '@/components/common/GalleryOmnibox';
 import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, getBogotaNow, parseStoreVacationConfig, type StoreVacationConfig } from '@/lib/colombianHolidays';
-import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
 import { extractDispatchSnapshot, getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
@@ -3639,6 +3639,46 @@ useEffect(() => {
             }
         }
 
+        // 3. Poka-Yoke Anti-Pedidos Viejos (Regla 3 niveles): <=7 procede, 8..15 avisa, >15 bloquea
+        const getOrderAgeDays = (o: any): number => {
+            const createdBogota = getBogotaDateString(o.created_at);
+            if (!createdBogota) return 0;
+            const d = diffBogotaDays(createdBogota, todayStr);
+            return Number.isFinite(d) ? d : 0;
+        };
+        const blockedOldOrders = selectedList.filter(o => getOrderAgeDays(o) > 15);
+        if (blockedOldOrders.length > 0) {
+            const blockedSample = blockedOldOrders
+                .slice(0, 5)
+                .map(o => `#${getFriendlyOrderId(o)} (${getBogotaDateString(o.created_at)})`)
+                .join(', ');
+            alert(
+                `LANZAMIENTO BLOQUEADO (PEDIDOS > 15 DÍAS DE ANTIGÜEDAD):\n\n` +
+                `Se detectaron ${blockedOldOrders.length} pedido(s) creados hace más de 15 días:\n` +
+                `${blockedSample}${blockedOldOrders.length > 5 ? '...' : ''}\n\n` +
+                `Estos pedidos deben anularse o reingresarse con fecha vigente para evitar despachos obsoletos.`
+            );
+            return;
+        }
+        const warnOldOrders = selectedList.filter(o => {
+            const age = getOrderAgeDays(o);
+            return age >= 8 && age <= 15;
+        });
+        if (warnOldOrders.length > 0) {
+            const warnSample = warnOldOrders
+                .slice(0, 5)
+                .map(o => `#${getFriendlyOrderId(o)} (${getBogotaDateString(o.created_at)})`)
+                .join(', ');
+            const confirmStale = confirm(
+                `ALERTA DE PEDIDOS ANTIGUOS (8–15 DÍAS):\n\n` +
+                `Se detectaron ${warnOldOrders.length} pedido(s) creados hace entre 8 y 15 días:\n` +
+                `${warnSample}${warnOldOrders.length > 5 ? '...' : ''}\n\n` +
+                `Verifica que no sean duplicados antes de lanzarlos a compra.\n\n` +
+                `¿Confirmas lanzarlos de todos modos?`
+            );
+            if (!confirmStale) return;
+        }
+
         setTargetStatusToConfirm('para_compra');
         setShowConfirmModal(true);
     };
@@ -3677,6 +3717,44 @@ useEffect(() => {
             if (!isWithinCutoffWindow() && !isSuperAdmin) {
                 alert(`No se puede proceder: Fuera de la ventana de corte operativo (10:00 AM a 23:50 PM).`);
                 return null;
+            }
+            const getBulkAgeDays = (o: any): number => {
+                const createdBogota = getBogotaDateString(o.created_at);
+                if (!createdBogota) return 0;
+                const d = diffBogotaDays(createdBogota, todayStr);
+                return Number.isFinite(d) ? d : 0;
+            };
+            const blockedOldBulk = selectedList.filter(o => getBulkAgeDays(o) > 15);
+            if (blockedOldBulk.length > 0) {
+                const blockedSample = blockedOldBulk
+                    .slice(0, 5)
+                    .map(o => `#${getFriendlyOrderId(o)} (${getBogotaDateString(o.created_at)})`)
+                    .join(', ');
+                alert(
+                    `LANZAMIENTO BLOQUEADO (PEDIDOS > 15 DÍAS DE ANTIGÜEDAD):\n\n` +
+                    `${blockedOldBulk.length} pedido(s) fueron creados hace más de 15 días: ${blockedSample}${blockedOldBulk.length > 5 ? '...' : ''}.\n\n` +
+                    `Deben anularse o reingresarse con fecha vigente.`
+                );
+                return null;
+            }
+            if (!skipNativeConfirm) {
+                const warnOldBulk = selectedList.filter(o => {
+                    const age = getBulkAgeDays(o);
+                    return age >= 8 && age <= 15;
+                });
+                if (warnOldBulk.length > 0) {
+                    const warnSample = warnOldBulk
+                        .slice(0, 5)
+                        .map(o => `#${getFriendlyOrderId(o)} (${getBogotaDateString(o.created_at)})`)
+                        .join(', ');
+                    const okStale = confirm(
+                        `ALERTA DE PEDIDOS ANTIGUOS (8–15 DÍAS):\n\n` +
+                        `${warnOldBulk.length} pedido(s) fueron creados hace entre 8 y 15 días: ${warnSample}${warnOldBulk.length > 5 ? '...' : ''}.\n` +
+                        `Verifica que no sean duplicados.\n\n` +
+                        `¿Confirmas continuar?`
+                    );
+                    if (!okStale) return null;
+                }
             }
         }
 

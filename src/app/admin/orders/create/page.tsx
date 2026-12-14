@@ -5,7 +5,7 @@ import { isInsidePolygon, Point } from '@/lib/geoUtils';
 import { translations, Locale } from '@/lib/translations';
 import { supabase } from '@/lib/supabase';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
     formatShortDeliveryDateLabel,
     hasNonWorkingDayJump,
@@ -4844,6 +4844,35 @@ function CreateOrderContent() {
             return;
         }
 
+        const todayBogotaMulti = getBogotaDateString();
+        const multiDateChecks = (
+            [['Entrega 1', multiOrderDate1], ['Entrega 2', multiOrderDate2]] as const
+        ).map(([label, dt]) => {
+            const normDt = normalizeDateOnly(dt) || dt.split('T')[0];
+            const daysAhead = diffBogotaDays(todayBogotaMulti, normDt);
+            return { label, normDt, daysAhead };
+        });
+        const blockedMulti = multiDateChecks.filter((c) => Number.isFinite(c.daysAhead) && c.daysAhead > 15);
+        if (blockedMulti.length > 0) {
+            const first = blockedMulti[0];
+            showToast(
+                `Bloqueado (${first.label}): la fecha ${first.normDt} supera los 15 días (+${first.daysAhead} días). Corrige el mes o año antes de crear el pedido.`,
+                'error'
+            );
+            return;
+        }
+        for (const { label, normDt, daysAhead } of multiDateChecks) {
+            if (Number.isFinite(daysAhead) && daysAhead >= 8 && daysAhead <= 15) {
+                const okWarn = window.confirm(
+                    `ALERTA DE FECHA PROGRAMADA (${label}: +${daysAhead} días):\n\n` +
+                    `La fecha seleccionada es ${normDt} (entre 8 y 15 días desde hoy ${todayBogotaMulti}).\n` +
+                    `Verifica que el mes y año sean correctos.\n\n` +
+                    `¿Confirmas crear el pedido con fecha ${normDt}?`
+                );
+                if (!okWarn) return;
+            }
+        }
+
         setIsCreatingMultiOrders(true);
         try {
             // 1. Subida silenciosa del archivo al bucket si aún no está persistido
@@ -5251,6 +5280,27 @@ function CreateOrderContent() {
         if (clientType === 'B2B' && selectedClient && clients.some(c => c.parent_id === selectedClient)) {
             showToast(`⚠️ "${selectedClientDetails?.company_name || 'Casa Matriz'}" es Casa Matriz. Selecciona la sucursal destino antes de crear el pedido.`, 'error');
             return;
+        }
+
+        // Poka-Yoke Anti-Despacho Fantasma (Regla 3 niveles): <=7 procede, 8..15 avisa, >15 bloquea
+        const todayBogotaStr = getBogotaDateString();
+        const normalizedDeliv = normalizeDateOnly(deliveryDate) || (deliveryDate || '').split('T')[0];
+        const daysAhead = normalizedDeliv ? diffBogotaDays(todayBogotaStr, normalizedDeliv) : 0;
+        if (Number.isFinite(daysAhead) && daysAhead > 15) {
+            showToast(
+                `Bloqueado: La fecha de entrega ${normalizedDeliv} está a +${daysAhead} días (máximo permitido: 15 días). Verifica el mes o año.`,
+                'error'
+            );
+            return;
+        }
+        if (Number.isFinite(daysAhead) && daysAhead >= 8 && daysAhead <= 15) {
+            const confirmMidFuture = window.confirm(
+                `ALERTA DE FECHA PROGRAMADA (+${daysAhead} días):\n\n` +
+                `La fecha de entrega seleccionada es ${normalizedDeliv} (entre 8 y 15 días desde hoy ${todayBogotaStr}).\n` +
+                `Verifica que el mes y año sean correctos.\n\n` +
+                `¿Confirmas crear el pedido con fecha de entrega ${normalizedDeliv}?`
+            );
+            if (!confirmMidFuture) return;
         }
 
         setLoading(true);

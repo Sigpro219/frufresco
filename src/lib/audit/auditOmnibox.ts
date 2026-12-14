@@ -5,6 +5,7 @@
  */
 
 import { addBogotaDays, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
+import { getFriendlyOrderId } from '@/lib/orderUtils';
 
 export type AuditModuleFilter =
     | 'all'
@@ -257,6 +258,11 @@ export function parseAuditSearchQuery(rawQuery: string): ParsedAuditQuery {
     };
 }
 
+function extractOrderSequenceFromToken(raw: string): string | null {
+    const seqMatch = raw.trim().match(/^(?:rem[-_]?)?(?:\d{4}[_-])?(\d{3,6})$/i);
+    return seqMatch?.[1] || null;
+}
+
 function sanitizePostgrestValue(val: string): string {
     return val
         .replace(/[(),]/g, ' ')
@@ -278,6 +284,14 @@ export function buildAuditOrClause(rawToken: string): string {
     const searchVariants = new Set<string>();
     if (cleanRaw) searchVariants.add(cleanRaw);
     if (cleanNorm && cleanNorm !== cleanRaw.toLowerCase()) searchVariants.add(cleanNorm);
+
+    // Extrae consecutivo puro desde IDs amigables (ej. 1211_1647, 1211-1647, REM-1211-1647, REM-1647)
+    const extractedSeq = extractOrderSequenceFromToken(stripped);
+    if (extractedSeq) {
+        searchVariants.add(extractedSeq);
+        const unpadded = String(Number(extractedSeq));
+        if (unpadded && unpadded !== extractedSeq) searchVariants.add(unpadded);
+    }
 
     const rawVariantsForKeys = new Set<string>([norm]);
     const aliases = BILINGUAL_ALIASES[norm] || [];
@@ -309,6 +323,7 @@ export function buildAuditOrClause(rawToken: string): string {
         'details->>role',
         'details->>billing_nit',
         'details->>billing_razon_social',
+        'details->>purchase_order_number',
     ];
 
     for (const variant of searchVariants) {
@@ -361,6 +376,15 @@ export function buildLogSearchableText(log: any, extraTexts: string[] = []): str
 
     const d = log?.details;
     if (d && typeof d === 'object') {
+        if (d.sequence_id) {
+            const friendly = getFriendlyOrderId({
+                created_at: String(d.created_at || log?.created_at || ''),
+                sequence_id: Number(d.sequence_id),
+            });
+            if (friendly && friendly !== '...') {
+                parts.push(friendly, friendly.replace('_', '-'));
+            }
+        }
         for (const [k, v] of Object.entries(d)) {
             if (k === 'changes' && v && typeof v === 'object') {
                 for (const [ck, cv] of Object.entries(v as Record<string, any>)) {
@@ -394,6 +418,17 @@ function matchesSingleToken(haystackNorm: string, haystackSeseo: string, rawToke
 
     if (haystackNorm.includes(norm) || haystackSeseo.includes(seseo)) {
         return true;
+    }
+
+    const extractedSeq = extractOrderSequenceFromToken(bare);
+    if (extractedSeq) {
+        const unpadded = String(Number(extractedSeq));
+        if (
+            haystackNorm.includes(`sequence_id ${extractedSeq}`) ||
+            (unpadded && haystackNorm.includes(`sequence_id ${unpadded}`))
+        ) {
+            return true;
+        }
     }
 
     if (!isHashId) {
