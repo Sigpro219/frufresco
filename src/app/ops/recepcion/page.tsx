@@ -655,7 +655,9 @@ export default function ReceptionPage() {
                 if (movRejErr) throw movRejErr;
             }
 
-            if (finalStatus !== 'received_rejected' && receivedQty > expected) {
+            if (finalStatus === 'received_review') {
+                showRecepcionToast('Recepción registrada. Lote retenido en revisión / cuarentena (Caja Roja).', 'success');
+            } else if (finalStatus !== 'received_rejected' && receivedQty > expected) {
                 showRecepcionToast('Recepción registrada. Excedente enviado al supervisor.', 'success');
             } else {
                 showRecepcionToast('Recepción registrada e inventario actualizado', 'success');

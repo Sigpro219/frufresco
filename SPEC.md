@@ -22767,3 +22767,27 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   1. **Modo Kiosko Nivel 1 (Opción 1 — `$0`):** Instalar la PWA `onFRU OPS` (`public/manifest.json`, `display: "standalone"`, `start_url: "/ops/recogida"`) desde Chrome Android en tablets de planta y activar **Fijar aplicación (*Screen Pinning* nativo de Android con PIN de supervisor)**, manteniendo habilitados los permisos de **Cámara** para fotos obligatorias (`POD`, `Col X`, `Merma`). En estaciones distintas a Recogida (`/ops/compras`, `/ops/recepcion`, `/ops/picking`), el operario navega desde el menú interno de `/ops` (`src/app/ops/layout.tsx`) según su perfil autenticado.
   2. **TVs Tablero Aeropuerto (`/ops/picking/dashboard?kiosk=1`):** Reutilizar portátiles corporativos cableados por Ethernet (tapa en *"No hacer nada"*, ventilación libre, límite de carga/sin batería inflada) autenticados con permiso `ops.picking.dashboard` y abiertos obligatoriamente con `?kiosk=1` (`isKiosk` en `src/app/ops/picking/dashboard/page.tsx`) para ocultar botones de edición (`canEditTeams` / modal `Equipos`) y navegación.
   3. **Escalamiento futuro a MDM:** Evaluar MDM (*ManageEngine* plan gratuito ≤ 25 equipos) solo si la flota corporativa supera 8–10 dispositivos o requiere lista blanca (`onFRU OPS + Maps + WhatsApp`) en ruta.
+
+---
+
+### Escenario 624 — Blindaje P1 Post-QA E2E `2026-12-14` (Lock Picking, FIDS Post-Despacho, Rectificación y Reconciliación)
+- **Contexto / Origen:** Hallazgos `P1` detectados en la auditoría E2E híbrida (`2026-12-14`) y pre-auditados con `/goldfish` Modo 1.
+- **Reglas de Negocio y Contratos:**
+  1. **Lock Síncrono `useRef` Anti-Doble-Salida (`src/hooks/usePickingCockpitData.ts`):**
+     - `confirmPickItem` mantiene un `useRef<Set<string>>` (`inFlightPickIdsRef`) verificado y poblado de forma síncrona al inicio y limpiado en `finally`, bloqueando re-entradas por doble clic rápido sobre el mismo `order_item.id` antes de que `savingId` re-renderice.
+  2. **Cierre en Cockpit, `Rechazo -> 0` y Visualización en Rectificación:**
+     - `usePickingCockpitData.ts`: `isComplete` evalúa `pickedQuantity >= quantity || qualityStatus === 'red' || (hasNoStock && qualityStatus === 'yellow' && pickedQuantity === 0)` para que ningún ítem `Sin stock` cerrado en `0 Kg` con `Observación` quede atrapado en `missing`.
+     - `src/app/ops/picking/components/PickingAdjustDrawer.tsx`: al seleccionar `'red'` (`Rechazo`), si `qtyInput` aún coincide con `String(item.quantity)` y el ítem no tiene `pickedQuantity > 0`, ajustarlo automáticamente a `'0'`.
+     - `src/app/ops/rectificacion/[routeId]/page.tsx`: cuando `!item.is_shortage && !item.checked && item.quality_status === 'red'`, renderizar `0` como cantidad inicial alistada (sin arrastrar `initial_picked_quantity` residual).
+     - *Nota de contrato `Col L` (`src/app/api/ops/rectificacion/certify/route.ts`):* `INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED` se emite exclusivamente cuando `VT` permanece congelada (`dispatch_snapshot / FAC-IMP / off_agreement`); en pedidos sin snapshot, Rectificación reduce directamente `order_items.quantity = actualQty`.
+  3. **Tablero FIDS Post-Despacho y Preservación de `?date=`:**
+     - `src/hooks/usePickingBoardData.ts`: consultar `LAUNCHED_OPERATIONAL_STATUSES` (`para_compra`, `picking`, `in_preparation`, `shipped`, `delivered`) en lugar de `PICKING_PIPELINE_STATUSES` para que al despachar rutas el FIDS conserve `totalOrders` y `completedOrders` reales (`100%`) sin caer a `0% · 0 de 0`.
+     - `src/app/ops/layout.tsx`: propagar el query param `?date=` activo en `wafleItems` al navegar entre módulos de `/ops`.
+  4. **Feedback de Cuarentena en Recepción (`src/app/ops/recepcion/page.tsx`):**
+     - Cuando `finalStatus === 'received_review'`, mostrar toast explícito indicando que el lote quedó retenido en revisión / cuarentena (`in_process` / Caja Roja) y no en inventario `available`.
+  5. **Transición No Bloqueante en Sábana (`src/components/InventoryDailyBalanceTab.tsx`):**
+     - Envolver `setBalanceDate(newDate)` dentro de `React.startTransition` en `handleDateChange` para evitar bloqueo síncrono del hilo principal al cambiar de fecha.
+  6. **Ventana UTC en Reconciliación (`tests/e2e/full-cycle/02-reconcile-mass-balance.mjs`):**
+     - Fijar `sinceUtc = `${addDays(cl.closing_date || closingDate, 1)}T05:00:00Z`` tras consultar `daily_inventory_closings` (inicio del día siguiente al cierre real, `00:00` COT) para cubrir corridas nocturnas ejecutadas el día previo a `targetDate`.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2.

@@ -192,7 +192,13 @@ export default function PickingAdjustDrawer({ item, saving, onClose, onConfirm }
                             <button
                                 key={b.key}
                                 type="button"
-                                onClick={() => setQuality(b.key)}
+                                onClick={() => {
+                                    setQuality(b.key);
+                                    if (b.key === 'red' && !(item.pickedQuantity > 0) && qtyInput === String(item.quantity)) {
+                                        setConfirmStep('none');
+                                        setQtyInput('0');
+                                    }
+                                }}
                                 style={{
                                     minHeight: '46px',
                                     borderRadius: '10px',

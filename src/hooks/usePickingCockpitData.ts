@@ -116,6 +116,7 @@ export function usePickingCockpitData(params: {
     const [targetOpDate, setTargetOpDate] = useState<string>(() => getOperationalTargetDate(20));
     const [loading, setLoading] = useState(true);
     const [savingId, setSavingId] = useState<string | null>(null);
+    const inFlightPickIdsRef = useRef<Set<string>>(new Set());
     const [allItems, setAllItems] = useState<CockpitItem[]>([]);
     const [colorTeams, setColorTeams] = useState<ColorTeamSummary[]>([]);
     const [truckOrder, setTruckOrder] = useState<string[]>([]);
@@ -520,7 +521,10 @@ export function usePickingCockpitData(params: {
 
                         const pickedQuantity = Number(item.picked_quantity || 0);
                         const quantity = Number(item.quantity || 0);
-                        const isComplete = pickedQuantity >= quantity || item.quality_status === 'red';
+                        const isComplete =
+                            pickedQuantity >= quantity ||
+                            item.quality_status === 'red' ||
+                            (hasNoStock && item.quality_status === 'yellow' && pickedQuantity === 0);
                         const tray: CockpitTrayKey = isComplete ? 'completed' : hasNoStock ? 'missing' : 'ready';
 
                         const masterPickingNote =
@@ -707,8 +711,9 @@ export function usePickingCockpitData(params: {
             qualityNoteInput?: string;
         }): Promise<boolean> => {
             const { item, pickedQuantity, qualityStatus, qualityNoteInput } = args;
-            if (savingId === item.id) return false;
+            if (inFlightPickIdsRef.current.has(item.id) || savingId === item.id) return false;
 
+            inFlightPickIdsRef.current.add(item.id);
             setSavingId(item.id);
             try {
                 const isSandbox = isSandboxMode();
@@ -933,7 +938,10 @@ export function usePickingCockpitData(params: {
                 setAllItems((prev) =>
                     prev.map((row) => {
                         if (row.id !== item.id) return row;
-                        const nextComplete = pickedQuantity >= row.quantity || qualityStatus === 'red';
+                        const nextComplete =
+                            pickedQuantity >= row.quantity ||
+                            qualityStatus === 'red' ||
+                            (row.hasNoStock && qualityStatus === 'yellow' && pickedQuantity === 0);
                         return {
                             ...row,
                             pickedQuantity,
@@ -993,6 +1001,7 @@ export function usePickingCockpitData(params: {
                 pushToast(`Error guardando alistamiento: ${err?.message || 'reintenta'}`, 'error');
                 return false;
             } finally {
+                inFlightPickIdsRef.current.delete(item.id);
                 if (isMounted.current) setSavingId(null);
             }
         },

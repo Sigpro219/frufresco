@@ -6,6 +6,11 @@ import {
   getBogotaDate,
 } from './sandbox-guard.mjs';
 
+function addDays(dateStr, delta) {
+  const ms = Date.parse(`${dateStr}T12:00:00Z`) + delta * 86400000;
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
 function parseArgs(argv) {
   let targetDate = getBogotaDate(1);
   let closingDate = null;
@@ -22,7 +27,6 @@ function parseArgs(argv) {
 
 async function main() {
   const { targetDate, closingDate } = parseArgs(process.argv);
-  const sinceUtc = `${targetDate}T05:00:00Z`;
   const { sbx } = createStrictSandboxClients();
 
   const { data: cl, error: clErr } = await sbx
@@ -34,6 +38,8 @@ async function main() {
     .single();
   if (clErr) throw clErr;
 
+  const effectiveSinceDate = addDays(cl.closing_date || closingDate, 1);
+  const sinceUtc = `${effectiveSinceDate}T05:00:00Z`;
   const initialE = Number(cl.total_physical || 0);
 
   const movs = await fetchAll(

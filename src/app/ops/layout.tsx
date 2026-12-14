@@ -251,16 +251,25 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
 
     const isPickingDashboardRoute = Boolean(pathname?.startsWith('/ops/picking/dashboard'));
 
+    const activeOpDate =
+        typeof window !== 'undefined'
+            ? new URLSearchParams(window.location.search).get('date')
+            : null;
+    const withDate = (base: string) =>
+        activeOpDate && /^\d{4}-\d{2}-\d{2}$/.test(activeOpDate)
+            ? `${base}?date=${encodeURIComponent(activeOpDate)}`
+            : base;
+
     const wafleItems: OpsWafleItem[] = [
-        ...(hasPermission('ops.compras') ? [{ href: '/ops/compras', icon: ShoppingBag, label: 'COMPRAS' }] : []),
-        ...(hasPermission('ops.recogida') ? [{ href: '/ops/recogida', icon: ShoppingCart, label: 'RECOGIDA' }] : []),
-        ...(hasPermission('ops.recepcion') ? [{ href: '/ops/recepcion', icon: Scale, label: 'RECEPCIÓN' }] : []),
-        ...((hasPermission('ops.picking') || hasPermission('ops.picking.terminal')) ? [{ href: '/ops/picking', icon: Package, label: 'ALISTAR' }] : []),
-        ...(hasPermission('ops.picking.dashboard') ? [{ href: '/ops/picking/dashboard', icon: Monitor, label: 'TABLERO' }] : []),
-        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders')) ? [{ href: '/ops/procesados', icon: Layers, label: 'PROCESADOS' }] : []),
-        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: '/ops/devoluciones', icon: RotateCcw, label: 'RETORNOS' }] : []),
-        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('ops.picking.terminal') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: '/ops/rectificacion', icon: ClipboardCheck, label: 'RECTIFICAR' }] : []),
-        ...(hasPermission('ops.driver') ? [{ href: '/ops/driver', icon: Truck, label: 'TRANSPORTE' }] : []),
+        ...(hasPermission('ops.compras') ? [{ href: withDate('/ops/compras'), icon: ShoppingBag, label: 'COMPRAS' }] : []),
+        ...(hasPermission('ops.recogida') ? [{ href: withDate('/ops/recogida'), icon: ShoppingCart, label: 'RECOGIDA' }] : []),
+        ...(hasPermission('ops.recepcion') ? [{ href: withDate('/ops/recepcion'), icon: Scale, label: 'RECEPCIÓN' }] : []),
+        ...((hasPermission('ops.picking') || hasPermission('ops.picking.terminal')) ? [{ href: withDate('/ops/picking'), icon: Package, label: 'ALISTAR' }] : []),
+        ...(hasPermission('ops.picking.dashboard') ? [{ href: withDate('/ops/picking/dashboard'), icon: Monitor, label: 'TABLERO' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders')) ? [{ href: withDate('/ops/procesados'), icon: Layers, label: 'PROCESADOS' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: withDate('/ops/devoluciones'), icon: RotateCcw, label: 'RETORNOS' }] : []),
+        ...((hasPermission('ops.recepcion') || hasPermission('ops.picking') || hasPermission('ops.picking.terminal') || hasPermission('admin.orders') || hasPermission('admin.transport.edit')) ? [{ href: withDate('/ops/rectificacion'), icon: ClipboardCheck, label: 'RECTIFICAR' }] : []),
+        ...(hasPermission('ops.driver') ? [{ href: withDate('/ops/driver'), icon: Truck, label: 'TRANSPORTE' }] : []),
         { href: '/ops', icon: Home, label: 'INICIO' },
     ];
 

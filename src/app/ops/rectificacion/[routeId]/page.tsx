@@ -1120,7 +1120,7 @@ export default function RouteRectificationDetailPage() {
                                                 color: item.is_shortage ? '#FBBF24' : (item.checked ? 'var(--ops-primary)' : 'var(--ops-text)'),
                                                 whiteSpace: 'nowrap'
                                             }}>
-                                                {item.is_shortage ? item.actual_quantity : (item.checked ? (item.actual_quantity ?? item.quantity) : (item.initial_picked_quantity ?? 0))} / {item.quantity} {item.unit}
+                                                {item.is_shortage ? item.actual_quantity : (item.checked ? (item.actual_quantity ?? item.quantity) : (item.quality_status === 'red' ? 0 : (item.initial_picked_quantity ?? 0)))} / {item.quantity} {item.unit}
                                             </span>
 
                                             {/* Si NO es faltante: Botón Declarar Agotado */}

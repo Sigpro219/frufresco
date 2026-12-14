@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef, useDeferredValue, startTransition } from 'react';
 import { supabase } from '@/lib/supabase';
 import { parseBlindCountQuantity } from '@/lib/pricingUtils';
 import {
@@ -929,9 +929,11 @@ export default function InventoryDailyBalanceTab({
 
 
     const handleDateChange = (newDate: string) => {
-        setBalanceDate(newDate);
-        setColumnOrder(DEFAULT_COLUMN_ORDER);
-        setColumnFilters({});
+        startTransition(() => {
+            setBalanceDate(newDate);
+            setColumnOrder(DEFAULT_COLUMN_ORDER);
+            setColumnFilters({});
+        });
         if (onDateChange) {
             onDateChange(newDate);
         }

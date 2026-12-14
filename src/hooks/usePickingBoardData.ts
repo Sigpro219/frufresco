@@ -8,7 +8,7 @@ import { fetchActiveShortagesByDate, type ActiveShortageInfo } from '@/lib/ops/s
 import { getFamilyRootId, type FamilyCatalogProduct } from '@/lib/inventory/familyStockResolver';
 import { addBogotaDays } from '@/lib/dateUtils';
 import type { PlainDispatchForStage, PlainPurchaseForStage } from '@/lib/ops/truckRiskEngine';
-import { PICKING_PIPELINE_STATUSES } from '@/lib/constants';
+import { LAUNCHED_OPERATIONAL_STATUSES } from '@/lib/constants';
 import {
     buildOrderToTruckMap,
     computePickingBoardSnapshot,
@@ -80,7 +80,7 @@ export function usePickingBoardData(explicitDate?: string | null) {
                     `
                     )
                     .eq('delivery_date', resolvedDate)
-                    .in('status', [...PICKING_PIPELINE_STATUSES]);
+                    .in('status', [...LAUNCHED_OPERATIONAL_STATUSES]);
 
                 if (signal) ordersQuery = ordersQuery.abortSignal(signal);
                 const { data: fetchedOrders } = await ordersQuery;
