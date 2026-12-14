@@ -656,6 +656,7 @@ export function resolveProductCharacteristicsBadges(item: {
 }): ProductCharacteristicBadge[] {
     const badges: ProductCharacteristicBadge[] = [];
     if (!item) return badges;
+    const escapeRegExp = (str: string) => str.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
 
     const prodName = (item.products?.name || item.product_name || '').toLowerCase();
     const opts = item.selected_options || {};
@@ -672,13 +673,14 @@ export function resolveProductCharacteristicsBadges(item: {
     textToAnalyze = stripPluNoise(textToAnalyze.replace(/\s*\((Nota|Entr):[^\)]*\)/gi, ' '));
     // Si contiene el nombre completo del producto o partes de él, removerlo (incluyendo variaciones de género y plural)
     if (prodName) {
-        const prodWords = prodName.split(/[\s\-_\/]+/).filter(w => w.length > 2);
+        const prodWords = prodName.split(/[\s\-_\/(),.;:[\]]+/).filter(w => w.length > 2);
         prodWords.forEach(w => {
-            textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${w}\\b`, 'gi'), ' ');
-            if (w.endsWith('s')) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${w.slice(0, -1)}\\b`, 'gi'), ' ');
-            else textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${w}s\\b`, 'gi'), ' ');
-            if (w.endsWith('a') || w.endsWith('o')) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${w.slice(0, -1)}[ao]\\b`, 'gi'), ' ');
-            if (w.length > 4) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${w.slice(0, -2)}[a-z]*\\b`, 'gi'), ' ');
+            const ew = escapeRegExp(w);
+            textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${ew}\\b`, 'gi'), ' ');
+            if (w.endsWith('s')) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(w.slice(0, -1))}\\b`, 'gi'), ' ');
+            else textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${ew}s\\b`, 'gi'), ' ');
+            if (w.endsWith('a') || w.endsWith('o')) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(w.slice(0, -1))}[ao]\\b`, 'gi'), ' ');
+            if (w.length > 4) textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(w.slice(0, -2))}[a-z]*\\b`, 'gi'), ' ');
         });
 
         // Variaciones fonéticas / sinónimos habituales de catálogo agrícola
@@ -714,7 +716,7 @@ export function resolveProductCharacteristicsBadges(item: {
             backgroundColor: '#E0F2FE',
             borderColor: '#BAE6FD'
         });
-        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${countMatch[0]}\\b`, 'gi'), ' ');
+        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(countMatch[0])}\\b`, 'gi'), ' ');
     }
 
     // 2. Extraer Calibre / Tamaño (ej: "Grande", "Mediana", "Richy", "Cero", "Extra")
@@ -780,7 +782,7 @@ export function resolveProductCharacteristicsBadges(item: {
                 borderColor: badgeBorder
             });
         }
-        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${ripenessMatch[0]}\\b`, 'gi'), ' ');
+        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(ripenessMatch[0])}\\b`, 'gi'), ' ');
     }
 
     // 4. Extraer Corte (ej: "Juliana", "Cubos", "Tajado", "Desgranado")
@@ -797,7 +799,7 @@ export function resolveProductCharacteristicsBadges(item: {
             backgroundColor: '#F3E8FF',
             borderColor: '#E9D5FF'
         });
-        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${cutMatch[0]}\\b`, 'gi'), ' ');
+        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(cutMatch[0])}\\b`, 'gi'), ' ');
     }
 
     // 5. Extraer peso unitario por pieza (ej: "und de 160 gr", "undx160gr", o desde opts.Gramaje)
@@ -811,7 +813,7 @@ export function resolveProductCharacteristicsBadges(item: {
             backgroundColor: '#CCFBF1',
             borderColor: '#99F6E4'
         });
-        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${unitGrMatch[0]}\\b`, 'gi'), ' ');
+        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(unitGrMatch[0])}\\b`, 'gi'), ' ');
     } else {
         const rawG = opts['Gramaje'] || opts['Gramaje frutas'] || opts['gramaje'] || (opts._unit_weight_gr ? `${opts._unit_weight_gr} gr` : null);
         if (rawG && String(rawG).toLowerCase() !== 'estándar' && String(rawG).toLowerCase() !== 'estandar') {
