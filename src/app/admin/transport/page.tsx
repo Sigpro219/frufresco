@@ -430,7 +430,11 @@ export default function TransportControlTower() {
         try {
             setIsSyncingGps(true);
             setGpsSyncMessage('Sincronizando...');
-            const res = await fetch('/api/transport/sync-gps');
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            const res = await fetch('/api/transport/sync-gps', {
+                headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+            });
             const data = await res.json();
             if (data.success) {
                 setGpsSyncMessage(`${data.synced_count || 0} vehículos sincronizados`);
@@ -628,7 +632,14 @@ export default function TransportControlTower() {
                     : 'map';
 
         if (effectiveTab === 'map') {
-            fetch('/api/transport/sync-gps')
+            supabase.auth
+                .getSession()
+                .then(({ data: sessionData }) => {
+                    const token = sessionData?.session?.access_token;
+                    return fetch('/api/transport/sync-gps', {
+                        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                    });
+                })
                 .then(res => res.json())
                 .then(data => {
                     if (data.success && isMounted.current) {
@@ -650,7 +661,11 @@ export default function TransportControlTower() {
         const interval = setInterval(async () => {
             if (!isMounted.current) return;
             try {
-                const res = await fetch('/api/transport/sync-gps');
+                const { data: sessionData } = await supabase.auth.getSession();
+                const token = sessionData?.session?.access_token;
+                const res = await fetch('/api/transport/sync-gps', {
+                    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                });
                 const data = await res.json();
                 if (data.success && isMounted.current) {
                     await fetchTransportData(undefined, true);

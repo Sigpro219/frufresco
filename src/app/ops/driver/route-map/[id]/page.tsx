@@ -8,6 +8,7 @@ import ActivityLog from '@/components/ActivityLog';
 import { ArrowLeft, MapPin, Check, X, Map, CheckCircle2, Navigation, Smartphone } from 'lucide-react';
 import { useMobileGpsTracker } from '@/components/telemetry/MobileGpsTracker';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
+import { classifyOrderGps } from '@/lib/transport/gpsHygiene';
 
 interface RouteStop {
     id: string;
@@ -123,9 +124,10 @@ export default function RouteExecutionPage() {
 
     const openGoogleMaps = (order?: RouteStop['orders'] | null) => {
         if (!order) return;
-        const hasCoords = order.latitude && order.longitude && Number(order.latitude) !== 0 && Number(order.longitude) !== 0;
+        const gpsCheck = classifyOrderGps(order.latitude, order.longitude);
+        const hasCoords = gpsCheck.status === 'valid';
         const query = hasCoords
-            ? `${order.latitude},${order.longitude}`
+            ? `${gpsCheck.lat},${gpsCheck.lng}`
             : encodeURIComponent(`${order.shipping_address || ''}, Bogotá, Colombia`);
         const url = hasCoords
             ? `https://www.google.com/maps/dir/?api=1&destination=${query}`

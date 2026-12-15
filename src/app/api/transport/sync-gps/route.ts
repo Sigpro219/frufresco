@@ -4,6 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { fetchApps360Fleet } from '@/lib/telemetry/apps360';
 import { isSandboxMode, isSandboxGpsReadonlyAllowed } from '@/lib/sandboxGuard';
 import { normalizeFleetOwnership } from '@/lib/transport/fleetOwnership';
+import { verifySessionAndPermission } from '@/lib/auth';
 
 // 1. Esquema Zod de Parámetros de Consulta (Mandamiento 1)
 const SyncQuerySchema = z.object({
@@ -66,6 +67,20 @@ async function queryVehicleByField(
 export async function GET(req: NextRequest) {
     const requestId = req.headers.get('x-request-id') || crypto.randomUUID();
     const startTime = Date.now();
+
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    const authHeader = req.headers.get('authorization') || '';
+    const isCronAuthorized = Boolean(cronSecret && authHeader === `Bearer ${cronSecret}`);
+
+    if (!isCronAuthorized) {
+        let auth = await verifySessionAndPermission(req, 'admin.transport.edit');
+        if (!auth.authorized) {
+            auth = await verifySessionAndPermission(req, 'admin.transport');
+        }
+        if (!auth.authorized) {
+            return NextResponse.json({ success: false, message: auth.error || 'No autorizado' }, { status: 401 });
+        }
+    }
 
     if (isSandboxMode() && !isSandboxGpsReadonlyAllowed()) {
         return NextResponse.json(

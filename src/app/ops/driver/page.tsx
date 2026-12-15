@@ -293,12 +293,24 @@ export default function DriverDashboard() {
         try {
             setIsUpdatingOdo(true);
             setOdoModalError(null);
-            const { error } = await supabase
-                .from('fleet_vehicles')
-                .update({ current_odometer: val })
-                .eq('plate', selectedRouteForOdo.vehicle_plate);
+            const { data: sessionData } = await supabase.auth.getSession();
+            const accessToken = sessionData?.session?.access_token;
+            const odoRes = await fetch('/api/transport/driver-odometer', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+                },
+                body: JSON.stringify({
+                    plate: selectedRouteForOdo.vehicle_plate,
+                    odometer: val,
+                }),
+            });
 
-            if (error) throw error;
+            if (!odoRes.ok) {
+                const errBody = await odoRes.json().catch(() => ({}));
+                throw new Error(errBody?.error || 'Error al actualizar el kilometraje.');
+            }
 
             const targetId = selectedRouteForOdo.id;
             setSelectedRouteForOdo(null);
@@ -306,7 +318,7 @@ export default function DriverDashboard() {
         } catch (err) {
             console.error('Error updating odometer:', err);
             reportErrorToBlackBox({ source: 'ops', module: 'ops_driver', route: '/ops/driver', error: err });
-            setOdoModalError('Error al actualizar el kilometraje.');
+            setOdoModalError(err instanceof Error && err.message ? err.message : 'Error al actualizar el kilometraje.');
         } finally {
             setIsUpdatingOdo(false);
         }

@@ -15,6 +15,53 @@ import { fetchActiveShiftClient } from '@/lib/ops/operationalShift';
 import { useMobileGpsTracker } from '@/components/telemetry/MobileGpsTracker';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 
+const COD_PAYMENT_METHODS = new Set(['contra_entrega', 'contraentrega', 'cash_on_delivery']);
+
+function isCodPaymentMethod(order?: { payment_method?: string | null } | null): boolean {
+    const normalized = String(order?.payment_method || '').trim().toLowerCase();
+    return COD_PAYMENT_METHODS.has(normalized);
+}
+
+async function compressEvidenceImage(file: File): Promise<{ uploadBlob: Blob; fileExt: string }> {
+    const fallbackExt = file.name.split('.').pop() || 'jpg';
+    if (typeof window === 'undefined' || !file.type.startsWith('image/')) {
+        return { uploadBlob: file, fileExt: fallbackExt };
+    }
+    try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('No se pudo leer la imagen'));
+            reader.readAsDataURL(file);
+        });
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+            const el = new Image();
+            el.onload = () => resolve(el);
+            el.onerror = () => reject(new Error('No se pudo decodificar la imagen'));
+            el.src = dataUrl;
+        });
+        const maxDim = 1280;
+        const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+        const width = Math.max(1, Math.round((img.width || 1) * scale));
+        const height = Math.max(1, Math.round((img.height || 1) * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return { uploadBlob: file, fileExt: fallbackExt };
+        ctx.drawImage(img, 0, 0, width, height);
+        const compressed = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.75)
+        );
+        if (!compressed || compressed.size >= file.size) {
+            return { uploadBlob: file, fileExt: fallbackExt };
+        }
+        return { uploadBlob: compressed, fileExt: 'jpg' };
+    } catch {
+        return { uploadBlob: file, fileExt: fallbackExt };
+    }
+}
+
 interface DeliverableItem {
     id: string;
     product_id: string;
@@ -189,11 +236,11 @@ export default function DeliveryConfirmationPage() {
 
         try {
             setSaving(true);
-            const fileExt = file.name.split('.').pop();
+            const { uploadBlob, fileExt } = await compressEvidenceImage(file);
             const fileName = `ret_${itemId}_${Date.now()}.${fileExt}`;
             const { error: uploadError } = await supabase.storage
                 .from('delivery-evidence')
-                .upload(fileName, file);
+                .upload(fileName, uploadBlob);
 
             if (uploadError) {
                 diagnoseStorageError(uploadError, 'delivery-evidence');
@@ -224,11 +271,11 @@ export default function DeliveryConfirmationPage() {
         try {
             setSaving(true);
 
-            const fileExt = file.name.split('.').pop();
+            const { uploadBlob, fileExt } = await compressEvidenceImage(file);
             const fileName = `${id}_${Date.now()}.${fileExt}`;
             const { error: uploadError } = await supabase.storage
                 .from('delivery-evidence')
-                .upload(fileName, file);
+                .upload(fileName, uploadBlob);
 
             if (uploadError) {
                 diagnoseStorageError(uploadError, 'delivery-evidence');
@@ -257,9 +304,9 @@ export default function DeliveryConfirmationPage() {
         if (!file) return;
         try {
             setSaving(true);
-            const fileExt = file.name.split('.').pop();
+            const { uploadBlob, fileExt } = await compressEvidenceImage(file);
             const fileName = `crate_${id}_${Date.now()}.${fileExt}`;
-            const { error: uploadError } = await supabase.storage.from('delivery-evidence').upload(fileName, file);
+            const { error: uploadError } = await supabase.storage.from('delivery-evidence').upload(fileName, uploadBlob);
             if (uploadError) {
                 diagnoseStorageError(uploadError, 'delivery-evidence');
                 throw uploadError;
@@ -308,6 +355,15 @@ export default function DeliveryConfirmationPage() {
         if (!skipNoPhotoCheck && !evidenceUrl && !signatureDataUrl) {
             setShowNoPhotoConfirm(true);
             return;
+        }
+        if (skipNoPhotoCheck) setShowNoPhotoConfirm(false);
+
+        if (isCodPaymentMethod(stop?.orders) && !isTotalCancellation && Number(collectedAmount || 0) <= 0) {
+            const confirmedZeroCod =
+                typeof window !== 'undefined'
+                    ? window.confirm('Este pedido es Contra Entrega y tiene recaudo en $0. ¿Confirmas cerrar la entrega sin cobro?')
+                    : true;
+            if (!confirmedZeroCod) return;
         }
 
         try {
@@ -482,7 +538,7 @@ export default function DeliveryConfirmationPage() {
             }
 
             // 2. Actualizar parada, pedido y cierre de ruta solo después de persistir novedades/retornos
-            const isContraEntrega = stop?.orders?.payment_method === 'contra_entrega';
+            const isContraEntrega = isCodPaymentMethod(stop?.orders);
             const finalCollectedAmount = (isContraEntrega && !isTotalCancellation)
                 ? (collectedAmount === '' ? 0 : collectedAmount)
                 : 0;
@@ -692,7 +748,7 @@ export default function DeliveryConfirmationPage() {
                 </div>
 
                 {/* Alerta Cobro Contra Entrega */}
-                {stop?.orders?.payment_method === 'contra_entrega' && (
+                {isCodPaymentMethod(stop?.orders) && (
                     <div style={{
                         backgroundColor: 'rgba(245, 158, 11, 0.1)',
                         border: '1px solid rgba(245, 158, 11, 0.3)',
@@ -779,7 +835,7 @@ export default function DeliveryConfirmationPage() {
                         }} className="upload-label">
                             <Camera size={32} style={{ color: '#059669' }} />
                             <span style={{ fontSize: '0.8rem', color: '#9CA3AF', fontWeight: '500' }}>Subir foto de la planilla recibida</span>
-                            <input type="file" onChange={handlePhotoUpload} style={{ position: 'absolute', width: '1px', height: '1px', padding: '0', margin: '-1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', border: '0', whiteSpace: 'nowrap' }} />
+                            <input type="file" accept="image/*" capture="environment" onChange={handlePhotoUpload} style={{ position: 'absolute', width: '1px', height: '1px', padding: '0', margin: '-1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', border: '0', whiteSpace: 'nowrap' }} />
                         </label>
                     )}
 
@@ -858,7 +914,7 @@ export default function DeliveryConfirmationPage() {
                 </div>
 
                 {/* Cobro Contra Entrega Form */}
-                {stop?.orders?.payment_method === 'contra_entrega' && (
+                {isCodPaymentMethod(stop?.orders) && (
                     <div style={{
                         padding: '1.25rem',
                         borderRadius: '16px',
@@ -1058,7 +1114,7 @@ export default function DeliveryConfirmationPage() {
                                                                 color: item.return_evidence_url ? '#059669' : '#9CA3AF'
                                                             }}>
                                                                 {item.return_evidence_url ? <Check size={16} /> : <Camera size={16} />}
-                                                                <input type="file" onChange={(e) => handleItemPhotoUpload(item.id, e)} style={{ position: 'absolute', width: '1px', height: '1px', padding: '0', margin: '-1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', border: '0', whiteSpace: 'nowrap' }} />
+                                                                <input type="file" accept="image/*" capture="environment" onChange={(e) => handleItemPhotoUpload(item.id, e)} style={{ position: 'absolute', width: '1px', height: '1px', padding: '0', margin: '-1px', overflow: 'hidden', clip: 'rect(0,0,0,0)', border: '0', whiteSpace: 'nowrap' }} />
                                                             </label>
                                                         </div>
                                                         {item.return_evidence_url && (

@@ -8,6 +8,7 @@ import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
 import { getOrderSpaceDisplayLabel } from '@/lib/stagingSpaceAllocator';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 import {
     classifyOrderGps,
     resolveOrderDisplayWindow,
@@ -135,12 +136,11 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
         if (readOnly) return;
         const targetId = String(orderId);
         const clicked = orders.find(o => String(o.id) === targetId);
-        const parentId = clicked?.logistics_data?.is_off_agreement_split && clicked?.logistics_data?.parent_order_id
-            ? String(clicked.logistics_data.parent_order_id)
-            : targetId;
+        const clickedParentId = getSplitParentOrderId(clicked?.logistics_data);
+        const parentId = clickedParentId ? String(clickedParentId) : targetId;
         const familyIds = new Set<string>([parentId]);
         orders.forEach(o => {
-            if (o?.logistics_data?.is_off_agreement_split && String(o?.logistics_data?.parent_order_id || '') === parentId) {
+            if (String(getSplitParentOrderId(o?.logistics_data) || '') === parentId) {
                 familyIds.add(String(o.id));
             }
         });
@@ -588,8 +588,9 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                 const defaultStarIds = new Set<string>();
                 const parentByChild = new Map<string, string>();
                 mappedOrders.forEach((o: any) => {
-                    if (o?.logistics_data?.is_off_agreement_split && o?.logistics_data?.parent_order_id) {
-                        parentByChild.set(String(o.id), String(o.logistics_data.parent_order_id));
+                    const splitParentId = getSplitParentOrderId(o?.logistics_data);
+                    if (splitParentId) {
+                        parentByChild.set(String(o.id), String(splitParentId));
                     }
                     if (o.profile_id && loadedPriorityProfileSet.has(String(o.profile_id))) {
                         defaultStarIds.add(String(o.id));
@@ -1143,7 +1144,7 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
 
             if (!response.ok) {
                 const errData = await response.json().catch(() => ({}));
-                throw new Error(errData.error || 'Error al confirmar las rutas en el servidor');
+                throw new Error(errData?.detail || errData?.error || errData?.message || 'Error al confirmar las rutas en el servidor');
             }
 
             const result = await response.json();
