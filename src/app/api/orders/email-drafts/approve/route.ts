@@ -139,7 +139,16 @@ export async function POST(req: Request) {
     let totalWeightKg = 0;
     let totalGross = 0;
 
-    const formattedItems = items.map((item: any) => {
+    interface FormattedApproveItem {
+      product_id: string;
+      quantity: number;
+      unit: string;
+      unit_price: number;
+      variant_label: string | null;
+      selected_options: Record<string, unknown> | null;
+    }
+
+    const formattedItems: FormattedApproveItem[] = items.map((item: any) => {
       const pId = item.productId || item.product_id || item.id;
       const dbProd = productsMap.get(pId);
       
@@ -221,7 +230,7 @@ export async function POST(req: Request) {
     });
 
     if (!isB2C && !isGiftRemission && hasAssignedAgreement && !isExpiredOver30Days && !allowOffAgreementPurchases && agreementProductIdsSet.size > 0) {
-      const forbiddenItems = formattedItems.filter((it: any) => !agreementProductIdsSet.has(it.product_id));
+      const forbiddenItems = formattedItems.filter((it) => !agreementProductIdsSet.has(it.product_id));
       if (forbiddenItems.length > 0) {
         return NextResponse.json(
           { error: 'Acuerdo Cerrado (Solo Convenio): el cliente no permite productos fuera del acuerdo comercial.' },
@@ -231,16 +240,17 @@ export async function POST(req: Request) {
     }
 
     const canSplitAB = !isB2C && !isGiftRemission && hasAssignedAgreement && !isExpiredOver30Days && agreementProductIdsSet.size > 0;
-    const agreementItems = canSplitAB
-      ? formattedItems.filter((it: any) => agreementProductIdsSet.has(it.product_id) && Number(it.unit_price || 0) > 0)
-      : formattedItems;
     const offAgreementZeroItems = canSplitAB
-      ? formattedItems.filter((it: any) => !agreementProductIdsSet.has(it.product_id) && Number(it.unit_price || 0) <= 0)
+      ? formattedItems.filter((it) => !agreementProductIdsSet.has(it.product_id) && Number(it.unit_price || 0) <= 0)
       : [];
+    const offAgreementSet = new Set(offAgreementZeroItems);
+    const agreementItems = canSplitAB
+      ? formattedItems.filter((it) => !offAgreementSet.has(it))
+      : formattedItems;
     const shouldSplitAB = canSplitAB && agreementItems.length > 0 && offAgreementZeroItems.length > 0;
 
     const primaryItems = shouldSplitAB ? agreementItems : formattedItems;
-    const calcTotalsForGroup = (grp: any[]) => {
+    const calcTotalsForGroup = (grp: FormattedApproveItem[]) => {
       let grpGross = 0;
       let grpTax = 0;
       let grpWeight = 0;
@@ -263,7 +273,7 @@ export async function POST(req: Request) {
     };
 
     const primaryTotals = calcTotalsForGroup(primaryItems);
-    const hasZeroPriceB2B = !isB2C && !isGiftRemission && primaryItems.some((it: any) => Number(it.unit_price || 0) <= 0);
+    const hasZeroPriceB2B = !isB2C && !isGiftRemission && primaryItems.some((it) => Number(it.unit_price || 0) <= 0);
     const taxes = primaryTotals.taxes;
     const subtotal = primaryTotals.subtotal;
     const totalAmount = primaryTotals.totalAmount;
@@ -274,7 +284,7 @@ export async function POST(req: Request) {
     const unpricedPrefix = isUnpricedNoAgreement
       ? '[SIN ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL]'
       : '[DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL]';
-    const orderData: any = {
+    const orderData: Record<string, unknown> = {
       profile_id: clientId,
       type: (clientType === 'b2c_client' || profile.role === 'b2c_client' || profile.role === 'b2c') ? 'b2c' : 'b2b',
       document_type: isB2C ? 'remission' : (profile.document_type || 'remission'),
@@ -324,7 +334,7 @@ export async function POST(req: Request) {
     }
 
     // 3. Insert order items into 'order_items' table
-    const orderItemsToInsert = primaryItems.map((itm: any) => ({
+    const orderItemsToInsert = primaryItems.map((itm) => ({
       order_id: newOrder.id,
       ...itm
     }));
@@ -341,10 +351,10 @@ export async function POST(req: Request) {
     }
 
     // 3B. Pedido B Hijo (Remisión $0 fuera de acuerdo) si hubo mezcla
-    let splitOrder: any = null;
+    let splitOrder: { id: string } | null = null;
     if (shouldSplitAB) {
       const splitTotals = calcTotalsForGroup(offAgreementZeroItems);
-      const splitOrderData: any = {
+      const splitOrderData: Record<string, unknown> = {
         profile_id: clientId,
         type: 'b2b',
         document_type: 'remission',
@@ -378,26 +388,30 @@ export async function POST(req: Request) {
       const { data: spOrder, error: spErr } = await supabaseAdmin
         .from('orders')
         .insert([splitOrderData])
-        .select()
+        .select('id')
         .single();
       if (spErr) {
         console.error('[Approve Email Draft] Error inserting split order B:', spErr);
+        await supabaseAdmin.from('order_items').delete().eq('order_id', newOrder.id);
+        await supabaseAdmin.from('orders').delete().eq('id', newOrder.id);
         return NextResponse.json({ error: `Error al crear Pedido B (Remisión $0): ${spErr.message}` }, { status: 500 });
       }
       splitOrder = spOrder;
-      const splitItemsToInsert = offAgreementZeroItems.map((itm: any) => ({
-        order_id: splitOrder.id,
+      const splitItemsToInsert = offAgreementZeroItems.map((itm) => ({
+        order_id: splitOrder!.id,
         ...itm
       }));
       const { error: spItemsErr } = await supabaseAdmin.from('order_items').insert(splitItemsToInsert);
       if (spItemsErr) {
-        await supabaseAdmin.from('orders').delete().eq('id', splitOrder.id);
+        await supabaseAdmin.from('orders').delete().eq('id', splitOrder!.id);
+        await supabaseAdmin.from('order_items').delete().eq('order_id', newOrder.id);
+        await supabaseAdmin.from('orders').delete().eq('id', newOrder.id);
         return NextResponse.json({ error: `Error al guardar ítems de Pedido B: ${spItemsErr.message}` }, { status: 500 });
       }
     }
 
     try {
-      await rebalanceStagingSpacesForDates(supabaseAdmin, [orderData.delivery_date]);
+      await rebalanceStagingSpacesForDates(supabaseAdmin, [String(orderData.delivery_date)]);
     } catch (rebErr) {
       console.warn('[Approve Email Draft] Advertencia rebalanceando espacios:', rebErr);
     }

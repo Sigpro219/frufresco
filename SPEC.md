@@ -22822,23 +22822,41 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   1. **Correo UI (`src/components/EmailDraftsModule.tsx`):**
      - Prohibición absoluta de heredar `pricing_model_id` residual, `'General institucional dinámico'` o recorrer `allModelPrices` para perfiles `b2b_client` sin acuerdo vigente (excluyendo B2C Hogar y Obsequios/Muestras `isGiftRemissionProfile`). Resuelve estrictamente a `{}` (`$0 COP`) y etiqueta `priceList = 'Sin Acuerdo (Remisión $0)'`.
      - Paridad de bloqueo de sucursales inactivas (`is_active === false`): `handleApprove` valida `currentMatchedProfile.is_active === false && !unlockedInactiveDraftIds.has(selectedDraft.id)` abriendo `showInactiveUnlockModal`, igual que `handleConfirmOrderDirectly`.
-     - Partición A/B en `handleConfirmOrderDirectly`: cuando un cliente B2B con acuerdo vigente y `allow_off_agreement_purchases = true` trae ítems de acuerdo + ítems fuera de acuerdo (`$0`), genera Pedido A (solo ítems de acuerdo, sin bandera de split) y Pedido B Hijo (`Remisión $0`, `total: 0`, `is_off_agreement_split: true`, `off_agreement_priced: false`, `document_type_override: 'remission'`, `remission_with_prices_override: false`, `parent_agreement_order_id`).
+     - Partición A/B en `handleConfirmOrderDirectly`: cuando un cliente B2B con acuerdo vigente y `allow_off_agreement_purchases = true` trae ítems de acuerdo + ítems fuera de acuerdo (`$0`), genera Pedido A (solo ítems de acuerdo, sin bandera de split) y Pedido B Hijo (`Remisión $0`, `total: 0`, `is_off_agreement_split: true`, `off_agreement_priced: false`, `document_type_override: 'remission'`, `remission_with_prices_override: false`, `parent_agreement_order_id`). Si falla el insert de Pedido B o sus ítems, ejecuta rollback compensatorio eliminando Pedido A (`order_items` y `orders`) antes de lanzar error.
   2. **API Aprobación Correo (`src/app/api/orders/email-drafts/approve/route.ts`):**
      - Valida `profile.is_active === false` (retorna `403` salvo `allowInactiveOverride === true` auditado).
      - Invoca directamente `resolveAgreementPricingServer` (sin HTTP loopback silencioso; fail-closed `500` en error).
      - Valida `allowOffAgreementPurchases === false` (retorna `400` si hay ítems fuera de acuerdo en cliente `"Solo Convenio"`).
-     - Ejecuta partición atómica Pedido A + Pedido B `$0` cuando hay ítems mixtos en B2B con acuerdo.
+     - Ejecuta partición atómica y exhaustiva Pedido A + Pedido B `$0` cuando hay ítems mixtos en B2B con acuerdo (`offAgreementZeroItems` captura ítems fuera de acuerdo en `$0`; `agreementItems` conserva el resto de `formattedItems` sin descartar ningún ítem). Si falla el insert de Pedido B o sus ítems, ejecuta rollback compensatorio eliminando Pedido A (`order_items` y `orders`) antes de retornar `500`.
   3. **Checkout Web (`src/app/api/orders/public/route.ts`):**
      - Para `userId` autenticado con perfil B2B (`isB2BProfile(profile)` y `profile.role !== 'b2c_client'`): bloquea `403` si `is_active === false`, delega a `resolveAgreementPricingServer` (jerarquía F4 + gracia 30d), bloquea `403` si `isUnpricedNoAgreement || isExpiredOver30Days`, y jamás inyecta `pricing_model_prices` (`GENERAL_INSTITUCIONAL_ID`, Grande/Mediano/Pequeño) en `basePrices` (solo tarifas del acuerdo + depósito canastilla). Preserva B2C/invitados/colaboradores intactos.
   4. **Contrato de Recálculo No-Retroactivo de Jornada (`scripts/reprice-today-pending-orders.mjs`):**
      - **Regla de Oro:** Cero retroactividad. Filtra estrictamente pedidos creados en la fecha Bogotá objetivo (`getBogotaDayRangeUtcIso(date)`, por defecto hoy) con `status = 'pending_approval'`.
-     - Excluye obligatoriamente: `type = 'b2c'`, `isGiftRemissionProfile`, `origin_source = 'customer_service'`, `logistics_data.off_agreement_priced === true`, y cualquier pedido cuya factura en `billing_invoices` tenga `status IN ('printed', 'exported', 'cancelled')` o `worldoffice_sync_status !== 'pending'`.
-     - Separa en reporte los pedidos sin `invoice_id` vs los que tienen `billing_invoices.status = 'pending'` (estos últimos solo se tocan con `--include-pending-invoices`, actualizando también `total_base`, `total_tax`, `total_final`).
-     - Modo `--dry-run` por defecto; `--apply` guarda snapshot JSON previo en `scripts/backups/` con soporte `--rollback <archivo.json>` y registra en `audit_logs`.
+     - Excluye obligatoriamente: clientes B2C (`prof ? (prof.role === 'b2c_client' || prof.role === 'b2c') : o.type === 'b2c'`), `isGiftRemissionProfile`, `origin_source = 'customer_service'`, `logistics_data.off_agreement_priced === true`, y cualquier pedido cuya factura en `billing_invoices` tenga `status IN ('printed', 'exported', 'cancelled')` o `worldoffice_sync_status !== 'pending'`.
+     - Pagina `order_items` en orden determinista (`.order('id', { ascending: true })` + `.range()`) para soportar $>1.000$ ítems; omite cualquier pedido con `oItems.length === 0` o `itemUpdates.length === 0`; recalcula totales con fórmula determinista única IVA-inclusivo (`gross = sum(unit_price * qty)`, `tax = round2(sum(lineGross * rate / (100 + rate)))`, `subtotal = round2(gross - tax)`, `total = round2(gross + delivery_fee)`). Separa en reporte los pedidos sin `invoice_id` (Grupo A) vs los que tienen `billing_invoices.status = 'pending'` (Grupo B, solo mutados con `--include-pending-invoices`, actualizando también `total_base`, `total_tax`, `total_final`).
+     - Modo `--dry-run` por defecto; `--apply` calcula el lote completo y persiste el snapshot JSON en `scripts/backups/` **antes** de ejecutar la primera escritura en BD (con soporte `--rollback <archivo.json>`), valida `if (error) throw error` en cada mutación de `--apply` y `--rollback`, y registra en `audit_logs`.
   5. **Candado Estático (`scripts/audit-pricing-contract.mjs`):**
      - Escanea los archivos blindados de Ola 1 bloqueando regresiones de `'General institucional dinámico'`, `allModelPrices` o `GENERAL_INSTITUCIONAL_ID` sin guarda en rutas B2B.
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/audit-pricing-contract.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 628 — Blindaje Anti-Tapón por Correos > 6 MB en Hostinger IMAP Sync & Watchdog (`2026-12-14`)
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-14)
+- **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
+  - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
+- **Reglas de Negocio y Contratos:**
+  1. **Guarda `RFC822.SIZE <= 6 MB` (`MAX_IMAP_MESSAGE_BYTES = 6_000_000`):**
+     - `fetchNewMessagesFromHostingerImap` (`src/lib/orders/hostingerImapSync.ts`) solicita `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])` y parsea `RFC822.SIZE` estrictamente del prefijo IMAP anterior a `BODY[HEADER]`.
+     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 6_000_000` antes de descargar `BODY.PEEK[]`, erradicando el bloqueo `Watchdog raw timeout (R10)`.
+  2. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
+     - `fetchNewMessagesFromHostingerImap` retorna `fetchedItems: Array<HostingerFetchedItem>` (`kind: 'eml' | 'oversized'`) en orden ascendente de `uid`, preservando `preBatchSafeUid` (`fetchedItems[0].uid - 1`) y el corte `MAX_EXECUTION_BUDGET_MS` (`40s`) sin adelantar jamás `lastSyncedUid` sobre un UID pendiente.
+  3. **Advertencia Visible en Bandeja (`order_drafts` `status: 'pending'`):**
+     - Todo correo `> 6 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 6MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `autoRejectedReason`) y avanza `lastSyncedUid` para que la cola no vuelva a detenerse.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
+  - Drenado verificado de la cola represada (`UID 2097+`) en `.env.local` sin congelar `lastSyncedUid`.
 
 ---
 
@@ -22854,19 +22872,37 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
        - `5afc3173-4ced-4635-a71f-56ef57e144f8` $\rightarrow$ `colsubsidio`
      - `isStructuralMasterQuoteId(quoteId: string): boolean` (`Boolean(STRUCTURAL_QUOTE_TO_MODEL[quoteId])`, reemplazando el arreglo incompleto de 4 UUIDs en `CommercialAgreementsModule.tsx`).
      - `resolveSpecialModelIdForQuote(quoteId: string, models?: Array<{ id: string; master_quote_id?: string | null }>): string | null`.
-     - `buildUnifiedMasterClientLinks(params: { models: Array<{ id: string; master_quote_id?: string | null }>; modelClients: Array<{ model_id: string; client_id: string }>; appSettingsRows: Array<{ key: string; value?: string | null }> }): Record<string, string[]>` con **regla autoritativa anti-resurrección fantasma**: para cualquier `quoteId` vinculado a `special_agreement_models` (`master_quote_id` — nota: `last_applied_quote_id` no existe en el esquema real de `special_agreement_models`) o `STRUCTURAL_QUOTE_TO_MODEL`, `special_agreement_model_clients` **reemplaza** completamente a `app_settings['agreement_clients:%']` (prohibida la unión ciega). `app_settings` solo actúa como fallback para `quoteId` sin modelo en `special_agreement_models`.
+     - `buildUnifiedMasterClientLinks(params: { models: ReadonlyArray<{ id: string; master_quote_id?: string | null }>; modelClients: ReadonlyArray<{ model_id: string; client_id: string }>; appSettingsRows: ReadonlyArray<{ key: string; value?: string | null }> }): { linksByQuoteId: Record<string, string[]>; authoritativeQuoteIds: Set<string> }` con **regla autoritativa anti-resurrección fantasma**: para cualquier `quoteId` vinculado a `special_agreement_models` (`master_quote_id` — nota: `last_applied_quote_id` no existe en el esquema real de `special_agreement_models`) o `STRUCTURAL_QUOTE_TO_MODEL`, `special_agreement_model_clients` **reemplaza** completamente a `app_settings['agreement_clients:%']` (prohibida la unión ciega). `app_settings` solo actúa como fallback para `quoteId` sin modelo en `special_agreement_models`.
   2. **Precedencia Estricta F4 (Sin `active_master_agreement_id`):**
      - Orden canónico obligatorio: `(1) branchId C3 -> (2) branchId C2 -> (3) parentId C3 -> (4) parentId C2 -> (5) fallback app_settings branchId -> (6) fallback app_settings parentId`.
      - Lectores obligatorios en esta ola:
-       - `src/components/EmailDraftsModule.tsx` (`L3857-3898`, `L4516-4533`): cargar links unificados vía `special_agreement_models` + `special_agreement_model_clients` + fallback `app_settings` (`buildUnifiedMasterClientLinks`); retirar `active_master_agreement_id` y `targetIds.some(...)`, evaluando estrictamente `branchId` antes que `parentId`.
+       - `src/components/EmailDraftsModule.tsx` (`L3857-3898`, `L4516-4533`, `L4094`): cargar links unificados vía `special_agreement_models` + `special_agreement_model_clients` + fallback `app_settings` (`buildUnifiedMasterClientLinks`); incluir `sharedAgreementLinks` y `authoritativeMasterQuoteIds` en las dependencias del `useEffect` de `resolveContract()` para evitar race condition al cargar borradores Camino 2; retirar `active_master_agreement_id` y `targetIds.some(...)`, evaluando estrictamente `branchId` antes que `parentId`.
        - `src/components/ClientsModule.tsx` (`fetchAgreement`, `L5745-5849`): evaluar siempre `targetClientId` antes que `targetParentId` siguiendo F4 completo, cubriendo edición de sucursal (`targetClientId + targetParentId`), alta de sucursal (`!targetClientId + targetParentId`) y cliente independiente (`targetClientId + !targetParentId`). Contrato explícito de `inheritedFromParent: boolean`: `false` si resuelve por `targetClientId` (Niveles 1, 2 o fallback `branchId`), `true` si resuelve por `targetParentId` (Niveles 3, 4 o fallback `parentId`).
        - `src/components/CommercialUnifiedDashboard.tsx` (`L662-665`, `L790-799`): poblar `specialClientSet` usando `special_agreement_model_clients` (autoritativo) + fallback `app_settings` vía helper compartido.
        - `src/components/CommercialAgreementsModule.tsx` (`L675-682`, `L713-730`, `L773-780`, `L4504-4509`): usar helper compartido (`STRUCTURAL_QUOTE_TO_MODEL`, `isStructuralMasterQuoteId`, `buildUnifiedMasterClientLinks`); en `revoke`, **bloquear revocación desde Camino 3** si `revokeTarget.id` corresponde a un `master_quote_id` de `special_agreement_models` o `isStructuralMasterQuoteId` (coherente con `SPEC.md:19194`, redirigiendo su gestión a Camino 2).
        - `src/components/SpecialAgreementsModule.tsx` (`L627-633`, `L686-703`): reutilizar `STRUCTURAL_QUOTE_TO_MODEL` y eliminar la unión ciega de `app_settings` sobre `special_agreement_model_clients`.
        - `src/app/api/b2b/agreements/route.ts` (`L55-108`): retirar `active_master_agreement_id` y aplicar orden determinista F4 (`targetClientId` antes que `parentId` tanto en C3 como en C2 y fallback `app_settings`).
   3. **Remediación Idempotente en BD (Compuerta 5 — Migración Versionada):**
-     - Crear migración SQL idempotente Expand-Only `supabase/migrations/20261214191500_sync_agreement_clients_from_c2.sql` que sincronice `app_settings['agreement_clients:' || master_quote_id]` directamente desde `special_agreement_model_clients` para `general_quincenal` (`b5a2abae-68f1-44fe-87a3-84b1817026db`, 83 clientes) y todos los `special_agreement_models` activos con `master_quote_id IS NOT NULL`.
+     - Crear migración SQL idempotente Expand-Only `supabase/migrations/20261214191500_sync_agreement_clients_from_c2.sql` que sincronice `app_settings['agreement_clients:' || m.master_quote_id::text]` directamente desde `special_agreement_model_clients` agrupando por `GROUP BY m.master_quote_id` (evitando error `21000` si dos modelos compartieran `master_quote_id`) para `general_quincenal` (`b5a2abae-68f1-44fe-87a3-84b1817026db`, 83 clientes) y todos los `special_agreement_models` activos con `master_quote_id IS NOT NULL`.
   4. **PARKING LOT explícito (fuera de esta ola):**
      - `src/app/api/b2b/consumption/route.ts`, `src/lib/orders/ordersCopilotAnalyticsTools.ts`, `src/lib/orders/ordersCopilotContextBuilder.ts`.
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/audit-pricing-contract.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 628 — Blindaje Anti-Tapón por Correos > 6 MB en Hostinger IMAP Sync & Watchdog (`2026-12-14`)
+- **Estado:** 🟢 IMPLEMENTADO (2026-12-14)
+- **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
+  - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
+- **Reglas de Negocio y Contratos:**
+  1. **Guarda `RFC822.SIZE <= 6 MB` (`MAX_IMAP_MESSAGE_BYTES = 6_000_000`):**
+     - `fetchNewMessagesFromHostingerImap` (`src/lib/orders/hostingerImapSync.ts`) solicita `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])` y parsea `RFC822.SIZE` estrictamente del prefijo IMAP anterior a `BODY[HEADER]`.
+     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 6_000_000` antes de descargar `BODY.PEEK[]`, erradicando el bloqueo `Watchdog raw timeout (R10)`.
+  2. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
+     - `fetchNewMessagesFromHostingerImap` retorna `fetchedItems: Array<HostingerFetchedItem>` (`kind: 'eml' | 'oversized'`) en orden ascendente de `uid`, preservando `preBatchSafeUid` (`fetchedItems[0].uid - 1`) y el corte `MAX_EXECUTION_BUDGET_MS` (`40s`) sin adelantar jamás `lastSyncedUid` sobre un UID pendiente.
+  3. **Advertencia Visible en Bandeja (`order_drafts` `status: 'pending'`):**
+     - Todo correo `> 6 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 6MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `autoRejectedReason`) y avanza `lastSyncedUid` para que la cola no vuelva a detenerse.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
+  - Drenado verificado de la cola represada (`UID 2097+`) en `.env.local` sin congelar `lastSyncedUid`.

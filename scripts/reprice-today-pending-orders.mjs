@@ -40,21 +40,24 @@ async function runRollback(filePath) {
   console.log(`🔄 Ejecutando ROLLBACK de ${snapshot.orders?.length || 0} pedido(s) desde ${abs}...`);
   for (const ord of snapshot.orders || []) {
     for (const it of ord.items || []) {
-      await sb.from('order_items').update({ unit_price: it.unit_price }).eq('id', it.id);
+      const { error: itErr } = await sb.from('order_items').update({ unit_price: it.unit_price }).eq('id', it.id);
+      if (itErr) throw new Error(`Rollback order_items ${it.id}: ${itErr.message}`);
     }
-    await sb.from('orders').update({
+    const { error: ordErr } = await sb.from('orders').update({
       subtotal: ord.subtotal,
       tax: ord.tax,
       total: ord.total,
       admin_notes: ord.admin_notes,
       logistics_data: ord.logistics_data,
     }).eq('id', ord.id);
+    if (ordErr) throw new Error(`Rollback orders ${ord.id}: ${ordErr.message}`);
     if (ord.invoice) {
-      await sb.from('billing_invoices').update({
+      const { error: invErr } = await sb.from('billing_invoices').update({
         total_base: ord.invoice.total_base,
         total_tax: ord.invoice.total_tax,
         total_final: ord.invoice.total_final,
       }).eq('id', ord.invoice.id);
+      if (invErr) throw new Error(`Rollback billing_invoices ${ord.invoice.id}: ${invErr.message}`);
     }
   }
   console.log('✅ Rollback completado al centavo.');
@@ -120,7 +123,7 @@ async function main() {
   for (const o of orders || []) {
     const prof = profMap.get(o.profile_id);
     const parentProf = prof?.parent_id ? profMap.get(prof.parent_id) : null;
-    if (o.type === 'b2c' || prof?.role === 'b2c_client') {
+    if (prof ? (prof.role === 'b2c_client' || prof.role === 'b2c') : o.type === 'b2c') {
       excluded.push({ seq: o.sequence_id, reason: 'B2C' });
       continue;
     }
@@ -153,30 +156,57 @@ async function main() {
   console.log(`  • Grupo B (con factura FV pending/pending): ${groupBPendingInvoice.length} ${includePendingInvoices ? '[INCLUIDOS]' : '[SOLO REPORTE, usar --include-pending-invoices para mutar]'}`);
   console.log(`  • Excluidos: ${excluded.length}`);
 
-  const candidates = includePendingInvoices ? [...groupANoInvoice, ...groupBPendingInvoice] : [...groupANoInvoice, ...groupBPendingInvoice];
+  const candidates = [...groupANoInvoice, ...groupBPendingInvoice];
   const orderIds = candidates.map(c => c.order.id);
   const itemsByOrder = new Map();
   const prodIds = new Set();
-  if (orderIds.length > 0) {
-    const { data: items } = await sb
-      .from('order_items')
-      .select('id, order_id, product_id, quantity, unit_price')
-      .in('order_id', orderIds);
-    for (const it of items || []) {
-      if (!itemsByOrder.has(it.order_id)) itemsByOrder.set(it.order_id, []);
-      itemsByOrder.get(it.order_id).push(it);
-      if (it.product_id) prodIds.add(it.product_id);
+  let totalItemsLoaded = 0;
+
+  for (let i = 0; i < orderIds.length; i += 10) {
+    const chunkIds = orderIds.slice(i, i + 10);
+    let from = 0;
+    const pageSize = 1000;
+    while (true) {
+      const { data: items, error: itErr } = await sb
+        .from('order_items')
+        .select('id, order_id, product_id, quantity, unit_price')
+        .in('order_id', chunkIds)
+        .order('id', { ascending: true })
+        .range(from, from + pageSize - 1);
+      if (itErr) {
+        console.error('Error leyendo order_items:', itErr);
+        process.exit(1);
+      }
+      const rows = items || [];
+      for (const it of rows) {
+        if (!itemsByOrder.has(it.order_id)) itemsByOrder.set(it.order_id, []);
+        itemsByOrder.get(it.order_id).push(it);
+        if (it.product_id) prodIds.add(it.product_id);
+        totalItemsLoaded++;
+      }
+      if (rows.length < pageSize) break;
+      from += pageSize;
     }
   }
+  console.log(`  • Ítems cargados (100% paginados): ${totalItemsLoaded}`);
 
   const prodIvaMap = new Map();
-  if (prodIds.size > 0) {
-    const { data: prods } = await sb.from('products').select('id, iva_rate').in('id', Array.from(prodIds));
-    for (const p of prods || []) prodIvaMap.set(p.id, Number(p.iva_rate || 0));
+  const prodNameMap = new Map();
+  const prodIdList = Array.from(prodIds);
+  for (let i = 0; i < prodIdList.length; i += 100) {
+    const { data: prods } = await sb
+      .from('products')
+      .select('id, name, iva_rate')
+      .in('id', prodIdList.slice(i, i + 100));
+    for (const p of prods || []) {
+      prodIvaMap.set(p.id, Number(p.iva_rate || 0));
+      prodNameMap.set(p.id, p.name || p.id);
+    }
   }
 
   const pricingCache = new Map();
   const snapshotOrders = [];
+  const plannedMutations = [];
   let changedOrdersCount = 0;
 
   for (const entry of candidates) {
@@ -198,6 +228,8 @@ async function main() {
 
     const contractPrices = pData.contractPrices || {};
     const oItems = itemsByOrder.get(o.id) || [];
+    if (oItems.length === 0) continue;
+
     let newGross = 0;
     let newTax = 0;
     const itemUpdates = [];
@@ -213,8 +245,12 @@ async function main() {
       const ivaRate = prodIvaMap.get(it.product_id) || 0;
       if (ivaRate > 0) newTax += lineGross * (ivaRate / (100 + ivaRate));
       if (Math.abs(oldUnit - newUnit) > 0.01) {
-        itemUpdates.push({ id: it.id, product_id: it.product_id, oldUnit, newUnit, qty });
+        itemUpdates.push({ id: it.id, product_id: it.product_id, name: prodNameMap.get(it.product_id) || it.product_id, oldUnit, newUnit, qty });
       }
+    }
+
+    if (itemUpdates.length === 0) {
+      continue;
     }
 
     const roundedTax = Math.round(newTax * 100) / 100;
@@ -223,16 +259,12 @@ async function main() {
     const roundedTotal = Math.round((newGross + deliveryFee) * 100) / 100;
     const oldTotal = Number(o.total || 0);
 
-    if (itemUpdates.length === 0 && Math.abs(oldTotal - roundedTotal) <= 0.01) {
-      continue;
-    }
-
     changedOrdersCount++;
     const tag = isGroupB ? `Grupo B (${inv.invoice_number})` : 'Grupo A (Sin factura)';
     console.log(`\n- #${o.sequence_id} [${tag}] | ${prof?.company_name || o.profile_id}`);
     console.log(`  Total: $${oldTotal} -> $${roundedTotal} (diff $${Math.round(roundedTotal - oldTotal)}) | Ítems cambiados: ${itemUpdates.length}/${oItems.length}`);
-    for (const u of itemUpdates.slice(0, 5)) {
-      console.log(`    • prod ${u.product_id}: $${u.oldUnit} -> $${u.newUnit} (qty ${u.qty})`);
+    for (const u of itemUpdates.slice(0, 10)) {
+      console.log(`    • ${u.name}: $${u.oldUnit} -> $${u.newUnit} (qty ${u.qty})`);
     }
 
     if (isApply && (!isGroupB || includePendingInvoices)) {
@@ -248,10 +280,6 @@ async function main() {
         invoice: inv ? { id: inv.id, total_base: inv.total_base, total_tax: inv.total_tax, total_final: inv.total_final } : null,
       });
 
-      for (const u of itemUpdates) {
-        await sb.from('order_items').update({ unit_price: u.newUnit }).eq('id', u.id);
-      }
-
       const nextLogistics = { ...(o.logistics_data || {}) };
       let nextNotes = o.admin_notes || '';
       if (pData.isUnpricedNoAgreement && roundedTotal === 0) {
@@ -265,44 +293,68 @@ async function main() {
         }
       }
 
-      await sb.from('orders').update({
-        subtotal: roundedSubtotal,
-        tax: roundedTax,
-        total: roundedTotal,
-        admin_notes: nextNotes,
-        logistics_data: nextLogistics,
-      }).eq('id', o.id);
-
-      if (inv && includePendingInvoices) {
-        await sb.from('billing_invoices').update({
-          total_base: roundedSubtotal,
-          total_tax: roundedTax,
-          total_final: roundedTotal,
-        }).eq('id', inv.id);
-      }
-
-      await sb.from('audit_logs').insert([{
-        action: 'UPDATE_orders',
-        module: 'orders',
-        collaborator_name: 'Sistema (Recálculo Jornada Escenario 626)',
-        details: {
-          order_id: o.id,
-          sequence_id: o.sequence_id,
-          old_total: oldTotal,
-          new_total: roundedTotal,
-          changed_items: itemUpdates.length,
-        },
-      }]);
+      plannedMutations.push({
+        orderId: o.id,
+        sequenceId: o.sequence_id,
+        itemUpdates,
+        roundedSubtotal,
+        roundedTax,
+        roundedTotal,
+        oldTotal,
+        nextNotes,
+        nextLogistics,
+        invId: inv && includePendingInvoices ? inv.id : null,
+      });
     }
   }
 
   console.log(`\nResumen: ${changedOrdersCount} pedido(s) con diferencia detectada.`);
-  if (isApply && snapshotOrders.length > 0) {
+  if (isApply && plannedMutations.length > 0) {
+    // Escenario 626 §4: Persistir snapshot JSON ANTES de ejecutar la primera escritura en BD
     const backupDir = path.join(process.cwd(), 'scripts', 'backups');
     fs.mkdirSync(backupDir, { recursive: true });
     const backupFile = path.join(backupDir, `reprice-${targetDate}-${Date.now()}.json`);
     fs.writeFileSync(backupFile, JSON.stringify({ targetDate, orders: snapshotOrders }, null, 2));
-    console.log(`💾 Snapshot guardado para rollback: ${backupFile}`);
+    console.log(`💾 Snapshot previo guardado para rollback: ${backupFile}`);
+
+    for (const mut of plannedMutations) {
+      for (const u of mut.itemUpdates) {
+        const { error: uErr } = await sb.from('order_items').update({ unit_price: u.newUnit }).eq('id', u.id);
+        if (uErr) throw new Error(`Error actualizando order_item ${u.id}: ${uErr.message}`);
+      }
+
+      const { error: oErr } = await sb.from('orders').update({
+        subtotal: mut.roundedSubtotal,
+        tax: mut.roundedTax,
+        total: mut.roundedTotal,
+        admin_notes: mut.nextNotes,
+        logistics_data: mut.nextLogistics,
+      }).eq('id', mut.orderId);
+      if (oErr) throw new Error(`Error actualizando order ${mut.orderId}: ${oErr.message}`);
+
+      if (mut.invId) {
+        const { error: invErr } = await sb.from('billing_invoices').update({
+          total_base: mut.roundedSubtotal,
+          total_tax: mut.roundedTax,
+          total_final: mut.roundedTotal,
+        }).eq('id', mut.invId);
+        if (invErr) throw new Error(`Error actualizando billing_invoice ${mut.invId}: ${invErr.message}`);
+      }
+
+      const { error: audErr } = await sb.from('audit_logs').insert([{
+        action: 'UPDATE_orders',
+        module: 'orders',
+        collaborator_name: 'Sistema (Recálculo Jornada Escenario 626)',
+        details: {
+          order_id: mut.orderId,
+          sequence_id: mut.sequenceId,
+          old_total: mut.oldTotal,
+          new_total: mut.roundedTotal,
+          changed_items: mut.itemUpdates.length,
+        },
+      }]);
+      if (audErr) throw new Error(`Error insertando audit_logs para ${mut.orderId}: ${audErr.message}`);
+    }
   }
 }
 

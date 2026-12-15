@@ -4091,7 +4091,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
 
     resolveContract();
-  }, [selectedDraft?.id, currentProfileForContract?.id, currentProfileForContract?.parent_id, deliveryDate, agreements, agreementPrices, pricingModels, allModelPrices]);
+  }, [selectedDraft?.id, currentProfileForContract?.id, currentProfileForContract?.parent_id, deliveryDate, agreements, agreementPrices, pricingModels, allModelPrices, sharedAgreementLinks, authoritativeMasterQuoteIds]);
   useEffect(() => {
     setSelectedRowIndices([]);
   }, [isEditing, selectedDraft?.id]);
@@ -7093,11 +7093,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       }
 
       // 3B. Pedido B Hijo (Remisión $0 fuera de acuerdo cuando hay ítems mixtos)
-      let splitOrder: any = null;
+      let splitOrder: { id: string; sequence_id?: number | null } | null = null;
       if (shouldSplitAB && order) {
         const offNames = unpricedOffAgreementItems.map(u => u._prod_name).join(', ');
         const splitWeight = unpricedOffAgreementItems.reduce((acc, itm) => acc + Number(itm._weight_kg || 0), 0);
-        const splitPayload: any = {
+        const splitPayload: Record<string, unknown> = {
           profile_id: finalProfileId,
           type: 'b2b',
           total: 0,
@@ -7127,18 +7127,23 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         const { data: spData, error: spErr } = await supabase
           .from('orders')
           .insert(splitPayload)
-          .select()
+          .select('id, sequence_id')
           .single();
         if (spErr) {
+          await supabase.from('order_items').delete().eq('order_id', order.id);
+          await supabase.from('orders').delete().eq('id', order.id);
           throw new Error('Error al registrar Pedido B (Remisión $0): ' + spErr.message);
         }
         splitOrder = spData;
         const splitItemsData = unpricedOffAgreementItems.map(({ _weight_kg, _prod_name, ...itm }) => ({
-          order_id: splitOrder.id,
+          order_id: splitOrder!.id,
           ...itm
         }));
         const { error: spItemsErr } = await supabase.from('order_items').insert(splitItemsData);
         if (spItemsErr) {
+          await supabase.from('orders').delete().eq('id', splitOrder!.id);
+          await supabase.from('order_items').delete().eq('order_id', order.id);
+          await supabase.from('orders').delete().eq('id', order.id);
           throw new Error('Error al registrar ítems de Pedido B (Remisión $0): ' + spItemsErr.message);
         }
       }
