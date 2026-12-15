@@ -1,6 +1,6 @@
 'use client';
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { X, UploadCloud, Sparkles, Truck, ClipboardCheck, Trash2, AlertTriangle, ZoomIn, ZoomOut, RotateCw, FileText, RefreshCw, ArrowRight, ShieldCheck, CheckCircle2, MessageSquare, Zap, Maximize2, Loader2, Plus, ChevronUp, ChevronDown } from 'lucide-react';
+import { X, UploadCloud, Sparkles, Truck, ClipboardCheck, Trash2, AlertTriangle, ZoomIn, ZoomOut, RotateCw, FileText, RefreshCw, ArrowRight, ShieldCheck, CheckCircle2, MessageSquare, Zap, Maximize2, Loader2, Plus, ChevronUp, ChevronDown, Scale } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { INVENTORY_MOVEMENT_SUBTYPES } from '@/lib/constants';
 import { addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
@@ -71,7 +71,7 @@ interface CommitSummaryData {
   items: CommittedItemSummary[];
 }
 
-interface PhysicalSheetIngestModalProps { isOpen: boolean; onClose: () => void; balanceDate: string; catalog: CatalogProductOption[]; opsCurrentByProductAndCol: Map<string, { G: number; T: number; Q: number; R: number; X?: number }>; supervisorName: string; onSuccess: () => void; }
+interface PhysicalSheetIngestModalProps { isOpen: boolean; onClose: () => void; balanceDate: string; catalog: CatalogProductOption[]; opsCurrentByProductAndCol: Map<string, { G: number; T: number; Q: number; R: number; X?: number; SP?: number }>; supervisorName: string; onSuccess: () => void; }
 export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate, catalog, opsCurrentByProductAndCol, supervisorName, onSuccess }: PhysicalSheetIngestModalProps) {
   const [sheetType, setSheetType] = useState<PhysicalSheetType | null>(null);
   const [pendingCloneAlert, setPendingCloneAlert] = useState<CrossColumnCloneResult | null>(null);
@@ -578,7 +578,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       return;
     }
     const defaultCol: TargetBalanceColumn =
-      sheetType === 'entrada' ? 'G' : sheetType === 'inv_manual' ? 'T' : sheetType === 'donaciones' ? 'X' : 'Q';
+      sheetType === 'entrada' ? 'G' : sheetType === 'inv_manual' ? 'T' : sheetType === 'donaciones' ? 'X' : sheetType === 'sobrepeso' ? 'SP' : 'Q';
     setReconciledRows(prev => [
       ...prev,
       {
@@ -743,6 +743,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           ? INVENTORY_MOVEMENT_SUBTYPES.WASTE_CLEANING
           : col === 'X'
           ? INVENTORY_MOVEMENT_SUBTYPES.FOOD_BANK
+          : col === 'SP'
+          ? INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE
           : INVENTORY_MOVEMENT_SUBTYPES.BLIND_COUNT;
 
       // 0. Antiduplicado Col T: limpiar tanto blind_count como blind_count_shift_close de la jornada antes de insertar
@@ -805,7 +807,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         T: { count: 0, totalQty: 0 },
         Q: { count: 0, totalQty: 0 },
         R: { count: 0, totalQty: 0 },
-        X: { count: 0, totalQty: 0 }
+        X: { count: 0, totalQty: 0 },
+        SP: { count: 0, totalQty: 0 }
       };
       const allFilesSet = new Set<string>();
 
@@ -1113,13 +1116,14 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         )}
         {/* FILA 2 (FIJA / COMPACTA): SELECTOR DE LAS 5 MODALIDADES + CONTROLES COMPACTOS CUANDO LAS BARRAS CON X ESTÁN COLAPSADAS */}
         <div style={{ padding: isStaging ? '0.4rem 1rem' : '0.55rem 1.25rem', backgroundColor: '#FFFFFF', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-          <div style={{ flex: 1, minWidth: 0, display: 'grid', gridTemplateColumns: 'repeat(5, minmax(0, 1fr))', gap: '0.45rem' }}>
+          <div style={{ flex: 1, minWidth: 0, display: 'grid', gridTemplateColumns: 'repeat(6, minmax(0, 1fr))', gap: '0.45rem' }}>
             {[
               { id: 'entrada' as PhysicalSheetType, title: '1. Entradas Muelle', subtitle: 'Unidad compra directa', colBadge: 'Col G (+)', color: '#059669', bg: '#ECFDF5', Icon: Truck },
               { id: 'inv_manual' as PhysicalSheetType, title: '2. Conteo Fin Turno', subtitle: 'Cierre bodega 7:00 PM', colBadge: 'Col T (Físico)', color: '#0284C7', bg: '#E0F2FE', Icon: ClipboardCheck },
               { id: 'pedidos_desperdicio' as PhysicalSheetType, title: '3. Formato Pedidos', subtitle: 'Desperdicio y Basura', colBadge: 'Cols Q y R (-)', color: '#D97706', bg: '#FEF3C7', Icon: FileText },
               { id: 'desperdicio' as PhysicalSheetType, title: '4. Desperdicio Gral.', subtitle: 'Avería y descapote', colBadge: 'Cols Q y R (-)', color: '#E11D48', bg: '#FFE4E6', Icon: Trash2 },
-              { id: 'donaciones' as PhysicalSheetType, title: '5. Donaciones', subtitle: 'Autorizadas Planta', colBadge: 'Col X (-)', color: '#7C3AED', bg: '#F3E8FF', Icon: ShieldCheck }
+              { id: 'donaciones' as PhysicalSheetType, title: '5. Donaciones', subtitle: 'Autorizadas Planta', colBadge: 'Col X (-)', color: '#7C3AED', bg: '#F3E8FF', Icon: ShieldCheck },
+              { id: 'sobrepeso' as PhysicalSheetType, title: '6. Peso Adic. Envío', subtitle: 'Sobrepesos remisión', colBadge: 'Peso Adic. (-)', color: '#9333EA', bg: '#FAF5FF', Icon: Scale }
             ].map(card => {
               const active = sheetType === card.id;
               const IconComp = card.Icon;
@@ -1140,6 +1144,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                               ? 'T'
                               : card.id === 'donaciones'
                               ? 'X'
+                              : card.id === 'sobrepeso'
+                              ? 'SP'
                               : classifyWasteTargetColumn(r.rawProductName, null);
                           const opsVal = r.matchedProductId
                             ? Number(opsCurrentByProductAndCol.get(r.matchedProductId)?.[newCol] || 0)
@@ -1294,19 +1300,21 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 </div>
               </div>
 
-              {(['G', 'T', 'Q', 'R', 'X'] as TargetBalanceColumn[])
+              {(['G', 'T', 'Q', 'R', 'X', 'SP'] as TargetBalanceColumn[])
                 .filter(col => commitSummary.totalsByCol[col].count > 0)
                 .map(col => (
                   <div key={col} style={{ padding: '0.75rem 1rem', borderRadius: '12px', backgroundColor: '#EFF6FF', border: '1.5px solid #93C5FD' }}>
                     <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#1E40AF', textTransform: 'uppercase' }}>
-                      Total Cargado en Columna {col}
+                      {col === 'SP' ? 'Total Cargado en Peso Adic. Envío' : `Total Cargado en Columna ${col}`}
                     </div>
                     <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#1E3A8A', marginTop: '2px' }}>
                       {commitSummary.totalsByCol[col].totalQty.toLocaleString('es-CO', { maximumFractionDigits: 2 })}{' '}
                       <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>Kg / Und</span>
                     </div>
                     <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#1D4ED8', marginTop: '2px' }}>
-                      En {commitSummary.totalsByCol[col].count} productos de Col {col}
+                      {col === 'SP'
+                        ? `En ${commitSummary.totalsByCol[col].count} productos de Peso Adic. Envío`
+                        : `En ${commitSummary.totalsByCol[col].count} productos de Col ${col}`}
                     </div>
                   </div>
                 ))}
@@ -1346,7 +1354,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                         <td style={{ padding: '0.5rem 0.85rem', borderBottom: '1px solid #F1F5F9', color: '#475569', fontSize: '0.76rem' }}>{item.rawDetails}</td>
                         <td style={{ padding: '0.5rem 0.85rem', borderBottom: '1px solid #F1F5F9', textAlign: 'center' }}>
                           <span style={{ padding: '2px 8px', borderRadius: '6px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: '#E0F2FE', color: '#0369A1', border: '1px solid #BAE6FD' }}>
-                            Col {item.targetColumn}
+                            {item.targetColumn === 'SP' ? 'Peso Adic. Envío' : `Col ${item.targetColumn}`}
                           </span>
                         </td>
                         <td style={{ padding: '0.5rem 0.85rem', borderBottom: '1px solid #F1F5F9', textAlign: 'right', fontWeight: 900, color: '#065F46', fontSize: '0.88rem' }}>

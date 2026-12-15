@@ -281,3 +281,70 @@ test('Escenario 597 GC-1: order with dispatch_snapshot and created_at > launchCu
     assert.equal(payload.committedSales['prod-158']?.pureKg, 90);
     assert.equal(payload.postCutoffSales['prod-158'], undefined);
 });
+
+test('Escenario 631 GC-1: post-cutoff additional order (#3083 / #3087) with contingency_print snapshot stays in postCutoffSales (Vta. Adicional)', () => {
+    const contingencySnapshot3083 = buildOrderDispatchSnapshot(
+        { total: 69000, subtotal: 69000, tax: 0, total_weight_kg: 10 },
+        [
+            {
+                id: 'item-3083-1',
+                product_id: 'prod-1102',
+                quantity: 10,
+                unit: 'Kg',
+                unit_price: 6900,
+            },
+        ],
+        { id: 'ops', name: 'Ops' },
+        'contingency_print',
+        '2026-12-11T10:30:44.000Z'
+    );
+
+    const contingencySnapshot3087 = buildOrderDispatchSnapshot(
+        { total: 150000, subtotal: 150000, tax: 0, total_weight_kg: 28 },
+        [
+            { id: 'item-3087-1', product_id: 'prod-251', quantity: 20, unit: 'Kg', unit_price: 5000 },
+            { id: 'item-3087-2', product_id: 'prod-46', quantity: 3, unit: 'Kg', unit_price: 8000 },
+            { id: 'item-3087-3', product_id: 'prod-776', quantity: 5, unit: 'Kg', unit_price: 5200 },
+        ],
+        { id: 'ops', name: 'Ops' },
+        'contingency_print',
+        '2026-12-11T17:12:45.000Z'
+    );
+
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-11',
+        cutoffHour: 23,
+        enableCutoffRules: true,
+        orders: [
+            {
+                id: 'order-3083',
+                sequence_id: 3083,
+                created_at: '2026-12-11T10:30:26.000Z', // 05:30:26 AM COT (post-cutoff del 2026-12-10 23:00 COT)
+                logistics_data: { dispatch_snapshot: contingencySnapshot3083 },
+                profiles: { company_name: 'COLSUBSIDIO - CAFÉ DE LETRAS' },
+            },
+            {
+                id: 'order-3087',
+                sequence_id: 3087,
+                created_at: '2026-12-11T17:12:27.000Z', // 12:12:27 PM COT
+                logistics_data: { dispatch_snapshot: contingencySnapshot3087 },
+                profiles: { company_name: 'COLSUBSIDIO - CAFÉ DE LETRAS' },
+            },
+        ],
+        orderItems: [
+            { id: 'item-3083-1', order_id: 'order-3083', product_id: 'prod-1102', quantity: 10, unit: 'Kg' },
+            { id: 'item-3087-1', order_id: 'order-3087', product_id: 'prod-251', quantity: 20, unit: 'Kg' },
+            { id: 'item-3087-2', order_id: 'order-3087', product_id: 'prod-46', quantity: 3, unit: 'Kg' },
+            { id: 'item-3087-3', order_id: 'order-3087', product_id: 'prod-776', quantity: 5, unit: 'Kg' },
+        ],
+    });
+
+    assert.equal(payload.committedSales['prod-1102'], undefined);
+    assert.equal(payload.postCutoffSales['prod-1102']?.pureKg, 10);
+    assert.equal(payload.postCutoffSales['prod-1102']?.details[0]?.orderSeq, 3083);
+
+    assert.equal(payload.committedSales['prod-251'], undefined);
+    assert.equal(payload.postCutoffSales['prod-251']?.pureKg, 20);
+    assert.equal(payload.postCutoffSales['prod-46']?.pureKg, 3);
+    assert.equal(payload.postCutoffSales['prod-776']?.pureKg, 5);
+});

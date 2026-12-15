@@ -7,7 +7,7 @@ import { getGeminiApiKey } from '@/lib/ai/aiModelConfig';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { PhysicalSheetType, RawExtractedSheetRow, normalizeGeminiItems } from '@/lib/inventory/physical-sheet-parser';
 
-const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones']);
+const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones', 'sobrepeso']);
 const GeminiExtractionItemSchema = z.object({
   accountingId: z.union([z.string(), z.number()]).optional().nullable(),
   rawProductName: z.string().optional().default(''),
@@ -74,6 +74,12 @@ function buildPromptForSheetType(sheetType: PhysicalSheetType, balanceDate: stri
       ? `PLANTILLA FÍSICA DE DONACIONES / BANCO DE ALIMENTOS (Autorizada por Supervisor de Planta -> Columna X):
          - Es un acta o plantilla de donación de alimentos autorizada por el Supervisor de Planta.
          - Extrae cada producto donado ("rawProductName") y su cantidad exacta en Kg o Unidades ("quantityKg"). Si tiene raya atravesada o sin valor, tómalo como 0.`
+      : sheetType === 'sobrepeso'
+      ? `PLANILLA O REMISIÓN FÍSICA DE PESO ADICIONAL EN ENVÍO / SOBREPESOS (Ajuste de despacho -> Peso Adic. Envío):
+         - Es una planilla física, remisión anotada a mano, Excel o listado de WhatsApp con los kilos o unidades adicionales despachados por ajuste de peso en empaque/envío (ej. pidieron 50 kg y salieron 52 kg -> sobrepeso = 2 kg).
+         - Extrae cada producto ("rawProductName"), su código contable exacto si aparece ("accountingId", solo dígitos, ignorando consecutivos de fila) y la cantidad exacta de sobrepeso en "quantityKg".
+         - Si hay una suma escrita con "+" (ej. "2 + 1.5"), suma los números en "quantityKg" (3.5) y guarda el texto original en "rawQuantityText".
+         - Si un renglón tiene raya atravesada ("—", "-") o está vacío, asigna quantityKg: 0 y rawQuantityText: "0".`
       : `FORMATO FÍSICO DE DESPERDICIO Y DESCAPOTE ("FORMATO DESPERDICIO" -> Columnas Q y R):
          - Extrae cada fila. Si tiene raya atravesada ("—") o sin valor, toma quantityKg: 0.
          - Si el documento tiene 2 columnas separadas para "DESPERDICIO" y "BASURA / MERMA", llena "wasteQtyKg" y "garbageQtyKg".

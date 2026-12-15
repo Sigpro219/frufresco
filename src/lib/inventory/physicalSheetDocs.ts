@@ -25,6 +25,8 @@ export function getTargetColumnsForSheetType(sheetType: PhysicalSheetType): Targ
       return ['Q', 'R'];
     case 'donaciones':
       return ['X'];
+    case 'sobrepeso':
+      return ['SP'];
     default:
       return [];
   }

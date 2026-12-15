@@ -15,6 +15,7 @@ export interface ExcelExportRowSource {
     colK_shortage: number;
     colL_unshipped: number;
     colM_additionalSales: number;
+    colSP_overweightSales?: number;
     colM2_unremissionedSales: number;
     colN_employeeSales: number;
     colVT_totalSales: number;
@@ -70,6 +71,7 @@ export interface OfficialExcelRowData {
     'Producto escaso': number;
     'Producto sin enviar': number;
     'Venta Adicional': number;
+    'Peso Adic. Envío': number;
     'Vta. No Remis.': number;
     'Venta adicional empleado': number;
     'Venta Total': number;
@@ -88,11 +90,11 @@ export interface OfficialExcelRowData {
 
 export interface OfficialExcelRowCells {
     J: ExcelNumericCell;
-    S: ExcelNumericCell;
-    Y: ExcelNumericCell;
-    AA: ExcelFormulaCell;
+    T: ExcelNumericCell;
+    Z: ExcelNumericCell;
     AB: ExcelFormulaCell;
     AC: ExcelFormulaCell;
+    AD: ExcelFormulaCell;
 }
 
 function compareRowsAlphabeticalEs(a: ExcelExportRowSource, b: ExcelExportRowSource): number {
@@ -170,6 +172,7 @@ function buildBaseRowPayload(
         'Producto escaso': round2(metricSource.colK_shortage),
         'Producto sin enviar': round2(metricSource.colL_unshipped),
         'Venta Adicional': round2(metricSource.colM_additionalSales),
+        'Peso Adic. Envío': round2(metricSource.colSP_overweightSales || 0),
         'Vta. No Remis.': round2(metricSource.colM2_unremissionedSales),
         'Venta adicional empleado': round2(metricSource.colN_employeeSales),
         'Venta Total': round2(metricSource.colVT_totalSales),
@@ -225,66 +228,66 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
             f: `H${rNum}-I${rNum}`,
             v: row['Compra Real'],
         };
-        const vtFormula = `K${rNum}+M${rNum}+P${rNum}+Q${rNum}+R${rNum}`;
-        const cellS: ExcelNumericCell = {
+        const vtFormula = `K${rNum}+M${rNum}+P${rNum}+Q${rNum}+R${rNum}+S${rNum}`;
+        const cellT: ExcelNumericCell = {
             t: 'n',
             f: vtFormula,
             v: row['Venta Total'],
         };
-        const calcFormula = `F${rNum}+G${rNum}+J${rNum}-S${rNum}+MIN(N${rNum}+O${rNum},MAX(0,S${rNum}))+T${rNum}-U${rNum}-V${rNum}-W${rNum}-X${rNum}-AD${rNum}`;
-        const cellY: ExcelNumericCell = {
+        const calcFormula = `F${rNum}+G${rNum}+J${rNum}-T${rNum}+MIN(N${rNum}+O${rNum},MAX(0,T${rNum}))+U${rNum}-V${rNum}-W${rNum}-X${rNum}-Y${rNum}-AE${rNum}`;
+        const cellZ: ExcelNumericCell = {
             t: 'n',
             f: calcFormula,
             v: row['Inventario calculado'],
         };
 
         const isPresentationRow = row['Tipo Registro'] === '↳ Presentación';
-        const zVal = row['Inventario agregado bodega'];
+        const aaVal = row['Inventario agregado bodega'];
 
         if (isPresentationRow) {
-            const cellAA: ExcelFormulaCell =
-                zVal === ''
+            const cellAB: ExcelFormulaCell =
+                aaVal === ''
                     ? {
                           t: 's',
-                          f: `IF(OR(ISBLANK(Z${rNum}), Z${rNum}=""), "", Z${rNum})`,
+                          f: `IF(OR(ISBLANK(AA${rNum}), AA${rNum}=""), "", AA${rNum})`,
                           v: '',
                       }
                     : {
                           t: 'n',
-                          f: `Z${rNum}`,
-                          v: zVal,
+                          f: `AA${rNum}`,
+                          v: aaVal,
                       };
             return {
                 J: cellJ,
-                S: cellS,
-                Y: cellY,
-                AA: cellAA,
-                AB: { t: 's', v: '' },
+                T: cellT,
+                Z: cellZ,
+                AB: cellAB,
                 AC: { t: 's', v: '' },
+                AD: { t: 's', v: '' },
             };
         }
 
-        const effectiveZ = typeof zVal === 'number' ? zVal : 0;
+        const effectiveAA = typeof aaVal === 'number' ? aaVal : 0;
         const cachedMissing = typeof row['Faltantes'] === 'number' ? row['Faltantes'] : 0;
         const cachedSurplus = typeof row['Sobrantes'] === 'number' ? row['Sobrantes'] : 0;
 
         return {
             J: cellJ,
-            S: cellS,
-            Y: cellY,
-            AA: {
-                t: 'n',
-                f: `Z${rNum}`,
-                v: effectiveZ,
-            },
+            T: cellT,
+            Z: cellZ,
             AB: {
                 t: 'n',
-                f: `IF(Z${rNum}<Y${rNum}, Y${rNum}-Z${rNum}, 0)`,
-                v: cachedMissing,
+                f: `AA${rNum}`,
+                v: effectiveAA,
             },
             AC: {
                 t: 'n',
-                f: `IF(Z${rNum}>Y${rNum}, Z${rNum}-Y${rNum}, 0)`,
+                f: `IF(AA${rNum}<Z${rNum}, Z${rNum}-AA${rNum}, 0)`,
+                v: cachedMissing,
+            },
+            AD: {
+                t: 'n',
+                f: `IF(AA${rNum}>Z${rNum}, AA${rNum}-Z${rNum}, 0)`,
                 v: cachedSurplus,
             },
         };

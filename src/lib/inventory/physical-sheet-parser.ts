@@ -4,8 +4,8 @@
  * Regla de Oro en Entrada/: Unidad de Compra Directa (Kg o Unidad), CERO RECÁLCULOS mayoristas.
  */
 
-export type PhysicalSheetType = 'entrada' | 'inv_manual' | 'desperdicio' | 'pedidos_desperdicio' | 'donaciones';
-export type TargetBalanceColumn = 'G' | 'T' | 'Q' | 'R' | 'X';
+export type PhysicalSheetType = 'entrada' | 'inv_manual' | 'desperdicio' | 'pedidos_desperdicio' | 'donaciones' | 'sobrepeso';
+export type TargetBalanceColumn = 'G' | 'T' | 'Q' | 'R' | 'X' | 'SP';
 export type ConciliationStatus = 'new_entry' | 'matched_ops' | 'discrepancy';
 export type ArbitrationResolution = 'use_sheet' | 'keep_ops';
 
@@ -239,7 +239,7 @@ export function buildReconciledSheetRows(
   sheetType: PhysicalSheetType,
   sourceFileName: string,
   catalog: CatalogProductOption[],
-  opsCurrentByProductAndCol: Map<string, { G: number; T: number; Q: number; R: number; X?: number }>
+  opsCurrentByProductAndCol: Map<string, { G: number; T: number; Q: number; R: number; X?: number; SP?: number }>
 ): ReconciledSheetRow[] {
   const result: ReconciledSheetRow[] = [];
 
@@ -292,7 +292,7 @@ export function buildReconciledSheetRows(
 
     const qty = raw.quantityKg > 0 ? raw.quantityKg : parseHandwrittenQuantity(raw.rawQuantityText, raw.rawPresentation);
     const targetColumn: TargetBalanceColumn =
-      sheetType === 'entrada' ? 'G' : sheetType === 'inv_manual' ? 'T' : sheetType === 'donaciones' ? 'X' : classifyWasteTargetColumn(raw.rawProductName, raw.wasteTypeHint);
+      sheetType === 'entrada' ? 'G' : sheetType === 'inv_manual' ? 'T' : sheetType === 'donaciones' ? 'X' : sheetType === 'sobrepeso' ? 'SP' : classifyWasteTargetColumn(raw.rawProductName, raw.wasteTypeHint);
     if (qty > 0 || raw.rawProductName.trim().length > 0) pushRow(qty, targetColumn, '0');
   });
 

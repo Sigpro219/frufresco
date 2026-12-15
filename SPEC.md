@@ -1077,27 +1077,35 @@ Para la integración con **World Office Desktop (instalación local sobre Micros
      | 42 | `Detalle: Lote` | Vacío (`undefined`) |
      | 43 | `Detalle: Código Centro Costos` | Vacío (`undefined`) |
 
-#### F. Gobernanza de Secuencias Duales y Asignación 1-a-1 por Orden de Entrega (COM-29, COM-30)
-Para salvaguardar la estricta concordancia fiscal con la DIAN y World Office Desktop:
+#### F. Gobernanza de Secuencias Duales, Motor Contiguo Cero-Vacíos y Asignación 1-a-1 (COM-29, COM-30, Escenario 629)
+Para salvaguardar la estricta concordancia fiscal con la DIAN y World Office Desktop y erradicar saltos o vacíos de consecutivo:
 
-1. **Secuencias Duales Independientes en Base de Datos:**
-   El sistema no utiliza secuencias arbitrarias con marcas de tiempo. Gestiona dos velocímetros fiscales independientes en la tabla `public.app_settings`:
+1. **Secuencias Duales Independientes Gobernadas por Base de Datos (Motor Contiguo Cero-Vacíos):**
+   El sistema gestiona dos secuencias fiscales independientes en `public.app_settings`, gobernadas **exclusivamente** por transacciones atómicas en PostgreSQL (`pg_advisory_xact_lock`):
    - **Facturas de Venta (`FV`):**
-     * `billing_invoice_prefix`: Prefijo DIAN autorizado (ej. `'SETT'`).
-     * `billing_invoice_next_number`: Próximo consecutivo numérico disponible (ej. `10024`).
+     * `billing_invoice_prefix`: Prefijo DIAN autorizado (ej. `'FV'`).
+     * `billing_invoice_next_number`: Próximo consecutivo numérico libre (ej. `70979`).
    - **Notas Crédito (`NC`):**
-     * `billing_nc_prefix`: Prefijo DIAN para notas crédito (ej. `'NC-SETT'`).
-     * `billing_nc_next_number`: Próximo consecutivo de nota crédito disponible (ej. `501`).
-   - **Control Administrativo:** En la pestaña **Configuración** de Facturación, el usuario con rol de Administrador o Facturación puede auditar el contador, ajustar manualmente el próximo consecutivo ante saltos de talonario en World Office, y registrar la justificación en `audit_logs`.
+     * `billing_nc_prefix`: Prefijo DIAN para notas crédito (ej. `'DMC'`).
+     * `billing_nc_next_number`: Próximo consecutivo de nota crédito disponible (ej. `2190`).
+   - **Bloqueo de Edición Manual en Configuración (Anti-Huecos):** En la pestaña **Configuración** de Facturación, los campos `billing_invoice_next_number` y `billing_nc_next_number` son **estrictamente de solo lectura (`readOnly`)** y `handleSaveConfiguration` **nunca** los sobreescribe. Cualquier ajuste excepcional por salto de talonario en World Office debe hacerse vía soporte/migración auditada, jamás mediante edición directa en el formulario general.
+   - **Blindaje Físico en `billing_invoices`:** Índice único compuesto `UNIQUE (invoice_prefix, invoice_number_raw)` (con `invoice_number_raw IS NOT NULL`) previo *backfill* de registros históricos con prefijo `'SETT'` o `invoice_number_raw IS NULL`.
 
-2. **Algoritmo de Asignación 1-a-1 por Jerarquía de Orden de Entrega:**
-   Al procesar y emitir las facturas de un corte (AM, PM o ADJ), los pedidos se ordenan determinísticamente antes de estampar la numeración:
+2. **RPC Transaccional Único (`emit_billing_invoices_batch`) y Unificación de los 3 Emisores:**
+   Los 3 flujos emisores (`handleConfirmGenerateCut`, `handleBillOrdersOneByOne`, `handleUnifyOrdersIntoSingleInvoice`) consumen obligatoriamente el RPC `emit_billing_invoices_batch` en PostgreSQL:
+   - Toma `pg_advisory_xact_lock` sobre la clave de secuencia (`p_prefix` / `p_is_credit_note`).
+   - Calcula el inicio contiguo como `GREATEST(COALESCE(MAX(invoice_number_raw) WHERE invoice_prefix = p_prefix, 0) + 1, COALESCE(app_settings[setting_key], 1))`.
+   - Inserta las filas en `billing_invoices` **dentro de la misma transacción** (poblando siempre `invoice_prefix`, `invoice_number_raw`, `invoice_number`, `payment_status`, `due_date` calculado en zona `America/Bogota` con `payment_days` del cliente o `30` B2B / `0` B2C), vincula `orders.invoice_id` / `orders.billing_cut_id` (en `FV`) o `billing_returns.credit_note_number` (en `NC`), y avanza `app_settings` al siguiente número libre. Si ocurre cualquier error, toda la transacción hace `ROLLBACK` sin quemar consecutivos.
+   - Queda prohibido cualquier *fallback* en cliente que elimine `invoice_prefix`, `invoice_number_raw`, `payment_status` o `due_date` al insertar.
+   - Al anular un corte, el rebobinado de `app_settings` se ejecuta mediante el RPC `rewind_billing_sequence_on_cut_delete` bajo el mismo lock transaccional, retrocediendo solo si el rango eliminado correspondía exactamente a la cola contigua del contador.
+   - En conciliación CADENA/RADIAN (`CadenaRadianReconciliationSubmodule`), toda actualización de `invoice_number` sincroniza también `invoice_prefix` e `invoice_number_raw`.
+
+3. **Algoritmo de Asignación 1-a-1 por Jerarquía de Orden de Entrega:**
+   Al procesar y emitir las facturas de un corte (AM, PM o ADJ), los pedidos se ordenan determinísticamente antes de enviarse al RPC:
    $$\text{Criterio 1: Código de Ruta Ascendente } (\text{routes.code}) \longrightarrow \text{Criterio 2: Parada de Ruta } (\text{route\_stops.stop\_order})$$
    - Los pedidos en mostrador o sin ruta asignada se ubican al final del lote, ordenados por `orders.sequence_id` ascendente.
-   - La asignación es atómica:
+   - La asignación contigua dentro del RPC garantiza:
      $$\text{Pedido}_1 \longrightarrow \text{Prefijo} + \text{NextNum}, \quad \text{Pedido}_2 \longrightarrow \text{Prefijo} + (\text{NextNum} + 1), \quad \dots$$
-   - Cada pedido actualiza su campo `orders.invoice_id` vinculado al ID de `billing_invoices`.
-   - El contador global `billing_invoice_next_number` avanza en una sola transacción atómica al siguiente número libre.
 
 3. **Previsualización de Auditoría Tripartita (Poka-Yoke en Pantalla de Corte):**
    Antes de confirmar la emisión y numeración del corte, la tabla de pedidos presenta 4 columnas de control ineludibles:
@@ -22914,3 +22922,144 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
   - Un correo de `10.85 MB` (`UID 2097`) se descarga sin timeout y entra como borrador normal vía `/api/orders/email-ingest`.
+
+---
+
+### Escenario 629 — Desacople Canónico de Ventas Adicionales (`Vta. Adicional` Inalterable vs. `Peso Adic. Envío` Editable), Tooltips de 5 Campos sin Letras Excel y Paridad 1:1 Excel (`A1:AE`) (`2026-12-15`)
+- **Estado:** 🟢 EN EJECUCIÓN (Caso 1 — Auditoría Inventarios Yina Mildreth Cortes)
+- **Contexto / Origen (Gemba):**
+  - En `Escenario 488` se alojaron los sobrepesos de remisión física (`50 kg -> 52 kg` cobrados al cliente, `inventory_movements.reference_type = 'additional_sale'`) dentro de la misma columna de pedidos post-corte (`Col M`), mezclando dos orígenes operativos distintos y generando confusión al hacer clic en `+` (se mostraban arriba los pedidos post-corte y abajo los pedidos normales candidatos a sobrepeso).
+  - Además, mostrar letras residuales de Excel (`Col M`, `Col P`, `Col S`) en títulos y modales confunde al usuario porque el Excel descargable ya supera las 24 columnas originales.
+- **Reglas de Negocio y Contratos:**
+  1. **Desacople en 2 Columnas Independientes (0 Migración SQL, Mismo Balance de Masas):**
+     - **`Vta. Adicional` (llave interna `M` — Inalterable / Solo Lectura):**
+       - Origen único: pedidos extemporáneos post-corte y deltas post-lanzamiento (`postCutoffSalesMap` vía `computeDedupedPostCutoffKg`).
+       - Excluida de `EDITABLE_COLUMNS`. Sin botón `+` ni lista de pedidos normales para sobrepeso.
+       - Clic en el ícono `<Eye>` abre modal limpio de solo lectura **`Detalle de Venta Adicional`** listando únicamente los pedidos adicionales del día + fila explícita **`TOTAL`**.
+     - **`Peso Adic. Envío` (llave interna `SP` — Editable exclusivamente vía asistente `+`):**
+       - Insertada entre `M` y `M2` en `DEFAULT_COLUMN_ORDER` y migrada automáticamente en `localStorage` (`frufresco_inventory_col_order`). Excluida de `EDITABLE_COLUMNS` inline (`isReadonly = true` + guarda defensiva `if (colKey === 'M' || colKey === 'SP') return;` en `persistCellChange`) para proteger los sobrepesos anclados a `order_item.id`.
+       - Origen único: `inventory_movements` con `reference_type = 'additional_sale'` (y `sandbox_additional_sale` en Sandbox) — sobrepesos de remisión física cobrados al cliente (`reference_id = order_item.id` desde Balance, `OverweightBillingArbitrationModal` o `OverweightAdjustmentModal`) y ajustes manuales previos.
+       - Botón `+` (en Modo Edición) abre el asistente de 3 pasos **`Peso Adicional en Envío (Remisión Física)`** mostrando arriba el desglose exclusivo de `Peso Adic. Envío` con fila **`TOTAL`**, y abajo el selector de pedidos lanzados para registrar excedentes hacia **`Peso Adic. Envío` (Cobrar al cliente)** o **`Pesada (Merma)` (Asumir en merma)** — sin mencionar `Col M` ni `Col P`.
+     - **Conservación de Masa Idéntica:** `VT = H + J + M + SP + M2 + N`; `S = E + F + GR - VT + K + L + O - O2 - P - Q - R - X`.
+  2. **Tooltips Estructurados de 5 Campos en Todos los Encabezados (`COLUMN_METADATA`):**
+     - Cada columna expone: **(1) Nombre completo y signo**, **(2) Qué hace / origen**, **(3) Casos de uso concretos**, **(4) Operación (`Suma +` / `Resta -` / `Subtotal` / `Resultado`)**, y **(5) Efecto exacto en el Balance de Masas** — sin exponer letras técnicas `Col M / Col P / Col S` al usuario final.
+  3. **Paridad 1:1 Pantalla ↔ Excel Oficial (`src/lib/inventory/officialExcelExport.ts` & `handleExportOfficialExcel`):**
+     - Agregar `colSP_overweightSales` (`'Peso Adic. Envío'`) inmediatamente después de `'Venta Adicional'` (columna `Q`), desplazando el rango oficial a **`A1:AE`** (31 columnas) con fórmulas nativas sincronizadas (`J`, `T`, `Z`, `AB`, `AC`, `AD`) y cobertura unitaria en `tests/inventory/officialExcelExport.test.ts`.
+     - Mapear `'Peso Adic. Envío'` en `DailyBalanceExcelImportModal.tsx` hacia `additional_sale` para mantener compatibilidad bidireccional.
+
+---
+
+### Escenario 630 — [PENDIENTE DE EJECUCIÓN / TIEMPO 2] Rediseño Estructural de Sábana de Balance Diario "Excel Puro" y Paridad 1:1 Editable (`2026-12-15`)
+- **Estado:** ⏳ PENDIENTE DE EJECUCIÓN (Programado para Tiempo 2 tras cierre de hallazgos operativos de Inventarios)
+- **Propósito:** Entregar una experiencia de **hoja de cálculo Excel pura, familiar y de grado ejecutivo**, sin ocultar jamás columnas (descartando bloques colapsables que generen sensación de pérdida de datos al equipo de Inventarios).
+- **Mandatos Contractuales Innegociables:**
+  1. **Paridad Absoluta 1:1 Pantalla ↔ Excel Editable Descargable (Ley Marcial):**
+     - El archivo Excel editable descargable desde el Balance Diario **debe ser sí o sí un reflejo fiel 1:1 de lo que ocurre en la pantalla real** (mismos conceptos, mismas columnas, mismas fórmulas activas de balance de masas, mismas filas de consolidado/presentación y mismos totales). Jamás puede existir una columna o regla de cálculo en pantalla que no tenga su reflejo exacto en el Excel descargable, ni viceversa.
+  2. **Vista Excel Completa Siempre Visible (Cero Bloques Colapsables):**
+     - Todas las columnas permanecen visibles de corrido en orden natural de hoja de cálculo, organizadas únicamente por **bandas de color en encabezados** (*Entradas*, *Ventas*, *Devoluciones y Mermas*, *Cierre y Conciliación*) sin ocultar ninguna columna por defecto.
+  3. **Encabezados Legibles (Cero Truncado) y Cero Letras Residuales:**
+     - Ningún encabezado debe mutilarse (`VE...`, `SI...`, `VT...`); toda etiqueta visible usa lenguaje de negocio en español claro.
+  4. **Excel Oficial de Grado Ejecutivo:**
+     - Incluir formato limpio por bloques de color, paneles inmovilizados (`freeze panes`), anchos automáticos y notas/comentarios explicativos por columna alineados 1:1 con los tooltips de la pantalla.
+  5. **Desmantelamiento Modular (`/refactor`):**
+     - Extraer gradualmente el render de `InventoryDailyBalanceTab.tsx` (`> 8.500` líneas) en subcomponentes puros manteniendo 100% la paridad con el Excel oficial.
+
+---
+
+### Escenario 631 — Preservación de Pedidos Adicionales Post-Corte con Impresión de Contingencia (`contingency_print`) y Etiqueta Canónica en Plantilla Excel (`2026-12-15`)
+- **Estado:** 🟢 EN EJECUCIÓN (Caso 2 — Auditoría Inventarios Yina Mildreth Cortes)
+- **Contexto / Origen (Gemba):**
+  - Los pedidos adicionales `#3083` (`COLSUBSIDIO - CAFÉ DE LETRAS`, `#1102 Papa criolla mini x 20grs. 10 Kg`) y `#3087` (`COLSUBSIDIO - CAFÉ DE LETRAS`, `#251 Limón tahití 20 Kg`, `#46 Lechuga crespa morada 3 Kg`, `#776 Lechuga crespa verde hidropónica 5 Kg`) del `2026-12-11` ingresaron post-corte (`cutoff_hour_admin = 23`), pero al imprimirse inmediatamente por contingencia (`frozen_reason = 'contingency_print'`) recibieron un `dispatch_snapshot`.
+  - En `src/lib/inventory/dailySalesAggregator.ts:318`, la condición `if (postCutoffOrderIdsSet.has(o.id) && !snapshot)` (introducida en `Escenario 597` para proteger pedidos del lote oficial con `frozen_reason = 'launch_operation'`) interpretó erróneamente `contingency_print` como un pedido del lote oficial, moviendo `#3083` y `#3087` fuera de `Vta. Adicional` (`postCutoffSales`) hacia `Venta del día (Kg)` (`committedSales`).
+- **Reglas de Negocio y Contratos:**
+  1. **Enrutamiento Determinístico de `dispatch_snapshot` en `src/lib/inventory/dailySalesAggregator.ts`:**
+     - Definir `const isLaunchedBatchSnapshot = Boolean(snapshot && snapshot.frozen_reason !== 'contingency_print');`.
+     - La guarda de línea 318 debe evaluar `if (postCutoffOrderIdsSet.has(o.id) && !isLaunchedBatchSnapshot)`:
+       - Si el pedido es post-corte y NO tiene snapshot, **o** su snapshot tiene `frozen_reason === 'contingency_print'`, todos sus `liveItems` se acumulan en `postCutoffSales` (`Vta. Adicional`, `reason: 'order_post_cutoff'`).
+       - Si el pedido tiene `dispatch_snapshot` con `frozen_reason === 'launch_operation'` (o cualquier razón distinta de `'contingency_print'`), conserva intacta la Regla `Escenario 597` (base en `committedSales` + deltas positivos en `postCutoffSales`).
+  2. **Alineación de Plantilla Vacía Excel (`src/components/DailyBalanceExcelImportModal.tsx`):**
+     - Actualizar el encabezado de plantilla (`handleDownloadTemplate`) y la nota explicativa de `'Venta adicional cliente'` a `'Peso Adic. Envío'`, manteniendo retrocompatibilidad al importar archivos históricos con `'Venta adicional cliente'`.
+- **Criterios de Aceptación (Golden Cases):**
+  - Test Golden en `tests/inventory/dailySalesAggregator.test.ts`: pedido post-corte (`#3083` / `#3087`) con `logistics_data.dispatch_snapshot.frozen_reason = 'contingency_print'` se clasifica 100% en `postCutoffSales` (`Vta. Adicional`) y `0` en `committedSales`.
+  - Test existente de `Escenario 597` (`frozen_reason = 'launch_operation'`) permanece 100% en verde sin regresión.
+
+---
+
+### Escenario 632 — Carga Automática por Planillas Físicas (IA) para `Peso Adic. Envío` (`SP`) (`2026-12-15`)
+- **Estado:** 🟢 EN EJECUCIÓN
+- **Contexto / Origen (Gemba):**
+  - El modal **Cargar Planillas Físicas (IA)** (`PhysicalSheetIngestModal.tsx`) automatiza Entradas (`G`), Conteo Físico (`T`), Desperdicio/Basura (`Q`/`R`) y Donaciones (`X`), pero carecía de modalidad para cargar masivamente sobrepesos de remisión física (`Peso Adic. Envío` / `SP`) desde foto, PDF, Excel o texto de WhatsApp.
+- **Reglas de Negocio y Contratos:**
+  1. **Extensión de Tipos y Contratos (`physical-sheet-parser.ts`, `physicalSheetDocs.ts`, `physicalSheetCloneGuard.ts`):**
+     - Ampliar `PhysicalSheetType` con `'sobrepeso'` y `TargetBalanceColumn` con `'SP'`.
+     - `getTargetColumnsForSheetType('sobrepeso')` retorna `['SP']`.
+     - `buildReconciledSheetRows` mapea `sheetType === 'sobrepeso'` a `targetColumn = 'SP'` y concilia contra `opsCurrentByProductAndCol.get(productId)?.SP || 0`.
+     - `getSheetCommitButtonLabel('sobrepeso', n, isSaving)` retorna ``Inyectar ${n} filas en PESO ADIC. ENVÍO``.
+  2. **Endpoints Backend (`extract-physical-sheet/route.ts` y `physical-sheets/route.ts`):**
+     - Ampliar `SheetTypeSchema` con `'sobrepeso'` en ambos endpoints.
+     - Prompt especializado en `buildPromptForSheetType('sobrepeso', balanceDate)` para extraer producto, `accountingId` (si aparece) y cantidad de sobrepeso en Kg/Und (`quantityKg`) desde planillas físicas, remisiones anotadas o texto de WhatsApp, respetando la regla de raya/vacío = `0` y suma explícita (`+`).
+  3. **UI y Persistencia Hermética (`PhysicalSheetIngestModal.tsx` & `InventoryDailyBalanceTab.tsx`):**
+     - Agregar 6.ª tarjeta **`6. Peso Adic. Envío`** (`id: 'sobrepeso'`, badge `'Peso Adic. (-)'`, ícono Lucide `Scale`, sin emojis).
+     - En `InventoryDailyBalanceTab.tsx`, incluir `SP: r.colSP_overweightSales || 0` en `opsCurrentByProductAndCol`.
+     - En `PhysicalSheetIngestModal.tsx`: `getRefType('SP')` retorna `INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE` (`'additional_sale'`), `movType = 'exit'`, `signedQty = -item.totalQuantity`, `totalsByCol` incluye `SP`, y la tarjeta de resumen muestra `'Peso Adic. Envío'` (sin letras residuales).
+     - Jamás toca ni modifica `Vta. Adicional` (`M`), que permanece 100% automática de pedidos post-corte.
+- **Criterios de Aceptación:**
+  - `buildReconciledSheetRows` con `sheetType = 'sobrepeso'` asigna `targetColumn: 'SP'` y calcula conciliación exacta contra `opsCurrentByProductAndCol.SP`.
+  - `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard` y `npm.cmd test` en verde (`0` errores).
+
+---
+
+### Escenario 633 — Motor Determinístico Headless de Balance de Masas (`src/lib/inventory/massBalanceEngine.ts`) (`2026-12-15`)
+- **Estado:** 🟢 EN EJECUCIÓN
+- **Contexto / Origen (Gemba):**
+  - Las ecuaciones de conservación de masa (`GR`, `VT`, `S`, acotación `effectiveKL`, `V` Faltante, `W` Sobrante) y la consolidación Padre-Hijo vivían embebidas dentro de `InventoryDailyBalanceTab.tsx` (`> 8.500` líneas), dificultando su verificación unitaria independiente.
+- **Reglas de Negocio y Contratos:**
+  1. **Módulo Puro Headless (`src/lib/inventory/massBalanceEngine.ts`, cero dependencias React/DOM/Supabase):**
+     - `computeSkuMassBalance(input: SkuMassBalanceInput): SkuMassBalanceOutput`:
+       - `gr_realPurchases = purchases - purchaseReturns`
+       - `vt_totalSales = salesKg + weightSalesUnits + additionalSales + overweightSales + unremissionedSales + employeeSales`
+       - `calculatedStock = initialStock + corrections + gr_realPurchases - vt_totalSales + shortage + unshipped + returns - returnShortage - weighingWaste - damageWaste - cleaningWaste - foodBank`
+       - `bodegaPost10 = physicalCount !== null ? physicalCount : 0`
+       - `missing` / `surplus` con tolerancia `0.001` (`diff = physicalCount - calculatedStock`).
+     - `computeFamilyBoundedMassBalance(input: FamilyMassBalanceInput): FamilyMassBalanceOutput`:
+       - `rawKL = shortage + unshipped`
+       - `effectiveKL = Math.min(rawKL, Math.max(0, totalSales))`
+       - `boundedCalcStock = linearCalculatedStock - rawKL + effectiveKL`
+       - `missing = physicalCount !== null ? Math.max(0, boundedCalcStock - physicalCount) : 0`
+       - `surplus = physicalCount !== null ? Math.max(0, physicalCount - boundedCalcStock) : 0`
+     - `resolveCanonicalMovementWrite(column: WritableMassBalanceColumn, rawQuantity: number)`: valida finitud, rechaza columnas inmutables/calculadas (`M`, `H`, `I`, `J`, `GR`, `VT`, `S`, `V`, `W`) y retorna determinísticamente `{ type, reference_type, signedQuantity }`.
+  2. **Integración en `InventoryDailyBalanceTab.tsx`:**
+     - Reemplazar las fórmulas inline de `dailyRows` (`L1874-1895`) y `dailyFamilies` (`L2068-2074`) por llamadas directas a `computeSkuMassBalance` y `computeFamilyBoundedMassBalance`, preservando paridad bit-a-bit con la sábana y el Excel oficial (`A1:AE`).
+- **Criterios de Aceptación (Golden Cases):**
+  - Suite dedicada `tests/inventory/massBalanceEngine.test.ts` validando: conservación de masa con `M` y `SP` desacoplados, acotación `effectiveKL` cuando `K + L > VT`, cálculo exacto de Faltante (`V`) y Sobrante (`W`), y rechazo determinístico de escritura en `Vta. Adicional` (`M`).
+
+---
+
+### Escenario 634 — Acta Inmutable de Cierre, Auditoría Automática de Cambios Post-Cierre e Informe Ejecutivo IA Descargable (`2026-12-15`)
+- **Estado:** 🟢 EN EJECUCIÓN (Caso 4 — Auditoría Inventarios Yina Mildreth Cortes)
+- **Contexto / Origen (Gemba):**
+  - La Jefatura de Inventarios requiere trazabilidad inmediata de cuántos kilos de venta quedaron al cierre del día y si algún producto cambió al día siguiente (*"que el sistema al cerrar el día me envíe cuántos Kg de venta quedaron y si cambia al otro día... para no estar sumando y restando"*), junto con un informe ejecutivo descargable redactado por IA sobre los datos reales de la jornada.
+- **Principio Arquitectónico Innegociable (Híbrido Determinístico + Narrativa IA):**
+  - **100% de las cifras, sumatorias, listas de adicionales y variaciones post-cierre se calculan en un motor determinístico puro (`0%` cálculo en LLM).**
+  - **La IA (Gemini) únicamente redacta la narrativa ejecutiva** en español claro a partir del JSON congelado, con prohibición estricta de alterar o recalcular cifras, y con fallback determinístico instantáneo si el servicio de IA no responde.
+- **Reglas de Negocio y Contratos:**
+  1. **Motor Headless Puro (`src/lib/inventory/closingAuditReport.ts`, cero dependencias React/DOM/Supabase):**
+     - `buildClosingAuditPayload(input)`: consolida de forma determinística desde `dailyRows` y `closingRecord`:
+       - Totales de la jornada (`totalInitialStock`, `totalRealPurchases`, `totalSalesKg`, `totalSalesUnitsWeight`, `totalAdditionalSales`, `totalOverweightSales`, `totalUnremissionedSales`, `totalEmployeeSales`, `totalSales`, `totalReturns`, `totalWaste`, `totalFoodBank`, `totalCalculated`, `totalPhysical`, `totalMissing`, `totalSurplus`).
+       - `topMissing` (Top 10 faltantes > 0.01 Kg) y `topSurplus` (Top 10 sobrantes > 0.01 Kg) identificados por `#accountingId` (jamás `sku`).
+       - `postCutoffEvents`: todos los productos con `Vta. Adicional > 0` o `Peso Adic. Envío > 0` junto con su desglose textual.
+       - `postClosingDrift`: cuando existe `closingRecord.snapshot_items`, compara 1:1 cada SKU entre el snapshot del cierre y la sábana actual (`deltaSalesKg`, `deltaAdditionalSales`, `deltaTotalSales`), reportando `hasDrift: boolean` y el listado exacto de variaciones `> 0.01 Kg`.
+     - `buildFallbackNarrative(payload)`: genera una narrativa ejecutiva determinística sin IA para garantizar disponibilidad 100%.
+     - `buildWhatsAppClosingSummary(payload)`: genera un resumen ejecutivo compacto listo para copiar y enviar por WhatsApp.
+     - `buildPrintableClosingReportHtml(payload, narrative)`: genera documento HTML autocontenido con escape anti-XSS compatible con impresión PDF y descarga directa `.doc` (Word), sin letras residuales (`Col M`, `Col P`, `Col S`).
+  2. **Endpoint API (`src/app/api/commercial/inventory/closing-report/route.ts`):**
+     - Protegido con `verifySessionAndRole(req)` y validación `Zod` del `payload`.
+     - Invoca a Gemini vía `executeWithObsolescenceGuard` + `getGeminiApiKey()` (`moduleName: 'inventory'`, `operationName: 'closing_audit_report'`).
+     - Ante ausencia de API key o error de red/modelo, retorna HTTP `200` con `{ success: true, narrative: buildFallbackNarrative(payload), source: 'deterministic_fallback' }` para jamás bloquear la descarga del informe.
+  3. **UI Modal y Acceso en 1 Clic (`src/components/ClosingAuditReportModal.tsx` & `src/components/InventoryDailyBalanceTab.tsx`):**
+     - Componente cliente con `'use client';` en línea 1, iconos exclusivos de `lucide-react` (0 emojis, 0 `sku`, 0 `products.base_price`).
+     - Botón **`Informe Cierre (IA)`** en la barra superior de `InventoryDailyBalanceTab.tsx` (junto a los controles de cierre).
+     - Muestra semáforo de **Auditoría Post-Cierre** (`Sin cambios desde el cierre` vs `X variaciones detectadas` vs `Jornada abierta sin cierre`), KPIs determinísticos, narrativa ejecutiva generada por IA y 3 botones de salida: **Descargar Word (.doc)**, **Imprimir / Guardar PDF** y **Copiar WhatsApp**.
+- **Criterios de Aceptación (Golden Cases):**
+  - Suite `tests/inventory/closingAuditReport.test.ts` verificando: (1) totales exactos con `M` y `SP` desacoplados, (2) detección determinística de `postClosingDrift` (`+30 Kg` Limón tahití) y caso sin cambios (`hasDrift === false`), (3) escape HTML anti-XSS y ausencia de `Col M`/`Col P`/`Col S` en el HTML exportado.
+  - `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test` y `/goldfish` Pre-Vuelo y Post-Vuelo en verde.

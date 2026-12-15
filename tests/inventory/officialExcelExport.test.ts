@@ -24,6 +24,7 @@ function makeRow(overrides: Partial<ExcelExportRowSource>): ExcelExportRowSource
         colK_shortage: 0,
         colL_unshipped: 0,
         colM_additionalSales: 0,
+        colSP_overweightSales: 0,
         colM2_unremissionedSales: 0,
         colN_employeeSales: 0,
         colVT_totalSales: 0,
@@ -72,9 +73,9 @@ test('GC-1: Standard product without physical count exports Col V=0 and active W
     assert.equal(rowsForExcel[0]['Faltantes'], 0.2);
     assert.equal(rowsForExcel[0]['Sobrantes'], 0);
 
-    assert.deepEqual(rowCells[0].AA, { t: 'n', f: 'Z2', v: 0 });
-    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'IF(Z2<Y2, Y2-Z2, 0)', v: 0.2 });
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(Z2>Y2, Z2-Y2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'AA2', v: 0 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0.2 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 0 });
 });
 
 test('GC-1b: Standard product with negative U and null count produces surplus in Col Y with synced .v', () => {
@@ -90,8 +91,8 @@ test('GC-1b: Standard product with negative U and null count produces surplus in
     assert.equal(rowsForExcel[0]['Inventario agregado bodega'], 0);
     assert.equal(rowsForExcel[0]['Faltantes'], 0);
     assert.equal(rowsForExcel[0]['Sobrantes'], 10);
-    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'IF(Z2<Y2, Y2-Z2, 0)', v: 0 });
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(Z2>Y2, Z2-Y2, 0)', v: 10 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 10 });
 });
 
 test('GC-2: Parent consolidated uses V=0 and calculates X/Y while presentation children keep X/Y empty and clean W type', () => {
@@ -138,27 +139,27 @@ test('GC-2: Parent consolidated uses V=0 and calculates X/Y while presentation c
     // Row 2: Consolidado
     assert.equal(rowsForExcel[0]['Producto'], 'Zanahoria (Consolidado)');
     assert.equal(rowsForExcel[0]['Inventario agregado bodega'], 4);
-    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'IF(Z2<Y2, Y2-Z2, 0)', v: 79.5 });
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(Z2>Y2, Z2-Y2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 79.5 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 0 });
 
-    // Row 3: Base / Estándar (sin conteo -> Z='' y AA tipo 's' con v='')
+    // Row 3: Base / Estándar (sin conteo -> AA='' y AB tipo 's' con v='')
     assert.equal(rowsForExcel[1]['Producto'], '    ↳ Zanahoria (Base / Estándar)');
     assert.equal(rowsForExcel[1]['Inventario agregado bodega'], '');
-    assert.deepEqual(rowCells[1].AA, { t: 's', f: 'IF(OR(ISBLANK(Z3), Z3=""), "", Z3)', v: '' });
-    assert.deepEqual(rowCells[1].AB, { t: 's', v: '' });
+    assert.deepEqual(rowCells[1].AB, { t: 's', f: 'IF(OR(ISBLANK(AA3), AA3=""), "", AA3)', v: '' });
     assert.deepEqual(rowCells[1].AC, { t: 's', v: '' });
+    assert.deepEqual(rowCells[1].AD, { t: 's', v: '' });
 
     // Row 4: Zanahoria fina (sin conteo, ordenada antes de Zanahoria picada)
     assert.equal(rowsForExcel[2]['Producto'], '    ↳ Zanahoria fina');
     assert.equal(rowsForExcel[2]['Inventario agregado bodega'], '');
-    assert.deepEqual(rowCells[2].AA, { t: 's', f: 'IF(OR(ISBLANK(Z4), Z4=""), "", Z4)', v: '' });
+    assert.deepEqual(rowCells[2].AB, { t: 's', f: 'IF(OR(ISBLANK(AA4), AA4=""), "", AA4)', v: '' });
 
-    // Row 5: Zanahoria picada (con conteo=4 -> AA tipo 'n' con f='Z5', v=4)
+    // Row 5: Zanahoria picada (con conteo=4 -> AB tipo 'n' con f='AA5', v=4)
     assert.equal(rowsForExcel[3]['Producto'], '    ↳ Zanahoria picada');
     assert.equal(rowsForExcel[3]['Inventario agregado bodega'], 4);
-    assert.deepEqual(rowCells[3].AA, { t: 'n', f: 'Z5', v: 4 });
-    assert.deepEqual(rowCells[3].AB, { t: 's', v: '' });
+    assert.deepEqual(rowCells[3].AB, { t: 'n', f: 'AA5', v: 4 });
     assert.deepEqual(rowCells[3].AC, { t: 's', v: '' });
+    assert.deepEqual(rowCells[3].AD, { t: 's', v: '' });
 });
 
 test('GC-3: Strict Spanish alphabetical sorting on parents A-Z and children A-Z overriding accounting_id', () => {
@@ -222,27 +223,29 @@ test('Escenario 546 GC-1: #663 Cubeta huevos exports Peso Venta UN = 100, Calcul
     assert.equal(rowsForExcel[0]['Inventario calculado'], -3);
     assert.equal(rowsForExcel[0]['Faltantes'], 0);
     assert.equal(rowsForExcel[0]['Sobrantes'], 9);
-    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'IF(Z2<Y2, Y2-Z2, 0)', v: 0 });
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(Z2>Y2, Z2-Y2, 0)', v: 9 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 9 });
 });
 
-test('Escenario 600: Vta. No Remis. (Col M2) se exporta después de Venta Adicional con fórmula A1:AD actualizada', () => {
+test('Escenario 600 & 629: Peso Adic. Envío (Col Q) y Vta. No Remis. (Col R) se exportan después de Venta Adicional con fórmula A1:AE actualizada', () => {
     const row = makeRow({
         productId: 'prod-m2',
         colD_productName: 'Plátano maduro',
         colM_additionalSales: 10,
+        colSP_overweightSales: 2,
         colM2_unremissionedSales: 5,
-        colVT_totalSales: 15,
-        colS_calculated: -15,
+        colVT_totalSales: 17,
+        colS_calculated: -17,
     });
     const { rowsForExcel, rowCells } = buildOfficialExcelExportData([makeStandardFamily(row)]);
     assert.equal(rowsForExcel[0]['Venta Adicional'], 10);
+    assert.equal(rowsForExcel[0]['Peso Adic. Envío'], 2);
     assert.equal(rowsForExcel[0]['Vta. No Remis.'], 5);
-    assert.equal(rowCells[0].S.f, 'K2+M2+P2+Q2+R2');
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
+    assert.equal(rowCells[0].T.f, 'K2+M2+P2+Q2+R2+S2');
+    assert.equal(rowCells[0].Z.f, 'F2+G2+J2-T2+MIN(N2+O2,MAX(0,T2))+U2-V2-W2-X2-Y2-AE2');
 });
 
-test('Escenario 601: Venta Total (Col S) consolida ventas y Col Y (Inventario calculado) resta -S2 en formato A1:AD', () => {
+test('Escenario 601 & 629: Venta Total (Col T) consolida ventas y Col Z (Inventario calculado) resta -T2 en formato A1:AE', () => {
     const row = makeRow({
         productId: 'prod-vt',
         colD_productName: 'Plátano maduro',
@@ -251,20 +254,21 @@ test('Escenario 601: Venta Total (Col S) consolida ventas y Col Y (Inventario ca
         colH_salesKg: 10,
         colJ_weightSalesUnits: 5,
         colM_additionalSales: 4,
+        colSP_overweightSales: 2,
         colM2_unremissionedSales: 3,
         colN_employeeSales: 2,
-        colVT_totalSales: 24,
-        colS_calculated: 26,
+        colVT_totalSales: 26,
+        colS_calculated: 24,
     });
     const { rowsForExcel, rowCells } = buildOfficialExcelExportData([makeStandardFamily(row)]);
-    assert.equal(rowsForExcel[0]['Venta Total'], 24);
-    assert.equal(rowCells[0].S.f, 'K2+M2+P2+Q2+R2');
-    assert.equal(rowCells[0].S.v, 24);
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
-    assert.equal(rowCells[0].Y.v, 26);
+    assert.equal(rowsForExcel[0]['Venta Total'], 26);
+    assert.equal(rowCells[0].T.f, 'K2+M2+P2+Q2+R2+S2');
+    assert.equal(rowCells[0].T.v, 26);
+    assert.equal(rowCells[0].Z.f, 'F2+G2+J2-T2+MIN(N2+O2,MAX(0,T2))+U2-V2-W2-X2-Y2-AE2');
+    assert.equal(rowCells[0].Z.v, 24);
 });
 
-test('Escenario 602: Dev. Compra (Col I) y Compra Real (Col J = H-I) alimentan Inventario calculado (Col Y) en A1:AD', () => {
+test('Escenario 602 & 629: Dev. Compra (Col I) y Compra Real (Col J = H-I) alimentan Inventario calculado (Col Z) en A1:AE', () => {
     const row = makeRow({
         productId: 'prod-gr',
         colD_productName: 'Tomate chonto',
@@ -280,6 +284,6 @@ test('Escenario 602: Dev. Compra (Col I) y Compra Real (Col J = H-I) alimentan I
     assert.equal(rowsForExcel[0]['Compra Real'], 85);
     assert.equal(rowCells[0].J.f, 'H2-I2');
     assert.equal(rowCells[0].J.v, 85);
-    assert.equal(rowCells[0].Y.f, 'F2+G2+J2-S2+MIN(N2+O2,MAX(0,S2))+T2-U2-V2-W2-X2-AD2');
-    assert.equal(rowCells[0].Y.v, 55);
+    assert.equal(rowCells[0].Z.f, 'F2+G2+J2-T2+MIN(N2+O2,MAX(0,T2))+U2-V2-W2-X2-Y2-AE2');
+    assert.equal(rowCells[0].Z.v, 55);
 });

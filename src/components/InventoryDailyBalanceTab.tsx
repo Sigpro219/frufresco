@@ -111,6 +111,8 @@ import {
 import { isBaseDiscreteInventoryUnit, type DailySalesApiPayload, type SerializedPostCutoffSale } from '@/lib/inventory/dailySalesAggregator';
 import { computeDedupedPostCutoffKg } from '@/lib/orders/dispatchSnapshot';
 import { buildOfficialExcelExportData } from '@/lib/inventory/officialExcelExport';
+import { computeSkuMassBalance, computeFamilyBoundedMassBalance } from '@/lib/inventory/massBalanceEngine';
+import { buildClosingAuditPayload } from '@/lib/inventory/closingAuditReport';
 import { addBogotaDays, getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
 import { fetchPurchaseReceptionTaskDeliveryDates, isMovementInOperationalDay } from '@/lib/inventory/purchaseReceptionDate';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
@@ -119,6 +121,7 @@ import InventoryAdditionalSalesModal from '@/components/InventoryAdditionalSales
 import DailyBalanceExcelImportModal from '@/components/DailyBalanceExcelImportModal';
 import FastPlazaPurchasesModal from '@/components/FastPlazaPurchasesModal';
 import PhysicalSheetIngestModal from '@/components/PhysicalSheetIngestModal';
+import ClosingAuditReportModal from '@/components/ClosingAuditReportModal';
 import { InventoryColumnFilterPopover, HierarchyFilterType, CellFilterOption } from './InventoryColumnFilterPopover';
 
 interface ProductItem {
@@ -194,9 +197,12 @@ export interface InventoryDailyRow {
     colK_shortage: number;
     // L: Producto sin enviar (+)
     colL_unshipped: number;
-    // M: Venta adicional cliente (-)
+    // M: Venta adicional cliente (-) — Automática (solo pedidos post-corte)
     colM_additionalSales: number;
     colM_additionalTooltip?: string;
+    // SP: Peso adicional en envío (-) — Sobrepesos de remisión física cobrados al cliente
+    colSP_overweightSales: number;
+    colSP_overweightTooltip?: string;
     hasManualAdditionalSale?: boolean;
     // M2: Venta adicional no remisionada (-)
     colM2_unremissionedSales: number;
@@ -253,7 +259,7 @@ interface InventoryDailyBalanceTabProps {
 }
 
 export const DEFAULT_COLUMN_ORDER = [
-    'E', 'F', 'G', 'G2', 'GR', 'H', 'I', 'K', 'L', 'M', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
+    'E', 'F', 'G', 'G2', 'GR', 'H', 'I', 'K', 'L', 'M', 'SP', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
 ];
 
 export const OVERSCROLL_BUFFER_COLS = ['_B1', '_B2', '_B3', '_B4', '_B5', '_B6', '_B7', '_B8'] as const;
@@ -267,36 +273,39 @@ export const COLUMN_METADATA: Record<string, {
     block: string;
     formula?: string;
     effect: string;
+    useCases: string;
+    massBalanceEffect: string;
     color: string;
     bgColor?: string;
     borderLeft?: string;
     borderRight?: string;
 }> = {
-    E: { letter: 'E', title: 'Inventario Inicial', shortName: 'Inv. Inicial', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Heredado del Inventario de Bodega / Conteo Físico de la jornada anterior. Solo Lectura (+)', color: '#34D399' },
-    F: { letter: 'F', title: 'Corrección', shortName: 'Corrección', sign: '(±)', block: 'ENTRADAS (±)', effect: 'Ajuste manual operativo de descuadre o ingreso extemporáneo (±)', color: '#34D399' },
-    G: { letter: 'G', title: 'Compras', shortName: 'Compras', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Compras plaza Corabastos o recepción de proveedores (+)', color: '#34D399' },
-    G2: { letter: 'G2', title: 'Dev. Compra (Desc. Factura)', shortName: 'Dev. Compra', sign: '(-)', block: 'ENTRADAS (±)', effect: 'Devoluciones a proveedor con descuento en facturación (-)', color: '#F87171' },
-    GR: { letter: 'GR', title: 'Compra Real', shortName: 'Compra Real', sign: '(=)', block: 'ENTRADAS (+)', formula: 'GR = G - G2', effect: 'Compra neta real tras descontar devoluciones con descuento en facturación (+)', color: '#34D399', borderRight: '2px solid #334155' },
-    H: { letter: 'H', title: 'Venta (Kg)', shortName: 'Venta (Kg)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas a clientes en kilogramos puros (-)', color: '#60A5FA' },
-    I: { letter: 'I', title: 'Venta (Und)', shortName: 'Venta (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Salidas facturadas en unidades con peso en Kg deducido (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
-    J: { letter: 'J', title: 'Peso (Und)', shortName: 'Peso (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Kilogramos equivalentes de productos vendidos por unidad (-)', color: '#60A5FA', borderRight: '2px solid #334155' },
-    K: { letter: 'K', title: 'Escasos', shortName: 'Escasos', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Producto escaso no despachado (+)', color: '#34D399' },
-    L: { letter: 'L', title: 'Sin Enviar', shortName: 'Sin Enviar', sign: '(+)', block: 'EXCEPCIONES (+)', effect: 'Producto alistado que no salió en ruta (+)', color: '#34D399' },
-    M: { letter: 'M', title: 'Venta Adicional', shortName: 'Vta. Adicional', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional extemporánea que ingresa con posterioridad a la hora de corte (-)', color: '#C084FC' },
-    M2: { letter: 'M2', title: 'Venta Adic. No Remisionada', shortName: 'Vta. No Remis.', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta adicional adjunta manualmente sin remisión en sistema (-)', color: '#A855F7' },
-    N: { letter: 'N', title: 'Venta Nómina', shortName: 'Vta. Nómina', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Venta autorizada descontada a colaboradores (-)', color: '#60A5FA' },
-    VT: { letter: 'VT', title: 'Venta Total', shortName: 'Venta Total', sign: '(-)', block: 'EXCEPCIONES (-)', formula: 'VT = H + J + M + M2 + N', effect: 'Suma consolidada de todas las ventas (Kg + Peso Und + Adicional + No Remis. + Nómina) (-)', color: '#38BDF8', borderRight: '2px solid #334155' },
-    O: { letter: 'O', title: 'Devoluciones', shortName: 'Devoluciones', sign: '(+)', block: 'DEVOLUCIONES & MERMAS (+)', effect: 'Producto retornado por clientes al almacén (+)', color: '#FBBF24' },
-    O2: { letter: 'O2', title: 'Faltante Devoluciones', shortName: 'Falt. Dev.', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Diferencia faltante entre lo reportado devuelto en ruta (Col O) y lo que llegó físicamente en el camión (-)', color: '#F87171' },
-    P: { letter: 'P', title: 'Merma Pesada', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Merma por merma de peso, calibración o humedad (-)', color: '#FBBF24' },
-    Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Daño, maduración o pérdida en selección (-)', color: '#F87171' },
-    R: { letter: 'R', title: 'Basura', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte total no aprovechable (-)', color: '#FBBF24', borderRight: '2px solid #334155' },
-    S: { letter: 'S', title: 'Cálculo Final', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'S = E + F + GR - VT + K + L + O - O2 - P - Q - R - X', effect: 'Balance teórico calculado de masa al cierre de turno', color: '#5EEAD4' },
-    T: { letter: 'T', title: 'Conteo Físico', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Inventario físico real contado en bodega al cierre de jornada', color: '#34D399', borderRight: '2px solid #334155' },
-    U: { letter: 'U', title: 'Inventario Bodega', shortName: 'Inv. Bodega', sign: '(= T)', block: 'CIERRE & BODEGA', formula: 'U = T', effect: 'Unificado 1:1 con Conteo Físico (Col T) — SDD DT-19', color: '#F8FAFC', borderRight: '2px solid #334155' },
-    V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'V = Max(0, S - T)', effect: 'Descuadre en contra: Falta producto físico respecto al calculado (-)', color: '#F87171' },
-    W: { letter: 'W', title: 'Sobrantes', shortName: 'Sobrantes', sign: '(+)', block: 'CONCILIACIÓN (+)', formula: 'W = Max(0, T - S)', effect: 'Descuadre a favor: Sobra producto físico respecto al calculado (+)', color: '#34D399' },
-    X: { letter: 'X', title: 'Donaciones', shortName: 'Donaciones', sign: '(-)', block: 'CONCILIACIÓN', effect: 'Baja autorizada para donación o Banco de Alimentos', color: '#F472B6' }
+    E: { letter: 'E', title: 'Inventario Inicial', shortName: 'Inv. Inicial', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Saldo con el que arranca la bodega hoy (heredado del Conteo Físico cerrado ayer). Solo lectura.', useCases: 'Ej. Si ayer quedaron 40 kg de papa en bodega, hoy arranca exactamente en 40 kg.', massBalanceEffect: 'SUMA (+) como base inicial del Inventario Calculado.', color: '#34D399' },
+    F: { letter: 'F', title: 'Corrección de Inventario', shortName: 'Corrección', sign: '(±)', block: 'ENTRADAS (±)', effect: 'Ajuste manual autorizado o transformación interna entre presentaciones (procesados).', useCases: 'Ej. Pelar 20 kg de papa sin lavar para convertirlos en papa lavada, o corregir un saldo inicial.', massBalanceEffect: 'SUMA o RESTA (±) directamente sobre el Inventario Calculado.', color: '#34D399' },
+    G: { letter: 'G', title: 'Compras del Día', shortName: 'Compras', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Mercancía recibida físicamente en bodega desde plaza Corabastos o proveedores.', useCases: 'Ej. Ingresan 120 kg de tomate chonto recibidos en muelle de recepción.', massBalanceEffect: 'SUMA (+) dentro de Compra Real y aumenta el Inventario Calculado.', color: '#34D399' },
+    G2: { letter: 'G2', title: 'Devolución en Compra', shortName: 'Dev. Compra', sign: '(-)', block: 'ENTRADAS (±)', effect: 'Mercancía devuelta al proveedor con descuento en su factura.', useCases: 'Ej. De los 120 kg comprados se devuelven 15 kg por mala calidad y el proveedor los descuenta.', massBalanceEffect: 'RESTA (-) de Compras para obtener Compra Real (reduce el stock teórico).', color: '#F87171' },
+    GR: { letter: 'GR', title: 'Compra Real', shortName: 'Compra Real', sign: '(=)', block: 'ENTRADAS (+)', formula: 'Compra Real = Compras - Dev. Compra', effect: 'Subtotal automático de mercancía neta que efectivamente quedó comprada para bodega.', useCases: 'Ej. 120 kg comprados - 15 kg devueltos al proveedor = 105 kg de Compra Real.', massBalanceEffect: 'SUMA (+) como entrada neta de compras en el Inventario Calculado.', color: '#34D399', borderRight: '2px solid #334155' },
+    H: { letter: 'H', title: 'Venta del Día (Kg)', shortName: 'Venta (Kg)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Pedidos normales de la tanda principal vendidos por peso (kilogramos/libras). Solo lectura.', useCases: 'Ej. Todos los pedidos lanzados antes de la hora de corte que piden producto en Kg o Lb.', massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.', color: '#60A5FA' },
+    I: { letter: 'I', title: 'Venta del Día (Und)', shortName: 'Venta (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Pedidos normales vendidos por unidad (cubetas, atados, lechugas). Solo lectura.', useCases: 'Ej. 100 cubetas de huevos o 20 lechugas pedidas en la tanda normal.', massBalanceEffect: 'RESTA (-) mediante su peso equivalente en Venta Total y reduce el Inventario Calculado.', color: '#60A5FA', borderRight: '2px solid #334155' },
+    J: { letter: 'J', title: 'Peso Venta (Und)', shortName: 'Peso (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Kilogramos equivalentes de los productos vendidos por unidad.', useCases: 'Ej. 10 unidades de 0,5 kg equivalen a 5 kg salidos de bodega.', massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.', color: '#60A5FA', borderRight: '2px solid #334155' },
+    K: { letter: 'K', title: 'Producto Escaso', shortName: 'Escasos', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Producto pedido por clientes que no se consiguió en compra y por tanto NO salió de bodega.', useCases: 'Ej. Pidieron 10 kg de arándano, no hubo en plaza; se compensa para no restarlo del stock.', massBalanceEffect: 'SUMA (+) compensando la venta no despachada (topado hasta Venta Total).', color: '#34D399' },
+    L: { letter: 'L', title: 'Producto Sin Enviar', shortName: 'Sin Enviar', sign: '(+)', block: 'EXCEPCIONES (+)', effect: 'Producto facturado o pedido que finalmente quedó en bodega sin despachar en ruta.', useCases: 'Ej. Un pedido se aplazó o quedó una caja sin subir al camión y permaneció en bodega.', massBalanceEffect: 'SUMA (+) devolviendo esa cantidad al Inventario Calculado (topado hasta Venta Total).', color: '#34D399' },
+    M: { letter: 'M', title: 'Venta Adicional (Post-Corte)', shortName: 'Vta. Adicional', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Pedidos completos o adiciones que ingresaron al sistema después de la hora de corte. Automática e inalterable.', useCases: 'Ej. CESAP solicita un pedido adicional de 70 kg de papa criolla a las 2:00 p. m. ya cerrada la tanda.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#C084FC' },
+    SP: { letter: 'SP', title: 'Peso Adicional en Envío', shortName: 'Peso Adic. Envío', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Excedente de peso despachado en remisión física sobre un pedido normal que SÍ se cobra al cliente.', useCases: 'Ej. El cliente pidió 50 kg y en báscula se enviaron 52 kg; los +2 kg cobrados al cliente se registran aquí.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado (mismo efecto que una venta).', color: '#D946EF' },
+    M2: { letter: 'M2', title: 'Venta Adic. No Remisionada', shortName: 'Vta. No Remis.', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Salidas adicionales manuales entregadas sin remisión creada en sistema.', useCases: 'Ej. Venta de mostrador o despacho manual adjunto que aún no tiene orden en plataforma.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#A855F7' },
+    N: { letter: 'N', title: 'Venta Nómina (Empleados)', shortName: 'Vta. Nómina', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Producto vendido internamente a colaboradores con descuento por nómina.', useCases: 'Ej. Un operario compra 3 kg de aguacate autorizados para descuento de nómina.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#60A5FA' },
+    VT: { letter: 'VT', title: 'Venta Total', shortName: 'Venta Total', sign: '(-)', block: 'EXCEPCIONES (-)', formula: 'Venta Total = Venta Kg + Peso Und + Vta. Adicional + Peso Adic. Envío + Vta. No Remis. + Vta. Nómina', effect: 'Consolidado automático de toda la mercancía vendida y despachada en la jornada.', useCases: 'Ej. Permite ver en un solo número el total de kilos salidos por ventas antes de restarlo del inventario.', massBalanceEffect: 'RESTA (-) total de salidas comerciales dentro del Inventario Calculado.', color: '#38BDF8', borderRight: '2px solid #334155' },
+    O: { letter: 'O', title: 'Devoluciones de Clientes', shortName: 'Devoluciones', sign: '(+)', block: 'DEVOLUCIONES & MERMAS (+)', effect: 'Producto rechazado por el cliente en ruta que regresa a la bodega.', useCases: 'Ej. Un hotel devuelve 5 kg de fresa porque llegó muy madura y el camión la retorna a bodega.', massBalanceEffect: 'SUMA (+) reintegrando esos kilos al Inventario Calculado.', color: '#FBBF24' },
+    O2: { letter: 'O2', title: 'Faltante de Devoluciones', shortName: 'Falt. Dev.', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Diferencia que NO llegó físicamente a bodega respecto a lo reportado devuelto en ruta.', useCases: 'Ej. En ruta reportaron 5 kg devueltos pero al recibir el camión solo llegaron 3 kg (faltan 2 kg).', massBalanceEffect: 'RESTA (-) descontando la parte que no ingresó físicamente al Inventario Calculado.', color: '#F87171' },
+    P: { letter: 'P', title: 'Pesada (Merma)', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Excedente de báscula NO cobrado al cliente (asumido por FruFresco) o merma por calibración/humedad.', useCases: 'Ej. Se enviaron +0,2 kg de más en un pedido (por debajo del umbral de cobro) y se asumen como merma.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado como pérdida por pesaje.', color: '#FBBF24' },
+    Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Producto dañado, sobremaduro o perdido durante almacenamiento y selección.', useCases: 'Ej. 4 kg de tomate aplastado o podrido dados de baja con evidencia fotográfica.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#F87171' },
+    R: { letter: 'R', title: 'Basura / Descapote', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte orgánico no aprovechable (hojas externas, cáscaras, tallos).', useCases: 'Ej. 6 kg de hojas externas de repollo o descapote de piña descartados en alistamiento.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#FBBF24', borderRight: '2px solid #334155' },
+    S: { letter: 'S', title: 'Inventario Calculado', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'Calculado = Inicial + Corrección + Compra Real - Venta Total + Escasos + Sin Enviar + Devoluciones - Falt. Dev. - Pesada - Desperdicio - Basura - Donaciones', effect: 'Existencia teórica exacta que debería haber físicamente en bodega al cerrar el día.', useCases: 'Ej. Se compara directamente contra el Conteo Físico para detectar Faltantes o Sobrantes.', massBalanceEffect: 'RESULTADO (=) teórico del balance de masas del día.', color: '#5EEAD4' },
+    T: { letter: 'T', title: 'Conteo Físico Bodega', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Cantidad real pesada y contada físicamente en bodega al finalizar la jornada.', useCases: 'Ej. Al cerrar turno, bodega pesa 18,5 kg reales en canastillas y lo registra aquí.', massBalanceEffect: 'REFERENCIA REAL contra la cual se compara el Calculado para generar Faltantes o Sobrantes (y será el Inicial de mañana).', color: '#34D399', borderRight: '2px solid #334155' },
+    U: { letter: 'U', title: 'Inventario en Bodega', shortName: 'Inv. Bodega', sign: '(= Físico)', block: 'CIERRE & BODEGA', formula: 'Inv. Bodega = Conteo Físico', effect: 'Saldo físico oficial que pasa como Inventario Inicial de la siguiente jornada.', useCases: 'Ej. Refleja 1:1 el Conteo Físico certificado al cierre del día.', massBalanceEffect: 'RESULTADO (=) de cierre heredado al día siguiente.', color: '#F8FAFC', borderRight: '2px solid #334155' },
+    V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'Faltantes = Max(0, Calculado - Conteo Físico)', effect: 'Diferencia negativa: hay MENOS producto físico en bodega del que debería haber según el sistema.', useCases: 'Ej. El sistema calcula 20 kg pero físicamente solo hay 17 kg → Faltante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (-): alerta de pérdida o salida sin registrar (solo en fila Consolidada/Estándar).', color: '#F87171' },
+    W: { letter: 'W', title: 'Sobrantes', shortName: 'Sobrantes', sign: '(+)', block: 'CONCILIACIÓN (+)', formula: 'Sobrantes = Max(0, Conteo Físico - Calculado)', effect: 'Diferencia positiva: hay MÁS producto físico en bodega del que calcula el sistema.', useCases: 'Ej. El sistema calcula 15 kg pero físicamente hay 18 kg → Sobrante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (+): alerta de entrada no registrada o pesaje a favor (solo en fila Consolidada/Estándar).', color: '#34D399' },
+    X: { letter: 'X', title: 'Donaciones / Banco Alimentos', shortName: 'Donaciones', sign: '(-)', block: 'CONCILIACIÓN', effect: 'Mercancía retirada de bodega para donación autorizada o Banco de Alimentos.', useCases: 'Ej. 12 kg de fruta madura entregados al Banco de Alimentos con soporte.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#F472B6' }
 };
 
 export const matchNumericFilter = (val: number | null | undefined, filterStr: string): boolean => {
@@ -422,10 +431,19 @@ export default function InventoryDailyBalanceTab({
                     const parsed = JSON.parse(saved);
                     if (Array.isArray(parsed) && parsed.length > 0) {
                         const filtered = parsed.filter(k => k !== 'J' && k !== 'U');
-                        if (!filtered.includes('M2')) {
+                        if (!filtered.includes('SP')) {
                             const mIdx = filtered.indexOf('M');
-                            if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'M2');
-                            else filtered.push('M2');
+                            if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'SP');
+                            else filtered.push('SP');
+                        }
+                        if (!filtered.includes('M2')) {
+                            const spIdx = filtered.indexOf('SP');
+                            if (spIdx !== -1) filtered.splice(spIdx + 1, 0, 'M2');
+                            else {
+                                const mIdx = filtered.indexOf('M');
+                                if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'M2');
+                                else filtered.push('M2');
+                            }
                         }
                         if (!filtered.includes('G2')) {
                             const gIdx = filtered.indexOf('G');
@@ -690,6 +708,7 @@ export default function InventoryDailyBalanceTab({
         currentColMTotal: number;
         currentColMDetails: string[];
         readOnly: boolean;
+        mode: 'additional_detail' | 'overweight';
     } | null>(null);
     const [overweightStep, setOverweightStep] = useState<1 | 2 | 3>(1);
     const [overweightLoadingOrders, setOverweightLoadingOrders] = useState(false);
@@ -700,11 +719,15 @@ export default function InventoryDailyBalanceTab({
     const [overweightThresholdCop, setOverweightThresholdCop] = useState<number>(2000);
     const [overweightSubmitting, setOverweightSubmitting] = useState(false);
 
-    const openOverweightModal = async (row: InventoryDailyRow) => {
-        const isReadOnlyModal = !canEditSheet || sheetMode !== 'manual_edit' || Boolean(closingRecord?.is_locked);
-        if (isReadOnlyModal && (row.colM_additionalSales || 0) <= 0) return;
+    const openOverweightModal = async (row: InventoryDailyRow, mode: 'additional_detail' | 'overweight' = 'overweight') => {
+        const isAdditionalOnly = mode === 'additional_detail';
+        const isReadOnlyModal = isAdditionalOnly || !canEditSheet || sheetMode !== 'manual_edit' || Boolean(closingRecord?.is_locked);
+        const targetTotal = isAdditionalOnly ? (row.colM_additionalSales || 0) : (row.colSP_overweightSales || 0);
+        const targetTooltip = isAdditionalOnly ? (row.colM_additionalTooltip || '') : (row.colSP_overweightTooltip || '');
 
-        const details = (row.colM_additionalTooltip || '')
+        if (isReadOnlyModal && targetTotal <= 0) return;
+
+        const details = targetTooltip
             .split('\n')
             .map(s => s.trim())
             .filter(Boolean);
@@ -714,9 +737,10 @@ export default function InventoryDailyBalanceTab({
             productName: row.colD_productName,
             accountingId: row.colB_idProducto,
             unitOfMeasure: row.unit_of_measure || 'Kg',
-            currentColMTotal: row.colM_additionalSales || 0,
+            currentColMTotal: targetTotal,
             currentColMDetails: details,
             readOnly: isReadOnlyModal,
+            mode,
         });
         setOverweightStep(1);
         setSelectedOverweightItem(null);
@@ -860,7 +884,7 @@ export default function InventoryDailyBalanceTab({
                 if (insErr) throw insErr;
 
                 notify(
-                    `Sobrepeso (+${formatNumber(deltaKg, 2)} kg) registrado en Col ${targetCol} (${targetCol === 'M' ? 'Cobrar al cliente' : 'Pesada / Merma'}).`,
+                    `Sobrepeso (+${formatNumber(deltaKg, 2)} kg) registrado en ${targetCol === 'M' ? 'Peso Adic. Envío (Cobrar al cliente)' : 'Pesada / Merma'}.`,
                     'success'
                 );
             } else {
@@ -880,7 +904,7 @@ export default function InventoryDailyBalanceTab({
     const handleClearManualAdditionalSale = async (productId: string, productName: string) => {
         if (!canEditSheet || closingRecord?.is_locked) return;
         const confirmed = window.confirm(
-            `¿Limpiar los ajustes manuales de Columna M para "${productName}" en ${balanceDate}? Los pedidos post-corte y sobrepesos anclados a pedidos no se eliminarán.`
+            `¿Limpiar los ajustes manuales de Peso Adic. Envío para "${productName}" en ${balanceDate}? Los pedidos adicionales y sobrepesos anclados a pedidos no se eliminarán.`
         );
         if (!confirmed) return;
 
@@ -913,9 +937,9 @@ export default function InventoryDailyBalanceTab({
                     && ms <= endMs;
                 return !isTargetMov;
             }));
-            notify('Ajuste manual de Columna M eliminado.', 'info');
+            notify('Ajuste manual de Peso Adic. Envío eliminado.', 'info');
         } catch (err: any) {
-            console.error('Error limpiando ajuste manual Col M:', err);
+            console.error('Error limpiando ajuste manual Peso Adic. Envío:', err);
             notify('Error limpiando ajuste manual: ' + (err?.message || err), 'error');
         }
     };
@@ -1122,6 +1146,7 @@ interface CommittedSaleData {
         snapshot_items?: any[];
     } | null>(null);
     const [isClosingModalOpen, setIsClosingModalOpen] = useState(false);
+    const [isClosingReportModalOpen, setIsClosingReportModalOpen] = useState(false);
     const [closingNotes, setClosingNotes] = useState('');
     const [isSubmittingClosing, setIsSubmittingClosing] = useState(false);
     const [previousClosingMap, setPreviousClosingMap] = useState<Record<string, number>>({});
@@ -1648,6 +1673,8 @@ interface CommittedSaleData {
             let l_unshipped = 0;
             let m_additionalSales = 0;
             const m_additionalDetails: string[] = [];
+            let sp_overweightSales = 0;
+            const sp_overweightDetails: string[] = [];
             let m2_unremissionedSales = 0;
             let n_employeeSales = 0;
             const n_employeeDetails: string[] = [];
@@ -1753,19 +1780,19 @@ interface CommittedSaleData {
                 else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED}`) || ref === 'unshipped') {
                     l_unshipped += rawQty;
                 }
-                // M: Venta adicional cliente (-)
+                // SP: Peso adicional en envío (-) — Sobrepesos cobrados de remisión física / ajustes manuales additional_sale
                 else if (ref === INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE}`)) {
-                    m_additionalSales += rawQty;
+                    sp_overweightSales += rawQty;
                     if (!m.reference_id) {
                         hasManualAdditionalSale = true;
                     } else {
                         manualAdditionalRefIds.add(String(m.reference_id));
                     }
                     const cleanNote = (m.notes || '').replace(/^\[SANDBOX\]\s*/i, '').trim();
-                    m_additionalDetails.push(
+                    sp_overweightDetails.push(
                         cleanNote
-                            ? `Manual (${formatNumber(rawQty, 2)} kg): ${cleanNote}`
-                            : `Manual: ${formatNumber(rawQty, 2)} kg`
+                            ? `${cleanNote}`
+                            : `Ajuste manual: ${formatNumber(rawQty, 2)} kg`
                     );
                 }
                 // M2: Venta adicional no remisionada (-)
@@ -1848,27 +1875,35 @@ interface CommittedSaleData {
                 ? previousClosingMap[p.id]
                 : 0;
 
-            // GR: Compra Real (=) = G - G2
-            const gr_realPurchases = g_purchases - g2_purchaseReturns;
-
-            // VT: Venta Total (-) = H + J + M + M2 + N
-            const vt_totalSales = h_salesKg + j_weightSalesUnits + m_additionalSales + m2_unremissionedSales + n_employeeSales;
-
-            // S: Inventario Calculado lineal por SKU (acotación effectiveKL se aplica al consolidar en dailyFamilies)
-            // S_lineal = E + F + GR - VT + K + L + O - O2 - P - Q - R - X
-            const calculatedStock = initialStock + f_corrections + gr_realPurchases - vt_totalSales + k_shortage + l_unshipped + o_returns - o2_returnShortage - p_weighingWaste - q_damageWaste - r_cleaningWaste - x_foodBank;
-
-            // U: Unificado 1:1 con Conteo Físico T (SDD DT-19: Col U suprimida en UI, nunca hereda Cálculo S)
-            const bodegaPost10 = physicalCount !== null ? physicalCount : 0;
-
-            // V & W: Faltantes y Sobrantes (Magnitudes positivas como en el Excel del cliente)
-            let missing = 0;
-            let surplus = 0;
-            if (physicalCount !== null) {
-                const diff = physicalCount - calculatedStock;
-                if (diff < -0.001) missing = Math.abs(diff);
-                else if (diff > 0.001) surplus = diff;
-            }
+            // Motor Determinístico Headless de Balance de Masas (Escenario 633)
+            const {
+                gr_realPurchases,
+                vt_totalSales,
+                calculatedStock,
+                bodegaPost10,
+                missing,
+                surplus,
+            } = computeSkuMassBalance({
+                initialStock,
+                corrections: f_corrections,
+                purchases: g_purchases,
+                purchaseReturns: g2_purchaseReturns,
+                salesKg: h_salesKg,
+                weightSalesUnits: j_weightSalesUnits,
+                additionalSales: m_additionalSales,
+                overweightSales: sp_overweightSales,
+                unremissionedSales: m2_unremissionedSales,
+                employeeSales: n_employeeSales,
+                shortage: k_shortage,
+                unshipped: l_unshipped,
+                returns: o_returns,
+                returnShortage: o2_returnShortage,
+                weighingWaste: p_weighingWaste,
+                damageWaste: q_damageWaste,
+                cleaningWaste: r_cleaningWaste,
+                foodBank: x_foodBank,
+                physicalCount,
+            });
 
             // Jerarquía dual P/H (Sincronizada con Maestro SKU)
             const isSelfParentChild = p.parent_id === p.id;
@@ -1903,6 +1938,8 @@ interface CommittedSaleData {
                 colL_unshipped: l_unshipped,
                 colM_additionalSales: m_additionalSales,
                 colM_additionalTooltip: m_additionalDetails.length > 0 ? m_additionalDetails.join('\n') : undefined,
+                colSP_overweightSales: sp_overweightSales,
+                colSP_overweightTooltip: sp_overweightDetails.length > 0 ? sp_overweightDetails.join('\n') : undefined,
                 hasManualAdditionalSale,
                 colM2_unremissionedSales: m2_unremissionedSales,
                 colN_employeeSales: n_employeeSales,
@@ -1927,16 +1964,17 @@ interface CommittedSaleData {
         });
     }, [balanceDate, products, movements, previousClosingMap, costMatrixMap, committedSalesMap, postCutoffSalesMap, purchaseTaskDeliveryMap, isSandbox]);
 
-    // Mapa en vivo para arbitraje Anti-Colisión OPS en Lector Multimodal de Planillas Físicas (SDD Escenario 391 / DT-19)
+    // Mapa en vivo para arbitraje Anti-Colisión OPS en Lector Multimodal de Planillas Físicas (SDD Escenario 391 / DT-19 / 632)
     const opsCurrentByProductAndCol = useMemo(() => {
-        const map = new Map<string, { G: number; T: number; Q: number; R: number; X?: number }>();
+        const map = new Map<string, { G: number; T: number; Q: number; R: number; X?: number; SP?: number }>();
         dailyRows.forEach(r => {
             map.set(r.productId, {
                 G: r.colG_purchases || 0,
                 T: r.colT_physicalCount ?? 0,
                 Q: r.colQ_damageWaste || 0,
                 R: r.colR_cleaningWaste || 0,
-                X: r.colX_foodBank || 0
+                X: r.colX_foodBank || 0,
+                SP: r.colSP_overweightSales || 0
             });
         });
         return map;
@@ -2012,6 +2050,9 @@ interface CommittedSaleData {
                 colL_unshipped: row.colL_unshipped + children.reduce((s, c) => s + c.colL_unshipped, 0),
                 colM_additionalSales: row.colM_additionalSales + children.reduce((s, c) => s + c.colM_additionalSales, 0),
                 colM_additionalTooltip: [row.colM_additionalTooltip, ...children.map(c => c.colM_additionalTooltip)].filter(Boolean).join('\n') || undefined,
+                colSP_overweightSales: row.colSP_overweightSales + children.reduce((s, c) => s + c.colSP_overweightSales, 0),
+                colSP_overweightTooltip: [row.colSP_overweightTooltip, ...children.map(c => c.colSP_overweightTooltip)].filter(Boolean).join('\n') || undefined,
+                hasManualAdditionalSale: Boolean(row.hasManualAdditionalSale || children.some(c => c.hasManualAdditionalSale)),
                 colM2_unremissionedSales: row.colM2_unremissionedSales + children.reduce((s, c) => s + c.colM2_unremissionedSales, 0),
                 colN_employeeSales: row.colN_employeeSales + children.reduce((s, c) => s + c.colN_employeeSales, 0),
                 colN_employeeTooltip: [row.colN_employeeTooltip, ...children.map(c => c.colN_employeeTooltip)].filter(Boolean).join('\n') || undefined,
@@ -2037,12 +2078,18 @@ interface CommittedSaleData {
                 evidencePhotosX: [...row.evidencePhotosX, ...children.flatMap(c => c.evidencePhotosX)]
             } : row;
 
-            const rawKL = baseConsolidated.colK_shortage + baseConsolidated.colL_unshipped;
-            const effectiveKL = Math.min(rawKL, Math.max(0, baseConsolidated.colVT_totalSales));
-            const boundedCalcStock = baseConsolidated.colS_calculated - rawKL + effectiveKL;
             const consolidatedPhysical = baseConsolidated.hasPhysicalCount ? (baseConsolidated.colT_physicalCount || 0) : null;
-            const consolidatedMissing = consolidatedPhysical !== null ? Math.max(0, boundedCalcStock - consolidatedPhysical) : 0;
-            const consolidatedSurplus = consolidatedPhysical !== null ? Math.max(0, consolidatedPhysical - boundedCalcStock) : 0;
+            const {
+                boundedCalcStock,
+                missing: consolidatedMissing,
+                surplus: consolidatedSurplus,
+            } = computeFamilyBoundedMassBalance({
+                linearCalculatedStock: baseConsolidated.colS_calculated,
+                shortage: baseConsolidated.colK_shortage,
+                unshipped: baseConsolidated.colL_unshipped,
+                totalSales: baseConsolidated.colVT_totalSales,
+                physicalCount: consolidatedPhysical,
+            });
 
             const consolidated: InventoryDailyRow = {
                 ...baseConsolidated,
@@ -2152,6 +2199,7 @@ interface CommittedSaleData {
             (r.colK_shortage || 0) > 0.001 ||
             (r.colL_unshipped || 0) > 0.001 ||
             (r.colM_additionalSales || 0) > 0.001 ||
+            (r.colSP_overweightSales || 0) > 0.001 ||
             (r.colM2_unremissionedSales || 0) > 0.001 ||
             (r.colN_employeeSales || 0) > 0.001 ||
             (r.colVT_totalSales || 0) > 0.001 ||
@@ -2334,6 +2382,7 @@ interface CommittedSaleData {
                 case 'K': return row.colK_shortage;
                 case 'L': return row.colL_unshipped;
                 case 'M': return row.colM_additionalSales;
+                case 'SP': return row.colSP_overweightSales;
                 case 'M2': return row.colM2_unremissionedSales;
                 case 'N': return row.colN_employeeSales;
                 case 'VT': return row.colVT_totalSales;
@@ -2405,6 +2454,7 @@ interface CommittedSaleData {
                         case 'K': return matchNumericFilter(row.colK_shortage, filterStr);
                         case 'L': return matchNumericFilter(row.colL_unshipped, filterStr);
                         case 'M': return matchNumericFilter(row.colM_additionalSales, filterStr);
+                        case 'SP': return matchNumericFilter(row.colSP_overweightSales, filterStr);
                         case 'M2': return matchNumericFilter(row.colM2_unremissionedSales, filterStr);
                         case 'N': return matchNumericFilter(row.colN_employeeSales, filterStr);
                         case 'VT': return matchNumericFilter(row.colVT_totalSales, filterStr);
@@ -2534,7 +2584,7 @@ interface CommittedSaleData {
 
     // Columnas editables en orden visual activo para navegación Excel (Flechas / Enter / Tab) — Excluye columnas de solo lectura (E, H, I, J, O, S, V, W)
     const EDITABLE_COLUMNS = useMemo(() => {
-        const editableSet = new Set(['F', 'G', 'G2', 'K', 'L', 'M', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
+        const editableSet = new Set(['F', 'G', 'G2', 'K', 'L', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
         return columnOrder.filter(col => editableSet.has(col));
     }, [columnOrder]);
 
@@ -2550,6 +2600,7 @@ interface CommittedSaleData {
             case 'K': return row.colK_shortage;
             case 'L': return row.colL_unshipped;
             case 'M': return row.colM_additionalSales;
+            case 'SP': return row.colSP_overweightSales;
             case 'M2': return row.colM2_unremissionedSales;
             case 'N': return row.colN_employeeSales;
             case 'VT': return row.colVT_totalSales;
@@ -2641,7 +2692,7 @@ interface CommittedSaleData {
             const r = f.isParent ? f.consolidated : f.parent;
             const effectiveKL = Math.min(r.colK_shortage + r.colL_unshipped, Math.max(0, r.colVT_totalSales));
             const entradas = r.colE_initialStock + (r.colF_corrections > 0 ? r.colF_corrections : 0) + r.colGR_realPurchases + effectiveKL + r.colO_returns;
-            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colM_additionalSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
+            const salidas = r.colH_salesKg + r.colJ_weightSalesUnits + r.colM_additionalSales + r.colSP_overweightSales + r.colM2_unremissionedSales + r.colN_employeeSales + r.colO2_returnShortage + r.colP_weighingWaste + r.colQ_damageWaste + r.colR_cleaningWaste + r.colX_foodBank;
 
             totalEntradas += entradas;
             totalSalidas += salidas;
@@ -2696,6 +2747,7 @@ interface CommittedSaleData {
             totalK: list.reduce((acc, r) => acc + (r.colK_shortage || 0), 0),
             totalL: list.reduce((acc, r) => acc + (r.colL_unshipped || 0), 0),
             totalM: list.reduce((acc, r) => acc + (r.colM_additionalSales || 0), 0),
+            totalSP: list.reduce((acc, r) => acc + (r.colSP_overweightSales || 0), 0),
             totalM2: list.reduce((acc, r) => acc + (r.colM2_unremissionedSales || 0), 0),
             totalN: list.reduce((acc, r) => acc + (r.colN_employeeSales || 0), 0),
             totalVT: list.reduce((acc, r) => acc + (r.colVT_totalSales || 0), 0),
@@ -2800,6 +2852,7 @@ interface CommittedSaleData {
                     shortage: r.colK_shortage,
                     unshipped: r.colL_unshipped,
                     additionalSales: r.colM_additionalSales,
+                    overweightSales: r.colSP_overweightSales,
                     unremissionedSales: r.colM2_unremissionedSales,
                     employeeSales: r.colN_employeeSales,
                     totalSales: r.colVT_totalSales,
@@ -2987,23 +3040,23 @@ interface CommittedSaleData {
 
             const ws = XLSX.utils.json_to_sheet(rowsForExcel);
 
-            // Inyectar Fórmulas Nativas de Excel sincronizadas fila por fila (Row 2 a Row N)
+            // Inyectar Fórmulas Nativas de Excel sincronizadas fila por fila (Row 2 a Row N) — Paridad 1:1 A1:AE (Escenario 629)
             for (let i = 0; i < rowCells.length; i++) {
                 const rNum = i + 2; // Fila 1 es cabecera (1-indexed)
                 const cells = rowCells[i];
                 ws[`J${rNum}`] = cells.J;
-                ws[`S${rNum}`] = cells.S;
-                ws[`Y${rNum}`] = cells.Y;
-                ws[`AA${rNum}`] = cells.AA;
+                ws[`T${rNum}`] = cells.T;
+                ws[`Z${rNum}`] = cells.Z;
                 ws[`AB${rNum}`] = cells.AB;
                 ws[`AC${rNum}`] = cells.AC;
+                ws[`AD${rNum}`] = cells.AD;
             }
 
             // Agregar Fila de Totales Matemáticos al pie
             const lastDataRow = rowsForExcel.length + 1;
             const totalRow = lastDataRow + 1;
 
-            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD'];
+            const formulaCols = ['F', 'G', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z', 'AA', 'AB', 'AC', 'AD', 'AE'];
             ws[`E${totalRow}`] = { t: 's', v: 'TOTALES GENERALES:' };
             formulaCols.forEach(c => {
                 ws[`${c}${totalRow}`] = {
@@ -3013,7 +3066,7 @@ interface CommittedSaleData {
             });
 
             // Actualizar rango !ref
-            ws['!ref'] = `A1:AD${totalRow}`;
+            ws['!ref'] = `A1:AE${totalRow}`;
 
             // Anchos de columna optimizados
             ws['!cols'] = [
@@ -3032,21 +3085,22 @@ interface CommittedSaleData {
                 { wch: 15 }, // M Peso UN
                 { wch: 15 }, // N Escaso
                 { wch: 17 }, // O Sin Enviar
-                { wch: 18 }, // P Venta Adic Cliente
-                { wch: 18 }, // Q Vta. No Remis.
-                { wch: 18 }, // R Venta Adic Empleado
-                { wch: 16 }, // S Venta Total
-                { wch: 14 }, // T Devoluciones
-                { wch: 22 }, // U Faltante de devoluciones
-                { wch: 12 }, // V Pesada
-                { wch: 14 }, // W Desperdicio
-                { wch: 12 }, // X Basura
-                { wch: 18 }, // Y Calculado
-                { wch: 20 }, // Z Agregado Bodega
-                { wch: 20 }, // AA Inventario en bodega
-                { wch: 14 }, // AB Faltantes
-                { wch: 14 }, // AC Sobrantes
-                { wch: 16 }  // AD Banco Alimentos
+                { wch: 18 }, // P Venta Adicional (Post-Corte)
+                { wch: 18 }, // Q Peso Adic. Envío
+                { wch: 18 }, // R Vta. No Remis.
+                { wch: 18 }, // S Venta Adic Empleado
+                { wch: 16 }, // T Venta Total
+                { wch: 14 }, // U Devoluciones
+                { wch: 22 }, // V Faltante de devoluciones
+                { wch: 12 }, // W Pesada
+                { wch: 14 }, // X Desperdicio
+                { wch: 12 }, // Y Basura
+                { wch: 18 }, // Z Calculado
+                { wch: 20 }, // AA Agregado Bodega
+                { wch: 20 }, // AB Inventario en bodega
+                { wch: 14 }, // AC Faltantes
+                { wch: 14 }, // AD Sobrantes
+                { wch: 16 }  // AE Banco Alimentos
             ];
 
             const wb = XLSX.utils.book_new();
@@ -3161,28 +3215,11 @@ interface CommittedSaleData {
         newVal: number,
         currentValue: string
     ) => {
+        if (colKey === 'M' || colKey === 'SP') return;
         try {
             const supervisorSignature = profile?.contact_name || user?.email || 'Jefatura de Inventarios';
 
-            let effectiveNewVal = newVal;
-            if (colKey === 'M') {
-                const postData = postCutoffSalesMap.get(productId);
-                if (postData) {
-                    const pObj = products.find(pr => pr.id === productId);
-                    const isUomUnit = isBaseDiscreteInventoryUnit(pObj?.unit_of_measure);
-                    const fallbackU = Number(pObj?.weight_kg) || (isUomUnit ? 1 : 0.16);
-                    const manualRefs = new Set<string>();
-                    movements.forEach((m) => {
-                        if (m.product_id !== productId || !m.reference_id) return;
-                        const ref = (m.reference_type || '').toLowerCase();
-                        if (ref === INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE || (isSandbox && ref === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE}`)) {
-                            manualRefs.add(String(m.reference_id));
-                        }
-                    });
-                    const { effectiveKg: autoPostKg } = computeDedupedPostCutoffKg(postData, fallbackU, manualRefs, isUomUnit);
-                    effectiveNewVal = Math.max(0, Number((newVal - autoPostKg).toFixed(2)));
-                }
-            }
+            const effectiveNewVal = newVal;
 
             let movType: 'entry' | 'exit' | 'adjustment' = 'adjustment';
             let refType: string = INVENTORY_MOVEMENT_SUBTYPES.CORRECTION;
@@ -3220,11 +3257,6 @@ interface CommittedSaleData {
                 movType = 'entry';
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ORDER_UNSHIPPED;
                 qty = newVal;
-            } else if (colKey === 'M') {
-                movType = 'exit';
-                refType = INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE;
-                qty = -effectiveNewVal;
-                noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna M (manual): ${formatNumber(effectiveNewVal, 2)}${formulaAudit}`;
             } else if (colKey === 'M2') {
                 movType = 'exit';
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE;
@@ -4304,15 +4336,51 @@ interface CommittedSaleData {
                             { ...getColStyle('M', colIdx), padding: '6px 8px', textAlign: 'right', color: row.colM_additionalSales > 0 ? '#7E22CE' : '#94A3B8', fontWeight: isParent ? '800' : (row.colM_additionalSales > 0 ? '700' : '400'), borderBottom: cellBorderBottom },
                             2,
                             true,
+                            row.colM_additionalSales > 0 ? (
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        openOverweightModal(row, 'additional_detail');
+                                    }}
+                                    title="Ver detalle de pedidos adicionales (solo lectura)"
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        width: '17px',
+                                        height: '17px',
+                                        borderRadius: '4px',
+                                        border: '1px solid #C084FC',
+                                        backgroundColor: '#FAF5FF',
+                                        color: '#7E22CE',
+                                        cursor: 'pointer',
+                                        padding: 0,
+                                        marginTop: '2px'
+                                    }}
+                                >
+                                    <Eye size={11} strokeWidth={2.4} />
+                                </button>
+                            ) : undefined,
+                            row.colM_additionalTooltip
+                        ),
+                        SP: (colIdx) => renderEditableCell(
+                            key,
+                            row.productId,
+                            'SP',
+                            row.colSP_overweightSales,
+                            { ...getColStyle('SP', colIdx), padding: '6px 8px', textAlign: 'right', color: row.colSP_overweightSales > 0 ? '#A21CAF' : '#94A3B8', fontWeight: isParent ? '800' : (row.colSP_overweightSales > 0 ? '700' : '400'), borderBottom: cellBorderBottom },
+                            2,
+                            true,
                             (canEditSheet && sheetMode === 'manual_edit' && !closingRecord?.is_locked) ? (
                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '2px' }}>
                                     <button
                                         type="button"
                                         onClick={(e) => {
                                             e.stopPropagation();
-                                            openOverweightModal(row);
+                                            openOverweightModal(row, 'overweight');
                                         }}
-                                        title="Ver desglose Col M / Cargar sobrepeso de remisión física"
+                                        title="Registrar o ver Peso Adicional en Envío (remisión física)"
                                         style={{
                                             display: 'inline-flex',
                                             alignItems: 'center',
@@ -4320,9 +4388,9 @@ interface CommittedSaleData {
                                             width: '17px',
                                             height: '17px',
                                             borderRadius: '4px',
-                                            border: '1px solid #C084FC',
-                                            backgroundColor: '#FAF5FF',
-                                            color: '#7E22CE',
+                                            border: '1px solid #E879F9',
+                                            backgroundColor: '#FDF4FF',
+                                            color: '#A21CAF',
                                             cursor: 'pointer',
                                             padding: 0
                                         }}
@@ -4336,7 +4404,7 @@ interface CommittedSaleData {
                                                 e.stopPropagation();
                                                 handleClearManualAdditionalSale(row.productId, row.colD_productName);
                                             }}
-                                            title="Limpiar ajuste manual"
+                                            title="Limpiar ajuste manual de Peso Adic. Envío"
                                             style={{
                                                 display: 'inline-flex',
                                                 alignItems: 'center',
@@ -4355,14 +4423,14 @@ interface CommittedSaleData {
                                         </button>
                                     )}
                                 </div>
-                            ) : (row.colM_additionalSales > 0 ? (
+                            ) : (row.colSP_overweightSales > 0 ? (
                                 <button
                                     type="button"
                                     onClick={(e) => {
                                         e.stopPropagation();
-                                        openOverweightModal(row);
+                                        openOverweightModal(row, 'overweight');
                                     }}
-                                    title="Ver desglose de Venta Adicional (Col M)"
+                                    title="Ver detalle de Peso Adicional en Envío"
                                     style={{
                                         display: 'inline-flex',
                                         alignItems: 'center',
@@ -4370,9 +4438,9 @@ interface CommittedSaleData {
                                         width: '17px',
                                         height: '17px',
                                         borderRadius: '4px',
-                                        border: '1px solid #C084FC',
-                                        backgroundColor: '#FAF5FF',
-                                        color: '#7E22CE',
+                                        border: '1px solid #E879F9',
+                                        backgroundColor: '#FDF4FF',
+                                        color: '#A21CAF',
                                         cursor: 'pointer',
                                         padding: 0,
                                         marginTop: '2px'
@@ -4381,7 +4449,7 @@ interface CommittedSaleData {
                                     <Eye size={11} strokeWidth={2.4} />
                                 </button>
                             ) : undefined),
-                            row.colM_additionalTooltip
+                            row.colSP_overweightTooltip
                         ),
                         M2: (colIdx) => renderEditableCell(key, row.productId, 'M2', row.colM2_unremissionedSales, { ...getColStyle('M2', colIdx), padding: '6px 8px', textAlign: 'right', color: row.colM2_unremissionedSales > 0 ? '#9333EA' : '#94A3B8', fontWeight: isParent ? '800' : (row.colM2_unremissionedSales > 0 ? '700' : '400'), borderBottom: cellBorderBottom }, 2),
                         N: (colIdx) => renderEditableCell(
@@ -5490,6 +5558,32 @@ interface CommittedSaleData {
                             )
                         )}
 
+                        {/* Botón Acta / Informe Ejecutivo de Cierre IA (Escenario 634) */}
+                        <button
+                            type="button"
+                            disabled={loading || dailyRows.length === 0}
+                            onClick={() => setIsClosingReportModalOpen(true)}
+                            title="Abrir Acta de Cierre, Auditoría de Cambios Post-Cierre e Informe Ejecutivo Descargable (IA)"
+                            style={{
+                                padding: '0 0.65rem',
+                                height: '32px',
+                                borderRadius: '8px',
+                                border: '1px solid #C4B5FD',
+                                backgroundColor: '#F5F3FF',
+                                color: '#6D28D9',
+                                fontSize: '0.73rem',
+                                fontWeight: '800',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                cursor: (loading || dailyRows.length === 0) ? 'not-allowed' : 'pointer',
+                                opacity: (loading || dailyRows.length === 0) ? 0.6 : 1,
+                            }}
+                        >
+                            <Sparkles size={13} />
+                            <span>Informe Cierre (IA)</span>
+                        </button>
+
                         {/* Botón de actualización */}
                         <button
                             type="button"
@@ -6087,10 +6181,10 @@ interface CommittedSaleData {
                                     const hasRightBorder = colKey === 'G' || colKey === 'I' || colKey === 'J' || colKey === 'N' || colKey === 'R' || colKey === 'U' || colKey === 'W';
                                     const colWidth = getColWidth(colKey);
 
-                                    // Tooltip con Bloque, Fórmula y Signo Contable (SPEC.md §8.8.8)
-                                    const tooltipText = meta 
-                                        ? `[${meta.block}] Columna ${colKey}: ${meta.title} ${meta.sign}\n• Efecto: ${meta.effect}${meta.formula ? `\n• Lógica / Fórmula: ${meta.formula}` : ''}\n\n(Arrastra para reordenar • Ajusta el ancho en el borde derecho • Doble clic para reiniciar)`
-                                        : `${colKey}: Columna Kardex`;
+                                    // Tooltip estructurado de 5 campos sin letras residuales de Excel (Escenario 629)
+                                    const tooltipText = meta
+                                        ? `${meta.title} ${meta.sign}  [${meta.block}]\n• Qué hace: ${meta.effect}\n• Caso de uso: ${meta.useCases}\n• Efecto en balance de masas: ${meta.massBalanceEffect}${meta.formula ? `\n• Fórmula: ${meta.formula}` : ''}\n\n(Arrastra para reordenar • Ajusta el ancho en el borde derecho)`
+                                        : 'Columna de Balance Diario';
 
                                     return (
                                         <th
@@ -7674,6 +7768,67 @@ interface CommittedSaleData {
                 </div>
             )}
         
+            {/* Modal de Acta de Cierre e Informe Ejecutivo IA Descargable (SDD Escenario 634) */}
+            <ClosingAuditReportModal
+                isOpen={isClosingReportModalOpen}
+                onClose={() => setIsClosingReportModalOpen(false)}
+                payload={
+                    isClosingReportModalOpen
+                        ? buildClosingAuditPayload({
+                              balanceDate,
+                              isSandbox,
+                              closingStatus: closingRecord?.is_locked
+                                  ? 'locked'
+                                  : closingRecord && isPartialClosingNote(closingRecord.notes)
+                                  ? 'partial'
+                                  : 'open',
+                              closedAtLabel: closingRecord?.closed_at
+                                  ? formatBogotaDate(closingRecord.closed_at, {
+                                        year: 'numeric',
+                                        month: '2-digit',
+                                        day: '2-digit',
+                                        hour: '2-digit',
+                                        minute: '2-digit',
+                                    })
+                                  : null,
+                              closedByName: closingRecord?.closed_by_name || null,
+                              closingNotes: closingRecord?.notes || null,
+                              rows: dailyRows.map((r) => ({
+                                  productId: r.productId,
+                                  accountingId: String(r.colB_idProducto || 'S/N'),
+                                  productName: r.colD_productName,
+                                  unitOfMeasure: r.unit_of_measure,
+                                  initialStock: r.colE_initialStock,
+                                  purchases: r.colG_purchases,
+                                  purchaseReturns: r.colG2_purchaseReturns,
+                                  realPurchases: r.colGR_realPurchases,
+                                  salesKg: r.colH_salesKg,
+                                  weightSalesUnits: r.colJ_weightSalesUnits,
+                                  additionalSales: r.colM_additionalSales,
+                                  additionalTooltip: r.colM_additionalTooltip,
+                                  overweightSales: r.colSP_overweightSales,
+                                  overweightTooltip: r.colSP_overweightTooltip,
+                                  unremissionedSales: r.colM2_unremissionedSales,
+                                  employeeSales: r.colN_employeeSales,
+                                  totalSales: r.colVT_totalSales,
+                                  returns: r.colO_returns,
+                                  weighingWaste: r.colP_weighingWaste,
+                                  damageWaste: r.colQ_damageWaste,
+                                  cleaningWaste: r.colR_cleaningWaste,
+                                  foodBank: r.colX_foodBank,
+                                  calculatedStock: r.colS_calculated,
+                                  physicalCount: r.colT_physicalCount,
+                                  missing: r.colV_missing,
+                                  surplus: r.colW_surplus,
+                              })),
+                              snapshotItems: Array.isArray(closingRecord?.snapshot_items)
+                                  ? closingRecord.snapshot_items
+                                  : null,
+                          })
+                        : null
+                }
+            />
+
             {/* Modal de Ingesta Multimodal de Planillas Físicas de Bodega con Arbitraje OPS (SDD Escenario 391) */}
             <PhysicalSheetIngestModal
                 isOpen={isPhysicalSheetModalOpen}
@@ -7732,7 +7887,11 @@ interface CommittedSaleData {
                                 </div>
                                 <div>
                                     <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '800', color: '#0F172A' }}>
-                                        {overweightModalProduct.readOnly ? 'Detalle de Venta Adicional (Col M)' : 'Auditoria Col M & Sobrepeso de Remisión Física'}
+                                        {overweightModalProduct.mode === 'additional_detail'
+                                            ? 'Detalle de Venta Adicional (Post-Corte)'
+                                            : (overweightModalProduct.readOnly
+                                                ? 'Detalle de Peso Adicional en Envío'
+                                                : 'Peso Adicional en Envío (Remisión Física)')}
                                     </h3>
                                     <p style={{ margin: 0, fontSize: '0.76rem', color: '#64748B', fontWeight: '600' }}>
                                         #{overweightModalProduct.accountingId} · {overweightModalProduct.productName} · {balanceDate}
@@ -7748,7 +7907,7 @@ interface CommittedSaleData {
                             </button>
                         </div>
 
-                        {/* Desglose Actual en Col M (Adicionales reales / post-corte / manuales) */}
+                        {/* Desglose Actual (Vta. Adicional o Peso Adic. Envío) con fila TOTAL explícita */}
                         <div style={{
                             padding: '0.75rem 0.9rem',
                             borderRadius: '10px',
@@ -7758,7 +7917,9 @@ interface CommittedSaleData {
                         }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.45rem' }}>
                                 <span style={{ fontSize: '0.75rem', fontWeight: '800', color: '#6B21A8', textTransform: 'uppercase', letterSpacing: '0.03em' }}>
-                                    Desglose Actual en Col M (Vta. Adicional)
+                                    {overweightModalProduct.mode === 'additional_detail'
+                                        ? 'Pedidos Adicionales Incluidos'
+                                        : 'Registros Actuales en Peso Adic. Envío'}
                                 </span>
                                 <span style={{ fontSize: '0.88rem', fontWeight: '900', color: '#7E22CE' }}>
                                     {formatNumber(overweightModalProduct.currentColMTotal, 2)} {overweightModalProduct.unitOfMeasure}
@@ -7766,15 +7927,21 @@ interface CommittedSaleData {
                             </div>
                             {overweightModalProduct.currentColMDetails.length === 0 ? (
                                 <div style={{ fontSize: '0.75rem', color: '#64748B' }}>
-                                    Sin adicionales automáticos ni manuales registrados en Col M para esta fecha.
+                                    {overweightModalProduct.mode === 'additional_detail'
+                                        ? 'Sin pedidos adicionales registrados para esta fecha.'
+                                        : 'Sin registros de peso adicional en envío para esta fecha.'}
                                 </div>
                             ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '140px', overflowY: 'auto' }}>
+                                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '160px', overflowY: 'auto' }}>
                                     {overweightModalProduct.currentColMDetails.map((line, idx) => (
                                         <div key={idx} style={{ fontSize: '0.75rem', color: '#1E293B', backgroundColor: '#FFFFFF', padding: '4px 8px', borderRadius: '6px', border: '1px solid #F3E8FF', fontWeight: '600' }}>
                                             {line}
                                         </div>
                                     ))}
+                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', color: '#581C87', backgroundColor: '#F3E8FF', padding: '5px 8px', borderRadius: '6px', fontWeight: '800', marginTop: '2px' }}>
+                                        <span>TOTAL</span>
+                                        <span>{formatNumber(overweightModalProduct.currentColMTotal, 2)} {overweightModalProduct.unitOfMeasure}</span>
+                                    </div>
                                 </div>
                             )}
                         </div>
@@ -7782,14 +7949,14 @@ interface CommittedSaleData {
                         {!overweightModalProduct.readOnly && (
                         <>
                         <div style={{ fontSize: '0.75rem', fontWeight: '800', color: '#334155', textTransform: 'uppercase', letterSpacing: '0.03em', marginBottom: '0.5rem' }}>
-                            Registrar Sobrepeso de Remisión Física (Col M / P)
+                            Registrar Nuevo Peso Adicional en Envío (Remisión Física)
                         </div>
                         {/* Indicador de pasos 1 -> 2 -> 3 */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '0.85rem', fontSize: '0.72rem', fontWeight: '700' }}>
                             {[
-                                { step: 1, label: '1. Pedido' },
+                                { step: 1, label: '1. Pedido normal' },
                                 { step: 2, label: '2. Peso real (kg)' },
-                                { step: 3, label: '3. Destino (M / P)' },
+                                { step: 3, label: '3. Cobrar o Merma' },
                             ].map(s => (
                                 <span
                                     key={s.step}
@@ -7943,12 +8110,12 @@ interface CommittedSaleData {
                                             </div>
                                             {isAutoColP && (
                                                 <div style={{ marginTop: '4px', color: '#92400E', fontWeight: '700' }}>
-                                                    El delta económico es menor al umbral ({formatMoney(overweightThresholdCop)} COP): se auto-registrará directamente en Col P (Pesada / Merma).
+                                                    El delta económico es menor al umbral ({formatMoney(overweightThresholdCop)} COP): se auto-registrará directamente en Pesada (Merma).
                                                 </div>
                                             )}
                                             {deltaKg > 0 && selectedOverweightItem.unitPrice <= 0 && (
                                                 <div style={{ marginTop: '4px', color: '#7E22CE', fontWeight: '700' }}>
-                                                    Ítem con tarifa $0: podrás elegir en el Paso 3 si se cobra al cliente (Col M) o se asume en merma (Col P).
+                                                    Ítem con tarifa $0: podrás elegir en el Paso 3 si se cobra al cliente (Peso Adic. Envío) o se asume en merma (Pesada).
                                                 </div>
                                             )}
                                         </div>
@@ -7987,7 +8154,7 @@ interface CommittedSaleData {
                                         >
                                             {overweightSubmitting
                                                 ? 'Guardando...'
-                                                : (deltaKg <= 0.0001 ? 'Guardar peso real' : (isAutoColP ? 'Auto-registrar en Col P' : 'Continuar al Paso 3'))}
+                                                : (deltaKg <= 0.0001 ? 'Guardar peso real' : (isAutoColP ? 'Auto-registrar en Pesada (Merma)' : 'Continuar al Paso 3'))}
                                         </button>
                                     </div>
                                 </div>
@@ -8029,7 +8196,7 @@ interface CommittedSaleData {
                                         >
                                             <div>Cobrar al cliente</div>
                                             <div style={{ fontSize: '0.7rem', fontWeight: '600', color: '#7E22CE', marginTop: '3px' }}>
-                                                Registra en Col M (additional_sale)
+                                                Registra en Peso Adic. Envío
                                             </div>
                                         </button>
 
@@ -8051,7 +8218,7 @@ interface CommittedSaleData {
                                         >
                                             <div>Asumir en merma</div>
                                             <div style={{ fontSize: '0.7rem', fontWeight: '600', color: '#B45309', marginTop: '3px' }}>
-                                                Registra en Col P (waste_weighing)
+                                                Registra en Pesada (Merma)
                                             </div>
                                         </button>
                                     </div>

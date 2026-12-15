@@ -226,7 +226,11 @@ export default function DailyBalanceExcelImportModal({
                 const idxK_shortage = getColIdx('K', 'escaso');
                 const idxL_unship = getColIdx('L', 'sin enviar');
                 const idxUnprepared = headers.findIndex(h => h.toLowerCase().includes('sin alistar'));
-                const idxM_extra = headers.findIndex(h => {
+                const idxSP_overweight = headers.findIndex(h => {
+                    const clean = h.toLowerCase().trim();
+                    return clean.includes('peso adic') || clean.includes('sobrepeso');
+                });
+                const idxM_extra = idxSP_overweight >= 0 ? idxSP_overweight : headers.findIndex(h => {
                     const clean = h.toLowerCase().trim();
                     return clean.includes('adicional cliente') || clean === 'venta adicional' || (clean.includes('venta adicional') && !clean.includes('empleado'));
                 });
@@ -499,7 +503,7 @@ export default function DailyBalanceExcelImportModal({
                         quantity: -row.additionalSales,
                         type: 'exit',
                         reference_type: INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_SALE,
-                        notes: `[SIMULACIÓN] Venta adicional cliente mostrador (-${formatNumber(row.additionalSales, 2)} kg)`,
+                        notes: `[SIMULACIÓN] Peso Adic. Envío (-${formatNumber(row.additionalSales, 2)} kg)`,
                         created_at: timestampIso
                     });
                 }
@@ -760,7 +764,7 @@ export default function DailyBalanceExcelImportModal({
                 'Peso Venta UN': '',
                 'Producto escaso': '',
                 'Producto sin enviar': '',
-                'Venta adicional cliente': '',
+                'Peso Adic. Envío': '',
                 'Venta adicional empleado': '',
                 'Devoluciones': '',
                 'Pesada': '',

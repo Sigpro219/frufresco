@@ -13,7 +13,7 @@ import {
 
 const BUCKET_NAME = 'inventory-evidence';
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones']);
+const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones', 'sobrepeso']);
 
 const JsonRegistrationItemSchema = z.object({
   fileName: z.string().min(1),

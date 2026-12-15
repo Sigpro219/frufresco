@@ -720,7 +720,7 @@ export default function PhysicalSheetStagingTable({
                         <span
                           style={{ fontSize: '0.65rem', fontWeight: 800, padding: '1px 5px', borderRadius: '4px', backgroundColor: '#F0FDF4', color: '#15803D', border: '1px solid #BBF7D0' }}
                         >
-                          Col {row.targetColumn}
+                          {row.targetColumn === 'SP' ? 'Peso Adic.' : `Col ${row.targetColumn}`}
                         </span>
                       )}
                     </div>

@@ -130,5 +130,7 @@ export function getSheetCommitButtonLabel(
             return `Inyectar ${n} filas en DESPERDICIO / BASURA (Cols Q-R)`;
         case 'donaciones':
             return `Inyectar ${n} filas en DONACIONES (Col X)`;
+        case 'sobrepeso':
+            return `Inyectar ${n} filas en PESO ADIC. ENVÍO`;
     }
 }
