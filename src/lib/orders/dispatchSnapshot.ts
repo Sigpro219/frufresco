@@ -93,6 +93,18 @@ export function extractDispatchSnapshot(
     return candidate as OrderDispatchSnapshot;
 }
 
+export function extractPostLaunchAdjustments(logisticsData: unknown): PostLaunchAdjustmentEntry[] {
+    if (!logisticsData || typeof logisticsData !== 'object') return [];
+    const raw = (logisticsData as Record<string, unknown>).post_launch_adjustments;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+        (entry): entry is PostLaunchAdjustmentEntry =>
+            Boolean(entry) &&
+            typeof entry === 'object' &&
+            Array.isArray((entry as Partial<PostLaunchAdjustmentEntry>).diffs)
+    );
+}
+
 export function buildOrderDispatchSnapshot(
     order: SnapshotSourceOrder,
     items: SnapshotSourceItem[],
@@ -270,6 +282,9 @@ export interface PostCutoffDetailForDedup {
     clientName: string;
     kg: number;
     reason: 'order_post_cutoff' | 'post_launch_delta';
+    adjustedByName?: string | null;
+    adjustmentReason?: string | null;
+    eventTimeCot?: string | null;
 }
 
 export interface PostCutoffSummaryForDedup {

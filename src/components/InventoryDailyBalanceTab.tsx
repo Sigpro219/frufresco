@@ -1858,11 +1858,21 @@ interface CommittedSaleData {
                 const postUnitLabel = isProductBaseUnit ? 'und' : 'kg';
                 if (activeDetails.length > 0) {
                     activeDetails.forEach(d => {
-                        const tag = d.reason === 'post_launch_delta' ? ' · Δ Post-Cierre' : '';
-                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}${tag}: ${formatNumber(d.kg, 2)} ${postUnitLabel}`);
+                        let traceLabel = '';
+                        if (d.reason === 'post_launch_delta') {
+                            traceLabel = 'Modificado después del cierre';
+                            if (d.adjustedByName) traceLabel += ` por ${d.adjustedByName}`;
+                            if (d.eventTimeCot) traceLabel += ` (${d.eventTimeCot})`;
+                            if (d.adjustmentReason) traceLabel += ` — Motivo: "${d.adjustmentReason}"`;
+                        } else {
+                            traceLabel = d.eventTimeCot
+                                ? `Pedido adicional después del corte (${d.eventTimeCot})`
+                                : 'Pedido adicional después del corte';
+                        }
+                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}: ${formatNumber(d.kg, 2)} ${postUnitLabel} — ${traceLabel}`);
                     });
                 } else if (postKg > 0) {
-                    m_additionalDetails.push(`Pedidos post-corte: ${formatNumber(postKg, 2)} ${postUnitLabel}`);
+                    m_additionalDetails.push(`Pedidos adicionales después del corte: ${formatNumber(postKg, 2)} ${postUnitLabel}`);
                 }
             }
 

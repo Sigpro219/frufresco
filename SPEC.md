@@ -23063,3 +23063,49 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación (Golden Cases):**
   - Suite `tests/inventory/closingAuditReport.test.ts` verificando: (1) totales exactos con `M` y `SP` desacoplados, (2) detección determinística de `postClosingDrift` (`+30 Kg` Limón tahití) y caso sin cambios (`hasDrift === false`), (3) escape HTML anti-XSS y ausencia de `Col M`/`Col P`/`Col S` en el HTML exportado.
   - `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test` y `/goldfish` Pre-Vuelo y Post-Vuelo en verde.
+
+---
+
+### Escenario 635 — Trazabilidad Humana en Tooltips, Modal e Informe IA de `Vta. Adicional` (Quién Modificó, Hora Bogotá y Motivo) (`2026-12-15`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO `/GOLDFISH POST-VUELO`)
+- **Contexto / Origen (Gemba):**
+  - El pedido `#3147` (`HOTEL CAPITAL`, entrega `2026-12-12`) fue congelado al cierre (`11/12 18:14 COT`) con 1 producto (`#125 Pimentón rojo 10 Kg`), y 8 minutos después (`11/12 18:22 COT`) fue editado por `AMAYA CAICEDO FABIAN ALONSO` con motivo `"adicion del cliente"` (`+10 Kg` Pimentón rojo, `+20 Kg` Papa criolla mediana, `+6 Kg` Champiñón).
+  - El motor enrutó correctamente las 3 adiciones a `Vta. Adicional` (`post_launch_delta`), pero la sábana solo mostraba `Pedido #3147 · HOTEL CAPITAL · Δ Post-Cierre: 20,00 kg`, sin indicar quién hizo la modificación, a qué hora ni el motivo registrado en `orders.logistics_data.post_launch_adjustments`.
+- **Reglas de Negocio y Contratos:**
+  1. **Extensión de Contratos de Datos (`src/lib/inventory/dailySalesAggregator.ts` y `src/lib/orders/dispatchSnapshot.ts`):**
+     - Ampliar tanto `SerializedPostCutoffSaleDetail` (`dailySalesAggregator.ts:23-30`) como `PostCutoffDetailForDedup` (`dispatchSnapshot.ts:266-273`) con 3 campos opcionales retrocompatibles:
+       - `adjustedByName?: string | null`
+       - `adjustmentReason?: string | null`
+       - `eventTimeCot?: string | null` (formato `HH:mm` 24h en zona horaria `America/Bogota`).
+     - Agregar helper puro `extractPostLaunchAdjustments(logisticsData: unknown): PostLaunchAdjustmentEntry[]` en `src/lib/orders/dispatchSnapshot.ts` (reutilizando el tipo ya existente `PostLaunchAdjustmentEntry` en `L48-54`) que valida que `logistics_data.post_launch_adjustments` sea un arreglo válido y filtra defensivamente elementos nulos/no-objeto o sin `Array.isArray(entry.diffs)`.
+     - En `src/lib/inventory/dailySalesAggregator.ts`:
+       - Helper puro `formatBogotaTimeHHmm(iso?: string | null): string | null` usando `Intl.DateTimeFormat('en-GB', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit', hour12: false, hourCycle: 'h23' })` (retorna `null` si `iso` es nulo/inválido; garantiza `00:xx` en medianoche Bogotá y es 100% determinístico en `TZ=UTC` y `TZ=America/Bogota`).
+       - Para cada ítem acumulado con `reason = 'post_launch_delta'`, buscar en `extractPostLaunchAdjustments(o.logistics_data)` (recorriendo del más reciente al más antiguo) la entrada cuyo `diffs` tenga un diff positivo (`delta > 0`) coincidente por `order_item_id === it.id` (o en su defecto `product_id === it.product_id`), normalizando saltos de línea/espacios con `.replace(/\s+/g, ' ').trim() || null` (evitando fracturar `.split('\n')` en el modal) para poblar:
+         - `adjustedByName`: `normalizeInlineText(entry.adjusted_by_name)`
+         - `adjustmentReason`: `normalizeInlineText(entry.reason)`
+         - `eventTimeCot`: `formatBogotaTimeHHmm(entry.adjusted_at)`
+       - Para cada ítem acumulado con `reason = 'order_post_cutoff'`, poblar `adjustedByName: null`, `adjustmentReason: null`, `eventTimeCot: formatBogotaTimeHHmm(o.created_at)`.
+     - `src/app/api/inventory/daily-sales/route.ts` ya selecciona `created_at` y `logistics_data` en `L68`; no requiere cambios de consulta SQL.
+     - `computeDedupedPostCutoffKg` en `src/lib/orders/dispatchSnapshot.ts` preserva intactos los objetos `PostCutoffDetailForDedup` (incluyendo los 3 campos nuevos) en `activeDetails`.
+  2. **Lenguaje Amable en Español en UI (`src/components/InventoryDailyBalanceTab.tsx:1859-1866`):**
+     - Reemplazar las etiquetas técnicas `"Δ Post-Cierre"` y `"Pedidos post-corte"` por lenguaje claro y amable para el equipo de Inventarios (**"después del cierre"** / **"después del corte"**):
+       - Helper puro o formateo determinístico para cada `d` en `activeDetails`:
+         - Si `d.reason === 'post_launch_delta'`:
+           - Base: `Modificado después del cierre`
+           - Si existe `d.adjustedByName`: ` + " por " + d.adjustedByName`
+           - Si existe `d.eventTimeCot`: ` + " (" + d.eventTimeCot + ")"`
+           - Si existe `d.adjustmentReason`: ` + ' — Motivo: "' + d.adjustmentReason + '"'`
+           - Resultado final en `m_additionalDetails`:
+             ``Pedido #${d.orderSeq ?? '?'} · ${d.clientName}: ${formatNumber(d.kg, 2)} ${postUnitLabel} — ${traceLabel}``
+         - Si `d.reason === 'order_post_cutoff'`:
+           - Si existe `d.eventTimeCot`: `Pedido adicional después del corte (${d.eventTimeCot})`
+           - Si no existe `d.eventTimeCot`: `Pedido adicional después del corte`
+           - Resultado final en `m_additionalDetails`:
+             ``Pedido #${d.orderSeq ?? '?'} · ${d.clientName}: ${formatNumber(d.kg, 2)} ${postUnitLabel} — ${traceLabel}``
+       - Fallback cuando `activeDetails.length === 0 && postKg > 0`:
+         - ``Pedidos adicionales después del corte: ${formatNumber(postKg, 2)} ${postUnitLabel}``
+     - Como `m_additionalDetails` alimenta automáticamente el tooltip de celda `Vta. Adicional`, el modal inline de detalle (`<Eye>` / `overweightModalProduct` en modo `'additional_detail'`, sin tocar `InventoryAdditionalSalesModal.tsx`) y `postCutoffEvents` del **Informe Cierre (IA)** (`Escenario 634`), la trazabilidad queda sincronizada en los 3 puntos desde una sola fuente de verdad.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Caso real `#3147` `HOTEL CAPITAL`):** En `tests/inventory/dailySalesAggregator.test.ts`, pedido congelado (`launch_operation`) y editado a las `2026-12-11T23:22:23.000Z` (`18:22` COT) por `AMAYA CAICEDO FABIAN ALONSO` con `reason: 'adicion del cliente'` (`+20 Kg` Papa criolla, `+6 Kg` Champiñón, `+10 Kg` Pimentón rojo) produce en `postCutoffSales[prodId].details`: `reason: 'post_launch_delta'`, `adjustedByName: 'AMAYA CAICEDO FABIAN ALONSO'`, `adjustmentReason: 'adicion del cliente'`, `eventTimeCot: '18:22'`.
+  - **GC-2 (Pedido adicional nuevo después del corte):** Pedido creado a las `2026-12-12T13:15:00.000Z` (`08:15` COT) post-corte produce `reason: 'order_post_cutoff'`, `adjustedByName: null`, `adjustmentReason: null`, `eventTimeCot: '08:15'`.
+  - **GC-3 (Regresión y Dual-TZ):** `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test`, y `node scripts/audit-bogota-dates.mjs` en verde (`0` errores).

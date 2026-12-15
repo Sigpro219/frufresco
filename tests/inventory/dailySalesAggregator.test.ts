@@ -348,3 +348,93 @@ test('Escenario 631 GC-1: post-cutoff additional order (#3083 / #3087) with cont
     assert.equal(payload.postCutoffSales['prod-46']?.pureKg, 3);
     assert.equal(payload.postCutoffSales['prod-776']?.pureKg, 5);
 });
+
+test('Escenario 635 GC-1 & GC-2: Trazabilidad humana (quién, hora Bogotá HH:mm y motivo sanitizado) en post_launch_delta y order_post_cutoff', () => {
+    const launchSnapshot3147 = buildOrderDispatchSnapshot(
+        { total: 74000, subtotal: 74000, tax: 0, total_weight_kg: 10 },
+        [{ id: 'item-pimenton', product_id: 'prod-125', quantity: 10, unit: 'Kg', unit_price: 7400 }],
+        { id: 'staff-fabian', name: 'AMAYA CAICEDO FABIAN ALONSO' },
+        'launch_operation',
+        '2026-12-11T23:14:01.000Z' // 18:14:01 COT
+    );
+
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-12',
+        cutoffHour: 23,
+        enableCutoffRules: true,
+        launchCutoffIso: '2026-12-11T23:14:01.000Z',
+        orders: [
+            {
+                id: 'order-3147',
+                sequence_id: 3147,
+                created_at: '2026-12-11T22:28:16.000Z', // 17:28:16 COT
+                logistics_data: {
+                    dispatch_snapshot: launchSnapshot3147,
+                    post_launch_adjustments: [
+                        {
+                            adjusted_at: '2026-12-11T23:22:23.000Z', // 18:22:23 COT
+                            adjusted_by_id: 'staff-fabian',
+                            adjusted_by_name: 'AMAYA CAICEDO FABIAN ALONSO',
+                            reason: 'adicion\ndel   cliente',
+                            diffs: [
+                                { order_item_id: 'item-pimenton', product_id: 'prod-125', old_qty: 10, new_qty: 20, delta: 10 },
+                                { order_item_id: 'item-papa', product_id: 'prod-146', old_qty: 0, new_qty: 20, delta: 20 },
+                                { order_item_id: 'item-champ', product_id: 'prod-112', old_qty: 0, new_qty: 6, delta: 6 },
+                            ],
+                        },
+                    ],
+                },
+                profiles: { company_name: 'HOTEL CAPITAL' },
+            },
+            {
+                id: 'order-3160',
+                sequence_id: 3160,
+                created_at: '2026-12-12T13:15:00.000Z', // 08:15:00 COT
+                logistics_data: null,
+                profiles: { company_name: 'CESAP' },
+            },
+            {
+                id: 'order-midnight',
+                sequence_id: 3199,
+                created_at: '2026-12-12T05:05:00.000Z', // 00:05:00 COT (verifica hourCycle h23)
+                logistics_data: null,
+                profiles: { company_name: 'CLIENTE MADRUGADA' },
+            },
+        ],
+        orderItems: [
+            { id: 'item-pimenton', order_id: 'order-3147', product_id: 'prod-125', quantity: 20, unit: 'Kg' },
+            { id: 'item-papa', order_id: 'order-3147', product_id: 'prod-146', quantity: 20, unit: 'Kg' },
+            { id: 'item-champ', order_id: 'order-3147', product_id: 'prod-112', quantity: 6, unit: 'Kg' },
+            { id: 'item-cesap', order_id: 'order-3160', product_id: 'prod-112', quantity: 3, unit: 'Kg' },
+            { id: 'item-mid', order_id: 'order-midnight', product_id: 'prod-251', quantity: 4, unit: 'Kg' },
+        ],
+    });
+
+    // GC-1: #3147 HOTEL CAPITAL (10 Kg base en committedSales + 10/20/6 Kg en postCutoffSales con trazabilidad)
+    assert.equal(payload.committedSales['prod-125']?.pureKg, 10);
+    assert.equal(payload.postCutoffSales['prod-125']?.pureKg, 10);
+    const pimDetail = payload.postCutoffSales['prod-125']?.details[0];
+    assert.equal(pimDetail?.reason, 'post_launch_delta');
+    assert.equal(pimDetail?.adjustedByName, 'AMAYA CAICEDO FABIAN ALONSO');
+    assert.equal(pimDetail?.adjustmentReason, 'adicion del cliente');
+    assert.equal(pimDetail?.eventTimeCot, '18:22');
+
+    const papaDetail = payload.postCutoffSales['prod-146']?.details[0];
+    assert.equal(papaDetail?.kg, 20);
+    assert.equal(papaDetail?.adjustedByName, 'AMAYA CAICEDO FABIAN ALONSO');
+    assert.equal(papaDetail?.adjustmentReason, 'adicion del cliente');
+    assert.equal(papaDetail?.eventTimeCot, '18:22');
+
+    // GC-2: #3160 CESAP (pedido adicional después del corte 08:15 COT)
+    const champDetails = payload.postCutoffSales['prod-112']?.details || [];
+    assert.equal(champDetails.length, 2);
+    const cesapDetail = champDetails.find((d) => d.orderSeq === 3160);
+    assert.equal(cesapDetail?.reason, 'order_post_cutoff');
+    assert.equal(cesapDetail?.adjustedByName, null);
+    assert.equal(cesapDetail?.adjustmentReason, null);
+    assert.equal(cesapDetail?.eventTimeCot, '08:15');
+
+    // Medianoche Bogotá -> 00:05 (nunca 24:05)
+    const midDetail = payload.postCutoffSales['prod-251']?.details[0];
+    assert.equal(midDetail?.eventTimeCot, '00:05');
+});
