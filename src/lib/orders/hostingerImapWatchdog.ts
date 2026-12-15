@@ -212,9 +212,10 @@ async function fetchRawMessagesByUids(params: {
   user: string;
   pass: string;
   uids: number[];
-}): Promise<Array<{ uid: number; rawEml: string }>> {
+}): Promise<Array<{ uid: number; rawEml: string } | { uid: number; oversizedBytes: number }>> {
   const { host, port, user, pass, uids } = params;
   if (uids.length === 0) return [];
+  const MAX_WATCHDOG_MESSAGE_BYTES = 6_000_000;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -230,7 +231,7 @@ async function fetchRawMessagesByUids(params: {
     socket.setEncoding('utf8');
     socket.setTimeout(15_000);
 
-    const finish = (err?: Error, res?: Array<{ uid: number; rawEml: string }>) => {
+    const finish = (err?: Error, res?: Array<{ uid: number; rawEml: string } | { uid: number; oversizedBytes: number }>) => {
       if (settled) return;
       settled = true;
       if (currentWait) {
@@ -298,8 +299,15 @@ async function fetchRawMessagesByUids(params: {
       const esc = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
       await sendCmd('R01', `LOGIN ${esc(user)} ${esc(pass)}`);
       await sendCmd('R02', 'EXAMINE INBOX');
-      const out: Array<{ uid: number; rawEml: string }> = [];
+      const out: Array<{ uid: number; rawEml: string } | { uid: number; oversizedBytes: number }> = [];
       for (let i = 0; i < uids.length; i++) {
+        const sizeResp = await sendCmd(`S1${i}`, `UID FETCH ${uids[i]} (RFC822.SIZE)`);
+        const sizeMatch = sizeResp.match(/RFC822\.SIZE\s+(\d+)/i);
+        const sizeBytes = sizeMatch ? parseInt(sizeMatch[1], 10) : 0;
+        if (sizeBytes > MAX_WATCHDOG_MESSAGE_BYTES) {
+          out.push({ uid: uids[i], oversizedBytes: sizeBytes });
+          continue;
+        }
         const tag = `R1${i}`;
         const resp = await sendCmd(tag, `UID FETCH ${uids[i]} (BODY.PEEK[])`);
         const lit = resp.match(/BODY\[\]\s*\{(\d+)\}\r?\n([\s\S]*)/i);
@@ -454,6 +462,34 @@ export async function runHostingerImapWatchdog(options?: {
         : 'http://localhost:3001/api/orders/email-ingest';
 
       for (const msg of rawMessages) {
+        if ('oversizedBytes' in msg) {
+          const metaItem = toRecover.find((x) => x.uid === msg.uid);
+          const sizeMb = (msg.oversizedBytes / (1024 * 1024)).toFixed(2);
+          const origSubject = metaItem?.headers['subject'] || `UID ${msg.uid}`;
+          const origFrom = metaItem?.headers['from'] || 'desconocido';
+          const messageId = metaItem?.headers['message-id'] || `hostinger-uid-${msg.uid}`;
+          const { error: insErr } = await supabaseAdmin.from('order_drafts').insert([{
+            email_subject: `[CORREO > 6MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
+            source_email: origFrom,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE WATCHDOG IMAP: Este correo (${sizeMb} MB) supera el límite de 6 MB del conector automático y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${msg.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
+            status: 'pending',
+            extracted_items: [
+              {
+                isMetadata: true,
+                ingestChannel: 'channel_3_co',
+                hostingerUid: msg.uid,
+                messageId,
+                oversizedBytes: msg.oversizedBytes,
+                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite seguro (6 MB) de descarga IMAP`,
+              },
+            ],
+          }]);
+          if (!insErr) {
+            recoveredCount++;
+            recoveredUids.add(msg.uid);
+          }
+          continue;
+        }
         const parsedMime = parseRfc822Email(msg.rawEml);
         const req = new Request(internalUrl, {
           method: 'POST',

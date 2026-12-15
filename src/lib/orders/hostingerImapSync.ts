@@ -47,6 +47,17 @@ const MAX_EXECUTION_BUDGET_MS = 40_000;
 const COOLDOWN_MS = 20_000;
 const LEASE_LOCK_MS = 55_000;
 const IMAP_CMD_TIMEOUT_MS = 15_000;
+const MAX_IMAP_MESSAGE_BYTES = 6_000_000;
+
+export type HostingerFetchedItem =
+  | { uid: number; kind: 'eml'; rawEml: string }
+  | {
+      uid: number;
+      kind: 'oversized';
+      sizeBytes: number;
+      headers: Record<string, string>;
+      internalDate: string | null;
+    };
 
 let inFlightHostingerSync = false;
 
@@ -352,7 +363,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
   maxBatch: number;
 }): Promise<{
   activeUser: string;
-  downloadedMessages: Array<{ uid: number; rawEml: string }>;
+  fetchedItems: HostingerFetchedItem[];
   skippedHistoricalToUid: number | null;
   remainingUids: number;
 }> {
@@ -387,7 +398,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
       err?: Error,
       result?: {
         activeUser: string;
-        downloadedMessages: Array<{ uid: number; rawEml: string }>;
+        fetchedItems: HostingerFetchedItem[];
         skippedHistoricalToUid: number | null;
         remainingUids: number;
       }
@@ -405,7 +416,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
         socket.destroy();
       } catch (_) {}
       if (err) reject(err);
-      else resolve(result || { activeUser: user, downloadedMessages: [], skippedHistoricalToUid: null, remainingUids: 0 });
+      else resolve(result || { activeUser: user, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
     };
 
     const sendCommand = (tag: string, cmd: string): Promise<string> => {
@@ -520,7 +531,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
       }
 
       if (allUids.length === 0) {
-        cleanupAndFinish(undefined, { activeUser, downloadedMessages: [], skippedHistoricalToUid: null, remainingUids: 0 });
+        cleanupAndFinish(undefined, { activeUser, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
         return;
       }
 
@@ -537,16 +548,20 @@ async function fetchNewMessagesFromHostingerImap(params: {
         candidateUids = allUids.slice(0, HEADER_SCAN_WINDOW);
       }
 
-      const downloadedMessages: Array<{ uid: number; rawEml: string }> = [];
+      const fetchedItems: HostingerFetchedItem[] = [];
       let lastScannedUid = 0;
       for (let i = 0; i < candidateUids.length; i++) {
-        if (downloadedMessages.length >= maxBatch) break;
+        if (fetchedItems.length >= maxBatch) break;
 
         const uid = candidateUids[i];
         lastScannedUid = uid;
         const hdrTag = `H10${i}`;
-        const hdrResp = await sendCommand(hdrTag, `UID FETCH ${uid} (INTERNALDATE BODY.PEEK[HEADER])`);
-        const intDateMatch = hdrResp.match(/INTERNALDATE\s+"([^"]+)"/i);
+        const hdrResp = await sendCommand(hdrTag, `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])`);
+        const hdrStartIdx = hdrResp.search(/BODY\[HEADER\]/i);
+        const imapPrefix = hdrStartIdx >= 0 ? hdrResp.slice(0, hdrStartIdx) : hdrResp;
+        const sizeMatch = imapPrefix.match(/RFC822\.SIZE\s+(\d+)/i);
+        const sizeBytes = sizeMatch ? parseInt(sizeMatch[1], 10) : 0;
+        const intDateMatch = imapPrefix.match(/INTERNALDATE\s+"([^"]+)"/i);
         const internalDateIso = intDateMatch ? intDateMatch[1] : null;
         const hdrLiteral = hdrResp.match(/BODY\[HEADER\]\s*\{(\d+)\}\r?\n([\s\S]*)/i);
         let rawHeaderBlock = '';
@@ -566,6 +581,17 @@ async function fetchNewMessagesFromHostingerImap(params: {
           continue;
         }
 
+        if (sizeBytes > MAX_IMAP_MESSAGE_BYTES) {
+          fetchedItems.push({
+            uid,
+            kind: 'oversized',
+            sizeBytes,
+            headers: parsedHeaders,
+            internalDate: internalDateIso,
+          });
+          continue;
+        }
+
         const tag = `A10${i}`;
         const fetchResp = await sendCommand(tag, `UID FETCH ${uid} (BODY.PEEK[])`);
 
@@ -581,12 +607,12 @@ async function fetchNewMessagesFromHostingerImap(params: {
         }
 
         if (rawEml.trim().length > 0) {
-          downloadedMessages.push({ uid, rawEml });
+          fetchedItems.push({ uid, kind: 'eml', rawEml });
         }
       }
 
       const remainingUids = allUids.filter((u) => u > lastScannedUid).length;
-      cleanupAndFinish(undefined, { activeUser, downloadedMessages, skippedHistoricalToUid, remainingUids });
+      cleanupAndFinish(undefined, { activeUser, fetchedItems, skippedHistoricalToUid, remainingUids });
     }
   });
 }
@@ -752,7 +778,7 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
     });
 
     // 1. Descargar hasta `MAX_BATCH_SIZE` (5) mensajes y CERRAR el socket TLS inmediatamente
-    const { activeUser, downloadedMessages, skippedHistoricalToUid, remainingUids } = await fetchNewMessagesFromHostingerImap({
+    const { activeUser, fetchedItems, skippedHistoricalToUid, remainingUids } = await fetchNewMessagesFromHostingerImap({
       host,
       port,
       user,
@@ -766,11 +792,11 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
       state.lastSyncedUid = 0;
     }
 
-    // Avance pre-lote seguro: nunca saltar por encima del primer UID pendiente en `downloadedMessages`
+    // Avance pre-lote seguro: nunca saltar por encima del primer UID pendiente en `fetchedItems`
     const preBatchSafeUid =
       skippedHistoricalToUid !== null
-        ? downloadedMessages.length > 0
-          ? Math.min(skippedHistoricalToUid, downloadedMessages[0].uid - 1)
+        ? fetchedItems.length > 0
+          ? Math.min(skippedHistoricalToUid, fetchedItems[0].uid - 1)
           : skippedHistoricalToUid
         : null;
 
@@ -781,14 +807,52 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
     let ingestedCount = 0;
     let batchAborted = false;
 
-    // 2. Con el socket TLS ya cerrado, procesar cada correo contra `/api/orders/email-ingest`
-    for (const msg of downloadedMessages) {
+    // 2. Con el socket TLS ya cerrado, procesar cada correo en orden ascendente de UID
+    for (const item of fetchedItems) {
       if (Date.now() - startTime > MAX_EXECUTION_BUDGET_MS) {
         console.warn(`[Hostinger Sync] Presupuesto de 40s alcanzado. Deteniendo lote en UID ${state.lastSyncedUid}.`);
         batchAborted = true;
         break;
       }
 
+      if (item.kind === 'oversized') {
+        const sizeMb = (item.sizeBytes / (1024 * 1024)).toFixed(2);
+        const origSubject = item.headers['subject'] || `UID ${item.uid}`;
+        const origFrom = item.headers['from'] || 'desconocido';
+        const messageId = item.headers['message-id'] || `hostinger-uid-${item.uid}`;
+        try {
+          await supabaseAdmin.from('order_drafts').insert([{
+            email_subject: `[CORREO > 6MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
+            source_email: origFrom,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE INGESTA IMAP: Este correo (${sizeMb} MB) supera el límite de 6 MB del conector automático y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${item.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
+            status: 'pending',
+            extracted_items: [
+              {
+                isMetadata: true,
+                ingestChannel: 'channel_3_co',
+                hostingerUid: item.uid,
+                messageId,
+                oversizedBytes: item.sizeBytes,
+                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite seguro (6 MB) de descarga IMAP`,
+              },
+            ],
+          }]);
+          ingestedCount++;
+          await persistState({
+            account: activeUser,
+            lastSyncedUid: Math.max(state.lastSyncedUid, item.uid),
+            totalIngested: (state.totalIngested || 0) + 1,
+            lastRunAt: new Date().toISOString(),
+          });
+        } catch (oversizeErr) {
+          console.error('[Hostinger Sync] Error registrando alerta de correo >6MB:', oversizeErr);
+          batchAborted = true;
+          break;
+        }
+        continue;
+      }
+
+      const msg = item;
       const parsedMime = parseRfc822Email(msg.rawEml);
       const webhookSecret = process.env.WEBHOOK_SECRET || '';
       const internalUrl = webhookSecret
@@ -874,7 +938,7 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
       inFlightUntil: null,
     });
 
-    const hasMoreInMailbox = remainingUids > 0 || (downloadedMessages.length >= MAX_BATCH_SIZE && !batchAborted);
+    const hasMoreInMailbox = remainingUids > 0 || (fetchedItems.length >= MAX_BATCH_SIZE && !batchAborted);
 
     return {
       success: true,
