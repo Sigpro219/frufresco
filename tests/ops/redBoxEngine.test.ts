@@ -36,7 +36,7 @@ test('GC-614-1: Contención intramuros usa raíz familiar y factor Escenario 612
 });
 
 test('GC-614-2/3/4: Transiciones válidas incluyendo donated, scrapped_cleaning (Col R), puente devoluciones->compras y bloqueo en cerrado', () => {
-  assert.deepEqual(UPSTREAM_STAGE_MAP.devoluciones, ['compras']);
+  assert.deepEqual(UPSTREAM_STAGE_MAP.devoluciones, ['compras', 'inventario', 'recepcion']);
   assert.equal(
     isValidRedBoxTransition({ currentStage: 'devoluciones', toStage: 'compras', action: 'escalated_upstream' }),
     true

@@ -1,0 +1,196 @@
+[
+  {
+    "caseId": "GOLDEN-PRICE-001-C2-AUTHORITATIVE-CORFERIAS",
+    "category": "camino2_links",
+    "description": "Camino 2 (special_agreement_model_clients) reemplaza app_settings desactualizado en general_quincenal; Corferias y Agora quedan incluidos.",
+    "input": {
+      "models": [
+        { "id": "general_quincenal", "master_quote_id": "b5a2abae-68f1-44fe-87a3-84b1817026db" }
+      ],
+      "modelClients": [
+        { "model_id": "general_quincenal", "client_id": "ada9aa10-0000-4000-8000-000000000001" },
+        { "model_id": "general_quincenal", "client_id": "7e8be6b5-0000-4000-8000-000000000002" },
+        { "model_id": "general_quincenal", "client_id": "fb120917-0000-4000-8000-000000000003" }
+      ],
+      "appSettingsRows": [
+        {
+          "key": "agreement_clients:b5a2abae-68f1-44fe-87a3-84b1817026db",
+          "value": "[\"ada9aa10-0000-4000-8000-000000000001\"]"
+        }
+      ],
+      "quoteId": "b5a2abae-68f1-44fe-87a3-84b1817026db"
+    },
+    "expected": {
+      "isAuthoritative": true,
+      "clientIds": [
+        "ada9aa10-0000-4000-8000-000000000001",
+        "7e8be6b5-0000-4000-8000-000000000002",
+        "fb120917-0000-4000-8000-000000000003"
+      ]
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-002-C2-ANTI-ZOMBIE-REVOKE",
+    "category": "camino2_links",
+    "description": "Cliente revocado en special_agreement_model_clients pero presente en app_settings NO resucita.",
+    "input": {
+      "models": [
+        { "id": "nutresa", "master_quote_id": "ab9c0c14-a27e-4317-9995-dfb4ba9bcb80" }
+      ],
+      "modelClients": [
+        { "model_id": "nutresa", "client_id": "client-vigente-1" }
+      ],
+      "appSettingsRows": [
+        {
+          "key": "agreement_clients:ab9c0c14-a27e-4317-9995-dfb4ba9bcb80",
+          "value": "[\"client-vigente-1\",\"client-revocado-zombie\"]"
+        }
+      ],
+      "quoteId": "ab9c0c14-a27e-4317-9995-dfb4ba9bcb80"
+    },
+    "expected": {
+      "isAuthoritative": true,
+      "clientIds": ["client-vigente-1"]
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-003-C2-NON-STRUCTURAL-FALLBACK",
+    "category": "camino2_links",
+    "description": "Acuerdo no estructural (ausente en special_agreement_models y STRUCTURAL_QUOTE_TO_MODEL) usa app_settings deduplicado.",
+    "input": {
+      "models": [],
+      "modelClients": [],
+      "appSettingsRows": [
+        {
+          "key": "agreement_clients:custom-master-quote-999",
+          "value": "[\"c-1\",\"c-2\",\"c-1\"]"
+        }
+      ],
+      "quoteId": "custom-master-quote-999"
+    },
+    "expected": {
+      "isAuthoritative": false,
+      "clientIds": ["c-1", "c-2"]
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-004-C2-RESOLVE-MODEL-ID",
+    "category": "resolve_model_id",
+    "description": "resolveSpecialModelIdForQuote prioriza models.master_quote_id y cae a STRUCTURAL_QUOTE_TO_MODEL.",
+    "input": {
+      "models": [
+        { "id": "modelo_dinamico_override", "master_quote_id": "quote-dinamica-1" }
+      ],
+      "queries": [
+        { "quoteId": "quote-dinamica-1", "expectedModelId": "modelo_dinamico_override" },
+        { "quoteId": "b5a2abae-68f1-44fe-87a3-84b1817026db", "expectedModelId": "general_quincenal" },
+        { "quoteId": "quote-inexistente", "expectedModelId": null }
+      ]
+    },
+    "expected": {
+      "allMatched": true
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-005-KATA-UNPRICED-B2B",
+    "category": "unpriced_guard",
+    "description": "Pedido B2B sin acuerdo con item $0 debe quedar marcado como Remision $0 pendiente de asignacion comercial.",
+    "input": {
+      "order": {
+        "id": "ord-kata-1",
+        "type": "b2b",
+        "admin_notes": "Pedido ingresado sin acuerdo",
+        "logistics_data": {},
+        "profiles": {
+          "id": "kata-branch-1",
+          "role": "b2b_client",
+          "company_name": "KATA S A S - SEDE INACTIVA",
+          "document_type": "invoice"
+        },
+        "order_items": [
+          { "id": "item-1", "unit_price": 0 }
+        ]
+      }
+    },
+    "expected": {
+      "isUnpricedOffAgreement": true
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-006-B2C-EXCLUDED",
+    "category": "unpriced_guard",
+    "description": "Pedido B2C hogar con item $0 no se marca como off-agreement B2B.",
+    "input": {
+      "order": {
+        "id": "ord-b2c-1",
+        "type": "b2c",
+        "profiles": {
+          "id": "b2c-1",
+          "role": "b2c_client",
+          "company_name": "Hogar Cliente"
+        },
+        "order_items": [
+          { "id": "item-b2c-1", "unit_price": 0 }
+        ]
+      }
+    },
+    "expected": {
+      "isUnpricedOffAgreement": false
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-007-CONSUMO-ABIERTO-AND-PRICED",
+    "category": "unpriced_guard",
+    "description": "Pedidos de Consumo Abierto y pedidos ya valorizados (unit_price > 0) no se marcan como Remision $0 pendiente.",
+    "input": {
+      "orders": [
+        {
+          "id": "ord-open-1",
+          "type": "b2b",
+          "admin_notes": "[CONSUMO ABIERTO / PENDIENTE LIQUIDACION]",
+          "profiles": {
+            "id": "c-open",
+            "role": "b2b_client",
+            "company_name": "CASINO CORPORATIVO SAS"
+          },
+          "order_items": [{ "id": "i-open", "unit_price": 0 }]
+        },
+        {
+          "id": "ord-valorizado-1",
+          "type": "b2b",
+          "admin_notes": "[DESPACHADO SIN PRECIO]",
+          "logistics_data": { "is_off_agreement_split": true, "off_agreement_priced": true },
+          "profiles": {
+            "id": "c-priced",
+            "role": "b2b_client",
+            "company_name": "HOTEL VALORIZADO SAS"
+          },
+          "order_items": [{ "id": "i-priced", "unit_price": 10200 }]
+        }
+      ]
+    },
+    "expected": {
+      "allFalse": true
+    }
+  },
+  {
+    "caseId": "GOLDEN-PRICE-008-IVA-INCLUSIVO-COLSUBSIDIO",
+    "category": "iva_inclusivo",
+    "description": "Formula IVA-inclusivo determinista para Mora Colsubsidio ($10.200 x 4, 0% IVA) y producto gravado ($11.900 x 2, 19% IVA).",
+    "input": {
+      "lines": [
+        { "unitPrice": 10200, "quantity": 4, "ivaRate": 0 },
+        { "unitPrice": 11900, "quantity": 2, "ivaRate": 19 }
+      ]
+    },
+    "expected": {
+      "lineTotals": [
+        { "lineGross": 40800, "lineTax": 0, "lineSubtotal": 40800 },
+        { "lineGross": 23800, "lineTax": 3800, "lineSubtotal": 20000 }
+      ],
+      "totalGross": 64600,
+      "totalTax": 3800,
+      "totalSubtotal": 60800
+    }
+  }
+]

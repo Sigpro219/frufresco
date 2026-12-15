@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 
 export const revalidate = 0;
 
@@ -146,8 +147,14 @@ export async function GET(request: Request) {
             todayBogota,
             isMasterAgreement: Boolean(activeQuotes.length > 0 && !activeQuotes[0].client_id),
         });
-    } catch (err: any) {
-        console.error('Unexpected error in B2B agreements API:', err);
-        return NextResponse.json({ agreements: [], pricesMap: {} }, { status: 500 });
+    } catch (err: unknown) {
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/agreements',
+            route: '/api/b2b/agreements',
+            error: err,
+        });
+        return NextResponse.json({ agreements: [], pricesMap: {}, traceCode }, { status: 500 });
     }
 }

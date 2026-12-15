@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { resolvePricingModelId, isB2BProfile, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
@@ -816,8 +817,10 @@ export async function POST(request: Request) {
 
         return NextResponse.json({ success: true, order: orderData });
 
-    } catch (error: any) {
-        console.error('Public Order API Error:', error);
-        return NextResponse.json({ error: error.message }, { status: 500 });
+    } catch (error: unknown) {
+        return captureApiFailure(error, '/api/orders/public', {
+            module: 'orders/public',
+            source: 'api',
+        });
     }
 }

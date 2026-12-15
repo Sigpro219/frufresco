@@ -5,6 +5,7 @@ import { getBogotaDateString } from '@/lib/dateUtils';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -480,8 +481,10 @@ export async function POST(req: Request) {
       message: 'Pedido creado exitosamente desde borrador de correo'
     });
 
-  } catch (error: any) {
-    console.error('[Approve Email Draft API] Internal error:', error);
-    return NextResponse.json({ error: error.message || 'Internal Server Error' }, { status: 500 });
+  } catch (error: unknown) {
+    return captureApiFailure(error, '/api/orders/email-drafts/approve', {
+      module: 'orders/email-drafts',
+      source: 'api',
+    });
   }
 }

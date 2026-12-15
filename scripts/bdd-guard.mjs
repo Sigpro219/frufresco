@@ -88,11 +88,20 @@ function verifyBogotaDateSovereignty() {
   });
 }
 
+// 7. Compuerta estática de contratos de precios B2B (Escenario 626 - Ola 1)
+function verifyPricingContractGuard() {
+  execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts/audit-pricing-contract.mjs')], {
+    cwd: ROOT_DIR,
+    stdio: 'inherit',
+  });
+}
+
 verifyPhysicalUnitInvariants();
 verifyMassConservationAndDiscrepancyInvariants();
 verifyWeightedAverageCostInvariant();
 verifyProcurementNettingInvariants();
 verifyDoubleEntryCashInvariants();
 verifyBogotaDateSovereignty();
+verifyPricingContractGuard();
 
 console.log('✅ BDD-Guard: 100% de invariantes sagradas intactas (EXIT 0).');

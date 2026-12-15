@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { validatePublicOrderDeliveryGate } from '@/lib/orders/deliveryDateGate';
 import { isValidDeliveryDate, parseStoreVacationConfig } from '@/lib/colombianHolidays';
 import { buildStorefrontRuntimeConfig } from '@/lib/storefront/storefrontEngine';
+import { getBogotaDateString, addBogotaDays, parseBogotaDate } from '../../src/lib/dateUtils';
 
 test('parseStoreVacationConfig uses neutral default title when raw is empty', () => {
   const cfg = parseStoreVacationConfig(null);
@@ -62,10 +63,14 @@ test('validatePublicOrderDeliveryGate blocks dates inside active recess and retu
 });
 
 test('validatePublicOrderDeliveryGate excludes b2cAllowedDays for B2B and warehouse_pickup', () => {
-  // 2026-12-12 is Saturday (getDay() === 6). Restrict B2C to Mon-Fri [1,2,3,4,5].
+  // Compute next future Saturday (>= today + 2 days in Bogota) so the test never expires with wall-clock time.
+  let nextSaturday = addBogotaDays(getBogotaDateString(), 2);
+  while (parseBogotaDate(nextSaturday).getUTCDay() !== 6) {
+    nextSaturday = addBogotaDays(nextSaturday, 1);
+  }
   const b2cRes = validatePublicOrderDeliveryGate({
     storeStatus: 'open',
-    deliveryDate: '2026-12-12',
+    deliveryDate: nextSaturday,
     cutoffEnabled: false,
     cutoffHourPublic: 17,
     allowSundays: false,
@@ -81,7 +86,7 @@ test('validatePublicOrderDeliveryGate excludes b2cAllowedDays for B2B and wareho
 
   const b2bRes = validatePublicOrderDeliveryGate({
     storeStatus: 'open',
-    deliveryDate: '2026-12-12',
+    deliveryDate: nextSaturday,
     cutoffEnabled: false,
     cutoffHourPublic: 17,
     allowSundays: false,
@@ -94,7 +99,7 @@ test('validatePublicOrderDeliveryGate excludes b2cAllowedDays for B2B and wareho
 
   const pickupRes = validatePublicOrderDeliveryGate({
     storeStatus: 'open',
-    deliveryDate: '2026-12-12',
+    deliveryDate: nextSaturday,
     cutoffEnabled: false,
     cutoffHourPublic: 17,
     allowSundays: false,
