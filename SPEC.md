@@ -23311,3 +23311,51 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2 (Confirmación consciente de precio de remisión + anti-drift):** El mismo pedido `#3124` con `persistedAudit = { status: 'approved_by_commercial', action: 'confirm_remission_price', approved_prices_snapshot: { 'item-106': 4800 } }` retorna `semaphore: 'validated_commercial'` (desbloquea el corte); si luego el precio del ítem cambia a `$4.700`, el snapshot se invalida y vuelve a bloquear (`'yellow'`).
   - **GC-3 (Error real previo al acuerdo sigue en Rojo absoluto):** Pedido con acuerdo actualizado **antes** de la creación retorna `semaphore: 'red'` (`blockingDiscrepancies.length > 0`) y `confirm_remission_price` en API lo rechaza con `HTTP 409`.
   - **GC-4 (Verificación integral):** `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test`, y `/goldfish` Pre-Vuelo y Post-Vuelo en verde.
+
+---
+
+### Escenario 640 — Semáforo de Liberación de Pedidos en Planeador de Rutas (`/admin/transport?tab=planner`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** El coordinador de rutas (Camilo) necesita saber de un vistazo en `/admin/transport?tab=planner` si Pedidos ya liberó la totalidad de la operación del día objetivo, si aún está en liberación parcial (evitando cerrar rutas dejando pedidos afuera) o si todavía no ha soltado pedidos, sin tocar ni una línea del módulo de Pedidos y sin migraciones SQL.
+- **Reglas de Negocio y Contratos:**
+  1. **Endpoint de Solo Lectura `GET /api/transport/release-status?date=YYYY-MM-DD` (`src/app/api/transport/release-status/route.ts`):**
+     - `export const dynamic = 'force-dynamic';`
+     - **Autenticación RBAC:** `verifySessionAndPermission(request, 'admin.transport.view')` (`src/lib/auth.ts`, idéntico a `/api/transport/orders/route.ts` y `/api/transport/routes/route.ts`; retorna `401` si no autorizado).
+     - **Validación de fecha:** `date` obligatorio con regex `/^\d{4}-\d{2}-\d{2}$/` (retorna `400` si falta o formato inválido).
+     - **Whitelist estricta de estados (cero contaminación por `cancelled`, `billing_only`, `pending_payment`, `voided`, `draft`):**
+       - `PENDING_RELEASE_STATUSES = ['pending_approval', 'pending', 'recibido']` (alineada con `src/app/admin/orders/loading/page.tsx`).
+       - `LAUNCHED_OPERATIONAL_STATUSES` (`['para_compra', 'picking', 'in_preparation', 'shipped', 'delivered']`) y `PICKING_PIPELINE_STATUSES` (`['para_compra', 'picking', 'in_preparation']`) importadas desde `src/lib/constants.ts`.
+       - Consultar `orders` filtrando `.eq('delivery_date', date)` y `.in('status', [...PENDING_RELEASE_STATUSES, ...LAUNCHED_OPERATIONAL_STATUSES])`, seleccionando únicamente `id, status, assigned_route_id`.
+     - **Exclusión `warehouse_pickup` con fallback `42703`:** Replicar el patrón exacto de `src/app/api/transport/orders/route.ts`: aplicar `.neq('fulfillment_mode', 'warehouse_pickup')` y si Supabase responde `error.code === '42703'` (entornos Sandbox sin columna `fulfillment_mode`), reintentar sin ese filtro.
+     - **Lectura en paralelo de metadata de corte (`app_settings`):** Consultar en paralelo `app_settings` con `.eq('key', getLaunchCutoffSettingKey(date)).maybeSingle()` (importando `getLaunchCutoffSettingKey` de `@/lib/orders/dispatchSnapshot`, tolerante a `null`/error) para devolver `launchCutoff: { launchedAt: string, launchedByName: string } | null`.
+     - **Cálculo de contadores y estado del semáforo (`state`):**
+       - `pendingCount`: filas con `status` en `PENDING_RELEASE_STATUSES`.
+       - `launchedCount`: filas con `status` en `LAUNCHED_OPERATIONAL_STATUSES`.
+       - `unroutedCount`: filas con `status` en `PICKING_PIPELINE_STATUSES` y `!assigned_route_id`.
+       - `routedCount`: filas con `status` en `LAUNCHED_OPERATIONAL_STATUSES` y `Boolean(assigned_route_id)`.
+       - `totalOperationalCount = pendingCount + launchedCount`.
+       - Reglas de `state`:
+         - `'empty'`: `totalOperationalCount === 0`
+         - `'waiting_orders'`: `launchedCount === 0 && pendingCount > 0`
+         - `'partial_release'`: `launchedCount > 0 && pendingCount > 0`
+         - `'released'`: `launchedCount > 0 && pendingCount === 0 && unroutedCount > 0`
+         - `'sealed'`: `launchedCount > 0 && pendingCount === 0 && unroutedCount === 0`
+     - **Respuesta `HTTP 200`:** `{ date, state, pendingCount, launchedCount, unroutedCount, routedCount, totalOperationalCount, launchCutoff }`.
+  2. **Integración UI en `src/components/RoutePlanner.tsx` (sin tocar Pedidos):**
+     - **Fetch integrado sin race conditions:** Invocar `fetch('/api/transport/release-status?date=' + selectedDeliveryDate + '&t=' + Date.now(), { cache: 'no-store' })` dentro del mismo `Promise.all` de `fetchInitialData()` únicamente cuando `!showAllDates && Boolean(selectedDeliveryDate)` (en caso contrario resolver `null`). Aplicar el guard `fetchSeqRef.current === mySeq` antes de `setReleaseStatus(...)`.
+     - **Doble ubicación obligatoria (evitar ocultamiento en `isOperationFullySealed`):** Renderizar el badge semáforo compacto mediante un subcomponente/helper interno en **ambas** cabeceras de `RoutePlanner.tsx`:
+       1. Header sticky de Sección 1 (`PEDIDOS PICKING`).
+       2. Barra compacta de operación sellada (`isOperationFullySealed`), garantizando que incluso tras sellar las rutas se alerte inmediatamente si Pedidos ingresa un pedido extemporáneo (`pendingCount > 0` -> `'partial_release'`).
+     - **Cero Emojis & Iconografía Lucide (`.agents/AGENTS.md §5`):** Prohibido renderizar emojis en el DOM. Usar punto indicador CSS circular + iconos `lucide-react` (`Clock`, `AlertTriangle`, `CheckCircle2`, `Lock`, `MinusCircle`):
+       - `waiting_orders` (rojo/slate): *"En espera de Pedidos (0 liberados · X en ingreso)"*
+       - `partial_release` (ámbar): *"Liberación parcial (X liberados · Y pendientes en Pedidos)"*
+       - `released` (verde): *"Operación liberada (X/X listos · 0 pendientes)"* + tooltip/subtítulo con hora Bogotá (`formatBogotaDate`) y autor de `launchCutoff` si existe.
+       - `sealed` (azul): *"Rutas selladas (X/X asignados)"* si `routedCount > 0 || sealedRoutes.length > 0`, o *"Operación despachada (X/X)"* si no hay rutas selladas pendientes.
+       - `empty` (gris neutro): *"Sin pedidos programados"*.
+     - **Soberanía Horaria `America/Bogota`:** Formatear `launchCutoff.launchedAt` exclusivamente con `formatBogotaDate(..., { hour: '2-digit', minute: '2-digit', hour12: false })` de `@/lib/dateUtils`.
+     - **No mostrar** cuando `showAllDates === true`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Esperando Pedidos):** Fecha con 12 pedidos en `pending_approval` y 0 liberados → `state: 'waiting_orders'`, `pendingCount: 12`, `launchedCount: 0`.
+  - **GC-2 (Liberación Parcial):** Fecha con 40 liberados (`para_compra`) y 5 aún en `pending_approval` → `state: 'partial_release'`, `launchedCount: 40`, `pendingCount: 5`, alerta ámbar visible incluso si ya había rutas selladas.
+  - **GC-3 (100% Liberada + Exclusión `warehouse_pickup` y `cancelled`):** Fecha con 50 liberados + 3 `cancelled` + 2 `warehouse_pickup` en `pending_approval` → `state: 'released'`, `pendingCount: 0`, `launchedCount: 50`, `unroutedCount: 50`, con `launchCutoff` si existe en `app_settings`.
+  - **GC-4 (Seguridad y Auditorías):** `GET /api/transport/release-status` sin sesión → `401`; sin `date` válido → `400`; `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 1 y Modo 2.

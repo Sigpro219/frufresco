@@ -70,7 +70,9 @@ import {
     ExternalLink,
     Info,
     RotateCcw,
-    HelpCircle
+    HelpCircle,
+    Lock,
+    MinusCircle
 } from 'lucide-react';
 import RoutePlannerGuideModal from '@/components/transport/RoutePlannerGuideModal';
 
@@ -313,6 +315,16 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
     const [spaghettiOpen, setSpaghettiOpen] = useState<boolean>(false);
     const [spaghettiVehicleId, setSpaghettiVehicleId] = useState<string | null>(null);
     const [sealedRoutes, setSealedRoutes] = useState<any[]>([]);
+    const [releaseStatus, setReleaseStatus] = useState<{
+        date: string;
+        state: 'empty' | 'waiting_orders' | 'partial_release' | 'released' | 'sealed';
+        pendingCount: number;
+        launchedCount: number;
+        unroutedCount: number;
+        routedCount: number;
+        totalOperationalCount: number;
+        launchCutoff: { launchedAt: string; launchedByName: string } | null;
+    } | null>(null);
     const isOperationFullySealed = !showAllDates && sealedRoutes.length > 0 && orders.length === 0;
     const isPlannerCollapsed = isOperationFullySealed && !expandPlannerWhenSealed;
     const [manifestDeliveryDate, setManifestDeliveryDate] = useState<string | null>(null);
@@ -435,14 +447,26 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                     .catch(() => [])
                 : Promise.resolve([]);
 
-            const [response, sealedData] = await Promise.all([
+            const releaseStatusPromise = (!showAllDates && selectedDeliveryDate)
+                ? fetch(`/api/transport/release-status?date=${selectedDeliveryDate}&t=${Date.now()}`, { cache: 'no-store' })
+                    .then(r => (r.ok ? r.json() : null))
+                    .catch(() => null)
+                : Promise.resolve(null);
+
+            const [response, sealedData, releaseStatusData] = await Promise.all([
                 fetch(apiUrl, { cache: 'no-store' }),
-                sealedPromise
+                sealedPromise,
+                releaseStatusPromise
             ]);
             if (!response.ok) throw new Error('Failed to fetch orders');
             const orderData = await response.json();
             if (isMounted.current && fetchSeqRef.current === mySeq) {
                 setSealedRoutes(Array.isArray(sealedData) ? sealedData : []);
+                setReleaseStatus(
+                    releaseStatusData && typeof releaseStatusData.state === 'string'
+                        ? releaseStatusData
+                        : null
+                );
             }
 
             // 3. Fetch Fleet with Driver Join (Matching FleetManagement logic)
@@ -1751,6 +1775,46 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                         {showAllDates ? 'Solo Fecha' : 'Ver Todos'}
                     </button>
 
+                    {!showAllDates && releaseStatus && (() => {
+                        const cutoffNote = releaseStatus.launchCutoff?.launchedAt
+                            ? `Liberado ${formatBogotaDate(releaseStatus.launchCutoff.launchedAt, { hour: '2-digit', minute: '2-digit', hour12: false })}${releaseStatus.launchCutoff.launchedByName ? ` por ${releaseStatus.launchCutoff.launchedByName}` : ''}`
+                            : '';
+                        const cfg =
+                            releaseStatus.state === 'waiting_orders'
+                                ? { bg: '#FEF2F2', color: '#991B1B', border: '#FECACA', dot: '#DC2626', Icon: Clock, label: `En espera de Pedidos (0 liberados · ${releaseStatus.pendingCount} en ingreso)`, tip: 'Pedidos aún no libera la operación del día.' }
+                                : releaseStatus.state === 'partial_release'
+                                    ? { bg: '#FFFBEB', color: '#92400E', border: '#FDE68A', dot: '#D97706', Icon: AlertTriangle, label: `Liberación parcial (${releaseStatus.launchedCount} liberados · ${releaseStatus.pendingCount} pendientes en Pedidos)`, tip: 'Atención: hay pedidos sin liberar en Pedidos; no cierres rutas definitivas todavía.' }
+                                    : releaseStatus.state === 'released'
+                                        ? { bg: '#ECFDF5', color: '#065F46', border: '#A7F3D0', dot: '#16A34A', Icon: CheckCircle2, label: `Operación liberada (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount} listos · 0 pendientes)`, tip: cutoffNote || 'Pedidos liberó el 100% de la operación del día.' }
+                                        : releaseStatus.state === 'sealed'
+                                            ? { bg: '#EFF6FF', color: '#1E40AF', border: '#BFDBFE', dot: '#2563EB', Icon: Lock, label: (releaseStatus.routedCount > 0 || sealedRoutes.length > 0) ? `Rutas selladas (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount} asignados)` : `Operación despachada (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount})`, tip: cutoffNote || 'Operación liberada y asignada en su totalidad.' }
+                                            : { bg: '#F8FAFC', color: '#475569', border: '#CBD5E1', dot: '#94A3B8', Icon: MinusCircle, label: 'Sin pedidos programados', tip: 'No hay pedidos operativos ni pendientes para esta fecha.' };
+                        const BadgeIcon = cfg.Icon;
+                        return (
+                            <span
+                                title={cfg.tip}
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '3px 8px',
+                                    borderRadius: '9999px',
+                                    border: `1px solid ${cfg.border}`,
+                                    backgroundColor: cfg.bg,
+                                    color: cfg.color,
+                                    fontSize: '0.66rem',
+                                    fontWeight: '800',
+                                    whiteSpace: 'nowrap',
+                                    flexShrink: 0
+                                }}
+                            >
+                                <span style={{ width: '7px', height: '7px', borderRadius: '9999px', backgroundColor: cfg.dot, flexShrink: 0 }} />
+                                <BadgeIcon size={12} />
+                                <span>{cfg.label}</span>
+                            </span>
+                        );
+                    })()}
+
                     {/* Buscador elástico */}
                     <div style={{ position: 'relative', display: 'flex', alignItems: 'center', flex: '1 1 180px', minWidth: '150px' }}>
                         <Search size={13} style={{ position: 'absolute', left: '9px', color: '#64748B', pointerEvents: 'none' }} />
@@ -2649,6 +2713,45 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                             >
                                 Ver Todos
                             </button>
+                            {!showAllDates && releaseStatus && (() => {
+                                const cutoffNote = releaseStatus.launchCutoff?.launchedAt
+                                    ? `Liberado ${formatBogotaDate(releaseStatus.launchCutoff.launchedAt, { hour: '2-digit', minute: '2-digit', hour12: false })}${releaseStatus.launchCutoff.launchedByName ? ` por ${releaseStatus.launchCutoff.launchedByName}` : ''}`
+                                    : '';
+                                const cfg =
+                                    releaseStatus.state === 'waiting_orders'
+                                        ? { bg: '#FEF2F2', color: '#991B1B', border: '#FECACA', dot: '#DC2626', Icon: Clock, label: `En espera de Pedidos (0 liberados · ${releaseStatus.pendingCount} en ingreso)`, tip: 'Pedidos aún no libera la operación del día.' }
+                                        : releaseStatus.state === 'partial_release'
+                                            ? { bg: '#FFFBEB', color: '#92400E', border: '#FDE68A', dot: '#D97706', Icon: AlertTriangle, label: `Liberación parcial (${releaseStatus.launchedCount} liberados · ${releaseStatus.pendingCount} pendientes en Pedidos)`, tip: 'Atención: entraron pedidos sin liberar en Pedidos después de sellar rutas.' }
+                                            : releaseStatus.state === 'released'
+                                                ? { bg: '#ECFDF5', color: '#065F46', border: '#A7F3D0', dot: '#16A34A', Icon: CheckCircle2, label: `Operación liberada (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount} listos · 0 pendientes)`, tip: cutoffNote || 'Pedidos liberó el 100% de la operación del día.' }
+                                                : releaseStatus.state === 'sealed'
+                                                    ? { bg: '#EFF6FF', color: '#1E40AF', border: '#BFDBFE', dot: '#2563EB', Icon: Lock, label: (releaseStatus.routedCount > 0 || sealedRoutes.length > 0) ? `Rutas selladas (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount} asignados)` : `Operación despachada (${releaseStatus.launchedCount}/${releaseStatus.totalOperationalCount})`, tip: cutoffNote || 'Operación liberada y asignada en su totalidad.' }
+                                                    : { bg: '#F8FAFC', color: '#475569', border: '#CBD5E1', dot: '#94A3B8', Icon: MinusCircle, label: 'Sin pedidos programados', tip: 'No hay pedidos operativos ni pendientes para esta fecha.' };
+                                const BadgeIcon = cfg.Icon;
+                                return (
+                                    <span
+                                        title={cfg.tip}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                            padding: '3px 8px',
+                                            borderRadius: '9999px',
+                                            border: `1px solid ${cfg.border}`,
+                                            backgroundColor: cfg.bg,
+                                            color: cfg.color,
+                                            fontSize: '0.68rem',
+                                            fontWeight: '800',
+                                            whiteSpace: 'nowrap',
+                                            flexShrink: 0
+                                        }}
+                                    >
+                                        <span style={{ width: '7px', height: '7px', borderRadius: '9999px', backgroundColor: cfg.dot, flexShrink: 0 }} />
+                                        <BadgeIcon size={12} />
+                                        <span>{cfg.label}</span>
+                                    </span>
+                                );
+                            })()}
                         </div>
                         <button
                             type="button"
