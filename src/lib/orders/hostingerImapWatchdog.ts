@@ -215,11 +215,13 @@ async function fetchRawMessagesByUids(params: {
 }): Promise<Array<{ uid: number; rawEml: string } | { uid: number; oversizedBytes: number }>> {
   const { host, port, user, pass, uids } = params;
   if (uids.length === 0) return [];
-  const MAX_WATCHDOG_MESSAGE_BYTES = 6_000_000;
+  const MAX_WATCHDOG_MESSAGE_BYTES = 20_000_000;
+  const HEAVY_WATCHDOG_MESSAGE_BYTES = 3_000_000;
 
   return new Promise((resolve, reject) => {
     let settled = false;
-    let buffer = '';
+    let chunks: string[] = [];
+    let tail = '';
     let currentWait: {
       tag: string;
       onDone: (block: string) => void;
@@ -248,9 +250,10 @@ async function fetchRawMessagesByUids(params: {
       else resolve(res || []);
     };
 
-    const sendCmd = (tag: string, cmd: string): Promise<string> =>
+    const sendCmd = (tag: string, cmd: string, timeoutMs = 15_000): Promise<string> =>
       new Promise((resCmd, rejCmd) => {
-        const timer = setTimeout(() => rejCmd(new Error(`Watchdog raw timeout (${tag})`)), 15_000);
+        if (timeoutMs > 15_000) socket.setTimeout(timeoutMs);
+        const timer = setTimeout(() => rejCmd(new Error(`Watchdog raw timeout (${tag})`)), timeoutMs);
         currentWait = {
           tag,
           onDone: (blk) => {
@@ -263,24 +266,28 @@ async function fetchRawMessagesByUids(params: {
           },
           timer,
         };
-        buffer = '';
+        chunks = [];
+        tail = '';
         socket.write(`${tag} ${cmd}\r\n`);
       });
 
     let greeted = false;
     socket.on('data', (chunk: string) => {
-      buffer += chunk;
+      chunks.push(chunk);
+      tail = (tail + chunk).slice(-1024);
       if (!greeted) {
-        if (/^\* OK/m.test(buffer)) {
+        if (/^\* OK/m.test(tail)) {
           greeted = true;
           runSeq().catch((e) => finish(e));
         }
         return;
       }
       if (currentWait) {
-        const m = buffer.match(new RegExp(`^${currentWait.tag} (OK|NO|BAD)(.*)$`, 'm'));
+        const m = tail.match(new RegExp(`^${currentWait.tag} (OK|NO|BAD)(.*)$`, 'm'));
         if (m) {
-          const full = buffer;
+          const full = chunks.join('');
+          chunks = [];
+          tail = '';
           const waitRef = currentWait;
           currentWait = null;
           if (m[1] === 'OK') waitRef.onDone(full);
@@ -309,7 +316,11 @@ async function fetchRawMessagesByUids(params: {
           continue;
         }
         const tag = `R1${i}`;
-        const resp = await sendCmd(tag, `UID FETCH ${uids[i]} (BODY.PEEK[])`);
+        const resp = await sendCmd(
+          tag,
+          `UID FETCH ${uids[i]} (BODY.PEEK[])`,
+          sizeBytes > HEAVY_WATCHDOG_MESSAGE_BYTES ? 35_000 : 15_000
+        );
         const lit = resp.match(/BODY\[\]\s*\{(\d+)\}\r?\n([\s\S]*)/i);
         if (lit) {
           const after = lit[2];
@@ -469,9 +480,9 @@ export async function runHostingerImapWatchdog(options?: {
           const origFrom = metaItem?.headers['from'] || 'desconocido';
           const messageId = metaItem?.headers['message-id'] || `hostinger-uid-${msg.uid}`;
           const { error: insErr } = await supabaseAdmin.from('order_drafts').insert([{
-            email_subject: `[CORREO > 6MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
+            email_subject: `[CORREO > 20MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
             source_email: origFrom,
-            email_body: `ADVERTENCIA AUTOMÁTICA DE WATCHDOG IMAP: Este correo (${sizeMb} MB) supera el límite de 6 MB del conector automático y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${msg.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE WATCHDOG IMAP: Este correo (${sizeMb} MB) supera el límite de 20 MB del conector automático/IA y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${msg.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
             status: 'pending',
             extracted_items: [
               {
@@ -480,7 +491,7 @@ export async function runHostingerImapWatchdog(options?: {
                 hostingerUid: msg.uid,
                 messageId,
                 oversizedBytes: msg.oversizedBytes,
-                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite seguro (6 MB) de descarga IMAP`,
+                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite máximo (20 MB) de descarga IMAP/IA`,
               },
             ],
           }]);

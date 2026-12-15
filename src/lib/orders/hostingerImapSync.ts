@@ -47,7 +47,9 @@ const MAX_EXECUTION_BUDGET_MS = 40_000;
 const COOLDOWN_MS = 20_000;
 const LEASE_LOCK_MS = 55_000;
 const IMAP_CMD_TIMEOUT_MS = 15_000;
-const MAX_IMAP_MESSAGE_BYTES = 6_000_000;
+const IMAP_HEAVY_CMD_TIMEOUT_MS = 35_000;
+const HEAVY_IMAP_MESSAGE_BYTES = 3_000_000;
+const MAX_IMAP_MESSAGE_BYTES = 20_000_000;
 
 export type HostingerFetchedItem =
   | { uid: number; kind: 'eml'; rawEml: string }
@@ -371,7 +373,8 @@ async function fetchNewMessagesFromHostingerImap(params: {
 
   return new Promise((resolve, reject) => {
     let settled = false;
-    let buffer = '';
+    let chunks: string[] = [];
+    let tail = '';
     let currentWait: {
       tag: string;
       onDone: (responseBlock: string) => void;
@@ -419,11 +422,14 @@ async function fetchNewMessagesFromHostingerImap(params: {
       else resolve(result || { activeUser: user, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
     };
 
-    const sendCommand = (tag: string, cmd: string): Promise<string> => {
+    const sendCommand = (tag: string, cmd: string, timeoutMs = IMAP_CMD_TIMEOUT_MS): Promise<string> => {
       return new Promise((resCmd, rejCmd) => {
+        if (timeoutMs > IMAP_CMD_TIMEOUT_MS) {
+          socket.setTimeout(timeoutMs);
+        }
         const timer = setTimeout(() => {
           rejCmd(new Error(`IMAP command timeout (${tag}) on ${host}:${port}`));
-        }, IMAP_CMD_TIMEOUT_MS);
+        }, timeoutMs);
 
         currentWait = {
           tag,
@@ -438,7 +444,8 @@ async function fetchNewMessagesFromHostingerImap(params: {
           timer,
         };
 
-        buffer = '';
+        chunks = [];
+        tail = '';
         socket.write(`${tag} ${cmd}\r\n`);
       });
     };
@@ -446,10 +453,11 @@ async function fetchNewMessagesFromHostingerImap(params: {
     let greeted = false;
 
     socket.on('data', (chunk: string) => {
-      buffer += chunk;
+      chunks.push(chunk);
+      tail = (tail + chunk).slice(-1024);
 
       if (!greeted) {
-        if (/^\* OK/m.test(buffer)) {
+        if (/^\* OK/m.test(tail)) {
           greeted = true;
           runImapSequence().catch((err) => cleanupAndFinish(err));
         }
@@ -458,10 +466,12 @@ async function fetchNewMessagesFromHostingerImap(params: {
 
       if (currentWait) {
         const tagRegex = new RegExp(`^${currentWait.tag} (OK|NO|BAD)(.*)$`, 'm');
-        const match = buffer.match(tagRegex);
+        const match = tail.match(tagRegex);
         if (match) {
           const status = match[1];
-          const fullBlock = buffer;
+          const fullBlock = chunks.join('');
+          chunks = [];
+          tail = '';
           const waitRef = currentWait;
           currentWait = null;
           if (status === 'OK') {
@@ -554,7 +564,6 @@ async function fetchNewMessagesFromHostingerImap(params: {
         if (fetchedItems.length >= maxBatch) break;
 
         const uid = candidateUids[i];
-        lastScannedUid = uid;
         const hdrTag = `H10${i}`;
         const hdrResp = await sendCommand(hdrTag, `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])`);
         const hdrStartIdx = hdrResp.search(/BODY\[HEADER\]/i);
@@ -577,11 +586,13 @@ async function fetchNewMessagesFromHostingerImap(params: {
         // Si el correo proviene de una importación histórica `.com` (sin `@frufresco.co` en cabeceras y anterior al epoch)
         // o es un correo automático de bienvenida de Hostinger, saltar y avanzar el puntero UID
         if (!isGenuineChannel3CoEmail(parsedHeaders, rawHeaderBlock, internalDateIso)) {
+          lastScannedUid = uid;
           skippedHistoricalToUid = Math.max(skippedHistoricalToUid ?? 0, uid);
           continue;
         }
 
         if (sizeBytes > MAX_IMAP_MESSAGE_BYTES) {
+          lastScannedUid = uid;
           fetchedItems.push({
             uid,
             kind: 'oversized',
@@ -592,8 +603,19 @@ async function fetchNewMessagesFromHostingerImap(params: {
           continue;
         }
 
+        const isHeavyMessage = sizeBytes > HEAVY_IMAP_MESSAGE_BYTES;
+        if (isHeavyMessage && fetchedItems.length > 0) {
+          // Aislar correo pesado (> 3 MB) en la siguiente corrida dedicada con todo el presupuesto de 40s
+          break;
+        }
+
+        lastScannedUid = uid;
         const tag = `A10${i}`;
-        const fetchResp = await sendCommand(tag, `UID FETCH ${uid} (BODY.PEEK[])`);
+        const fetchResp = await sendCommand(
+          tag,
+          `UID FETCH ${uid} (BODY.PEEK[])`,
+          isHeavyMessage ? IMAP_HEAVY_CMD_TIMEOUT_MS : IMAP_CMD_TIMEOUT_MS
+        );
 
         // Extraer el cuerpo literal entre `{size}\r\n` y el final antes del cierre `)\r\nA10x OK`
         const literalMatch = fetchResp.match(/BODY\[\]\s*\{(\d+)\}\r?\n([\s\S]*)/i);
@@ -608,6 +630,10 @@ async function fetchNewMessagesFromHostingerImap(params: {
 
         if (rawEml.trim().length > 0) {
           fetchedItems.push({ uid, kind: 'eml', rawEml });
+        }
+
+        if (isHeavyMessage) {
+          break;
         }
       }
 
@@ -822,9 +848,9 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
         const messageId = item.headers['message-id'] || `hostinger-uid-${item.uid}`;
         try {
           await supabaseAdmin.from('order_drafts').insert([{
-            email_subject: `[CORREO > 6MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
+            email_subject: `[CORREO > 20MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
             source_email: origFrom,
-            email_body: `ADVERTENCIA AUTOMÁTICA DE INGESTA IMAP: Este correo (${sizeMb} MB) supera el límite de 6 MB del conector automático y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${item.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE INGESTA IMAP: Este correo (${sizeMb} MB) supera el límite de 20 MB del conector automático/IA y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${item.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
             status: 'pending',
             extracted_items: [
               {
@@ -833,7 +859,7 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
                 hostingerUid: item.uid,
                 messageId,
                 oversizedBytes: item.sizeBytes,
-                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite seguro (6 MB) de descarga IMAP`,
+                autoRejectedReason: `Correo de ${sizeMb} MB excede el límite máximo (20 MB) de descarga IMAP/IA`,
               },
             ],
           }]);

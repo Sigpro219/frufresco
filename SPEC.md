@@ -22842,21 +22842,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 628 — Blindaje Anti-Tapón por Correos > 6 MB en Hostinger IMAP Sync & Watchdog (`2026-12-14`)
-- **Estado:** 🟢 IMPLEMENTADO (2026-12-14)
+### Escenario 628 — Ingesta Resiliente de Correos Pesados (hasta 20 MB) y Guarda Anti-Tapón > 20 MB en Hostinger IMAP (`2026-12-14`)
+- **Estado:** 🟡 EN DISEÑO / ACTUALIZANDO CONTRATO (2026-12-14)
 - **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
   - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
+  - **Principio de Negocio (Cero Pedidos Perdidos):** Un correo de 8–18 MB (PDF escaneado o fotos de orden) es un pedido real y **debe ingerirse automáticamente**; únicamente correos extremos `> 20 MB` (límite de Gemini) pueden derivarse a alerta en Webmail.
 - **Reglas de Negocio y Contratos:**
-  1. **Guarda `RFC822.SIZE <= 6 MB` (`MAX_IMAP_MESSAGE_BYTES = 6_000_000`):**
+  1. **Umbral Extremo `MAX_IMAP_MESSAGE_BYTES = 20_000_000` (20 MB):**
      - `fetchNewMessagesFromHostingerImap` (`src/lib/orders/hostingerImapSync.ts`) solicita `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])` y parsea `RFC822.SIZE` estrictamente del prefijo IMAP anterior a `BODY[HEADER]`.
-     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 6_000_000` antes de descargar `BODY.PEEK[]`, erradicando el bloqueo `Watchdog raw timeout (R10)`.
-  2. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
+     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 20_000_000` antes de descargar `BODY.PEEK[]`.
+  2. **Lectura IMAP O(N) + Timeout Dinámico (`35s`) + Aislamiento de Lote Pesado (`> 3 MB`):**
+     - Acumular chunks TCP en `Buffer[]` (o array de chunks unido al finalizar el comando) evaluando el cierre `\n<tag> (OK|NO|BAD)` únicamente sobre los últimos `512` bytes de cola, evitando re-escanear megabytes con regex en cada paquete.
+     - Cuando `sizeBytes > 3_000_000` (3 MB), usar timeout de **`35_000 ms`** para `BODY.PEEK[]` e **aislar el correo pesado en un ciclo dedicado** (si el lote actual ya trae correos previos en `fetchedItems`, detener el `for` antes del correo pesado sin incluirlo en `lastScannedUid`, para procesarlo solo en la siguiente corrida con todo el presupuesto de `40s`).
+  3. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
      - `fetchNewMessagesFromHostingerImap` retorna `fetchedItems: Array<HostingerFetchedItem>` (`kind: 'eml' | 'oversized'`) en orden ascendente de `uid`, preservando `preBatchSafeUid` (`fetchedItems[0].uid - 1`) y el corte `MAX_EXECUTION_BUDGET_MS` (`40s`) sin adelantar jamás `lastSyncedUid` sobre un UID pendiente.
-  3. **Advertencia Visible en Bandeja (`order_drafts` `status: 'pending'`):**
-     - Todo correo `> 6 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 6MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `autoRejectedReason`) y avanza `lastSyncedUid` para que la cola no vuelva a detenerse.
+  4. **Advertencia Visible en Bandeja Únicamente para `> 20 MB` (`order_drafts` `status: 'pending'`):**
+     - Todo correo `> 20 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 20MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `oversizedBytes`, `autoRejectedReason`) y avanza `lastSyncedUid`.
 - **Criterios de Aceptación:**
-  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
-  - Drenado verificado de la cola represada (`UID 2097+`) en `.env.local` sin congelar `lastSyncedUid`.
+  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
+  - Un correo de `10.85 MB` (`UID 2097`) se descarga sin timeout y entra como borrador normal vía `/api/orders/email-ingest`.
 
 ---
 
@@ -22891,18 +22895,22 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
-### Escenario 628 — Blindaje Anti-Tapón por Correos > 6 MB en Hostinger IMAP Sync & Watchdog (`2026-12-14`)
-- **Estado:** 🟢 IMPLEMENTADO (2026-12-14)
+### Escenario 628 — Ingesta Resiliente de Correos Pesados (hasta 20 MB) y Guarda Anti-Tapón > 20 MB en Hostinger IMAP (`2026-12-14`)
+- **Estado:** 🟡 EN DISEÑO / ACTUALIZANDO CONTRATO (2026-12-14)
 - **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
   - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
+  - **Principio de Negocio (Cero Pedidos Perdidos):** Un correo de 8–18 MB (PDF escaneado o fotos de orden) es un pedido real y **debe ingerirse automáticamente**; únicamente correos extremos `> 20 MB` (límite de Gemini) pueden derivarse a alerta en Webmail.
 - **Reglas de Negocio y Contratos:**
-  1. **Guarda `RFC822.SIZE <= 6 MB` (`MAX_IMAP_MESSAGE_BYTES = 6_000_000`):**
+  1. **Umbral Extremo `MAX_IMAP_MESSAGE_BYTES = 20_000_000` (20 MB):**
      - `fetchNewMessagesFromHostingerImap` (`src/lib/orders/hostingerImapSync.ts`) solicita `UID FETCH ${uid} (RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])` y parsea `RFC822.SIZE` estrictamente del prefijo IMAP anterior a `BODY[HEADER]`.
-     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 6_000_000` antes de descargar `BODY.PEEK[]`, erradicando el bloqueo `Watchdog raw timeout (R10)`.
-  2. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
+     - `fetchRawMessagesByUids` (`src/lib/orders/hostingerImapWatchdog.ts`) aplica la misma guarda `RFC822.SIZE > 20_000_000` antes de descargar `BODY.PEEK[]`.
+  2. **Lectura IMAP O(N) + Timeout Dinámico (`35s`) + Aislamiento de Lote Pesado (`> 3 MB`):**
+     - Acumular chunks TCP en `Buffer[]` (o array de chunks unido al finalizar el comando) evaluando el cierre `\n<tag> (OK|NO|BAD)` únicamente sobre los últimos `512` bytes de cola, evitando re-escanear megabytes con regex en cada paquete.
+     - Cuando `sizeBytes > 3_000_000` (3 MB), usar timeout de **`35_000 ms`** para `BODY.PEEK[]` e **aislar el correo pesado en un ciclo dedicado** (si el lote actual ya trae correos previos en `fetchedItems`, detener el `for` antes del correo pesado sin incluirlo en `lastScannedUid`, para procesarlo solo en la siguiente corrida con todo el presupuesto de `40s`).
+  3. **Arreglo Único Ordenado por `uid` (`fetchedItems`):**
      - `fetchNewMessagesFromHostingerImap` retorna `fetchedItems: Array<HostingerFetchedItem>` (`kind: 'eml' | 'oversized'`) en orden ascendente de `uid`, preservando `preBatchSafeUid` (`fetchedItems[0].uid - 1`) y el corte `MAX_EXECUTION_BUDGET_MS` (`40s`) sin adelantar jamás `lastSyncedUid` sobre un UID pendiente.
-  3. **Advertencia Visible en Bandeja (`order_drafts` `status: 'pending'`):**
-     - Todo correo `> 6 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 6MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `autoRejectedReason`) y avanza `lastSyncedUid` para que la cola no vuelva a detenerse.
+  4. **Advertencia Visible en Bandeja Únicamente para `> 20 MB` (`order_drafts` `status: 'pending'`):**
+     - Todo correo `> 20 MB` omite `BODY.PEEK[]`, inserta en `order_drafts` una alerta visible en la pestaña principal (`status: 'pending'`, asunto `[CORREO > 20MB - REVISAR EN WEBMAIL] ...`, `email_body` con remitente, tamaño en MB, UID e instrucción operativa de descargarlo desde Webmail `pedidos@frufresco.co`, y `extracted_items[0]` con `isMetadata: true`, `ingestChannel: 'channel_3_co'`, `hostingerUid`, `messageId`, `oversizedBytes`, `autoRejectedReason`) y avanza `lastSyncedUid`.
 - **Criterios de Aceptación:**
-  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
-  - Drenado verificado de la cola represada (`UID 2097+`) en `.env.local` sin congelar `lastSyncedUid`.
+  - `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
+  - Un correo de `10.85 MB` (`UID 2097`) se descarga sin timeout y entra como borrador normal vía `/api/orders/email-ingest`.
