@@ -1,0 +1,83 @@
+{
+  "timestamp": "2026-12-11T02:40:49.969Z",
+  "operationalDate": "2026-12-10",
+  "passed": 1,
+  "total": 12,
+  "results": [
+    {
+      "id": "V01",
+      "name": "Bloqueo compra efectivo sin aceptar caja",
+      "ok": false,
+      "detail": "Sin tarjetas visibles"
+    },
+    {
+      "id": "V02",
+      "name": "Aceptar presupuesto de efectivo ($500.000)",
+      "ok": false,
+      "detail": "No apareció botón Aceptar presupuesto"
+    },
+    {
+      "id": "V03",
+      "name": "Compra 100% efectivo y refresco de Saldo",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V04",
+      "name": "Compra parcial en efectivo -> estado partial",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V05",
+      "name": "Segunda compra parcial a crédito sobre misma tarea",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V06",
+      "name": "Sobrecompra (+cantidad) muestra aviso y guarda",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V07",
+      "name": "Compra en unidad alterna (Lb) y PPP",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V08",
+      "name": "Compra a crédito no descuenta Saldo en efectivo",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V09",
+      "name": "Sobregiro en efectivo (> $500.000) muestra alerta",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V12",
+      "name": "Anular compra (voided_at) devuelve saldo/reabre tarea",
+      "ok": false,
+      "detail": "Sin botón Mis Compras"
+    },
+    {
+      "id": "V13",
+      "name": "Protección doble clic en REGISTRAR COMPRA",
+      "ok": false,
+      "detail": "Sin tarjetas"
+    },
+    {
+      "id": "V15",
+      "name": "Integridad final BD + cero errores HTTP/Consola",
+      "ok": true,
+      "detail": "compras_activas=0, voided=0, httpErr=0, consoleErr=0"
+    }
+  ],
+  "findings": [],
+  "consoleErrors": [],
+  "httpErrors": []
+}

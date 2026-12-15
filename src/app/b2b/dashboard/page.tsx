@@ -27,6 +27,7 @@ import B2BCratesTab from '@/components/b2b/B2BCratesTab';
 import B2BProductModal from '@/components/b2b/B2BProductModal';
 import B2BOrderSummaryModal from '@/components/b2b/B2BOrderSummaryModal';
 import B2BAuxModals from '@/components/b2b/B2BAuxModals';
+import { SplitOrderSpecialCloseModal } from '@/components/orders/SplitOrderSpecialCloseModal';
 import './b2bDashboard.css';
 
 export default function B2BDashboard() {
@@ -571,6 +572,11 @@ export default function B2BDashboard() {
                 setPickupNotes={data.setPickupNotes}
                 isSubmittingPickup={data.isSubmittingPickup}
                 onSubmitCratePickup={data.onSubmitCratePickup}
+            />
+            <SplitOrderSpecialCloseModal
+                data={cart.splitSpecialClose}
+                confirmLabel="Entendido"
+                onConfirm={cart.confirmSplitSpecialClose}
             />
         </main>
     );

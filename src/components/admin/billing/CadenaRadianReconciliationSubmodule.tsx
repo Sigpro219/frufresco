@@ -619,14 +619,21 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                     .update({ logistics_data: updatedLogistics })
                     .eq('id', item.orderId);
 
-                // Si ya existe factura en billing_invoices, actualizar el consecutivo oficial
+                // Si ya existe factura en billing_invoices, actualizar el consecutivo oficial y su tupla (prefix, raw)
                 if (existingOrder?.invoice_id && item.cadenaInvoiceNumber) {
+                    const cleanCadenaNum = String(item.cadenaInvoiceNumber).trim();
+                    const numMatch = cleanCadenaNum.match(/^([A-Za-z]+)-(\d+)$/);
+                    const updatePayload: Record<string, any> = {
+                        invoice_number: cleanCadenaNum,
+                        worldoffice_sync_status: 'reconciled_cadena'
+                    };
+                    if (numMatch) {
+                        updatePayload.invoice_prefix = numMatch[1].toUpperCase();
+                        updatePayload.invoice_number_raw = Number(numMatch[2]);
+                    }
                     await supabase
                         .from('billing_invoices')
-                        .update({
-                            invoice_number: item.cadenaInvoiceNumber,
-                            worldoffice_sync_status: 'reconciled_cadena'
-                        })
+                        .update(updatePayload)
                         .eq('id', existingOrder.invoice_id);
                 }
 

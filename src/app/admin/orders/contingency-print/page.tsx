@@ -1010,7 +1010,9 @@ function ContingencyPrintContent() {
             : withoutPickup;
         if (mode !== 'remissions') return base;
         return base.map((o) => {
-            const projected = useLiveNet ? o : projectOrderFromDispatchSnapshot(o, snapshotProductsMap);
+            const projected = (useLiveNet || o?.logistics_data?.requires_remission_reprint === true)
+                ? o
+                : projectOrderFromDispatchSnapshot(o, snapshotProductsMap);
             return {
                 ...projected,
                 order_items: (projected.order_items || []).filter((it: any) => Number(it.quantity || 0) > 0),
@@ -1075,17 +1077,56 @@ function ContingencyPrintContent() {
         scrollToOrder(activePrintOrders[nextIdx].id);
     };
 
+    const clearReprintFlagsForOrders = async (targetOrderIds: string[]) => {
+        if (mode !== 'remissions' || targetOrderIds.length === 0) return;
+        const dirtyIds = orders
+            .filter((o) => targetOrderIds.includes(o.id) && o?.logistics_data?.requires_remission_reprint === true)
+            .map((o) => o.id);
+        if (dirtyIds.length === 0) return;
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            const res = await fetch('/api/orders/clear-reprint-flag', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({ orderIds: dirtyIds }),
+            });
+            if (res.ok) {
+                setOrders((prev) =>
+                    prev.map((o) =>
+                        dirtyIds.includes(o.id)
+                            ? {
+                                  ...o,
+                                  logistics_data: {
+                                      ...(o.logistics_data || {}),
+                                      requires_remission_reprint: false,
+                                  },
+                              }
+                            : o
+                    )
+                );
+            }
+        } catch (err) {
+            console.warn('[ContingencyPrint] Error limpiando bandera de reimpresión:', err);
+        }
+    };
+
     const handlePrintSingleOrder = (orderId: string, orderNum: string, clientName: string) => {
         const el = document.getElementById(`remission-order-${orderId}`);
         if (!el) return;
         const safeClient = clientName.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
-        printViaNewWindow({
+        const win = printViaNewWindow({
             element: el,
             title: `Remision_${orderNum}_${safeClient}`,
             paperSize: 'letter',
             orientation: 'portrait',
             margin: '6mm 8mm'
         });
+        if (win !== null) {
+            void clearReprintFlagsForOrders([orderId]);
+        }
     };
 
     if (loading) {
@@ -1432,6 +1473,11 @@ function ContingencyPrintContent() {
                         docType={mode === 'dispatch' ? 'manifest' : 'contingency'}
                         selectedDate={orders[0]?.delivery_date || selectedDate}
                         containerRef={printDocRef}
+                        onPrintSuccess={() => {
+                            if (mode === 'remissions') {
+                                void clearReprintFlagsForOrders(activePrintOrders.map((o) => o.id));
+                            }
+                        }}
                     />
                     {/* Botón Descargar PDF (Legacy Hidden) */}
                     {false && (
@@ -1477,7 +1523,7 @@ function ContingencyPrintContent() {
                     {/* Botón Imprimir Físico */}
                     <button
                         onClick={() => {
-                            printViaNewWindow({
+                            const win = printViaNewWindow({
                                 element: printDocRef.current,
                                 title: mode === 'dispatch' 
                                     ? `Manifiesto de Ruta - ${orders.length} Paradas`
@@ -1488,6 +1534,9 @@ function ContingencyPrintContent() {
                                 orientation: 'portrait',
                                 margin: mode === 'dispatch' ? '8mm 10mm' : '6mm 8mm'
                             });
+                            if (win !== null && mode === 'remissions') {
+                                void clearReprintFlagsForOrders(activePrintOrders.map((o) => o.id));
+                            }
                         }}
                         style={{
                             display: 'inline-flex',

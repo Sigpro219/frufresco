@@ -17,6 +17,9 @@ import {
   normalizeDateOnly,
 } from '@/lib/orders/deliveryDatePrintGuard';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
+import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
+import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
+import { isOrderInvoiceRequiredForPrint } from '@/lib/orders/printDocRules';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -58,15 +61,15 @@ export async function POST(req: Request) {
 
     // 0. Consultar estado previo de la orden para auditoría y cálculo de diff
     const prevOrderSelectFull = `
-        id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
+        id, sequence_id, created_at, profile_id, type, delivery_date, delivery_slot, shipping_address, admin_notes, special_notes,
         total, subtotal, tax, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, fulfillment_mode, delivery_fee, invoice_id, billing_cut_id,
-        profiles (company_name, contact_name, contact_phone, email, nit),
+        profiles (company_name, contact_name, contact_phone, email, nit, role, allow_off_agreement_purchases, override_parent_off_agreement, parent_id, is_active, logistics_data, document_type, print_invoice, is_corporate_parent),
         order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
       `;
     const prevOrderSelectFallback = `
-        id, sequence_id, created_at, profile_id, delivery_date, delivery_slot, shipping_address,
+        id, sequence_id, created_at, profile_id, type, delivery_date, delivery_slot, shipping_address, admin_notes,
         total, total_weight_kg, purchase_order_number, logistics_data, payment_method, payment_status, status, invoice_id, billing_cut_id,
-        profiles (company_name, contact_name, contact_phone, email, nit),
+        profiles (company_name, contact_name, contact_phone, email, nit, role, allow_off_agreement_purchases, override_parent_off_agreement, parent_id, is_active, logistics_data, document_type, print_invoice, is_corporate_parent),
         order_items (id, product_id, quantity, picked_quantity, unit, unit_price, nickname, variant_label, selected_options, products (name, sku, unit_of_measure))
       `;
 
@@ -199,6 +202,53 @@ export async function POST(req: Request) {
       const existingItems = sanitizedItems.filter((it) => Boolean(it.id));
       const newItems = sanitizedItems.filter((it) => !it.id);
 
+      // Escenario 636 §5: Blindaje de edición contra mezcla $0 o fuera de acuerdo en clientes Solo Convenio
+      if (newItems.length > 0 && previousOrder?.profile_id) {
+        const prevProfile = Array.isArray(previousOrder.profiles) ? previousOrder.profiles[0] : previousOrder.profiles;
+        const prevLog = previousOrder.logistics_data || {};
+        const isB2C = previousOrder.type === 'b2c' || prevProfile?.role === 'b2c_client';
+        const isReplacement = Boolean(prevLog.is_replacement);
+        const isGift = Boolean(prevLog.is_gift_remission) || isGiftRemissionProfile(prevProfile);
+        const isOffAgreementSplit = Boolean(prevLog.is_off_agreement_split);
+        const prevProductIds = new Set(
+          (previousOrder.order_items || []).map((it: any) => String(it.product_id))
+        );
+        const newZeroOffCandidates = newItems.filter(
+          (it: any) =>
+            !prevProductIds.has(String(it.product_id)) &&
+            String(it.product_id) !== STOREFRONT_CRATE_PRODUCT_ID &&
+            Number(it.unit_price || 0) <= 0
+        );
+
+        if (newZeroOffCandidates.length > 0 && !isB2C && !isReplacement && !isGift && !isOffAgreementSplit) {
+          const deliveryStr = String(updates?.delivery_date || previousOrder.delivery_date || '').trim() || new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
+          const pricingRes = await resolveAgreementPricingServer(
+            String(previousOrder.profile_id),
+            deliveryStr,
+            'B2B'
+          );
+          const pricingData = pricingRes?.data;
+          if (pricingRes.status === 200 && (pricingData?.activeAgreement || pricingData?.hasAssignedAgreement)) {
+            if (pricingData?.allowOffAgreementPurchases === false) {
+              return NextResponse.json(
+                {
+                  success: false,
+                  error: 'Acuerdo Cerrado (Solo Convenio): no se permite agregar ítems fuera de acuerdo en $0.',
+                },
+                { status: 400 }
+              );
+            }
+            return NextResponse.json(
+              {
+                success: false,
+                error: 'No se permite mezclar ítems nuevos fuera de acuerdo a $0 dentro de un Pedido A de acuerdo. Crea una Remisión $0 aparte desde Nuevo Pedido.',
+              },
+              { status: 400 }
+            );
+          }
+        }
+      }
+
       if (existingItems.length > 0) {
         const { error: upsertErr } = await supabaseAdmin
           .from('order_items')
@@ -264,10 +314,29 @@ export async function POST(req: Request) {
         )
       : [];
 
+    const prevItemById = new Map<string, any>(
+      ((previousOrder?.order_items as any[]) || []).map((pi: any) => [String(pi.id), pi])
+    );
+    const hasPriceOrAttrItemChanges =
+      (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
+      ((finalItems as any[]) || []).some((fi: any) => {
+        const prev = prevItemById.get(String(fi.id));
+        if (!prev) return true;
+        return (
+          Number(prev.unit_price || 0) !== Number(fi.unit_price || 0) ||
+          String(prev.unit || '') !== String(fi.unit || '') ||
+          String(prev.variant_label || '') !== String(fi.variant_label || '') ||
+          String(prev.nickname || '') !== String(fi.nickname || '')
+        );
+      });
+    const hasAnyItemMutation = postLaunchDiffs.length > 0 || hasPriceOrAttrItemChanges;
+
     let effectiveUpdates: Record<string, any> | null =
       updates && typeof updates === 'object' ? { ...updates } : null;
 
-    if (existingSnapshot && (effectiveUpdates || postLaunchDiffs.length > 0)) {
+    let finalLogisticsData: Record<string, any> = { ...existingLogistics };
+
+    if (existingSnapshot && (effectiveUpdates || hasAnyItemMutation)) {
       const incomingLogistics =
         effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object'
           ? effectiveUpdates.logistics_data
@@ -276,6 +345,13 @@ export async function POST(req: Request) {
         ...existingLogistics,
         ...incomingLogistics,
         dispatch_snapshot: existingSnapshot,
+        ...(existingLogistics.requires_remission_reprint !== undefined
+          ? {
+              requires_remission_reprint: existingLogistics.requires_remission_reprint,
+              requires_remission_reprint_at: existingLogistics.requires_remission_reprint_at ?? null,
+              requires_remission_reprint_reason: existingLogistics.requires_remission_reprint_reason ?? null,
+            }
+          : {}),
       };
 
       if (postLaunchDiffs.length > 0) {
@@ -294,6 +370,18 @@ export async function POST(req: Request) {
         mergedLogistics.post_launch_adjustments = [...prevAdjustments, adjustmentEntry];
       }
 
+      const isFacImpExempt = isOrderInvoiceRequiredForPrint({
+        ...previousOrder,
+        order_items: (finalItems as any[]) || previousOrder?.order_items || [],
+      } as any);
+      if (hasAnyItemMutation && !isFacImpExempt) {
+        mergedLogistics.requires_remission_reprint = true;
+        mergedLogistics.requires_remission_reprint_at = new Date().toISOString();
+        mergedLogistics.requires_remission_reprint_reason =
+          auditLog?.reason || 'Edición posterior a impresión/corte';
+      }
+
+      finalLogisticsData = mergedLogistics;
       effectiveUpdates = {
         ...(effectiveUpdates || {}),
         logistics_data: mergedLogistics,
@@ -552,7 +640,9 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       orderId,
-      items: finalItems || []
+      items: finalItems || [],
+      requiresRemissionReprint: Boolean(finalLogisticsData?.requires_remission_reprint),
+      logistics_data: finalLogisticsData,
     });
 
   } catch (err: any) {

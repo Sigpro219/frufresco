@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { formatBogotaDate } from '@/lib/dateUtils';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 import { 
     OrderStagingInput, 
     allocateStagingSpacesGeographically, 
@@ -267,7 +268,7 @@ export default function ManualDispatchWizardModal({
         const orderById = new Map(selectedOrdersList.map(o => [o.id, o]));
         autoAllocations.forEach(a => {
             const rawOrd = orderById.get(a.order_id);
-            const parentId = rawOrd?.logistics_data?.is_off_agreement_split ? rawOrd?.logistics_data?.parent_order_id : null;
+            const parentId = getSplitParentOrderId(rawOrd?.logistics_data);
             if (parentId && newMap[parentId]) {
                 newMap[a.order_id] = newMap[parentId];
                 newTextMap[a.order_id] = newMap[parentId].join(', ');
@@ -380,7 +381,7 @@ export default function ManualDispatchWizardModal({
 
             for (const oid of orderedIds) {
                 const rawOrd = orderById.get(oid);
-                const parentId = rawOrd?.logistics_data?.is_off_agreement_split ? rawOrd?.logistics_data?.parent_order_id : null;
+                const parentId = getSplitParentOrderId(rawOrd?.logistics_data);
                 if (parentId && newMap[parentId]) {
                     newMap[oid] = newMap[parentId];
                     newTextMap[oid] = newMap[parentId].join(', ');

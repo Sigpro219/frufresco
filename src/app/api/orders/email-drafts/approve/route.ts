@@ -352,7 +352,7 @@ export async function POST(req: Request) {
     }
 
     // 3B. Pedido B Hijo (Remisión $0 fuera de acuerdo) si hubo mezcla
-    let splitOrder: { id: string } | null = null;
+    let splitOrder: { id: string; sequence_id?: number | string | null } | null = null;
     if (shouldSplitAB) {
       const splitTotals = calcTotalsForGroup(offAgreementZeroItems);
       const splitOrderData: Record<string, unknown> = {
@@ -378,7 +378,7 @@ export async function POST(req: Request) {
           is_off_agreement_split: true,
           off_agreement_priced: false,
           unpriced_reason: 'off_agreement',
-          parent_agreement_order_id: newOrder.id,
+          parent_order_id: newOrder.id,
           created_by_id: auth.userId,
           created_by_name: auth.actorName,
           created_by_email: auth.actorEmail,
@@ -389,7 +389,7 @@ export async function POST(req: Request) {
       const { data: spOrder, error: spErr } = await supabaseAdmin
         .from('orders')
         .insert([splitOrderData])
-        .select('id')
+        .select('id, sequence_id')
         .single();
       if (spErr) {
         console.error('[Approve Email Draft] Error inserting split order B:', spErr);
@@ -408,6 +408,18 @@ export async function POST(req: Request) {
         await supabaseAdmin.from('order_items').delete().eq('order_id', newOrder.id);
         await supabaseAdmin.from('orders').delete().eq('id', newOrder.id);
         return NextResponse.json({ error: `Error al guardar ítems de Pedido B: ${spItemsErr.message}` }, { status: 500 });
+      }
+      try {
+        await supabaseAdmin.from('admin_tasks').insert({
+          task_type: 'pricing_adjustment',
+          priority: 'high',
+          status: 'pending',
+          title: `Fijar precio fuera de acuerdo: ${profile.company_name || 'Cliente'} (#${splitOrder?.sequence_id || String(splitOrder?.id).slice(0, 8)})`,
+          description: `Pedido B (Remisión $0) con ${offAgreementZeroItems.length} ítem(s) fuera de acuerdo. Pedido padre #${newOrder.sequence_id || String(newOrder.id).slice(0, 8)}.`,
+          metadata: { order_id: splitOrder?.id, parent_order_id: newOrder.id, client_id: clientId }
+        });
+      } catch (taskErr) {
+        console.warn('[Approve Email Draft] Notice creating admin_task:', taskErr);
       }
     }
 
@@ -476,7 +488,9 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       orderId: newOrder.id,
+      sequenceId: newOrder.sequence_id || null,
       splitOrderId: splitOrder?.id || null,
+      splitSequenceId: splitOrder?.sequence_id || null,
       orderNumber: newOrder.order_number || newOrder.id,
       message: 'Pedido creado exitosamente desde borrador de correo'
     });

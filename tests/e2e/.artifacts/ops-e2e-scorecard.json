@@ -1,10 +1,10 @@
 {
-  "timestamp": "2026-12-09T12:03:53.964Z",
+  "timestamp": "2026-12-11T01:27:39.397Z",
   "baseUrl": "http://localhost:3015",
-  "operationalDate": "2026-12-09",
-  "totalChecks": 15,
-  "passed": 14,
-  "failed": 1,
+  "operationalDate": "2026-12-10",
+  "totalChecks": 18,
+  "passed": 18,
+  "failed": 0,
   "checks": [
     {
       "id": "01-COMPRAS-MOBILE",
@@ -15,14 +15,14 @@
     {
       "id": "FLOW-COMPRAS-01",
       "section": "Compras Botón Registrar",
-      "ok": false,
-      "detail": "Modal abierto sin botón REGISTRAR COMPRA visible"
+      "ok": true,
+      "detail": "REGISTRAR COMPRA oprimido (purchases 7 -> 8)"
     },
     {
       "id": "02-RECOGIDA-MOBILE",
       "section": "Recogida UI",
       "ok": true,
-      "detail": "HTTP=200 390x844 overflow=false theme=true andon=true/true emojis=0 sku=0 err=0"
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
     },
     {
       "id": "FLOW-RECOGIDA-01",
@@ -40,7 +40,7 @@
       "id": "FLOW-RECEPCION-01",
       "section": "Recepción Botón Ingreso",
       "ok": true,
-      "detail": "Validar + botón de recepción oprimido en modal de báscula"
+      "detail": "Validar + Conforme + FINALIZAR RECEPCIÓN oprimido en modal de báscula"
     },
     {
       "id": "04-PICKING-TABLET",
@@ -67,6 +67,18 @@
       "detail": "HTTP=200 1920x1080 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
     },
     {
+      "id": "07-RECTIFICACION-MOBILE",
+      "section": "Rectificación UI",
+      "ok": true,
+      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-RECTIFICACION-01",
+      "section": "Rectificación Certificar Ruta",
+      "ok": true,
+      "detail": "Ruta WLS083 ya en estado completed (idempotente)"
+    },
+    {
       "id": "06-DRIVER-MOBILE",
       "section": "Transporte Driver UI",
       "ok": true,
@@ -79,16 +91,22 @@
       "detail": "Vehículo seleccionado en /ops/driver"
     },
     {
-      "id": "07-RECTIFICACION-MOBILE",
-      "section": "Rectificación UI",
+      "id": "FLOW-DRIVER-POD-01",
+      "section": "Driver Odómetro + LIFO + POD",
       "ok": true,
-      "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+      "detail": "2 parada(s) delivered con POD verificado en BD"
     },
     {
       "id": "08-DEVOLUCIONES-MOBILE",
       "section": "Devoluciones UI",
       "ok": true,
       "detail": "HTTP=200 390x844 overflow=false theme=true andon=false/false emojis=0 sku=0 err=0"
+    },
+    {
+      "id": "FLOW-DEVOLUCIONES-01",
+      "section": "Devoluciones & Arqueo Recaudo",
+      "ok": true,
+      "detail": "2 recaudo(s) ya conciliados en BD (idempotente)"
     },
     {
       "id": "09-PROCESADOS-MOBILE",

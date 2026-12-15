@@ -31,6 +31,7 @@ import { fetchPendingDraftsComplete, fetchDraftsByStatusPage, fetchDraftTabCount
 import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
+import { SplitOrderSpecialCloseModal, type SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
 import {
     matchItemsToTextLines,
     matchItemsToExcelRows,
@@ -2503,6 +2504,21 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     setSelectedOptions(opts);
   };
 
+  const focusDraftSkuByOrigIdx = (origIdx: number, stepOffset: 0 | 1 = 0) => {
+    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('.sku-search-input'));
+    const pos = inputs.findIndex(el => Number(el.dataset.origIdx) === origIdx);
+    const target = pos >= 0 ? inputs[pos + stepOffset] : null;
+    if (target) {
+      target.focus();
+      target.select();
+      const targetOrig = Number(target.dataset.origIdx);
+      if (!isNaN(targetOrig)) scrollToDraftRow(targetOrig);
+    } else if (stepOffset === 1) {
+      const approveBtn = document.getElementById('btn-approve-draft');
+      if (approveBtn) approveBtn.focus();
+    }
+  };
+
   const closeVariantModal = () => {
     const idx = selectedRowForVariant;
     setSelectedProductForVariant(null);
@@ -2510,11 +2526,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     setSelectedRowIdForVariant(null);
     if (idx !== null) {
       setTimeout(() => {
-        const currentInput = productInputRefs.current[idx];
-        if (currentInput) {
-          currentInput.focus();
-          currentInput.select();
-        }
+        focusDraftSkuByOrigIdx(idx, 0);
       }, 80);
     }
   };
@@ -2584,14 +2596,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
     // Auto-focus next row's product input
     setTimeout(() => {
-      const nextInput = productInputRefs.current[idx + 1];
-      if (nextInput) {
-        nextInput.focus();
-        nextInput.select();
-      } else {
-        const approveBtn = document.getElementById('btn-approve-draft');
-        if (approveBtn) approveBtn.focus();
-      }
+      focusDraftSkuByOrigIdx(idx, 1);
     }, 80);
   };
 
@@ -2946,11 +2951,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     ]);
     setTimeout(() => {
       const nextIdx = editableItems.length;
-      const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
-      if (nextInput) {
-        nextInput.focus();
-        scrollToDraftRow(nextIdx);
-      }
+      focusDraftSkuByOrigIdx(nextIdx, 0);
     }, 50);
   };
 
@@ -5869,6 +5870,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
   // --- INVOICE FLOATING APPROVAL MODAL ---
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [splitSpecialClose, setSplitSpecialClose] = useState<SplitSpecialCloseData | null>(null);
   const [paymentMethod, setPaymentMethod] = useState('contra_entrega');
   const [deliverySlot, setDeliverySlot] = useState('AM');
   const [confirmingOrder, setConfirmingOrder] = useState(false);
@@ -5887,6 +5889,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     activeVariantRow,
     actionConfirm,
     deleteConfirm,
+    duplicateMatchConfirm: null as any,
     obsModal,
     rejectModal,
     showShortcuts,
@@ -5910,6 +5913,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       activeVariantRow,
       actionConfirm,
       deleteConfirm,
+      duplicateMatchConfirm,
       obsModal,
       rejectModal,
       showShortcuts,
@@ -5922,7 +5926,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     };
   }, [
     isEditing, focusedRowIndex, products, editableItems, selectedDraft, showConfirmModal,
-    activeEquivalenceRow, activeVariantRow, actionConfirm, deleteConfirm, obsModal,
+    activeEquivalenceRow, activeVariantRow, actionConfirm, deleteConfirm, duplicateMatchConfirm, obsModal,
     rejectModal, showShortcuts, selectedDraftIds, selectedProductForVariant, selectedRowForVariant,
     variantConfigProduct, manageConversionsProduct, customizingModalItem
   ]);
@@ -5964,6 +5968,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         showConfirmModal,
         actionConfirm,
         deleteConfirm,
+        duplicateMatchConfirm,
         obsModal,
         rejectModal,
         showShortcuts,
@@ -5981,11 +5986,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           const rowToFocus = customizingModalItem.rowIndex;
           setCustomizingModalItem(null);
           setTimeout(() => {
-            const currentInput = document.getElementById(`sku-input-${rowToFocus}`) as HTMLInputElement | null;
-            if (currentInput) {
-              currentInput.focus();
-              currentInput.select();
-            }
+            focusDraftSkuByOrigIdx(rowToFocus, 0);
           }, 50);
           return;
         }
@@ -6018,34 +6019,15 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       if (target.tagName === 'SELECT') return;
 
       const isBypassKey = isAltShortcut || e.ctrlKey || e.metaKey || e.key === 'Escape' ||
-        (e.key === 'Enter' && (!!actionConfirm || !!deleteConfirm || !!rejectModal || !!showConfirmModal || !!obsModal)) ||
+        (e.key === 'Enter' && (!!rejectModal || !!showConfirmModal || !!obsModal)) ||
         (e.key === 'Delete' && !isTextInput);
 
       if ((target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') && !isBypassKey) return;
 
-      // Handle Enter key for confirmation modals
+      // Handle Enter key for confirmation modals (nunca para deleteConfirm ni actionConfirm)
       if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         if (target.tagName === 'TEXTAREA') return;
 
-        if (actionConfirm && actionConfirm.isOpen) {
-          e.preventDefault();
-          actionConfirm.onConfirm();
-          setActionConfirm(null);
-          return;
-        }
-        if (deleteConfirm && deleteConfirm.isOpen) {
-          e.preventDefault();
-          if (deleteConfirm.step === 1) {
-            setDeleteConfirm(prev => prev ? { ...prev, step: 2 } : null);
-          } else {
-            const runConfirm = async () => {
-              await deleteConfirm.onConfirmNotify();
-              setDeleteConfirm(null);
-            };
-            runConfirm();
-          }
-          return;
-        }
         if (rejectModal && rejectModal.isOpen) {
           e.preventDefault();
           const confirmBtn = document.getElementById('btn-confirm-reject') as HTMLButtonElement | null;
@@ -6158,6 +6140,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         if (showShortcuts) { setShowShortcuts(false); return; }
         if (actionConfirm) { setActionConfirm(null); return; }
         if (deleteConfirm) { setDeleteConfirm(null); return; }
+        if (duplicateMatchConfirm) { setDuplicateMatchConfirm(null); return; }
         if (obsModal) { setObsModal(null); return; }
         if (rejectModal) { setRejectModal(null); return; }
         if (showConfirmModal) { setShowConfirmModal(false); return; }
@@ -7121,7 +7104,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             is_off_agreement_split: true,
             off_agreement_priced: false,
             unpriced_reason: 'off_agreement',
-            parent_agreement_order_id: order.id
+            parent_order_id: order.id
           }
         };
         const { data: spData, error: spErr } = await supabase
@@ -7302,8 +7285,32 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         }
       }
 
-      showToast(`¡Pedido #${finalOrderNumber} creado exitosamente!`, 'success');
       setShowConfirmModal(false);
+      if (shouldSplitAB || isOnlyOffAgreement) {
+        const agreedLabel = `#${order.sequence_id ? `PED-${order.sequence_id}` : finalOrderNumber}`;
+        const offTarget = shouldSplitAB ? splitOrder : order;
+        const offLabel = `#${offTarget?.sequence_id ? `PED-${offTarget.sequence_id}` : String(offTarget?.id || order.id).slice(0, 8)}`;
+        const prodById = new Map((products || []).map((p: any) => [String(p.id), p]));
+        setSplitSpecialClose({
+          mode: shouldSplitAB ? 'mixed' : 'all_off_agreement',
+          clientName: matchedProfile?.company_name || matchedProfile?.contact_name || selectedDraft?.client_detected_name || 'Cliente Institucional',
+          agreedOrderLabel: shouldSplitAB ? agreedLabel : null,
+          agreedItemsCount: shouldSplitAB ? agreementItemsData.length : 0,
+          offOrderLabel: offLabel,
+          offAgreementItems: unpricedOffAgreementItems.map((itm: any) => {
+            const matched = prodById.get(String(itm.product_id));
+            return {
+              accountingId: matched?.accounting_id ?? null,
+              name: itm._prod_name || matched?.name || 'Producto',
+              quantity: Number(itm.quantity || 0),
+              unit: itm.unit || matched?.unit_of_measure || 'Kg',
+            };
+          }),
+          redirectPath: null,
+        });
+      } else {
+        showToast(`¡Pedido #${finalOrderNumber} creado exitosamente!`, 'success');
+      }
       
       const localDraftUpdated = {
         ...selectedDraft,
@@ -11193,7 +11200,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                               onBlur={(e) => {
                                 if (skipNextSkuBlurRef.current === origIdx) {
                                   skipNextSkuBlurRef.current = null;
-                                  setActiveRowSearchQuery(null);
+                                  setActiveRowSearchQuery(prev => activeDropdownRowIndex === origIdx ? null : prev);
                                   setTimeout(() => {
                                     setActiveDropdownRowIndex(prev => prev === origIdx ? null : prev);
                                   }, 250);
@@ -11207,7 +11214,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                 if (exactProduct && exactProduct.id !== item.matched_product_id) {
                                   selectProduct(exactProduct, origIdx, item.id);
                                 }
-                                setActiveRowSearchQuery(null);
+                                setActiveRowSearchQuery(prev => activeDropdownRowIndex === origIdx ? null : prev);
                                 setTimeout(() => {
                                   setActiveDropdownRowIndex(prev => prev === origIdx ? null : prev);
                                 }, 250);
@@ -11225,13 +11232,22 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
                                 if (e.key === 'Tab') {
                                   const val = e.currentTarget.value;
-                                  const p = (scoredList && scoredList[focusedDropdownItemIndex]) || eligiblePool.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === val) || matchedProd;
+                                  const isUntouchedExisting = activeRowSearchQuery === null && (activeDropdownRowIndex !== origIdx || focusedDropdownItemIndex === 0) && !!matchedProd;
+                                  const p = isUntouchedExisting
+                                    ? matchedProd
+                                    : ((scoredList && scoredList[focusedDropdownItemIndex]) || eligiblePool.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === val) || matchedProd);
                                   if (p) {
                                     e.preventDefault();
+                                    e.stopPropagation();
                                     skipNextSkuBlurRef.current = origIdx;
                                     const updatedRow = (p.id === item.matched_product_id && item._conversionApplied)
                                       ? item
                                       : selectProduct(p, origIdx, item.id);
+                                    if (updatedRow === null) {
+                                      setActiveRowSearchQuery(null);
+                                      setActiveDropdownRowIndex(null);
+                                      return;
+                                    }
                                     if (p.id === item.matched_product_id && !item.isConfirmed) {
                                       setEditableItems(prev => prev.map((it, k) => (item.id ? it.id === item.id : k === origIdx) ? { ...it, isConfirmed: true } : it));
                                     }
@@ -11254,17 +11270,26 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                   }
                                 } else if (e.key === 'Enter') {
                                   e.preventDefault();
+                                  e.stopPropagation();
                                   skipNextSkuBlurRef.current = origIdx;
-                                  const selectedProd = (scoredList && scoredList[focusedDropdownItemIndex]) || eligiblePool.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === e.currentTarget.value) || matchedProd;
+                                  const isUntouchedExisting = activeRowSearchQuery === null && (activeDropdownRowIndex !== origIdx || focusedDropdownItemIndex === 0) && !!matchedProd;
+                                  const selectedProd = isUntouchedExisting
+                                    ? matchedProd
+                                    : ((scoredList && scoredList[focusedDropdownItemIndex]) || eligiblePool.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === e.currentTarget.value) || matchedProd);
+                                  let openedDuplicateModal = false;
                                   if (selectedProd) {
                                     if (selectedProd.id !== item.matched_product_id || !item._conversionApplied) {
-                                      selectProduct(selectedProd, origIdx, item.id);
+                                      const updatedRow = selectProduct(selectedProd, origIdx, item.id);
+                                      if (updatedRow === null) {
+                                        openedDuplicateModal = true;
+                                      }
                                     } else if (!item.isConfirmed) {
                                       setEditableItems(prev => prev.map((it, k) => (item.id ? it.id === item.id : k === origIdx) ? { ...it, isConfirmed: true } : it));
                                     }
                                   }
                                   setActiveRowSearchQuery(null);
                                   setActiveDropdownRowIndex(null);
+                                  if (openedDuplicateModal) return;
                                   const nextVisIdx = visIdx + 1;
                                   const nextInput = document.getElementById(`sku-input-${nextVisIdx}`) as HTMLInputElement | null;
                                   if (nextInput) {
@@ -11387,6 +11412,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                           const updatedRow = (p.id === item.matched_product_id && item._conversionApplied)
                                             ? item
                                             : selectProduct(p, origIdx, item.id);
+                                          if (updatedRow === null) {
+                                            setActiveRowSearchQuery(null);
+                                            setActiveDropdownRowIndex(null);
+                                            return;
+                                          }
                                           if (p.id === item.matched_product_id && !item.isConfirmed) {
                                             setEditableItems(prev => prev.map((it, k) => (item.id ? it.id === item.id : k === origIdx) ? { ...it, isConfirmed: true } : it));
                                           }
@@ -11613,8 +11643,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                                     setTimeout(() => {
                                       input.setSelectionRange(start + 1, start + 1);
                                     }, 10);
+                                  } else if (e.key === 'Tab') {
+                                    e.stopPropagation();
                                   } else if (e.key === 'Enter') {
                                     e.preventDefault();
+                                    e.stopPropagation();
                                     skipNextQtyBlurRef.current = item.id || origIdx;
                                     const rawVal = e.currentTarget.value;
                                     const parsed = parseQuantity(rawVal);
@@ -15469,6 +15502,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                           e.preventDefault();
+                          e.stopPropagation();
                           let nextEl: HTMLElement | null = null;
                           for (let k = index + 1; k < normalizedOptionsConfig.length; k++) {
                             const el = document.getElementById(`modal-opt-select-${k}`);
@@ -15575,12 +15609,14 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                     onKeyDown={(e) => {
                       if (e.key === 'Enter') {
                         e.preventDefault();
+                        e.stopPropagation();
                         const evaluated = evaluateMathExpression(quantity);
                         const finalVal = evaluated > 0 ? String(evaluated).replace('.', ',') : (quantity || '1');
                         setCustomizingModalItem(prev => prev ? { ...prev, quantity: finalVal } : null);
                         saveCustomizingModal();
                       } else if (e.key === 'Tab' && !e.shiftKey) {
                         e.preventDefault();
+                        e.stopPropagation();
                         const evaluated = evaluateMathExpression(quantity);
                         const finalVal = evaluated > 0 ? String(evaluated).replace('.', ',') : (quantity || '1');
                         setCustomizingModalItem(prev => prev ? { ...prev, quantity: finalVal } : null);
@@ -15588,6 +15624,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         if (confirmBtn) confirmBtn.focus();
                       } else if (e.key === 'Tab' && e.shiftKey) {
                         e.preventDefault();
+                        e.stopPropagation();
                         let prevEl: HTMLElement | null = null;
                         for (let k = (normalizedOptionsConfig?.length || 0) - 1; k >= 0; k--) {
                           const el = document.getElementById(`modal-opt-select-${k}`);
@@ -15750,11 +15787,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                     const rowToFocus = customizingModalItem.rowIndex;
                     setCustomizingModalItem(null);
                     setTimeout(() => {
-                      const currentInput = document.getElementById(`sku-input-${rowToFocus}`) as HTMLInputElement | null;
-                      if (currentInput) {
-                        currentInput.focus();
-                        currentInput.select();
-                      }
+                      focusDraftSkuByOrigIdx(rowToFocus, 0);
                     }, 50);
                   }}
                   style={{
@@ -15782,9 +15815,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
+                      e.stopPropagation();
                       saveCustomizingModal();
                     } else if (e.key === 'Tab' && !e.shiftKey) {
                       e.preventDefault();
+                      e.stopPropagation();
                       const firstSel = document.getElementById('modal-opt-select-0');
                       if (firstSel) {
                         firstSel.focus();
@@ -16508,6 +16543,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           </div>
         </div>
       )}
+      <SplitOrderSpecialCloseModal
+        data={splitSpecialClose}
+        confirmLabel="Entendido"
+        onConfirm={() => setSplitSpecialClose(null)}
+      />
     </div>
   );
 }

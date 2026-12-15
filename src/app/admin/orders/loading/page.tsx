@@ -8,7 +8,8 @@ import { computeLineWeightKg, isKgUnitName } from '@/lib/orders/unitConversionEn
 import { detectDuplicateOrders, DuplicateCollision } from '@/lib/orderDuplicates';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
-import { ShieldAlert, Loader2 } from 'lucide-react';
+import { ShieldAlert, Loader2, Link2 } from 'lucide-react';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 import EmailDraftsModule from '@/components/EmailDraftsModule';
 import EmailOutboxModule from '@/components/EmailOutboxModule';
 import FrequencyRadarDrawer from '@/components/orders/FrequencyRadarDrawer';
@@ -523,6 +524,55 @@ function OrderLoadingContent() {
     // Modal States
     const [selectedOrder, setSelectedOrder] = useState<any>(null);
     const [printGuardOrder, setPrintGuardOrder] = useState<DeliveryDatePrintGuardOrder | null>(null);
+
+    const { splitChildrenByParentId, splitParentByOrderId } = useMemo(() => {
+        const childrenMap = new Map<string, any[]>();
+        const parentMap = new Map<string, any>();
+        const byId = new Map<string, any>(orders.map((o: any) => [String(o.id), o]));
+        orders.forEach((o: any) => {
+            if (o?.status === 'cancelled') return;
+            const parentId = getSplitParentOrderId(o?.logistics_data);
+            if (!parentId) return;
+            const list = childrenMap.get(parentId) || [];
+            list.push(o);
+            childrenMap.set(parentId, list);
+            const pObj = byId.get(parentId);
+            if (pObj) {
+                parentMap.set(String(o.id), pObj);
+            }
+        });
+        return { splitChildrenByParentId: childrenMap, splitParentByOrderId: parentMap };
+    }, [orders]);
+
+    const confirmMissingSplitSiblings = useCallback(
+        (targetOrders: any[]): boolean => {
+            if (!Array.isArray(targetOrders) || targetOrders.length === 0) return true;
+            const targetIds = new Set(targetOrders.map((o: any) => String(o.id)));
+            const missingPairs: string[] = [];
+            targetOrders.forEach((parent: any) => {
+                const children = splitChildrenByParentId.get(String(parent.id)) || [];
+                const activeMissing = children.filter(
+                    (c: any) =>
+                        c.status !== 'cancelled' &&
+                        !c.logistics_data?.off_agreement_priced &&
+                        !targetIds.has(String(c.id))
+                );
+                if (activeMissing.length > 0) {
+                    const pLabel = parent.sequence_id ? `#${parent.sequence_id}` : `#${String(parent.id).slice(0, 8)}`;
+                    const cLabels = activeMissing
+                        .map((c: any) => (c.sequence_id ? `#${c.sequence_id}` : `#${String(c.id).slice(0, 8)}`))
+                        .join(', ');
+                    missingPairs.push(`${pLabel} -> Remisión $0 (${cLabels})`);
+                }
+            });
+            if (missingPairs.length === 0) return true;
+            return window.confirm(
+                `Atención: Hay Remisión(es) $0 hermana(s) pendiente(s) por incluir para la misma sede/fecha:\n\n• ${missingPairs.join('\n• ')}\n\n¿Deseas continuar sin incluirla(s)?`
+            );
+        },
+        [splitChildrenByParentId]
+    );
+
     const handlePrintSingleRemission = useCallback(
         (ord: {
             id?: string;
@@ -531,6 +581,7 @@ function OrderLoadingContent() {
             status?: string | null;
             invoice_id?: string | null;
             billing_cut_id?: string | null;
+            logistics_data?: any;
             profiles?: { company_name?: string | null; contact_name?: string | null } | null;
         } | null | undefined) => {
             if (!ord?.id) return;
@@ -543,9 +594,13 @@ function OrderLoadingContent() {
                 });
                 return;
             }
-            window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${ord.id}`, '_blank', 'noopener,noreferrer');
+            if (ord?.id && !confirmMissingSplitSiblings([ord])) {
+                return;
+            }
+            const liveParam = ord?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : '';
+            window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${ord.id}${liveParam}`, '_blank', 'noopener,noreferrer');
         },
-        []
+        [confirmMissingSplitSiblings]
     );
     const [orderItems, setOrderItems] = useState<any[]>([]);
     const [cancelledOrderItems, setCancelledOrderItems] = useState<any[]>([]);
@@ -1686,19 +1741,27 @@ function OrderLoadingContent() {
             }));
             setOrderItems(updatedItems);
 
+            const serverLogistics = result.logistics_data || updatedLogistics;
             const updatedOrder = {
                 ...selectedOrder,
                 total: 0,
                 subtotal: 0,
                 tax: 0,
                 admin_notes: updatedNotes,
-                logistics_data: updatedLogistics
+                logistics_data: serverLogistics
             };
             setSelectedOrder(updatedOrder);
             setOrders(prev => prev.map(o => o.id === selectedOrder.id ? { ...o, ...updatedOrder } : o));
 
             setIsReplacementModalOpen(false);
-            if (typeof window !== 'undefined' && (window as any).showToast) {
+            if (result.requiresRemissionReprint) {
+                const wantsReprint = window.confirm(
+                    '⚠️ ATENCIÓN: La remisión de este pedido ya había sido impresa anteriormente.\n\nPara evitar que salga desactualizada en bodega, debes REIMPRIMIRLA ahora.\n\n¿Deseas abrir la remisión actualizada para reimprimir?'
+                );
+                if (wantsReprint) {
+                    window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}&useLiveNet=1`, '_blank', 'noopener,noreferrer');
+                }
+            } else if (typeof window !== 'undefined' && (window as any).showToast) {
                 (window as any).showToast('¡Pedido reclasificado con éxito a Reposición en Garantía ($0 COP)!', 'success');
             } else {
                 alert('¡Pedido reclasificado con éxito a Reposición en Garantía ($0 COP)!');
@@ -3462,6 +3525,7 @@ useEffect(() => {
                     subtotal: currentSubtotal,
                     tax: currentTax,
                 };
+            const serverLogistics = result.logistics_data || updatedLogisticsData;
             setOrders(orders.map(o => o.id === selectedOrder.id ? { 
                 ...o, 
                 status: editStatus, 
@@ -3473,7 +3537,7 @@ useEffect(() => {
                 purchase_order_number: effectivePoNumber,
                 ...preservedTotals,
                 admin_notes: updatedAdminNotes,
-                logistics_data: updatedLogisticsData
+                logistics_data: serverLogistics
             } : o));
             
             setSelectedOrder({ 
@@ -3487,11 +3551,20 @@ useEffect(() => {
                 purchase_order_number: effectivePoNumber,
                 ...preservedTotals,
                 admin_notes: updatedAdminNotes,
-                logistics_data: updatedLogisticsData
+                logistics_data: serverLogistics
             });
             
             setEditMode(false);
-            alert('Pedido actualizado correctamente');
+            if (result.requiresRemissionReprint) {
+                const wantsReprint = window.confirm(
+                    '⚠️ ATENCIÓN: La remisión de este pedido ya había sido impresa anteriormente.\n\nPara evitar que salga incompleta o desactualizada en bodega, debes REIMPRIMIRLA ahora.\n\n¿Deseas abrir la remisión actualizada para reimprimir?'
+                );
+                if (wantsReprint) {
+                    window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}&useLiveNet=1`, '_blank', 'noopener,noreferrer');
+                }
+            } else {
+                alert('Pedido actualizado correctamente');
+            }
         } catch (err: any) {
             console.error('Error crítico actualizando pedido:', err);
             alert(`Error al actualizar el pedido: ${err.message || 'Error desconocido'}`);
@@ -3696,6 +3769,9 @@ useEffect(() => {
         if (selectedOrders.size === 0) return null;
         
         const selectedList = orders.filter(o => selectedOrders.has(o.id));
+        if (!skipNativeConfirm && !confirmMissingSplitSiblings(selectedList)) {
+            return null;
+        }
         if (targetStatus === 'para_compra') {
             if (!inventoryGateStatus) {
                 alert('Verificando estado de cierre de inventario. Espera un momento e intenta de nuevo.');
@@ -5055,11 +5131,27 @@ useEffect(() => {
 
                         {/* Imprimir Remisiones Universales (Apto para pendientes + aprobados mixtos) */}
                         <a
-                            href={selectedOrders.size > 0
-                                ? `/admin/orders/contingency-print?mode=remissions&orderIds=${Array.from(selectedOrders).join(',')}&date=${/^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : getBogotaDateString()}`
-                                : `/admin/orders/contingency-print?mode=remissions&date=${/^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : getBogotaDateString()}`}
+                            href={(() => {
+                                const dateParam = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : getBogotaDateString();
+                                const targetList = selectedOrders.size > 0
+                                    ? orders.filter(o => selectedOrders.has(o.id))
+                                    : filteredOrders;
+                                const anyReprint = targetList.some(o => o?.logistics_data?.requires_remission_reprint === true);
+                                const liveParam = anyReprint ? '&useLiveNet=1' : '';
+                                return selectedOrders.size > 0
+                                    ? `/admin/orders/contingency-print?mode=remissions&orderIds=${Array.from(selectedOrders).join(',')}&date=${dateParam}${liveParam}`
+                                    : `/admin/orders/contingency-print?mode=remissions&date=${dateParam}${liveParam}`;
+                            })()}
                             target="_blank"
                             rel="noreferrer"
+                            onClick={(e) => {
+                                const targetList = selectedOrders.size > 0
+                                    ? orders.filter(o => selectedOrders.has(o.id))
+                                    : filteredOrders;
+                                if (!confirmMissingSplitSiblings(targetList)) {
+                                    e.preventDefault();
+                                }
+                            }}
                             style={{
                                 display: 'inline-flex',
                                 alignItems: 'center',
@@ -5700,6 +5792,80 @@ useEffect(() => {
                                                                             }
                                                                             return null;
                                                                         })()}
+                                                                        {(() => {
+                                                                            const sChildren = splitChildrenByParentId.get(String(order.id)) || [];
+                                                                            const sParent = splitParentByOrderId.get(String(order.id));
+                                                                            if (sChildren.length === 0 && !sParent) return null;
+                                                                            if (sParent) {
+                                                                                const pLabel = sParent.sequence_id ? `#${sParent.sequence_id}` : `#${String(sParent.id).slice(0, 8)}`;
+                                                                                return (
+                                                                                    <span
+                                                                                        title={`Remisión $0 fuera de acuerdo vinculada al Pedido Padre ${pLabel}`}
+                                                                                        style={{
+                                                                                            backgroundColor: '#FFFBEB',
+                                                                                            color: '#B45309',
+                                                                                            border: '1.2px solid #FCD34D',
+                                                                                            borderRadius: '5px',
+                                                                                            padding: '1px 6px',
+                                                                                            fontSize: '0.64rem',
+                                                                                            fontWeight: '900',
+                                                                                            display: 'inline-flex',
+                                                                                            alignItems: 'center',
+                                                                                            gap: '3px',
+                                                                                        }}
+                                                                                    >
+                                                                                        <Link2 size={9} strokeWidth={2.5} />
+                                                                                        <span>HIJO $0 DE {pLabel}</span>
+                                                                                    </span>
+                                                                                );
+                                                                            }
+                                                                            const cLabels = sChildren.map((c: any) => (c.sequence_id ? `#${c.sequence_id}` : `#${String(c.id).slice(0, 8)}`)).join(', ');
+                                                                            return (
+                                                                                <span
+                                                                                    title={`Este pedido tiene Remisión $0 hermana fuera de acuerdo (${cLabels})`}
+                                                                                    style={{
+                                                                                        backgroundColor: '#FEF3C7',
+                                                                                        color: '#92400E',
+                                                                                        border: '1.2px solid #F59E0B',
+                                                                                        borderRadius: '5px',
+                                                                                        padding: '1px 6px',
+                                                                                        fontSize: '0.64rem',
+                                                                                        fontWeight: '900',
+                                                                                        display: 'inline-flex',
+                                                                                        alignItems: 'center',
+                                                                                        gap: '3px',
+                                                                                    }}
+                                                                                >
+                                                                                    <Link2 size={9} strokeWidth={2.5} />
+                                                                                    <span>INCLUYE REM. $0 ({cLabels})</span>
+                                                                                </span>
+                                                                            );
+                                                                        })()}
+                                                                        {order.logistics_data?.requires_remission_reprint === true && order.status !== 'cancelled' && (
+                                                                            <a
+                                                                                href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}&useLiveNet=1`}
+                                                                                target="_blank"
+                                                                                rel="noreferrer"
+                                                                                onClick={(e) => e.stopPropagation()}
+                                                                                title="Este pedido fue editado después de imprimir la remisión. Haz clic para reimprimir la versión actualizada."
+                                                                                style={{
+                                                                                    backgroundColor: '#FEF2F2',
+                                                                                    color: '#B91C1C',
+                                                                                    border: '1.4px solid #EF4444',
+                                                                                    borderRadius: '5px',
+                                                                                    padding: '1px 6px',
+                                                                                    fontSize: '0.64rem',
+                                                                                    fontWeight: '900',
+                                                                                    display: 'inline-flex',
+                                                                                    alignItems: 'center',
+                                                                                    gap: '3px',
+                                                                                    textDecoration: 'none',
+                                                                                }}
+                                                                            >
+                                                                                <AlertTriangle size={9} strokeWidth={2.5} />
+                                                                                <span>REIMPRIMIR REMISIÓN</span>
+                                                                            </a>
+                                                                        )}
                                                                     </div>
                                                                 </div>
                                                             );
@@ -5838,6 +6004,9 @@ useEffect(() => {
                                         onClick={() => handleOrderClick(order)} 
                                         duplicateInfo={duplicatesMap.get(order.id)}
                                         onPrintRemission={handlePrintSingleRemission}
+                                        splitChildren={splitChildrenByParentId.get(String(order.id))}
+                                        splitParent={splitParentByOrderId.get(String(order.id))}
+                                        onCheckSplitSibling={() => confirmMissingSplitSiblings([order])}
                                     />
                                 ))}
                             </div>
@@ -7001,7 +7170,7 @@ useEffect(() => {
                                     {/* Right Actions & Close */}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                                         <a
-                                            href={`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}`}
+                                            href={`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}${selectedOrder?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
                                             target="_blank"
                                             rel="noreferrer"
                                             onClick={(e) => {
@@ -10237,7 +10406,7 @@ function KPICard({ title, value, icon, color, subtitle, onClick, active = false 
     );
 }
 
-function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, onPrintRemission }: any) {
+function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, onPrintRemission, splitChildren, splitParent, onCheckSplitSibling }: any) {
     const isB2B = order.type?.startsWith('b2b') || order.profiles?.role === 'b2b_client';
     const friendlyId = getFriendlyOrderId(order);
     const isSameDay = Boolean(order.is_same_day || order.logistics_data?.is_same_day || order.admin_notes?.includes('SAME-DAY'));
@@ -10404,6 +10573,79 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                                     );
                                 })()}
                                 {(() => {
+                                    const sChildren = Array.isArray(splitChildren) ? splitChildren : [];
+                                    if (sChildren.length === 0 && !splitParent) return null;
+                                    if (splitParent) {
+                                        const pLabel = splitParent.sequence_id ? `#${splitParent.sequence_id}` : `#${String(splitParent.id).slice(0, 8)}`;
+                                        return (
+                                            <span
+                                                title={`Remisión $0 fuera de acuerdo vinculada al Pedido Padre ${pLabel}`}
+                                                style={{
+                                                    backgroundColor: '#FFFBEB',
+                                                    color: '#B45309',
+                                                    border: '1.2px solid #FCD34D',
+                                                    borderRadius: '5px',
+                                                    padding: '1px 6px',
+                                                    fontSize: '0.66rem',
+                                                    fontWeight: '900',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '3px',
+                                                }}
+                                            >
+                                                <Link2 size={10} strokeWidth={2.5} />
+                                                <span>HIJO $0 DE {pLabel}</span>
+                                            </span>
+                                        );
+                                    }
+                                    const cLabels = sChildren.map((c: any) => (c.sequence_id ? `#${c.sequence_id}` : `#${String(c.id).slice(0, 8)}`)).join(', ');
+                                    return (
+                                        <span
+                                            title={`Incluye Remisión $0 hermana fuera de acuerdo (${cLabels})`}
+                                            style={{
+                                                backgroundColor: '#FEF3C7',
+                                                color: '#92400E',
+                                                border: '1.2px solid #F59E0B',
+                                                borderRadius: '5px',
+                                                padding: '1px 6px',
+                                                fontSize: '0.66rem',
+                                                fontWeight: '900',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '3px',
+                                            }}
+                                        >
+                                            <Link2 size={10} strokeWidth={2.5} />
+                                            <span>INCLUYE REM. $0 ({cLabels})</span>
+                                        </span>
+                                    );
+                                })()}
+                                {order.logistics_data?.requires_remission_reprint === true && order.status !== 'cancelled' && (
+                                    <a
+                                        href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}&useLiveNet=1`}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        title="Este pedido fue editado después de imprimir la remisión. Haz clic para reimprimir la versión actualizada."
+                                        style={{
+                                            backgroundColor: '#FEF2F2',
+                                            color: '#B91C1C',
+                                            border: '1.4px solid #EF4444',
+                                            borderRadius: '5px',
+                                            padding: '1px 6px',
+                                            fontSize: '0.66rem',
+                                            fontWeight: '900',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '3px',
+                                            textDecoration: 'none',
+                                        }}
+                                    >
+                                        <AlertTriangle size={10} strokeWidth={2.5} />
+                                        <span>REIMPRIMIR REMISIÓN</span>
+                                    </a>
+                                )}
+                                {(() => {
                                     const proc = getOrderProcurementReferences(order);
                                     if (proc.status === 'none') return null;
                                     return (
@@ -10513,7 +10755,7 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                                 <Zap size={11} /> Desacoplado de ruta masiva
                             </span>
                             <a
-                                href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}`}
+                                href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}${order?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
                                 target="_blank"
                                 rel="noreferrer"
                                 onClick={(e) => {
@@ -10524,6 +10766,10 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                                     ) {
                                         e.preventDefault();
                                         onPrintRemission(order);
+                                        return;
+                                    }
+                                    if (onCheckSplitSibling && !onCheckSplitSibling()) {
+                                        e.preventDefault();
                                     }
                                 }}
                                 style={{

@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
-import { diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
     getFriendlyOrderId,
     formatStructuredSpecification,
@@ -3137,113 +3137,58 @@ export default function BillingDashboard() {
                 if (updateOrdersErr) throw updateOrdersErr;
             }
 
-            // Atomic Re-Read for execution (Goldfish Safeguard 2)
-            const { data: execSettings } = await supabase
-                .from('app_settings')
-                .select('key, value')
-                .in('key', ['billing_invoice_next_number', 'billing_nc_next_number']);
-            
-            let execInvoiceNext = invoiceNextNumber;
-            let execNcNext = ncNextNumber;
-            execSettings?.forEach(s => {
-                if (s.key === 'billing_invoice_next_number' && s.value) execInvoiceNext = Number(s.value);
-                if (s.key === 'billing_nc_next_number' && s.value) execNcNext = Number(s.value);
-            });
+            // 3. Emisión contigua atómica vía PostgreSQL RPC (Escenario 629: Cero-Vacíos bajo pg_advisory_xact_lock)
+            const buildPaymentMeta = (orderObj: any, profOverride?: any) => {
+                const prof = profOverride || orderObj?.profile || (Array.isArray(orderObj?.profiles) ? orderObj.profiles[0] : orderObj?.profiles);
+                const parentProf = Array.isArray(prof?.parent) ? prof.parent[0] : prof?.parent;
+                const isB2B = prof?.role === 'b2b_client' || orderObj?.type === 'b2b' || !!prof?.parent_id;
+                const rawDays = prof?.payment_days ?? parentProf?.payment_days;
+                const creditDays = typeof rawDays === 'number' && !Number.isNaN(rawDays) ? rawDays : (isB2B ? 30 : 0);
+                const ordMethod = String(orderObj?.payment_method || '').toLowerCase();
+                const ordPayStatus = String(orderObj?.payment_status || '').toLowerCase();
+                const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
+                    && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
+                    && !orderObj?.wompi_transaction_id;
+                return {
+                    payment_status: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
+                    due_date: addBogotaDays(getBogotaDateString(), creditDays)
+                };
+            };
 
-            // Poka-Yoke Anti-Colisión: Verificar si algún número ya existe en billing_invoices
-            const candidateNumbers = previewOrders.map((_, idx) => `${isNcSlot ? ncPrefix : invoicePrefix}-${(isNcSlot ? execNcNext : execInvoiceNext) + idx}`);
-            const { data: collisions } = await supabase
-                .from('billing_invoices')
-                .select('invoice_number')
-                .in('invoice_number', candidateNumbers);
-
-            if (collisions && collisions.length > 0) {
-                const activePrefix = isNcSlot ? ncPrefix : invoicePrefix;
-                const { data: allExisting } = await supabase
-                    .from('billing_invoices')
-                    .select('invoice_number')
-                    .ilike('invoice_number', `${activePrefix}-%`);
-                let maxFound = isNcSlot ? execNcNext : execInvoiceNext;
-                (allExisting || []).forEach(row => {
-                    const match = String(row.invoice_number).match(/(\d+)$/);
-                    if (match) {
-                        const parsed = parseInt(match[1], 10);
-                        if (parsed >= maxFound) maxFound = parsed + 1;
-                    }
-                });
-                if (isNcSlot) {
-                    execNcNext = maxFound;
-                } else {
-                    execInvoiceNext = maxFound;
-                }
-            }
-
-            // 3. Create billing_invoices records (IVA por ítem desde motor, jamás profiles.iva_responsible)
-            const invoicesToInsert = previewOrders.map((o, idx) => {
+            const rpcItems = previewOrders.map((o) => {
                 const total = round2(o.netTotal);
                 const totalBase = round2(o.netSubtotal ?? total);
                 const totalTax = round2(o.netTax ?? Math.max(0, total - totalBase));
-
-                const isB2B = o.profile?.role === 'b2b_client' || o.type === 'b2b' || !!o.profile?.parent_id;
-                const creditDays = o.profile?.payment_days || (isB2B ? 30 : 0);
-                const dueDate = new Date();
-                dueDate.setDate(dueDate.getDate() + creditDays);
-
-                const numRaw = (isNcSlot ? execNcNext : execInvoiceNext) + idx;
-                const prefix = isNcSlot ? ncPrefix : invoicePrefix;
-                const formattedInvNum = `${prefix}-${numRaw}`;
                 const primaryFv = isNcSlot ? pickPrimaryFvInvoice(o.billing_invoices || []) : null;
-
-                const ordMethod = String(o.payment_method || '').toLowerCase();
-                const ordPayStatus = String(o.payment_status || '').toLowerCase();
-                const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
-                    && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
-                    && !o.wompi_transaction_id;
+                const payMeta = buildPaymentMeta(o);
 
                 return {
                     order_id: o.id,
-                    cut_id: newCut.id,
-                    invoice_number: formattedInvNum,
-                    invoice_prefix: prefix,
-                    invoice_number_raw: numRaw,
-                    is_credit_note: isNcSlot,
                     parent_invoice_id: primaryFv?.id ?? null,
                     total_base: totalBase,
                     total_tax: totalTax,
                     total_final: total,
-                    status: 'pending',
-                    payment_status: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
-                    due_date: getBogotaDateString(dueDate)
+                    payment_status: payMeta.payment_status,
+                    due_date: payMeta.due_date
                 };
             });
 
-            let { data: createdInvoices, error: invErr } = await supabase
-                .from('billing_invoices')
-                .insert(invoicesToInsert)
-                .select();
-
-            // Poka-Yoke Schema Resilience: Fallback to base columns if extended columns are not yet in PostgREST cache
-            if (invErr && /column|schema cache/i.test(invErr.message || '')) {
-                const fallbackInvoices = invoicesToInsert.map(inv => ({
-                    order_id: inv.order_id,
-                    cut_id: inv.cut_id,
-                    invoice_number: inv.invoice_number,
-                    total_base: inv.total_base,
-                    total_tax: inv.total_tax,
-                    total_final: inv.total_final,
-                    is_credit_note: inv.is_credit_note,
-                    parent_invoice_id: inv.parent_invoice_id,
-                    status: inv.status
-                }));
-                const fallbackRes = await supabase
-                    .from('billing_invoices')
-                    .insert(fallbackInvoices)
-                    .select();
-                createdInvoices = fallbackRes.data;
-                invErr = fallbackRes.error;
-            }
+            const { data: rpcEmitData, error: invErr } = await supabase.rpc('emit_billing_invoices_batch', {
+                p_cut_id: newCut.id,
+                p_is_credit_note: isNcSlot,
+                p_prefix: isNcSlot ? ncPrefix : invoicePrefix,
+                p_items: rpcItems
+            });
 
             if (invErr) throw invErr;
+
+            const createdInvoices = (rpcEmitData?.invoices || []) as Array<{
+                id: string;
+                order_id: string;
+                invoice_number: string;
+                invoice_prefix: string;
+                invoice_number_raw: number;
+            }>;
 
             // 4. Update orders.invoice_id (only for FV) OR stamp credit_note_number on approved returns (for ADJ)
             if (createdInvoices) {
@@ -3279,30 +3224,25 @@ export default function BillingDashboard() {
                 }
             }
 
-            // 5. Advance global sequence in app_settings (COM-29 - Goldfish Safeguard 2)
-            const newNextNumber = (isNcSlot ? execNcNext : execInvoiceNext) + previewOrders.length;
-            const keyToUpdate = isNcSlot ? 'billing_nc_next_number' : 'billing_invoice_next_number';
-
-            await supabase
-                .from('app_settings')
-                .upsert({
-                    key: keyToUpdate,
-                    value: String(newNextNumber),
-                    updated_at: new Date().toISOString()
-                });
-
-            if (isNcSlot) {
-                setNcNextNumber(newNextNumber);
-            } else {
-                setInvoiceNextNumber(newNextNumber);
+            // 5. Sincronizar estado UI con consecutivo avanzado atómicamente por el RPC
+            const newNextNumber = Number(rpcEmitData?.next_num || 0);
+            if (newNextNumber > 0) {
+                if (isNcSlot) {
+                    setNcNextNumber(newNextNumber);
+                } else {
+                    setInvoiceNextNumber(newNextNumber);
+                }
             }
+
+            const firstEmitted = createdInvoices[0]?.invoice_number || previewOrders[0]?.projectedInvoiceNumber;
+            const lastEmitted = createdInvoices[createdInvoices.length - 1]?.invoice_number || previewOrders[previewOrders.length - 1]?.projectedInvoiceNumber;
 
             showToast({
                 type: 'success',
                 title: `¡Corte ${previewSlot} Generado con Éxito!`,
                 message: isNcSlot
-                    ? `${previewOrders.length} Notas Crédito emitidas (Rango: ${previewOrders[0]?.projectedInvoiceNumber} al ${previewOrders[previewOrders.length - 1]?.projectedInvoiceNumber}).`
-                    : `${previewOrders.length} facturas emitidas (Rango: ${previewOrders[0]?.projectedInvoiceNumber} al ${previewOrders[previewOrders.length - 1]?.projectedInvoiceNumber}).`
+                    ? `${previewOrders.length} Notas Crédito emitidas (Rango: ${firstEmitted} al ${lastEmitted}).`
+                    : `${previewOrders.length} facturas emitidas (Rango: ${firstEmitted} al ${lastEmitted}).`
             });
             setIsPreviewModalOpen(false);
             setPreviewCutPokaYokeError(null);
@@ -4012,40 +3952,25 @@ export default function BillingDashboard() {
                 .eq('id', cutId);
             if (delCutErr) throw delCutErr;
 
-            // 5. Rebobinado seguro de consecutivos DIAN (ÚLTIMO paso fiscal tras eliminar facturas y corte)
-            const settingKey = isNcSlot ? 'billing_nc_next_number' : 'billing_invoice_next_number';
+            // 5. Rebobinado seguro de consecutivos DIAN vía RPC bajo lock transaccional
             let wasRewound = false;
             let minRewound = 0;
 
             if (rawNumbers.length > 0) {
-                const { data: currentSeqData, error: seqErr } = await supabase
-                    .from('app_settings')
-                    .select('value')
-                    .eq('key', settingKey)
-                    .single();
-                if (seqErr) {
-                    console.warn('No se pudo leer consecutivo DIAN para rebobinar:', seqErr);
-                } else {
-                    const currentNextNum = Number(currentSeqData?.value || 0);
-                    if (maxRaw + 1 === currentNextNum) {
-                        const { error: upsertErr } = await supabase
-                            .from('app_settings')
-                            .upsert({
-                                key: settingKey,
-                                value: String(minRaw),
-                                updated_at: new Date().toISOString()
-                            });
-                        if (upsertErr) {
-                            console.warn('Error rebobinando consecutivo DIAN en app_settings:', upsertErr);
-                        } else {
-                            wasRewound = true;
-                            minRewound = minRaw;
-                            if (isNcSlot) {
-                                setNcNextNumber(minRaw);
-                            } else {
-                                setInvoiceNextNumber(minRaw);
-                            }
-                        }
+                const { data: rewindData, error: rewindErr } = await supabase.rpc('rewind_billing_sequence_on_cut_delete', {
+                    p_is_credit_note: isNcSlot,
+                    p_min_raw: minRaw,
+                    p_max_raw: maxRaw
+                });
+                if (rewindErr) {
+                    console.warn('Error rebobinando consecutivo DIAN vía RPC:', rewindErr);
+                } else if (rewindData?.rewound) {
+                    wasRewound = true;
+                    minRewound = Number(rewindData.next_num || minRaw);
+                    if (isNcSlot) {
+                        setNcNextNumber(minRewound);
+                    } else {
+                        setInvoiceNextNumber(minRewound);
                     }
                 }
             }
@@ -4964,8 +4889,8 @@ export default function BillingDashboard() {
             const { data: fullOrders, error: fullErr } = await supabase
                 .from('orders')
                 .select(`
-                    id, total, subtotal, tax, sequence_id, logistics_data,
-                    profiles ( id, nit, company_name, razon_social, iva_responsible, payment_days, logistics_data, parent:parent_id(logistics_data) ),
+                    id, total, subtotal, tax, sequence_id, logistics_data, type, payment_method, payment_status, wompi_transaction_id,
+                    profiles ( id, nit, company_name, razon_social, iva_responsible, role, parent_id, payment_days, logistics_data, parent:parent_id(payment_days, logistics_data) ),
                     order_items ( id, product_id, quantity, picked_quantity, unit_price, unit, nickname, selected_options, products(id, name, accounting_id, iva_rate, unit_of_measure) ),
                     billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number )
                 `)
@@ -4996,29 +4921,41 @@ export default function BillingDashboard() {
                 totalFinal += mappedItems.length > 0 ? summary.total : Number(o.total || 0);
             });
 
-            const { nextNum: liveStartNum, prefix: livePrefix } = await readLiveNextInvoiceNumber();
-            const invoiceNum = `${livePrefix}-${liveStartNum}`;
-            const primaryOrderId = selected[0].id;
+            const primaryOrder = (fullOrders || [])[0] as any;
+            const primaryOrderId = primaryOrder?.id || selected[0].id;
+            const primaryProf = Array.isArray(primaryOrder?.profiles) ? primaryOrder.profiles[0] : primaryOrder?.profiles;
+            const primaryParent = Array.isArray(primaryProf?.parent) ? primaryProf.parent[0] : primaryProf?.parent;
+            const unifyIsB2B = primaryProf?.role === 'b2b_client' || primaryOrder?.type === 'b2b' || !!primaryProf?.parent_id;
+            const unifyRawDays = primaryProf?.payment_days ?? primaryParent?.payment_days;
+            const unifyCreditDays = typeof unifyRawDays === 'number' && !Number.isNaN(unifyRawDays) ? unifyRawDays : (unifyIsB2B ? 30 : 0);
+            const unifyMethod = String(primaryOrder?.payment_method || '').toLowerCase();
+            const unifyPayStatus = String(primaryOrder?.payment_status || '').toLowerCase();
+            const unifyUnpaidWompi = (unifyMethod.includes('wompi') || unifyMethod.includes('bold') || unifyMethod.includes('pasarela'))
+                && !['paid', 'pagado', 'approved'].includes(unifyPayStatus)
+                && !primaryOrder?.wompi_transaction_id;
 
             const newCut = await createBatchBillingCut(selected.length, totalFinal);
             createdCutId = newCut.id;
 
-            const { data: newInvoice, error: invErr } = await supabase
-                .from('billing_invoices')
-                .insert({
-                    cut_id: newCut.id,
+            const { data: rpcUnifyData, error: invErr } = await supabase.rpc('emit_billing_invoices_batch', {
+                p_cut_id: newCut.id,
+                p_is_credit_note: false,
+                p_prefix: invoicePrefix,
+                p_items: [{
                     order_id: primaryOrderId,
-                    invoice_number: invoiceNum,
-                    total_base: totalBase,
-                    total_tax: totalTax,
-                    total_final: totalFinal,
-                    is_credit_note: false,
-                    status: 'pending'
-                })
-                .select('id, invoice_number')
-                .single();
+                    parent_invoice_id: null,
+                    total_base: round2(totalBase),
+                    total_tax: round2(totalTax),
+                    total_final: round2(totalFinal),
+                    payment_status: (unifyIsB2B || unifyUnpaidWompi) ? 'pending' : 'paid',
+                    due_date: addBogotaDays(getBogotaDateString(), unifyCreditDays)
+                }]
+            });
 
             if (invErr) throw invErr;
+            const newInvoice = rpcUnifyData?.invoices?.[0];
+            if (!newInvoice?.id) throw new Error('El RPC no devolvió la factura unificada generada');
+            const invoiceNum = newInvoice.invoice_number;
 
             const unifiedOrderIds = selected.map(o => o.id);
             const unifiedSequenceIds = selected.map(o => Number(o.sequence_id || 0)).filter(Boolean);
@@ -5042,17 +4979,8 @@ export default function BillingDashboard() {
                 if (ordErr) throw ordErr;
             }
 
-            const nextNum = liveStartNum + 1;
-            const { error: setErr } = await supabase
-                .from('app_settings')
-                .upsert({
-                    key: 'billing_invoice_next_number',
-                    value: String(nextNum),
-                    description: 'Próximo consecutivo numérico Facturas de Venta',
-                    updated_at: new Date().toISOString()
-                });
-            if (setErr) throw setErr;
-            setInvoiceNextNumber(nextNum);
+            const nextNum = Number(rpcUnifyData?.next_num || 0);
+            if (nextNum > 0) setInvoiceNextNumber(nextNum);
 
             showToast({
                 type: 'success',
@@ -5090,23 +5018,23 @@ export default function BillingDashboard() {
         setIsProcessing(true);
         let createdCutId: string | null = null;
         try {
-            const { nextNum: currentNext, prefix: livePrefix } = await readLiveNextInvoiceNumber();
             const { data: fullOrdersForBatch, error: batchOrdErr } = await supabase
                 .from('orders')
                 .select(`
-                    id, total, subtotal, tax, logistics_data,
-                    profiles ( id, logistics_data, parent:parent_id(logistics_data) ),
+                    id, total, subtotal, tax, logistics_data, type, payment_method, payment_status, wompi_transaction_id,
+                    profiles ( id, role, parent_id, payment_days, logistics_data, parent:parent_id(payment_days, logistics_data) ),
                     order_items ( id, product_id, quantity, picked_quantity, unit_price, selected_options, products(id, name, iva_rate) ),
                     billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number )
                 `)
                 .in('id', targetOrderIds);
             if (batchOrdErr) throw batchOrdErr;
 
-            const batchTotalsByOrder = new Map<string, { sub: number; tx: number; tot: number }>();
+            const batchTotalsByOrder = new Map<string, { sub: number; tx: number; tot: number; payStatus: string; dueDate: string }>();
             let totalAmount = 0;
             (fullOrdersForBatch || []).forEach((o: any) => {
                 const prof = Array.isArray(o.profiles) ? o.profiles[0] : o.profiles;
-                const discountPct = extractAgreementDiscountPct(o, prof, prof?.parent);
+                const parentProf = Array.isArray(prof?.parent) ? prof.parent[0] : prof?.parent;
+                const discountPct = extractAgreementDiscountPct(o, prof, parentProf);
                 const mappedItems: OrderItemLike[] = (o.order_items || []).map((it: any) => ({
                     ...it,
                     products: it.products
@@ -5122,64 +5050,73 @@ export default function BillingDashboard() {
                 const sub = mappedItems.length > 0 ? summary.subtotal : Number(o.subtotal || o.total || 0);
                 const tx = mappedItems.length > 0 ? summary.tax : Number(o.tax || 0);
                 const tot = mappedItems.length > 0 ? summary.total : Number(o.total || 0);
-                batchTotalsByOrder.set(o.id, { sub, tx, tot });
+
+                const isB2B = prof?.role === 'b2b_client' || o.type === 'b2b' || !!prof?.parent_id;
+                const rawDays = prof?.payment_days ?? parentProf?.payment_days;
+                const creditDays = typeof rawDays === 'number' && !Number.isNaN(rawDays) ? rawDays : (isB2B ? 30 : 0);
+                const ordMethod = String(o.payment_method || '').toLowerCase();
+                const ordPayStatus = String(o.payment_status || '').toLowerCase();
+                const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
+                    && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
+                    && !o.wompi_transaction_id;
+
+                batchTotalsByOrder.set(o.id, {
+                    sub: round2(sub),
+                    tx: round2(tx),
+                    tot: round2(tot),
+                    payStatus: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
+                    dueDate: addBogotaDays(getBogotaDateString(), creditDays)
+                });
                 totalAmount += tot;
             });
 
             const newCut = await createBatchBillingCut(selected.length, totalAmount);
             createdCutId = newCut.id;
 
-            for (let i = 0; i < selected.length; i++) {
-                const ord = selected[i];
-                const invNum = `${livePrefix}-${currentNext + i}`;
+            const rpcBatchItems = selected.map((ord) => {
                 const calc = batchTotalsByOrder.get(ord.id);
-                const sub = calc ? calc.sub : Number(ord.subtotal || ord.total || 0);
-                const tx = calc ? calc.tx : Number(ord.tax || 0);
-                const tot = calc ? calc.tot : Number(ord.total || 0);
+                return {
+                    order_id: ord.id,
+                    parent_invoice_id: null,
+                    total_base: calc ? calc.sub : round2(Number(ord.subtotal || ord.total || 0)),
+                    total_tax: calc ? calc.tx : round2(Number(ord.tax || 0)),
+                    total_final: calc ? calc.tot : round2(Number(ord.total || 0)),
+                    payment_status: calc?.payStatus || 'pending',
+                    due_date: calc?.dueDate || getBogotaDateString()
+                };
+            });
 
-                const { data: newInv, error: invErr } = await supabase
-                    .from('billing_invoices')
-                    .insert({
-                        cut_id: newCut.id,
-                        order_id: ord.id,
-                        invoice_number: invNum,
-                        total_base: sub,
-                        total_tax: tx,
-                        total_final: tot,
-                        is_credit_note: false,
-                        status: 'pending'
-                    })
-                    .select('id, invoice_number')
-                    .single();
+            const { data: rpcBatchData, error: invErr } = await supabase.rpc('emit_billing_invoices_batch', {
+                p_cut_id: newCut.id,
+                p_is_credit_note: false,
+                p_prefix: invoicePrefix,
+                p_items: rpcBatchItems
+            });
 
-                if (invErr) throw invErr;
+            if (invErr) throw invErr;
 
+            const emittedList = (rpcBatchData?.invoices || []) as Array<{ id: string; order_id: string; invoice_number: string }>;
+            for (const inv of emittedList) {
                 const { error: ordErr } = await supabase
                     .from('orders')
                     .update({
-                        invoice_id: newInv.id,
+                        invoice_id: inv.id,
                         billing_cut_id: newCut.id
                     })
-                    .eq('id', ord.id);
+                    .eq('id', inv.order_id);
                 if (ordErr) throw ordErr;
             }
 
-            const nextNum = currentNext + selected.length;
-            const { error: setErr } = await supabase
-                .from('app_settings')
-                .upsert({
-                    key: 'billing_invoice_next_number',
-                    value: String(nextNum),
-                    description: 'Próximo consecutivo numérico Facturas de Venta',
-                    updated_at: new Date().toISOString()
-                });
-            if (setErr) throw setErr;
-            setInvoiceNextNumber(nextNum);
+            const nextNum = Number(rpcBatchData?.next_num || 0);
+            if (nextNum > 0) setInvoiceNextNumber(nextNum);
+
+            const firstNum = emittedList[0]?.invoice_number || '';
+            const lastNum = emittedList[emittedList.length - 1]?.invoice_number || '';
 
             showToast({
                 type: 'success',
                 title: 'Facturas Individuales Generadas',
-                message: `Corte #${newCut.cut_number}: se generaron ${selected.length} facturas (${livePrefix}-${currentNext} a ${livePrefix}-${nextNum - 1}).`
+                message: `Corte #${newCut.cut_number}: se generaron ${selected.length} facturas (${firstNum} a ${lastNum}).`
             });
 
             clearOrderSelection();
@@ -5237,9 +5174,7 @@ export default function BillingDashboard() {
         try {
             const updates = [
                 { key: 'billing_invoice_prefix', value: invoicePrefix, description: 'Prefijo oficial DIAN para Facturas de Venta' },
-                { key: 'billing_invoice_next_number', value: String(invoiceNextNumber), description: 'Próximo consecutivo numérico Facturas de Venta' },
                 { key: 'billing_nc_prefix', value: ncPrefix, description: 'Prefijo oficial DIAN para Notas Crédito' },
-                { key: 'billing_nc_next_number', value: String(ncNextNumber), description: 'Próximo consecutivo numérico Notas Crédito' },
                 { key: 'billing_resolution_number', value: resolutionNumber, description: 'Número de Resolución DIAN de Facturación' },
                 { key: 'billing_resolution_date', value: resolutionDate, description: 'Fecha de expedición de la resolución DIAN' },
                 { key: 'billing_range_from', value: String(rangeFrom), description: 'Rango autorizado Desde' },
@@ -9005,12 +8940,13 @@ export default function BillingDashboard() {
                                     />
                                 </div>
                                 <div>
-                                    <label style={labelStyle}>Próximo Consecutivo Factura</label>
+                                    <label style={labelStyle}>Próximo Consecutivo Factura (Solo lectura • Motor BD)</label>
                                     <input
                                         type="number"
                                         value={invoiceNextNumber}
-                                        onChange={(e) => setInvoiceNextNumber(Number(e.target.value))}
-                                        style={{ ...inputStyle, fontWeight: '800' }}
+                                        readOnly
+                                        title="Gobernado automáticamente por el Motor Contiguo Cero-Vacíos en PostgreSQL"
+                                        style={{ ...inputStyle, fontWeight: '800', backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#475569' }}
                                         placeholder="Ej: 10003"
                                         required
                                     />
@@ -9027,12 +8963,13 @@ export default function BillingDashboard() {
                                     />
                                 </div>
                                 <div>
-                                    <label style={labelStyle}>Próximo Consecutivo Nota Crédito</label>
+                                    <label style={labelStyle}>Próximo Consecutivo Nota Crédito (Solo lectura • Motor BD)</label>
                                     <input
                                         type="number"
                                         value={ncNextNumber}
-                                        onChange={(e) => setNcNextNumber(Number(e.target.value))}
-                                        style={{ ...inputStyle, fontWeight: '800' }}
+                                        readOnly
+                                        title="Gobernado automáticamente por el Motor Contiguo Cero-Vacíos en PostgreSQL"
+                                        style={{ ...inputStyle, fontWeight: '800', backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#475569' }}
                                         placeholder="Ej: 1"
                                         required
                                     />

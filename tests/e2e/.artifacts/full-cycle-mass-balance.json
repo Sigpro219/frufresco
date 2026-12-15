@@ -1,0 +1,60 @@
+{
+  "timestamp": "2026-12-14T19:42:38.208Z",
+  "targetDate": "2026-12-14",
+  "closingDateUsed": "2026-12-12",
+  "initialE": 13437.25,
+  "expectedTotalStocks": 13258.55,
+  "actualAvailableKg": 13229.92,
+  "actualInProcessKg": 28.63,
+  "actualTotalStocksKg": 13258.55,
+  "massDriftKg": 0,
+  "duplicateOrderExits": 1,
+  "openRedBoxCount": 3,
+  "movementsBreakdown": {
+    "order_shortage|entry||": {
+      "count": 2,
+      "sumKg": 1.5
+    },
+    "order_item|exit|available|": {
+      "count": 433,
+      "sumKg": -5660.45
+    },
+    "purchase_reception|entry||available": {
+      "count": 159,
+      "sumKg": 5464.75
+    },
+    "purchase_reception|entry||in_process": {
+      "count": 1,
+      "sumKg": 27
+    },
+    "sandbox_quarantine_red_box|transfer|available|in_process": {
+      "count": 5,
+      "sumKg": 14.63
+    },
+    "order_unshipped|entry||": {
+      "count": 6,
+      "sumKg": 29.63
+    },
+    "route_return|entry||available": {
+      "count": 2,
+      "sumKg": 3
+    },
+    "return_shortage|exit|available|": {
+      "count": 1,
+      "sumKg": -0.5
+    },
+    "waste_damage|exit|available|": {
+      "count": 1,
+      "sumKg": -0.5
+    },
+    "red_box_cleared|transfer|in_process|available": {
+      "count": 1,
+      "sumKg": 1
+    },
+    "waste_damage|exit|in_process|": {
+      "count": 1,
+      "sumKg": -12
+    }
+  },
+  "passed": true
+}

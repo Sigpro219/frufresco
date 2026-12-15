@@ -9,6 +9,7 @@
  * - Ordenamiento estricto descendente por peso total combinado (Padre + Hijo Remisión $0):
  *   el pedido más pesado ocupa el Espacio 1, seguido en orden descendente.
  */
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 
@@ -150,11 +151,11 @@ export function getOrderSpaceDisplayLabel(order: any, allOrders?: any[]): string
     const baseLabel = formatSpaceLabel(order?.warehouse_spaces);
     if (baseLabel === 'S/A') return 'S/A';
     const log = order?.logistics_data;
-    if (log?.is_off_agreement_split && log?.parent_order_id) {
+    if (getSplitParentOrderId(log)) {
         return `${baseLabel}B`;
     }
     const hasSplitChild = Array.isArray(allOrders) && allOrders.some(
-        (c: any) => c?.id !== order?.id && c?.logistics_data?.is_off_agreement_split && c?.logistics_data?.parent_order_id === order?.id
+        (c: any) => c?.id !== order?.id && getSplitParentOrderId(c?.logistics_data) === order?.id
     );
     if (hasSplitChild || log?.has_off_agreement_split) {
         return `${baseLabel}A`;
@@ -293,12 +294,12 @@ export function allocateStagingSpacesGeographically(
     const childByParentId = new Map<string, typeof enriched>();
     const splitChildIds = new Set<string>();
     enriched.forEach(item => {
-        const log = item.raw.logistics_data;
-        if (log?.is_off_agreement_split && log?.parent_order_id && enrichedIds.has(log.parent_order_id)) {
+        const splitParentId = getSplitParentOrderId(item.raw.logistics_data);
+        if (splitParentId && enrichedIds.has(splitParentId)) {
             splitChildIds.add(item.raw.id);
-            const list = childByParentId.get(log.parent_order_id) || [];
+            const list = childByParentId.get(splitParentId) || [];
             list.push(item);
-            childByParentId.set(log.parent_order_id, list);
+            childByParentId.set(splitParentId, list);
         }
     });
 
@@ -454,7 +455,7 @@ export async function ensureUniversalStagingSpaces(
         });
 
     allocatedCandidates.forEach(o => {
-        const parentId = o.logistics_data?.is_off_agreement_split ? o.logistics_data?.parent_order_id : null;
+        const parentId = getSplitParentOrderId(o.logistics_data);
         const parentSpaces = parentId ? allAllocatedSpaceMap[parentId] : undefined;
         if (parentId && parentSpaces && Array.isArray(o.warehouse_spaces) && o.warehouse_spaces.length > 0) {
             const matchesParent = o.warehouse_spaces.length === parentSpaces.length && o.warehouse_spaces.every((slot: number, i: number) => slot === parentSpaces[i]);
@@ -482,7 +483,7 @@ export async function ensureUniversalStagingSpaces(
         const id = ro?.id;
         if (!id || spacesMap[id] || unallocatedIds.has(id)) return;
         const merged = mergedById.get(id) || ro;
-        const parentId = merged.logistics_data?.is_off_agreement_split ? merged.logistics_data?.parent_order_id : null;
+        const parentId = getSplitParentOrderId(merged.logistics_data);
         if (parentId && allAllocatedSpaceMap[parentId]) {
             const inheritedSpaces = [...allAllocatedSpaceMap[parentId]];
             spacesMap[id] = inheritedSpaces;
@@ -539,12 +540,12 @@ export async function ensureUniversalStagingSpaces(
     const splitChildByParent = new Map<string, OrderStagingInput[]>();
     const splitChildOrderIds = new Set<string>();
     rawInputs.forEach(input => {
-        const log = input.logistics_data;
-        if (log?.is_off_agreement_split && log?.parent_order_id && unallocatedInputIds.has(log.parent_order_id)) {
+        const splitParentId = getSplitParentOrderId(input.logistics_data);
+        if (splitParentId && unallocatedInputIds.has(splitParentId)) {
             splitChildOrderIds.add(input.id);
-            const list = splitChildByParent.get(log.parent_order_id) || [];
+            const list = splitChildByParent.get(splitParentId) || [];
             list.push(input);
-            splitChildByParent.set(log.parent_order_id, list);
+            splitChildByParent.set(splitParentId, list);
         }
     });
 
@@ -714,8 +715,7 @@ export function computeRebalancedStagingSpaces(
     const inheritedFromLocked: { child: any; parentSpaces: number[] }[] = [];
 
     liveOrders.forEach((o) => {
-        const log = o.logistics_data;
-        const parentId = log?.is_off_agreement_split ? log?.parent_order_id : null;
+        const parentId = getSplitParentOrderId(o.logistics_data);
         if (!parentId) return;
         if (spacesMap[parentId]) {
             splitChildIds.add(o.id);

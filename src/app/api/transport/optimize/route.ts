@@ -23,6 +23,7 @@ import {
     BODEGA_CENTRAL,
 } from '@/lib/transport/gpsHygiene';
 import { isThirdPartyVehicle } from '@/lib/transport/fleetOwnership';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 
 const OptimizeRequestSchema = z.object({
     orders: z.array(z.any()).min(1, 'Se requiere al menos un pedido para optimizar rutas'),
@@ -318,7 +319,7 @@ export async function POST(request: Request) {
         const splitChildIds = new Set<string>();
         const orderByIdMap = new Map<string, any>(orders.map((o: any) => [String(o.id), o]));
         orders.forEach((o: any) => {
-            const pId = o?.logistics_data?.is_off_agreement_split ? o?.logistics_data?.parent_order_id : null;
+            const pId = getSplitParentOrderId(o?.logistics_data);
             if (pId && orderByIdMap.has(String(pId))) {
                 splitChildIds.add(String(o.id));
                 const list = splitChildrenByParent.get(String(pId)) || [];

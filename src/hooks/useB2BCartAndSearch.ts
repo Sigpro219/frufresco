@@ -12,6 +12,7 @@ import { Locale } from '@/lib/translations';
 import { B2BOrderItem } from '@/lib/b2b/b2bDashboardTypes';
 import { B2BTab } from './useB2BDashboardData';
 import { useB2BCatalogSearch } from './useB2BCatalogSearch';
+import type { SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
 
 interface UseB2BCartAndSearchParams {
     locale: Locale;
@@ -65,6 +66,7 @@ export function useB2BCartAndSearch({
     const [quickAddQuantities, setQuickAddQuantities] = useState<Record<string, any>>({});
 
     const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
+    const [splitSpecialClose, setSplitSpecialClose] = useState<SplitSpecialCloseData | null>(null);
     const [cartNotice, setCartNotice] = useState<string | null>(null);
     const [submitError, setSubmitError] = useState<string | null>(null);
     const [confirmClearCart, setConfirmClearCart] = useState<boolean>(false);
@@ -425,14 +427,43 @@ export function useB2BCartAndSearch({
 
             void triggerStagingSpaceRebalance([deliveryDate]);
 
-            const refLabel = json.sequenceId ? `#${json.sequenceId}` : '';
-            const msg = `${t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'} ${refLabel}`.trim();
-            if (typeof window !== 'undefined' && (window as any).showToast) {
-                (window as any).showToast(msg, 'success');
+            const offCartItems = itemsToSubmit.filter((it) => {
+                const p = agreementPricesMap[it.product_id];
+                return p === undefined || p === null || Number(p) <= 0;
+            });
+            const agreedCartCount = itemsToSubmit.length - offCartItems.length;
+
+            if (json.splitOrderId || (offCartItems.length > 0 && agreedCartCount === 0)) {
+                const isMixed = Boolean(json.splitOrderId) && agreedCartCount > 0;
+                const agreedLabel = json.sequenceId ? `#${json.sequenceId}` : `#${String(json.orderId).slice(0, 8)}`;
+                const offLabel = isMixed
+                    ? (json.splitSequenceId ? `#${json.splitSequenceId}` : `#${String(json.splitOrderId).slice(0, 8)}`)
+                    : agreedLabel;
+                setOrderItems([]);
+                setIsSummaryModalOpen(false);
+                setSplitSpecialClose({
+                    mode: isMixed ? 'mixed' : 'all_off_agreement',
+                    clientName: activeProfile?.company_name || activeProfile?.contact_name || 'Cliente Institucional',
+                    agreedOrderLabel: isMixed ? agreedLabel : null,
+                    agreedItemsCount: isMixed ? agreedCartCount : 0,
+                    offOrderLabel: offLabel,
+                    offAgreementItems: offCartItems.map((it) => ({
+                        accountingId: null,
+                        name: it.product_name,
+                        quantity: Number(it.quantity),
+                        unit: it.unit || 'Kg',
+                    })),
+                });
+            } else {
+                const refLabel = json.sequenceId ? `#${json.sequenceId}` : '';
+                const msg = `${t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'} ${refLabel}`.trim();
+                if (typeof window !== 'undefined' && (window as any).showToast) {
+                    (window as any).showToast(msg, 'success');
+                }
+                setOrderItems([]);
+                setIsSummaryModalOpen(false);
+                setActiveTab('invoices');
             }
-            setOrderItems([]);
-            setIsSummaryModalOpen(false);
-            setActiveTab('invoices');
         } catch (error: any) {
             console.error('Error submitting B2B order:', error);
             setSubmitError(error.message || 'Error al radicar el pedido');
@@ -468,6 +499,11 @@ export function useB2BCartAndSearch({
         setQuickAddQuantities,
         isSummaryModalOpen,
         setIsSummaryModalOpen,
+        splitSpecialClose,
+        confirmSplitSpecialClose: () => {
+            setSplitSpecialClose(null);
+            setActiveTab('invoices');
+        },
         cartNotice,
         setCartNotice,
         submitError,

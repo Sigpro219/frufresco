@@ -1,4 +1,5 @@
 import { getFriendlyOrderId } from '@/lib/orderUtils';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 
 export interface DuplicateCollision {
     isDuplicate: boolean;
@@ -150,13 +151,15 @@ export function getOrderDocumentSignature(order: any): { filename: string | null
  */
 export function areOrdersDuplicate(orderA: any, orderB: any): boolean {
     // Inmunidad Canónica SDD: Si uno es hijo del otro o provienen de una relación split de fuera de acuerdo, jamás son duplicados
+    const parentA = getSplitParentOrderId(orderA.logistics_data);
+    const parentB = getSplitParentOrderId(orderB.logistics_data);
     if (
         orderA.id === orderB.logistics_data?.parent_order_id ||
         orderB.id === orderA.logistics_data?.parent_order_id ||
         orderA.logistics_data?.parent_order_id === orderB.id ||
         orderB.logistics_data?.parent_order_id === orderA.id ||
-        (orderA.logistics_data?.is_off_agreement_split && orderB.id === orderA.logistics_data?.parent_order_id) ||
-        (orderB.logistics_data?.is_off_agreement_split && orderA.id === orderB.logistics_data?.parent_order_id)
+        (parentA && parentA === orderB.id) ||
+        (parentB && parentB === orderA.id)
     ) {
         return false;
     }

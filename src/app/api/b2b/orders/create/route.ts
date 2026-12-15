@@ -187,6 +187,7 @@ export async function POST(request: Request) {
 
             const { error: itemsErr } = await supabaseAdmin.from('order_items').insert(rowsToInsert);
             if (itemsErr) {
+                await supabaseAdmin.from('orders').delete().eq('id', createdOrder.id);
                 throw new Error(itemsErr.message);
             }
 
@@ -203,11 +204,20 @@ export async function POST(request: Request) {
                 parent_order_id: primaryOrder?.id || null,
                 unpriced_reason: 'OFF_AGREEMENT_ITEM',
             };
-            const createdOff = await insertOrderWithItems(
-                offAgreementItems,
-                splitLogistics,
-                'DESPACHADO SIN PRECIO (Fuera de acuerdo)'
-            );
+            let createdOff: any;
+            try {
+                createdOff = await insertOrderWithItems(
+                    offAgreementItems,
+                    splitLogistics,
+                    'DESPACHADO SIN PRECIO (Fuera de acuerdo)'
+                );
+            } catch (splitErr) {
+                if (primaryOrder?.id) {
+                    await supabaseAdmin.from('order_items').delete().eq('order_id', primaryOrder.id);
+                    await supabaseAdmin.from('orders').delete().eq('id', primaryOrder.id);
+                }
+                throw splitErr;
+            }
             if (!primaryOrder) {
                 primaryOrder = createdOff;
             } else {

@@ -2,6 +2,7 @@
 import { createAdminClient } from '@/lib/supabase';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { isOrderUnpricedOffAgreement, type BillingParentProfileInfo } from '@/lib/commercial/billingOrderUtils';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 import {
     allocateReturnsAcrossOrderItems,
     recalculateOrderTotalsFromItems,
@@ -198,7 +199,7 @@ export async function GET(req: NextRequest) {
                 delivery_date: o.delivery_date,
                 delivery_slot: o.delivery_slot,
                 purchase_order_number: o.purchase_order_number,
-                parent_order_id: o.logistics_data?.parent_order_id || null,
+                parent_order_id: getSplitParentOrderId(o.logistics_data) || o.logistics_data?.parent_order_id || null,
                 parent_order_sequence: o.logistics_data?.parent_order_sequence || null,
                 client_id: o.profile_id,
                 client_name: o.profiles?.company_name || o.profiles?.razon_social || 'Cliente Institucional',

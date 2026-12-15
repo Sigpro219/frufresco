@@ -23125,7 +23125,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - **Canales Cubiertos:**
        - `src/app/admin/orders/create/page.tsx`: `handleDirectConfirmOrder` (carga de documento) y `handleSubmit` (captura manual). *(Nota contractual explícita: `handleCreateMultiOrders` divide por fechas de entrega distintas y queda fuera del Split A/B por ítem hasta futura fase).*
        - `src/components/EmailDraftsModule.tsx`: `handleConfirmOrderDirectly` (con limpieza de comentarios obsoletos `Cero Split` en `orders/create` `L4305`, `L5507`).
-       - Portal B2B (`src/hooks/useB2BCartAndSearch.ts` / `src/components/b2b/B2BOrderSummaryModal.tsx`): al recibir `splitOrderId` / `splitSequenceId` (o pedido `$0`) de `POST /api/b2b/orders/create`, `useB2BCartAndSearch` mantiene abierto `B2BOrderSummaryModal` en modo confirmación post-creación (sin ejecutar `setIsSummaryModalOpen(false)` ni `setActiveTab('invoices')` hasta que el usuario confirme) mostrando ambos `#sequenceId` y el listado de ítems fuera de acuerdo (permaneciendo en `/b2b/dashboard` conforme al `Escenario 594`).
+       - Portal B2B (`src/hooks/useB2BCartAndSearch.ts` / `src/components/b2b/B2BOrderSummaryModal.tsx`): al recibir `splitOrderId` / `splitSequenceId` (o pedido `$0`) de `POST /api/b2b/orders/create`, `useB2BCartAndSearch` cierra `B2BOrderSummaryModal` (`setIsSummaryModalOpen(false)`) y abre `SplitOrderSpecialCloseModal` en modo confirmación post-creación (reteniendo `setActiveTab('invoices')` hasta que el usuario confirme `"Entendido"`) mostrando ambos `#sequenceId` y el listado de ítems fuera de acuerdo (permaneciendo en `/b2b/dashboard` conforme al `Escenario 594`).
   2. **Llave Única `parent_order_id` & Retrocompatibilidad (`src/lib/orders/splitParentHelper.ts`):**
      - Helper puro `getSplitParentOrderId(logisticsData: unknown): string | null`: **exige obligatoriamente** `Boolean(log?.is_off_agreement_split)` (para no colisionar con pedidos de reposición `is_replacement: true`, que también usan `parent_order_id`), y solo entonces retorna `log.parent_order_id || log.parent_agreement_order_id || null`.
      - **Creadores unificados:** `EmailDraftsModule.tsx` y `src/app/api/orders/email-drafts/approve/route.ts` deben escribir `parent_order_id` (en lugar de `parent_agreement_order_id`). Además, `email-drafts/approve/route.ts` debe seleccionar `sequence_id` en `splitOrder`, retornar `sequenceId` y `splitSequenceId`, y crear la `admin_task` comercial de ajuste de tarifa cuando aplique.
@@ -23142,6 +23142,34 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Fuera de esas exenciones, al agregar (`addProductToEditList`) o guardar ítems nuevos (`!prevProductIds.has(productId)`) con precio `$0` fuera de acuerdo:
        - Si el cliente tiene `allow_off_agreement_purchases === false`, **bloquear** (`alert` en UI + `400` en API).
        - Si el pedido existente es un Pedido A de acuerdo (`!logistics_data?.is_off_agreement_split` con acuerdo vigente) y se intenta guardar un ítem nuevo fuera de acuerdo a `$0` mezclado dentro de ese mismo pedido, **bloquear** la mezcla `$0` en el Pedido A (`400` en API + `alert` en UI indicando crear Remisión `$0` aparte desde Nuevo Pedido).
+- **Criterios de Aceptación:**
+  - Certificación `/goldfish` Modo 1 y Modo 2, `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 637 — Riel Poka-Yoke de Reimpresión Obligatoria tras Edición de Pedido Pre-Impreso (`2026-12-15`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO `/GOLDFISH POST-VUELO`)
+- **Contexto / Origen (Gemba `11/12–12/12` — Pedido `#3147` `HOTEL CAPITAL`):**
+  - El `11/12` a las `18:14 COT` se imprimió la remisión `#3147` (`frozen_reason: "contingency_print"`) con `10 Kg`. Ocho minutos después (`18:22 COT`), se editó el pedido por `"adicion del cliente"` agregando `+10 Kg`, `+20 Kg` y `+6 Kg`. Las listas generales reflejaron la adición, pero la remisión física entregada fue la impresa a las `18:14 COT` porque el sistema no alertó que la remisión ya impresa debía reimprimirse.
+- **Reglas de Negocio y Contratos (Armonizado con Escenario 542):**
+  1. **Llaves Tipadas en `orders.logistics_data` & Preservación (`src/app/api/orders/update/route.ts`):**
+     - Llaves explícitas en `logistics_data`:
+       - `requires_remission_reprint?: boolean`
+       - `requires_remission_reprint_at?: string | null` (ISO timestamp)
+       - `requires_remission_reprint_reason?: string | null`
+     - Cuando `existingSnapshot?.frozen_at` existe **y** la actualización en `POST /api/orders/update/route.ts` modifica ítems, cantidades, precios o atributos (`postLaunchDiffs.length > 0` o `idsToDelete.length > 0` o cambio de `unit_price`/`unit`/`variant_label`/`nickname` respecto a `previousOrder.order_items`), y el pedido **no** está exento por ser `FAC-IMP` (`isOrderInvoiceRequiredForPrint`, ampliando `prevOrderSelectFull`/`Fallback` con `admin_notes`, `special_notes` y `profiles.document_type`, `print_invoice`, `is_corporate_parent`):
+       - El servidor fija `requires_remission_reprint: true`, `requires_remission_reprint_at: nowIso`, `requires_remission_reprint_reason: reason` en `mergedLogistics`, lo persiste en `orders.logistics_data` (aun si `updates` es `null`) y lo protege contra sobrescrituras stale de `incomingLogistics` (preservando `requires_remission_reprint`, `requires_remission_reprint_at`, `requires_remission_reprint_reason` igual que `dispatch_snapshot`).
+       - Retorna `{ ..., requiresRemissionReprint: Boolean(mergedLogistics.requires_remission_reprint), logistics_data: mergedLogistics }`.
+  2. **Cobertura de Ambos Editores de Ítems (`orders/[id]/page.tsx` y `orders/loading/page.tsx`):**
+     - `src/app/admin/orders/[id]/page.tsx` (`handleSaveChanges`): si `result.requiresRemissionReprint === true`, muestra confirmación explícita (`window.confirm`) advirtiendo que la remisión anterior ya había sido impresa y quedó desactualizada; si confirma, abre `/admin/orders/contingency-print?mode=remissions&orderIds=${id}&useLiveNet=1` en nueva pestaña.
+     - `src/app/admin/orders/loading/page.tsx` (drawer de edición `L3479` y reclasificación `L1703`): actualiza el estado local (`orders` y `selectedOrder`) usando `result.logistics_data || updatedLogisticsData` del servidor para reflejar el badge de inmediato sin F5, y si `result.requiresRemissionReprint === true`, muestra confirmación equivalente para abrir `/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}&useLiveNet=1`.
+  3. **Badge Rojo Visible en Torre de Control (`src/app/admin/orders/loading/page.tsx`):**
+     - En vista Tabla y `OrderCard`, cuando `order.logistics_data?.requires_remission_reprint === true` y `order.status !== 'cancelled'`, muestra badge rojo `REIMPRIMIR REMISIÓN` con icono `Printer` / `AlertTriangle` de `lucide-react` (clickable para abrir directamente `contingency-print?mode=remissions&orderIds=${order.id}&useLiveNet=1`).
+     - En `handlePrintSingleRemission` (ampliando el tipo de `ord` con `logistics_data?: any`), enlaces de impresión de `OrderCard`, drawer (`L7120`), barra masiva (`L5115`) y detalle (`orders/[id]/page.tsx` `L1265`): si el pedido tiene `requires_remission_reprint === true`, abre `contingency-print` incluyendo `&useLiveNet=1` (enmienda acotada al Escenario 542 para que la reimpresión autorizada muestre los `order_items` editados vivos y no el `dispatch_snapshot` previo).
+  4. **Limpieza Segura al Imprimir (`POST /api/orders/clear-reprint-flag/route.ts` + `DirectPdfSaveButton.tsx` + `contingency-print/page.tsx`):**
+     - Endpoint server-side `POST /api/orders/clear-reprint-flag` autenticado con `verifyStaffBearer`, recibe `{ orderIds: string[] }`, actualiza en BD `logistics_data.requires_remission_reprint = false` (conservando `dispatch_snapshot` intacto y registrando `remission_reprinted_at`).
+     - `src/components/print/DirectPdfSaveButton.tsx`: agrega prop opcional `onPrintSuccess?: () => void`, disparado únicamente cuando `printViaNewWindow(...) !== null` (nunca si el popup fue bloqueado).
+     - En `src/app/admin/orders/contingency-print/page.tsx` (`mode === 'remissions'`): en proyección (`L1013`), si `useLiveNet || o?.logistics_data?.requires_remission_reprint === true`, proyecta los `order_items` vivos `o` en lugar del snapshot previo. **Nunca** limpia la bandera en el `useEffect` de carga; únicamente invoca `POST /api/orders/clear-reprint-flag` cuando el usuario dispara impresión real (`printViaNewWindow(...) !== null` en impresión masiva o `handlePrintSingleOrder`, o vía `onPrintSuccess` de `DirectPdfSaveButton`) filtrando los `activePrintOrders` impresos que tengan `requires_remission_reprint === true`.
 - **Criterios de Aceptación:**
   - Certificación `/goldfish` Modo 1 y Modo 2, `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
 
@@ -23166,3 +23194,120 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Formatear `route.total_kilos` en UI con máximo 2 decimales (`Number(route.total_kilos || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })`) eliminando artefactos IEEE-754 (`1273.3300000000002 Kg`).
 - **Criterios de Aceptación:**
   - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 1 y Modo 2.
+
+---
+
+### Escenario 626 — Blindaje de Transporte para Producción (`P0` Seguridad/Odómetro + `P1` Calle 4G/POD/GPS/COD)
+- **Contexto / Origen:** Auditoría de preparación a Producción del módulo de Transporte (`/admin/transport`, `/ops/driver/**`, `/api/transport/**`).
+- **Reglas de Negocio y Contratos:**
+  1. **Autenticación en `/api/transport/sync-gps` (`src/app/api/transport/sync-gps/route.ts`, `src/app/admin/transport/page.tsx`):**
+     - Ejecutar el check de autorización al inicio de `GET` (antes de `getSupabaseAdmin()` y `fetchApps360Fleet()`, conservando el retorno `isSandboxMode() && !isSandboxGpsReadonlyAllowed()` justo después o sin exponer escrituras): validar `Authorization: Bearer <CRON_SECRET>` cuando `process.env.CRON_SECRET` esté configurado, o sesión válida mediante `verifySessionAndPermission(req, 'admin.transport.edit')` de `src/lib/auth.ts` con fallback secuencial a `verifySessionAndPermission(req, 'admin.transport')`.
+     - En `src/app/admin/transport/page.tsx`, las **3** invocaciones a `/api/transport/sync-gps` (`L433`, `L631`, `L653`) deben obtener la sesión vía `supabase.auth.getSession()` y adjuntar `Authorization: Bearer ${session.access_token}` cuando exista `access_token`.
+  2. **Actualización Segura de Odómetro por Conductores (`POST /api/transport/driver-odometer` + `src/app/ops/driver/page.tsx`):**
+     - Crear `src/app/api/transport/driver-odometer/route.ts` (`POST`) protegido con `verifySessionAndPermission(req, 'ops.driver')` (`src/lib/auth.ts`) que valide `{ plate, odometer }` (`typeof plate === 'string' && plate.trim().length > 0`, `Number.isFinite(odometer) && odometer >= 0`), actualice `fleet_vehicles.current_odometer` vía `getSupabaseAdmin()` usando `.ilike('plate', plate)` (case-insensitive, consistente con `sync-gps` y `delivery/[id]`) y retorne `404` si la placa no existe.
+     - En `src/app/ops/driver/page.tsx`, reemplazar el `.from('fleet_vehicles').update(...)` directo (bloqueado silenciosamente por RLS para rol `driver`) por `fetch('/api/transport/driver-odometer', { method: 'POST', headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: \`Bearer \${accessToken}\` } : {}) }, body: JSON.stringify({ plate, odometer }) })` usando `supabase.auth.getSession()`. En el bloque `catch`, mostrar en UI el mensaje real recibido (`err instanceof Error && err.message ? err.message : 'Error al actualizar el kilometraje.'`) además de reportarlo a `reportErrorToBlackBox`.
+  3. **Contra Entrega Unificada y Confirmación `$0` (`src/app/ops/driver/delivery/[id]/page.tsx`):**
+     - **Prohibido agregar `payment_type` al `.select(...)` SQL de `orders`** (evita error `42703`). Normalizar la detección de contra entrega en los 3 puntos (`L485`, `L695`, `L861`) mediante helper `isCodPaymentMethod(order)` evaluando `order?.payment_method` en `['contra_entrega', 'contraentrega', 'cash_on_delivery']` (case-insensitive / trimmed).
+     - En `handleFinalize`, si el flujo viene desde `skipNoPhotoCheck` (`showNoPhotoConfirm`), cerrar `setShowNoPhotoConfirm(false)` antes de evaluar el `window.confirm` de COD `$0` para no dejar el modal abierto si el conductor cancela el cobro `$0`. Si `isCodPaymentMethod(stop?.orders) && !isTotalCancellation && Number(collectedAmount || 0) <= 0`, exigir confirmación explícita (`window.confirm`) antes de finalizar la entrega en `$0`, sin interferir con `skipNoPhotoCheck` (`showNoPhotoConfirm`).
+  4. **Fallback de Centroide Genérico en Navegación (`src/app/ops/driver/route-map/[id]/page.tsx`):**
+     - Evaluar las coordenadas con `classifyOrderGps` (`src/lib/transport/gpsHygiene.ts`) para que un centroide genérico de Bogotá (`4.7109886, -74.072092` / `4.6097, -74.0817`) no abra navegación satelital errónea sino que haga fallback a búsqueda por `shipping_address`.
+  5. **Compresión de Fotos POD y Cámara Trasera (`src/app/ops/driver/delivery/[id]/page.tsx`):**
+     - Comprimir imágenes en cliente (límite `1280px`, JPEG calidad `0.75`, con fallback al archivo original si el canvas falla o no es imagen) antes de subir al bucket `delivery-evidence`, y agregar `accept="image/*" capture="environment"` en los `<input type="file">` de evidencia principal y devolución por ítem.
+  6. **Lectura RFC 7807 en `RoutePlanner.tsx` (`src/components/RoutePlanner.tsx`):**
+     - Mostrar `errData?.detail || errData?.error || errData?.message` ante respuestas no-OK de `POST /api/transport/confirm`.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 1 y Modo 2.
+
+---
+
+### Escenario 638 — Blindaje Quirúrgico de Teclado, Anti-Fusión/Borrado Fantasma por `Enter` Global y Paridad `visIdx`/`origIdx` (Preservando `Escenarios 114 y 116`)
+- **Contexto / Origen:** Caso 8 de novedades operativas (`14/12 Pedido zoológico #3216`, `origin_source: "file_upload"`): al validar con `Enter` en la tabla de auditoría, el sistema eliminó la fila de Aguacate (`18 Kg`) y sumó su peso sobre Apio (`127 Kg → 145 Kg`). Pre-auditado por `/goldfish` Modo 1 en modelo Pro aislado contra `REF-ERGONOMIA-TECLADO-TAB-ENTER.md`, `Escenarios 114, 116, 363 y 414`.
+- **Invariante de Ergonomía Innegociable (`Escenarios 114 y 116`):**
+  - Se preserva **100% intacto** el flujo rápido de teclado: `Enter` en `sku-input-${visIdx}` confirma el producto y salta directo a `sku-input-${visIdx + 1}` (producto a producto, `Escenario 116`); `Tab` en `sku-input-${visIdx}` abre el modal de personalización si `options_config.length > 0` (`Escenario 114`); `Enter` en `staged-qty-input-${visIdx}` / `draft-qty-input-${visIdx}` guarda la cantidad y salta a `sku-input-${visIdx + 1}`; `Escape` cierra modales.
+- **Reglas de Negocio y Contratos (Cirugía Quirúrgica):**
+  1. **Prohibición de `Enter` Global Destructivo y Aislamiento de Propagación (`src/app/admin/orders/create/page.tsx` y `src/components/EmailDraftsModule.tsx`):**
+     - Eliminar de `window.addEventListener('keydown')` toda ejecución automática con la tecla `Enter` para `deleteConfirm`, `duplicateStagedMatchConfirm`, `duplicateConfirm` y `actionConfirm` (exigir clic explícito en el botón del modal; `Escape` sigue cerrando y se agrega `if (duplicateMatchConfirm) { setDuplicateMatchConfirm(null); return; }` al bloque `Escape` de `EmailDraftsModule.tsx`).
+     - En `orders/create/page.tsx` (`window` `keydown`), agregar guarda de `INPUT`/`TEXTAREA`/`SELECT` para que ningún atajo global `Enter` futuro se dispare desde controles de texto.
+     - Agregar `e.stopPropagation()` en `Enter` y `Tab` dentro de `sku-input-*`, `staged-qty-input-*`, `draft-qty-input-*`, `cart-qty-input-*`, `productSearchInputRef`, `#modal-select-*` / `#modal-opt-select-*`, `#modal-qty-input` y `#btn-modal-add`.
+  2. **Resolución Segura de SKU sin Reemplazo por `scoredList[0]` y Freno de Foco ante Modales (`orders/create/page.tsx` y `EmailDraftsModule.tsx`):**
+     - En `Enter`, `Tab` y `onMouseDown` de `sku-input-*`: si `activeRowSearchQuery === null && (activeDropdownRowId !== item.id /* o activeDropdownRowIndex !== origIdx */ || focusedDropdownItemIndex === 0)` y la fila ya tiene producto emparejado (`item.suggestedProduct` / `matchedProd`), **preservar directamente ese producto emparejado** sin consultar `scoredList[0]` (evitando que el bono de puntaje de convenio cambie silenciosamente el producto).
+     - En `orders/create/page.tsx`: si `selectedProd.id === item.suggestedProduct?.id && item._conversionApplied`, **no** re-invocar `selectStagedProduct` ni disparar `duplicateStagedMatchConfirm`; solo marcar `isConfirmed: true` (y si es `Tab` con `options_config.length > 0`, abrir `openModalForStagedItem` preservando las opciones previas). Aplicar el mismo guard idempotente en `executeSelectStagedProduct` para no borrar `selected_options` ni `variant_label` previos cuando `options === undefined`.
+     - Hacer que `selectStagedProduct` retorne `'duplicate_modal' | 'variant_modal' | 'selected' | null` (y en `EmailDraftsModule.tsx` validar el retorno `null` de `selectProduct`): cuando se abra `duplicateStagedMatchConfirm`, `duplicateMatchConfirm` o el modal de variantes, **no abrir ningún modal secundario superpuesto ni mover el foco a `sku-input-${next}`** en ninguno de los 3 triggers (`Enter`, `Tab`, `onMouseDown`).
+  3. **Identidad por `item.id` + Separación `visIdx` vs `origIdx` + `onBlur` Seguro (`orders/create/page.tsx` y `EmailDraftsModule.tsx`):**
+     - En `orders/create/page.tsx`, construir `indexedRows = stagedItems.map((item, origIdx) => ({ item, origIdx }))`, ordenar `visibleRows` cuando `sortStagedAlpha` esté activo, usar `visIdx` exclusivamente para IDs DOM (`staged-row-${visIdx}`, `sku-input-${visIdx}`, `staged-qty-input-${visIdx}`) y exponer `data-orig-idx={origIdx}` y `data-staged-id={item.id}`.
+     - Cambiar `skipNextStagedBlurRef` de `boolean` a `useRef<string | null>(null)` (por `item.id`), usar `activeDropdownRowId: string | null` (por `item.id`) para dropdowns (inmune a `sortStagedAlpha` y `.filter()`), y en `onBlur` de ambos archivos limpiar `activeRowSearchQuery` únicamente si la fila saliente sigue siendo la fila activa.
+     - Resolver el retorno de foco post-modal (`confirmModalAdd`, `closeProductModal`, `handleAddStagedRow` en `orders/create/page.tsx`; y `Escape`, `Cancelar`, `handleAddManualItem`, `closeVariantModal`, `confirmVariantAdd` en `EmailDraftsModule.tsx`) consultando `.sku-search-input` mediante `data-staged-id` / `data-orig-idx` y posición visible DOM, nunca mezclando `origIdx` con `sku-input-${visIdx}`.
+  4. **Cumplimiento `REF-ERGONOMIA-TECLADO-TAB-ENTER` §3 (`tabIndex={-1}` en Controles Destructivos/Secundarios):**
+     - Añadir `tabIndex={-1}` al checkbox de selección de fila en `stagedItems` (`orders/create/page.tsx`) y a los botones `−`, `+`, `Pencil` y `Trash2` de cada fila del carrito (`cart` en `orders/create/page.tsx`).
+  5. **Candado Estático Anti-Regresión (`scripts/audit-keyboard-guard.mjs`):**
+     - Crear `scripts/audit-keyboard-guard.mjs` que valide automáticamente en `src/app/admin/orders/create/page.tsx` y `src/components/EmailDraftsModule.tsx`: (a) cero `deleteConfirm`, `duplicateStagedMatchConfirm`, `duplicateConfirm` o `actionConfirm` ejecutados con `Enter` en `window.addEventListener('keydown')`; (b) presencia de `stopPropagation()` en `sku-input-*` y `*-qty-input-*`; (c) `skipNextStagedBlurRef` tipado por `string | null` (no booleano); (d) separación `visIdx`/`origIdx` bajo `sortStagedAlpha`; y (e) `tabIndex={-1}` en botones `Trash2` de filas de pedido.
+- **Criterios de Aceptación:**
+  - `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `node scripts/audit-keyboard-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 1 y Modo 2.
+
+---
+
+### Escenario 639 — Semáforo Pre-Corte (`F10`): Compuerta Bloqueante Consciente para Acuerdos Modificados Después del Pedido/Remisión (`2026-12-15`)
+- **Estado:** 🟡 EN DISEÑO / PRE-VUELO GOLDFISH (Hallazgo Caso `#3124` RESTAURANTES WOK — Factura `70917`)
+- **Contexto / Origen (Gemba):**
+  - El pedido `#3124` (`RESTAURANTES WOK`, entrega `2026-12-14`) se creó el `11/12/2026 4:03 p. m.` COT con `#106 Cebolla cabezona blanca` a `$4.800`; al día siguiente (`12/12/2026 8:58 a. m.`) Comercial actualizó el acuerdo `#195` a `$4.900`.
+  - En `Escenario 521` (`F10`), cuando `agreementUpdatedAfterOrder === true`, `evaluateOrderPreCutAudit` clasificaba el pedido como `'yellow'` y `runPreCutPriceAuditGate` en `src/app/admin/commercial/billing/page.tsx:2946-2961` disparaba un toast fugaz y retornaba `true`, emitiendo el corte en milisegundos sin que Facturación alcanzara a leer la discordancia ni decidir si enviarlo a Comercial o confirmar el precio de la remisión.
+  - Por otro lado, convertirlo en bloqueo rojo absoluto sin salida paralizaría Facturación los días 1 y 15 de cambio masivo de listas quincenales/mensuales.
+- **Reglas de Negocio y Contratos:**
+  1. **Motor Puro `src/lib/commercial/preCutPriceAudit.ts`:**
+     - Ampliar `PreCutOrderAuditResult` con `orderCreatedAt?: string | null` (poblado desde `order.created_at ?? null` en `baseResult`, retrocompatible).
+     - Ampliar `PreCutPriceAuditState.action` con `'confirm_remission_price'` (junto a `'align_to_agreement' | 'ratify_special_price'`).
+     - En `evaluateOrderPreCutAudit`, cuando `blockingDiscrepancies.length === 0 && warningDiscrepancies.length > 0`:
+       - Verificar primero si existe `persistedAudit` con `status` en `['approved_by_commercial', 'aligned_to_agreement']` y `approved_prices_snapshot` que coincida contra **todas** las `warningDiscrepancies` (`Math.abs(disc.orderUnitPrice - snapped) <= toleranceCop`).
+       - Si coincide, retornar `'validated_commercial'` con motivo:
+         - `'Confirmado por Facturación (precio de remisión)'` si `persistedAudit.action === 'confirm_remission_price'`,
+         - `'Alineado al acuerdo por Comercial'` si `persistedAudit.status === 'aligned_to_agreement'`,
+         - o `'Precio especial ratificado por Comercial'`.
+       - Si no coincide (o no existe `persistedAudit`), retornar `'yellow'` con `reason`:
+         - `'En revisión por el Área Comercial'` si `persistedAudit?.status === 'pending_commercial'`,
+         - o `'Acuerdo modificado después de crear la remisión (requiere decisión de Facturación)'`.
+  2. **Backend `src/app/api/commercial/billing/resolve-price-audit/route.ts`:**
+     - **`action === 'request_commercial_review'` (`L52-134`):** Ampliar filtro de `targetResults` para aceptar pedidos `'red'` (`blockingDiscrepancies.length > 0`) **y** pedidos `'yellow'` (`warningDiscrepancies.length > 0`), guardando `discrepancies: [...res.blockingDiscrepancies, ...res.warningDiscrepancies]` en `orders.logistics_data.pre_cut_price_audit`.
+     - **`action === 'align_to_agreement' || action === 'ratify_special_price'` (`L136-390`):** Ampliar `discrepanciesToResolve` (`L184-189`) para que, cuando `orderAudit.blockingDiscrepancies.length === 0`, tome `orderAudit.warningDiscrepancies` antes de caer a `prevAudit.discrepancies` (garantizando que Comercial pueda tanto **alinear al acuerdo** como **ratificar el precio especial** en pedidos `'yellow'` enviados desde Facturación).
+     - **Nueva acción `action === 'confirm_remission_price'`:**
+       - Recibe `{ action: 'confirm_remission_price', orderIds: string[] }` (autenticado con `verifyStaffBearer`).
+       - Si `orderIds.length === 0`, retorna **`HTTP 400`** (`{ success: false, error: 'Se requiere al menos un orderId para confirmar precio de remisión.' }`).
+       - Ejecuta `auditPreCutOrdersBatch(supabaseAdmin, orderIds)` en servidor.
+       - **Guardrail anti-bypass estricto:** Si **cualquier** pedido en `orderIds` tiene `semaphore === 'red'` (`blockingDiscrepancies.length > 0`), rechaza con **`HTTP 409 Conflict`** (`{ success: false, error: 'No se puede confirmar precio de remisión en pedidos con error tarifario previo al acuerdo (Rojo).' }`).
+       - Filtra `yellowResults = batchAudit.results.filter((r) => r.semaphore === 'yellow' && r.warningDiscrepancies.length > 0)`. Si `yellowResults.length === 0` (pedidos ya `'green'` o `'validated_commercial'`), retorna no-op seguro **`HTTP 200`** `{ success: true, updatedCount: 0, orderIds: [] }`.
+       - Para cada pedido en `yellowResults`, carga `order_items (id, unit_price)`, construye `approved_prices_snapshot = buildCurrentPricesSnapshot(orderItems)`, estampa en `orders.logistics_data.pre_cut_price_audit`:
+         - `status: 'approved_by_commercial'`, `action: 'confirm_remission_price'`, `discrepancies: res.warningDiscrepancies`, `approved_prices_snapshot`, `justification: 'Confirmado por Facturación: acuerdo modificado después de crear la remisión'`, `resolved_by: auth.actorName`, `resolved_at_bogota: '${bogotaDateNow} (${nowIso})'`.
+       - Registra trazabilidad en `audit_logs` (`action: 'F10_BILLING_CONFIRM_REMISSION_PRICE'`, `module: 'billing_pre_cut_audit'`, `collaboratorName: auth.actorName`).
+       - Retorna **`HTTP 200`** `{ success: true, updatedCount, orderIds: yellowResults.map((r) => r.orderId) }`.
+  3. **UI Compuerta Bloqueante Consciente en `src/app/admin/commercial/billing/page.tsx`:**
+     - **Estados nuevos:** `remissionPriceConfirmed: boolean` (inicial `false`, reiniciado a `false` cada vez que se abre o cierra `preCutAuditGate`) y `confirmingRemissionPrice: boolean` (inicial `false`).
+     - **`runPreCutPriceAuditGate` (`L2897-2962`):**
+       - Cuando `blockingResults.length > 0 || warningResults.length > 0`, **detener siempre el corte (`return false`)**, resetear `setRemissionPriceConfirmed(false)`, calcular `affectedSet = new Set([...blockingResults, ...warningResults].map((r) => r.orderId))` y poblar `pendingCleanOrders` (cuando `context === 'pending_export' && pendingCleanOrders`) filtrando `!affectedSet.has(o.id)`.
+       - Emitir toast claro: error rojo si `blockingResults.length > 0`, o warning `"Corte detenido (F10): ${warningResults.length} pedido(s) tienen un acuerdo modificado después de su creación. Revisa las fechas y decide cómo proceder."` si solo hay `warningResults`.
+     - **`handleSendPreCutToCommercial` (`L2964-3015`):**
+       - Abrir el guard a `const targetResults = [...preCutAuditGate.blockingResults, ...preCutAuditGate.warningResults]; if (targetResults.length === 0) return;`.
+       - Enviar `targetIds = targetResults.map((r) => r.orderId)` a `POST /api/commercial/billing/resolve-price-audit` (`action: 'request_commercial_review'`).
+       - Actualizar optimísticamente tanto `blockingResults` como `warningResults` en `setPreCutAuditGate` con `reason: 'En revisión por el Área Comercial'` y `persistedAudit.status = 'pending_commercial'`.
+     - **`handleExcludePreCutBlockingOrders` (`L3017-3047`):**
+       - Abrir el guard a `const affectedIds = new Set([...preCutAuditGate.blockingResults, ...preCutAuditGate.warningResults].map((r) => r.orderId)); if (affectedIds.size === 0) return;`.
+       - Excluir `affectedIds` tanto en `context === 'pending_export'` (usando `pendingCleanOrders`) como en previsualización de corte (`previewOrders` renumerado contiguamente).
+     - **Nuevo handler `handleConfirmRemissionPrices`:**
+       - Solo ejecutable cuando `preCutAuditGate && preCutAuditGate.blockingResults.length === 0 && preCutAuditGate.warningResults.length > 0 && remissionPriceConfirmed`.
+       - Llama a `POST /api/commercial/billing/resolve-price-audit` con `{ action: 'confirm_remission_price', orderIds: preCutAuditGate.warningResults.map((r) => r.orderId) }`.
+       - Si responde `success: true`, limpia `setPreCutAuditGate(null)` y `setRemissionPriceConfirmed(false)`, y muestra toast verde: `"Precio de remisión confirmado para ${payload.updatedCount} pedido(s). Ya puedes confirmar/exportar el corte."`.
+     - **Render en ambos paneles (`L9345-9411` inline en modal Previsualización y `L9475-9537` modal de Exportación Directa, ampliando condición de este último a `blockingResults.length > 0 || warningResults.length > 0`):**
+       - Formateo soberano de cronología en `America/Bogota` mediante `formatBogotaDate(iso, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true }, 'Sin fecha')` (`@/lib/dateUtils`, 0 violaciones en `audit-bogota-dates.mjs`).
+       - Para cada pedido `res` en `warningResults`, mostrar tarjeta clara (iconos Lucide, 0 emojis):
+         - Banner: **"Ojo — La remisión y el acuerdo no coinciden porque el acuerdo se modificó después de crear el pedido"**
+         - `Pedido #${res.sequenceId} · ${res.clientName}`
+         - `Remisión/Pedido creado:` **[fecha/hora COT]** `→ Acuerdo modificado después:` **[fecha/hora COT de `d.agreementUpdatedAt`]**
+         - Por cada `d` en `res.warningDiscrepancies`: `#${d.accountingId ?? 'S/N'} ${d.productName}: Remisión $X vs Acuerdo actual $Y (diferencia)`
+         - Nota fija: *"Si confirmas continuar sin corregir, la factura electrónica saldrá con el precio anterior de la remisión. Si Comercial ya acordó cobrar el precio nuevo, envíalo a Revisión Comercial."*
+       - **3 acciones con fricción intencional:**
+         1. **`Excluir pedidos con novedad y continuar`**
+         2. **`Enviar a Revisión Comercial`**
+         3. **Solo si `blockingResults.length === 0 && warningResults.length > 0`:** Checkbox obligatorio desmarcado por defecto (`remissionPriceConfirmed`) + botón **`Confirmar y facturar con precio de remisión`** (`disabled={!remissionPriceConfirmed || confirmingRemissionPrice}`). Si `blockingResults.length > 0`, el checkbox y botón jamás se renderizan.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Caso real `#3124` RESTAURANTES WOK):** En `tests/commercial/preCutPriceAudit.test.ts`, pedido creado `2026-12-11T21:03:25.000Z` con `#106` a `$4.800` y acuerdo actualizado `2026-12-12T13:58:01.839Z` a `$4.900` retorna `semaphore: 'yellow'`, `orderCreatedAt: '2026-12-11T21:03:25.000Z'`, `warningDiscrepancies[0].agreementUpdatedAt: '2026-12-12T13:58:01.839Z'`.
+  - **GC-2 (Confirmación consciente de precio de remisión + anti-drift):** El mismo pedido `#3124` con `persistedAudit = { status: 'approved_by_commercial', action: 'confirm_remission_price', approved_prices_snapshot: { 'item-106': 4800 } }` retorna `semaphore: 'validated_commercial'` (desbloquea el corte); si luego el precio del ítem cambia a `$4.700`, el snapshot se invalida y vuelve a bloquear (`'yellow'`).
+  - **GC-3 (Error real previo al acuerdo sigue en Rojo absoluto):** Pedido con acuerdo actualizado **antes** de la creación retorna `semaphore: 'red'` (`blockingDiscrepancies.length > 0`) y `confirm_remission_price` en API lo rechaza con `HTTP 409`.
+  - **GC-4 (Verificación integral):** `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd test`, y `/goldfish` Pre-Vuelo y Post-Vuelo en verde.

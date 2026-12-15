@@ -16,6 +16,7 @@ interface DirectPdfSaveButtonProps {
     paperSize?: PrintViaNewWindowOptions['paperSize'];
     orientation?: 'portrait' | 'landscape';
     margin?: string;
+    onPrintSuccess?: () => void;
 }
 
 export default function DirectPdfSaveButton({
@@ -27,6 +28,7 @@ export default function DirectPdfSaveButton({
     paperSize,
     orientation,
     margin,
+    onPrintSuccess,
 }: DirectPdfSaveButtonProps) {
     const [saving, setSaving] = useState(false);
     const [progressText, setProgressText] = useState<string | null>(null);
@@ -42,13 +44,16 @@ export default function DirectPdfSaveButton({
                 window.print();
                 return;
             }
-            printViaNewWindow({
+            const win = printViaNewWindow({
                 element: targetEl,
                 title,
                 ...(paperSize ? { paperSize } : {}),
                 ...(orientation ? { orientation } : {}),
                 ...(margin ? { margin } : {}),
             });
+            if (win !== null && onPrintSuccess) {
+                onPrintSuccess();
+            }
         } catch (err: any) {
             console.error('[DirectPdfSaveButton] Error abriendo vista PDF vectorial:', err);
             alert(err?.message || 'Error al abrir la vista PDF.');

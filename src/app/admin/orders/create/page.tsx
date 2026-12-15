@@ -14,6 +14,7 @@ import {
 import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { sanitizeDocText, resolveClientProfile, findBestProductMatch, findBestProductMatchDetails, recordLearningMemory } from '@/lib/orders/order-parser-engine';
 import { GENERAL_INSTITUCIONAL_ID, CLIENTES_HOGAR_ID } from '@/lib/pricingUtils';
+import { SplitOrderSpecialCloseModal, type SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
 import { formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
 import Link from 'next/link';
 import { resolvePhysicalInstruction, buildDualUnitMetadata, cleanPhysicalInstruction, getStructuredSpecKey, isColsubsidioProfile } from '@/lib/orderUtils';
@@ -255,6 +256,7 @@ function CreateOrderContent() {
     const [isConfirmingImport, setIsConfirmingImport] = useState(false);
     const [isDirectConfirming, setIsDirectConfirming] = useState(false);
     const [showFormulaTooltip, setShowFormulaTooltip] = useState(false);
+    const [splitSpecialClose, setSplitSpecialClose] = useState<SplitSpecialCloseData | null>(null);
 
     // Safe math expression evaluator for Excel-style formulas (+900/24, =900/24, 15*12, etc.)
     const evaluateMathExpression = (val: string | number | null | undefined): number => {
@@ -844,12 +846,12 @@ function CreateOrderContent() {
     const [agreementProductIds, setAgreementProductIds] = useState<Set<string>>(new Set());
 
     // Staging Pareto Dropdown States
-    const [activeDropdownRowIndex, setActiveDropdownRowIndex] = useState<number | null>(null);
+    const [activeDropdownRowId, setActiveDropdownRowId] = useState<string | null>(null);
     const [focusedDropdownItemIndex, setFocusedDropdownItemIndex] = useState(0);
     const [activeRowSearchQuery, setActiveRowSearchQuery] = useState<string | null>(null);
     const searchQueryCacheRef = useRef<Map<string, any[]>>(new Map());
     const stagedProductInputRefs = useRef<(HTMLInputElement | null)[]>([]);
-    const skipNextStagedBlurRef = useRef(false);
+    const skipNextStagedBlurRef = useRef<string | null>(null);
     const skipNextStagedQtyBlurRef = useRef<string | null>(null);
 
     // Escenario 494: Sincronización Visual de Auditoría Lado a Lado (Fondo + Borde + Rastro de Revisadas)
@@ -872,6 +874,37 @@ function CreateOrderContent() {
         const container = document.getElementById('staged-table-scroll-container');
         const targetRow = container?.querySelector(`[data-staged-key="${key}"]`) as HTMLElement | null;
         scrollChildIntoContainer(container, targetRow);
+    };
+
+    const focusStagedSkuByRowId = (rowId: string | null, stepOffset: 0 | 1 = 0) => {
+        const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('.sku-search-input'));
+        if (inputs.length === 0) return;
+        const pos = rowId ? inputs.findIndex(el => el.dataset.stagedId === rowId) : -1;
+        if (pos < 0) {
+            if (stepOffset === 1) {
+                const confirmBtn = document.getElementById('confirm-inject-button');
+                if (confirmBtn) {
+                    confirmBtn.focus();
+                    confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }
+            return;
+        }
+        const target = inputs[pos + stepOffset];
+        if (target) {
+            target.focus({ preventScroll: true });
+            target.select();
+            const targetRowId = target.dataset.stagedId;
+            if (targetRowId) focusRightStagedRowByKey(targetRowId);
+            const targetVisIdx = Number(target.id.replace('sku-input-', ''));
+            if (!isNaN(targetVisIdx)) scrollToStagedRow(targetVisIdx);
+        } else if (stepOffset === 1) {
+            const confirmBtn = document.getElementById('confirm-inject-button');
+            if (confirmBtn) {
+                confirmBtn.focus();
+                confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }
+        }
     };
 
     const getScoredProductsForQuery = (query: string) => {
@@ -1065,8 +1098,8 @@ function CreateOrderContent() {
 
     // Auto-scroll para el dropdown flotante de SKUs en la Mesa de Trabajo
     useEffect(() => {
-        if (activeDropdownRowIndex !== null && focusedDropdownItemIndex >= 0) {
-            const el = document.getElementById(`dropdown-item-${activeDropdownRowIndex}-${focusedDropdownItemIndex}`);
+        if (activeDropdownRowId !== null && focusedDropdownItemIndex >= 0) {
+            const el = document.getElementById(`dropdown-item-${activeDropdownRowId}-${focusedDropdownItemIndex}`);
             if (el) {
                 el.scrollIntoView({
                     block: 'nearest',
@@ -1074,7 +1107,7 @@ function CreateOrderContent() {
                 });
             }
         }
-    }, [activeDropdownRowIndex, focusedDropdownItemIndex]);
+    }, [activeDropdownRowId, focusedDropdownItemIndex]);
 
     useEffect(() => {
         if (manageConversionsProduct) {
@@ -1338,26 +1371,10 @@ function CreateOrderContent() {
                 return;
             }
 
-            // ── ENTER: confirma modales de duplicados o eliminación rápida (Paridad con EmailDraftsModule) ──
-            if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-                if (duplicateConfirm && duplicateConfirm.isOpen) {
-                    e.preventDefault();
-                    handleMergeDuplicateItem();
-                    setTimeout(() => productSearchInputRef.current?.focus(), 60);
-                    return;
-                }
-                if (duplicateStagedMatchConfirm && duplicateStagedMatchConfirm.isOpen) {
-                    e.preventDefault();
-                    handleMergeStagedDuplicateMatch();
-                    return;
-                }
-                if (deleteConfirm && deleteConfirm.isOpen) {
-                    e.preventDefault();
-                    deleteConfirm.onConfirm();
-                    setDeleteConfirm(null);
-                    return;
-                }
-            }
+            // Guard: nunca disparar atajos globales no-Alt desde controles de formulario
+            const targetEl = e.target as HTMLElement | null;
+            const isFormControl = !!targetEl && (targetEl.tagName === 'INPUT' || targetEl.tagName === 'TEXTAREA' || targetEl.tagName === 'SELECT');
+            if (isFormControl && !e.altKey) return;
 
             // Los atajos Alt solo aplican cuando el modal de producto está abierto
             if (!selectedProductForModal) return;
@@ -2388,8 +2405,8 @@ function CreateOrderContent() {
                 : { ...selectedOptions });
 
         if (editingStagedItemId !== null) {
-            const nextIdx = editingStagedItemIdx !== null ? editingStagedItemIdx + 1 : null;
-            const duplicateIndex = stagedItems.findIndex((item, idx) =>
+            const closedStagedId = editingStagedItemId;
+            const duplicateIndex = stagedItems.findIndex((item) =>
                 item.id !== editingStagedItemId && item.suggestedProduct?.id === selectedProductForModal.id
             );
 
@@ -2446,23 +2463,9 @@ function CreateOrderContent() {
             setEditingStagedItemIdx(null);
 
             // Shift focus to the next row's SKU input or to the Confirm button if it was the last row
-            if (nextIdx !== null) {
-                setTimeout(() => {
-                    const nextInput = document.getElementById(`sku-input-${nextIdx}`);
-                    if (nextInput) {
-                        (nextInput as HTMLElement).focus();
-                        (nextInput as HTMLInputElement).select();
-                        scrollToStagedRow(nextIdx);
-                    } else {
-                        // Focus the confirm and inject button!
-                        const confirmBtn = document.getElementById('confirm-inject-button');
-                        if (confirmBtn) {
-                            confirmBtn.focus();
-                            confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                        }
-                    }
-                }, 80);
-            }
+            setTimeout(() => {
+                focusStagedSkuByRowId(closedStagedId, 1);
+            }, 80);
         } else if (editingCartIndex !== null) {
             const finalLabel = variantLabel || '';
 
@@ -2572,20 +2575,15 @@ function CreateOrderContent() {
     };
 
     const closeProductModal = () => {
-        const currentStagedIdx = editingStagedItemIdx;
+        const closedStagedId = editingStagedItemId;
         setSelectedProductForModal(null);
         setSubstitutedFromProduct(null);
         setEditingCartIndex(null);
         setEditingStagedItemId(null);
         setEditingStagedItemIdx(null);
         setTimeout(() => {
-            if (currentStagedIdx !== null) {
-                const currentInput = document.getElementById(`sku-input-${currentStagedIdx}`);
-                if (currentInput) {
-                    (currentInput as HTMLElement).focus();
-                    (currentInput as HTMLInputElement).select();
-                    scrollToStagedRow(currentStagedIdx);
-                }
+            if (closedStagedId !== null) {
+                focusStagedSkuByRowId(closedStagedId, 0);
             } else if (productSearchInputRef.current) {
                 productSearchInputRef.current.focus();
             }
@@ -2603,8 +2601,8 @@ function CreateOrderContent() {
         variantLabel?: string,
         unit?: string,
         factor?: number
-    ) => {
-        if (!rawProduct) return;
+    ): 'duplicate_modal' | 'variant_modal' | 'selected' | null => {
+        if (!rawProduct) return null;
 
         // 1. Aplicar sustitución SKU por defecto si existe en las excepciones del cliente
         const rawExc = clientExceptions.find(e => e.product_id === rawProduct.id);
@@ -2641,10 +2639,11 @@ function CreateOrderContent() {
                 openModalAfterKeep: openModalAfter,
                 pendingSubstitutedFrom: substitutedFrom || undefined
             });
-            return;
+            return 'duplicate_modal';
         }
 
         executeSelectStagedProduct(stagedItemId, product, rowIdx, options, qty, openModalAfter, variantLabel, unit, factor, substitutedFrom);
+        return openModalAfter ? 'variant_modal' : 'selected';
     };
 
     const executeSelectStagedProduct = (
@@ -2681,6 +2680,15 @@ function CreateOrderContent() {
             : (resolvedPublicValues.length > 0 ? resolvedPublicValues.join(', ') : undefined);
 
         const currentStagedItem = stagedItems.find(i => i.id === stagedItemId);
+        const preserveExistingOptions =
+            options === undefined &&
+            Boolean(currentStagedItem && currentStagedItem.suggestedProduct?.id === product.id && currentStagedItem._conversionApplied);
+        const finalOptions = preserveExistingOptions
+            ? (currentStagedItem?.selected_options || {})
+            : resolvedOptions;
+        const finalVariantLabel = preserveExistingOptions
+            ? currentStagedItem?.variant_label
+            : resolvedVariantLabel;
         const resolvedBillingUnit = product.unit_of_measure || 'Kg';
         let computedQtyForModal = qty !== undefined ? qty : (currentStagedItem?.quantity ?? 1);
 
@@ -2757,8 +2765,8 @@ function CreateOrderContent() {
                     reviewPackWeightKg: item.isManuallyEditedQty ? null : (resolvedConv ? (resolvedConv.reviewPackWeightKg ?? null) : (item.reviewPackWeightKg ?? null)),
                     unitReviewConfirmed: Boolean(item.isManuallyEditedQty || item.unitReviewConfirmed),
                     quantity: resolvedQty,
-                    variant_label: resolvedVariantLabel,
-                    selected_options: resolvedOptions,
+                    variant_label: finalVariantLabel,
+                    selected_options: finalOptions,
                     searchQuery: `${product.name} (${getAccountingIdDisplay(product)})`,
                     status: 'MATCH',
                     isConfirmed: true
@@ -2768,7 +2776,7 @@ function CreateOrderContent() {
         }));
 
         setActiveRowSearchQuery(null);
-        setActiveDropdownRowIndex(null);
+        setActiveDropdownRowId(null);
 
         if (openModalAfter) {
             openModalForStagedItem(
@@ -2776,7 +2784,7 @@ function CreateOrderContent() {
                 product,
                 computedQtyForModal,
                 rowIdx,
-                resolvedOptions,
+                finalOptions,
                 computedQtyForModal,
                 resolvedBillingUnit,
                 1
@@ -2877,7 +2885,7 @@ function CreateOrderContent() {
 
         setDuplicateStagedMatchConfirm(null);
         setActiveRowSearchQuery(null);
-        setActiveDropdownRowIndex(null);
+        setActiveDropdownRowId(null);
         showToast('Cantidad acumulada en la línea existente y fila duplicada descartada.', 'success');
     };
 
@@ -2902,7 +2910,7 @@ function CreateOrderContent() {
     const handleCancelStagedDuplicate = () => {
         setDuplicateStagedMatchConfirm(null);
         setActiveRowSearchQuery(null);
-        setActiveDropdownRowIndex(null);
+        setActiveDropdownRowId(null);
     };
 
     const handleConsolidateAllStagedDuplicates = () => {
@@ -3987,10 +3995,8 @@ function CreateOrderContent() {
         };
         setStagedItems(prev => [...prev, newRow]);
         setTimeout(() => {
-            const nextIdx = stagedItems.length;
-            setActiveDropdownRowIndex(nextIdx);
-            const input = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement;
-            input?.focus();
+            setActiveDropdownRowId(newRow.id);
+            focusStagedSkuByRowId(newRow.id, 0);
         }, 100);
     };
 
@@ -4302,7 +4308,7 @@ function CreateOrderContent() {
                 };
             });
 
-            // Escenario 221 / 287 Canónico: Cero Split - Siempre Pedido Único
+            // Escenario 466 / 636 Canónico: Partición atómica A/B cuando el cliente permite fuera de acuerdo
             // Ordenamiento Canónico: productos con precio > 0 primero, productos fuera de acuerdo a $0 al final
             const sortedItemsDataForInsert = [...itemsDataForInsert].sort((a, b) => {
                 const priceA = Number(a.unit_price || 0);
@@ -4519,6 +4525,8 @@ function CreateOrderContent() {
 
                 if (orderBErr) {
                     console.error('Direct Split Order B Insert Error:', orderBErr);
+                    await supabase.from('order_items').delete().eq('order_id', newOrder.id);
+                    await supabase.from('orders').delete().eq('id', newOrder.id);
                     throw new Error(orderBErr.message);
                 }
 
@@ -4530,6 +4538,8 @@ function CreateOrderContent() {
                 const { error: itemsBErr } = await supabase.from('order_items').insert(itemsBWithOrderId);
                 if (itemsBErr) {
                     await supabase.from('orders').delete().eq('id', orderB.id);
+                    await supabase.from('order_items').delete().eq('order_id', newOrder.id);
+                    await supabase.from('orders').delete().eq('id', newOrder.id);
                     throw new Error(itemsBErr.message);
                 }
                 offAgreementOrderId = orderB.id;
@@ -4583,7 +4593,7 @@ function CreateOrderContent() {
                 }).catch(err => console.warn('[Outbound Mail] Error encolando correo:', err));
             }
 
-            // 7. Limpiar estados de staging y redirigir
+            // 7. Limpiar estados de staging y mostrar Cierre Especial o redirigir
             setIsStaging(false);
             setStagedItems([]);
             if (uploadedFileUrl) {
@@ -4591,8 +4601,33 @@ function CreateOrderContent() {
                 setUploadedFileUrl(null);
             }
             setUploadedFile(null);
-            showToast(`¡Pedido #${newOrder.sequence_id || newOrder.id.slice(0, 8)} creado exitosamente con el documento!`, 'success');
-            router.push('/admin/orders/loading');
+            if (hasMixedDirectSplit || isOnlyOffAgreementOrder) {
+                const agreedSeq = `#${newOrder.sequence_id || newOrder.id.slice(0, 8)}`;
+                const offSeq = hasMixedDirectSplit
+                    ? `#${offAgreementOrderSeq || String(offAgreementOrderId).slice(0, 8)}`
+                    : agreedSeq;
+                const prodById = new Map((products || []).map((p: any) => [String(p.id), p]));
+                setSplitSpecialClose({
+                    mode: hasMixedDirectSplit ? 'mixed' : 'all_off_agreement',
+                    clientName: customerName,
+                    agreedOrderLabel: hasMixedDirectSplit ? agreedSeq : null,
+                    agreedItemsCount: hasMixedDirectSplit ? agreementItemsData.length : 0,
+                    offOrderLabel: offSeq,
+                    offAgreementItems: unpricedOffAgreementItems.map((it: any) => {
+                        const matched = prodById.get(String(it.product_id));
+                        return {
+                            accountingId: matched?.accounting_id ?? null,
+                            name: it.product_name || matched?.name || 'Producto',
+                            quantity: Number(it.quantity || 0),
+                            unit: it.unit || matched?.unit_of_measure || 'Kg',
+                        };
+                    }),
+                    redirectPath: '/admin/orders/loading',
+                });
+            } else {
+                showToast(`¡Pedido #${newOrder.sequence_id || newOrder.id.slice(0, 8)} creado exitosamente con el documento!`, 'success');
+                router.push('/admin/orders/loading');
+            }
         } catch (err: any) {
             console.error('Error al confirmar y crear pedido directamente:', err);
             showToast(`Error al crear el pedido: ${err.message || err}`, 'error');
@@ -5504,7 +5539,7 @@ function CreateOrderContent() {
                     : (effectivePo ? 'oc_formalizada' : null)
             };
 
-            // Escenario 221 / 287 Canónico: Cero Split - Siempre Pedido Único
+            // Escenario 466 / 636 Canónico: Partición atómica A/B cuando el cliente permite fuera de acuerdo
             // Ordenamiento Canónico: productos con precio > 0 primero, productos fuera de acuerdo a $0 al final
             const sortedCart = [...cart].sort((a, b) => {
                 const rawPriceA = (a.price !== undefined && a.price !== null) ? a.price : (a.product?.id && contractPrices[a.product.id] ? contractPrices[a.product.id] : 0);
@@ -5761,9 +5796,9 @@ ${primaryAdminNotes}`.trim();
             }
 
             // Escenario 466: Split A/B (Pedido B Remisión $0 vinculado) + Tarea Comercial
+            let offOrderTarget = order;
             if (hasOffAgreementItems) {
                 const offNames = offAgreementCartItems.map(i => i.product?.name).join(', ');
-                let offOrderTarget = order;
 
                 if (hasMixedCartSplit && offSplitFin) {
                     const splitAdminNotes = `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${offNames}]\n${finalAdminNotes}`.trim();
@@ -5811,6 +5846,8 @@ ${primaryAdminNotes}`.trim();
 
                     if (orderBErr) {
                         console.error('Split Order B Insert Error:', orderBErr);
+                        await supabase.from('order_items').delete().eq('order_id', order.id);
+                        await supabase.from('orders').delete().eq('id', order.id);
                         throw new Error(orderBErr.message);
                     }
 
@@ -5833,6 +5870,8 @@ ${primaryAdminNotes}`.trim();
                     const { error: itemsBErr } = await supabase.from('order_items').insert(itemsBData);
                     if (itemsBErr) {
                         await supabase.from('orders').delete().eq('id', orderB.id);
+                        await supabase.from('order_items').delete().eq('order_id', order.id);
+                        await supabase.from('orders').delete().eq('id', order.id);
                         throw new Error(itemsBErr.message);
                     }
                     offOrderTarget = orderB;
@@ -5914,17 +5953,37 @@ ${primaryAdminNotes}`.trim();
                 fetch('/api/mail/process', { method: 'POST' }).catch(() => {});
             }
 
-            if (hasOffAgreementItems) {
-                showToast(`Pedido creado exitosamente con ${offAgreementCartItems.length} SKU(s) fuera de acuerdo a $0 COP. Tarea comercial generada.`, 'success');
-            } else {
-                showToast('Pedido creado exitosamente', 'success');
-            }
             setUploadedFile(null);
             if (uploadedFileUrl) {
                 URL.revokeObjectURL(uploadedFileUrl);
                 setUploadedFileUrl(null);
             }
-            router.push(`/admin/orders/loading?date=${deliveryOnly}`);
+            if (hasMixedCartSplit || isOnlyOffAgreement) {
+                const agreedSeq = `#${order.sequence_id || order.id.slice(0, 8)}`;
+                const offTarget = hasMixedCartSplit ? offOrderTarget : order;
+                const offSeq = `#${offTarget?.sequence_id || String(offTarget?.id || order.id).slice(0, 8)}`;
+                setSplitSpecialClose({
+                    mode: hasMixedCartSplit ? 'mixed' : 'all_off_agreement',
+                    clientName: customerName,
+                    agreedOrderLabel: hasMixedCartSplit ? agreedSeq : null,
+                    agreedItemsCount: hasMixedCartSplit ? agreementCartItems.length : 0,
+                    offOrderLabel: offSeq,
+                    offAgreementItems: offAgreementCartItems.map((item: any) => ({
+                        accountingId: item.product?.accounting_id ?? null,
+                        name: item.product?.name || 'Producto',
+                        quantity: parseFloat(item.qty.toString().replace(',', '.') || '0'),
+                        unit: item.product?.unit_of_measure || 'Kg',
+                    })),
+                    redirectPath: `/admin/orders/loading?date=${deliveryOnly}`,
+                });
+            } else {
+                if (hasOffAgreementItems) {
+                    showToast(`Pedido creado exitosamente con ${offAgreementCartItems.length} SKU(s) fuera de acuerdo a $0 COP. Tarea comercial generada.`, 'success');
+                } else {
+                    showToast('Pedido creado exitosamente', 'success');
+                }
+                router.push(`/admin/orders/loading?date=${deliveryOnly}`);
+            }
 
         } catch (e: any) {
             console.error('Submit Full Error:', e);
@@ -5967,6 +6026,7 @@ ${primaryAdminNotes}`.trim();
             const targetProd = filteredProducts[targetIdx];
             if (targetProd) {
                 e.preventDefault();
+                e.stopPropagation();
                 handleProductClick(targetProd);
                 setFocusedProductIndex(-1);
             }
@@ -9032,22 +9092,24 @@ ${primaryAdminNotes}`.trim();
                                                     </tr>
                                                 </thead>
                                                 <tbody>
-                                                    {(sortStagedAlpha
-                                                        ? [...stagedItems].sort((a, b) =>
-                                                            (a.originalName || a.rawText || a.productName || a.suggestedProduct?.name || '').localeCompare(
-                                                                b.originalName || b.rawText || b.productName || b.suggestedProduct?.name || '', 'es', { sensitivity: 'base' }
-                                                            ))
-                                                        : stagedItems
-                                                    ).map((item, idx) => {
+                                                    {(() => {
+                                                        const indexedRows = stagedItems.map((item, origIdx) => ({ item, origIdx }));
+                                                        const visibleRows = sortStagedAlpha
+                                                            ? [...indexedRows].sort((a, b) =>
+                                                                (a.item.originalName || a.item.rawText || a.item.productName || a.item.suggestedProduct?.name || '').localeCompare(
+                                                                    b.item.originalName || b.item.rawText || b.item.productName || b.item.suggestedProduct?.name || '', 'es', { sensitivity: 'base' }
+                                                                ))
+                                                            : indexedRows;
+                                                        return visibleRows.map(({ item, origIdx }, visIdx) => {
                                                         const isConfidenceHigh = item.confidence === 'HIGH' || (item.confidenceScore && item.confidenceScore >= 90);
                                                         const isConfidenceMed = item.confidence === 'MEDIUM' || (item.confidenceScore && item.confidenceScore >= 70 && item.confidenceScore < 90);
-                                                        const isActiveRow = activeDropdownRowIndex === idx || activeAuditItemKey === item.id;
+                                                        const isActiveRow = activeDropdownRowId === item.id || activeAuditItemKey === item.id;
                                                         const isReviewedRow = !isActiveRow && reviewedAuditItemKeys.has(item.id);
 
                                                         return (
                                                             <tr 
                                                                 key={item.id} 
-                                                                id={`staged-row-${idx}`}
+                                                                id={`staged-row-${visIdx}`}
                                                                 data-staged-key={item.id}
                                                                 onClick={() => setActiveAuditItemKey(item.id)}
                                                                 onFocusCapture={() => setActiveAuditItemKey(item.id)}
@@ -9069,6 +9131,7 @@ ${primaryAdminNotes}`.trim();
                                                                 <td style={{ padding: '0.8rem 0.5rem', textAlign: 'center', width: '35px' }}>
                                                                     <input
                                                                         type="checkbox"
+                                                                        tabIndex={-1}
                                                                         checked={selectedStagedIds.includes(item.id)}
                                                                         onChange={(e) => {
                                                                             if (e.target.checked) {
@@ -9087,7 +9150,7 @@ ${primaryAdminNotes}`.trim();
                                                                             item.id, 
                                                                             item.suggestedProduct, 
                                                                             item.quantity, 
-                                                                            idx, 
+                                                                            origIdx, 
                                                                             item.selected_options, 
                                                                             item.originalQty, 
                                                                             item.originalUnit, 
@@ -9115,7 +9178,7 @@ ${primaryAdminNotes}`.trim();
                                                                                     item.id, 
                                                                                     item.suggestedProduct, 
                                                                                     item.quantity, 
-                                                                                    idx, 
+                                                                                    origIdx, 
                                                                                     item.selected_options, 
                                                                                     item.originalQty, 
                                                                                     item.originalUnit, 
@@ -9190,29 +9253,31 @@ ${primaryAdminNotes}`.trim();
                                                                 </td>
                                                                 <td style={{ padding: '0.45rem 0.85rem', position: 'relative', width: '42%' }}>
                                                                     <input 
-                                                                        ref={el => { stagedProductInputRefs.current[idx] = el; }}
+                                                                        ref={el => { stagedProductInputRefs.current[origIdx] = el; }}
                                                                         type="text"
                                                                         placeholder="Buscar ID o producto..."
                                                                         autoComplete="off"
                                                                         autoCorrect="off"
                                                                         spellCheck={false}
                                                                         data-lpignore="true"
-                                                                        value={activeDropdownRowIndex === idx && activeRowSearchQuery !== null 
+                                                                        data-orig-idx={origIdx}
+                                                                        data-staged-id={item.id}
+                                                                        value={activeDropdownRowId === item.id && activeRowSearchQuery !== null 
                                                                             ? activeRowSearchQuery 
                                                                             : (item.searchQuery !== undefined ? item.searchQuery : (item.suggestedProduct ? `${item.suggestedProduct.name} (${getAccountingIdDisplay(item.suggestedProduct)})` : ''))}
                                                                         onFocus={(e) => {
                                                                             e.target.select();
-                                                                            setActiveDropdownRowIndex(idx);
+                                                                            setActiveDropdownRowId(item.id);
                                                                             setFocusedDropdownItemIndex(0);
                                                                             setActiveRowSearchQuery(null);
-                                                                            scrollToStagedRow(idx);
+                                                                            scrollToStagedRow(visIdx);
                                                                         }}
                                                                         onBlur={(e) => {
-                                                                            if (skipNextStagedBlurRef.current) {
-                                                                                skipNextStagedBlurRef.current = false;
-                                                                                setActiveRowSearchQuery(null);
+                                                                            if (skipNextStagedBlurRef.current === item.id) {
+                                                                                skipNextStagedBlurRef.current = null;
+                                                                                setActiveRowSearchQuery(prev => activeDropdownRowId === item.id ? null : prev);
                                                                                 setTimeout(() => {
-                                                                                    setActiveDropdownRowIndex(prev => prev === idx ? null : prev);
+                                                                                    setActiveDropdownRowId(prev => prev === item.id ? null : prev);
                                                                                 }, 250);
                                                                                 return;
                                                                             }
@@ -9221,33 +9286,57 @@ ${primaryAdminNotes}`.trim();
                                                                             const pool = isStrict ? products.filter(p => agreementProductIds.has(p.id)) : products;
                                                                             const exactProduct = pool.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === val || prod.name.toLowerCase() === val.toLowerCase());
                                                                             if (exactProduct && (!item.suggestedProduct || item.suggestedProduct.id !== exactProduct.id)) {
-                                                                                selectStagedProduct(item.id, exactProduct, idx);
+                                                                                selectStagedProduct(item.id, exactProduct, origIdx);
                                                                             }
-                                                                            setActiveRowSearchQuery(null);
+                                                                            setActiveRowSearchQuery(prev => activeDropdownRowId === item.id ? null : prev);
                                                                             setTimeout(() => {
-                                                                                setActiveDropdownRowIndex(prev => prev === idx ? null : prev);
+                                                                                setActiveDropdownRowId(prev => prev === item.id ? null : prev);
                                                                             }, 250);
                                                                         }}
                                                                         className="sku-search-input"
-                                                                        id={`sku-input-${idx}`}
+                                                                        id={`sku-input-${visIdx}`}
                                                                         onKeyDown={(e) => {
-                                                                            const currentQuery = activeDropdownRowIndex === idx && activeRowSearchQuery !== null 
+                                                                            const currentQuery = activeDropdownRowId === item.id && activeRowSearchQuery !== null 
                                                                                 ? activeRowSearchQuery 
                                                                                 : (item.searchQuery !== undefined ? item.searchQuery : (item.suggestedProduct ? item.suggestedProduct.name : ''));
                                                                             const scoredList = getScoredProductsForQuery(currentQuery);
 
                                                                             if (e.key === 'Tab') {
                                                                                 const val = e.currentTarget.value;
-                                                                                const p = (scoredList && scoredList[focusedDropdownItemIndex]) || products.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === val) || item.suggestedProduct;
+                                                                                const isUntouchedExisting = activeRowSearchQuery === null && (activeDropdownRowId !== item.id || focusedDropdownItemIndex === 0) && !!item.suggestedProduct;
+                                                                                const p = isUntouchedExisting
+                                                                                    ? item.suggestedProduct
+                                                                                    : ((scoredList && scoredList[focusedDropdownItemIndex]) || products.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === val) || item.suggestedProduct);
                                                                                 if (p) {
                                                                                     e.preventDefault();
-                                                                                    skipNextStagedBlurRef.current = true;
+                                                                                    e.stopPropagation();
+                                                                                    skipNextStagedBlurRef.current = item.id;
                                                                                     const hasModalOptions = Array.isArray(p.options_config) && p.options_config.length > 0;
-                                                                                    selectStagedProduct(item.id, p, idx, undefined, undefined, hasModalOptions);
-                                                                                    if (!hasModalOptions) {
+                                                                                    let selectResult: 'duplicate_modal' | 'variant_modal' | 'selected' | null = 'selected';
+                                                                                    if (p.id === item.suggestedProduct?.id && item._conversionApplied) {
+                                                                                        if (!item.isConfirmed) {
+                                                                                            setStagedItems(prev => prev.map(row => row.id === item.id ? { ...row, isConfirmed: true } : row));
+                                                                                        }
+                                                                                        if (hasModalOptions) {
+                                                                                            openModalForStagedItem(
+                                                                                                item.id,
+                                                                                                p,
+                                                                                                item.quantity,
+                                                                                                origIdx,
+                                                                                                item.selected_options,
+                                                                                                item.originalQty,
+                                                                                                item.originalUnit,
+                                                                                                item.conversion_factor
+                                                                                            );
+                                                                                            selectResult = 'variant_modal';
+                                                                                        }
+                                                                                    } else {
+                                                                                        selectResult = selectStagedProduct(item.id, p, origIdx, undefined, undefined, hasModalOptions);
+                                                                                    }
+                                                                                    if (!hasModalOptions && selectResult === 'selected') {
                                                                                         setActiveRowSearchQuery(null);
-                                                                                        setActiveDropdownRowIndex(null);
-                                                                                        const nextIdx = idx + 1;
+                                                                                        setActiveDropdownRowId(null);
+                                                                                        const nextIdx = visIdx + 1;
                                                                                         const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
                                                                                         if (nextInput) {
                                                                                             nextInput.focus({ preventScroll: true });
@@ -9260,40 +9349,56 @@ ${primaryAdminNotes}`.trim();
                                                                                                 confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
                                                                                             }
                                                                                         }
+                                                                                    } else if (selectResult === 'duplicate_modal') {
+                                                                                        setActiveRowSearchQuery(null);
+                                                                                        setActiveDropdownRowId(null);
                                                                                     }
                                                                                 }
                                                                             } else if (e.key === 'Enter') {
                                                                                 e.preventDefault();
-                                                                                skipNextStagedBlurRef.current = true;
-                                                                                const selectedProd = (scoredList && scoredList[focusedDropdownItemIndex]) || products.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === e.currentTarget.value) || item.suggestedProduct;
+                                                                                e.stopPropagation();
+                                                                                skipNextStagedBlurRef.current = item.id;
+                                                                                const isUntouchedExisting = activeRowSearchQuery === null && (activeDropdownRowId !== item.id || focusedDropdownItemIndex === 0) && !!item.suggestedProduct;
+                                                                                const selectedProd = isUntouchedExisting
+                                                                                    ? item.suggestedProduct
+                                                                                    : ((scoredList && scoredList[focusedDropdownItemIndex]) || products.find(prod => `${prod.name} (${getAccountingIdDisplay(prod)})` === e.currentTarget.value) || item.suggestedProduct);
+                                                                                let selectResult: 'duplicate_modal' | 'variant_modal' | 'selected' | null = 'selected';
                                                                                 if (selectedProd) {
-                                                                                    selectStagedProduct(item.id, selectedProd, idx);
+                                                                                    if (selectedProd.id === item.suggestedProduct?.id && item._conversionApplied) {
+                                                                                        if (!item.isConfirmed) {
+                                                                                            setStagedItems(prev => prev.map(row => row.id === item.id ? { ...row, isConfirmed: true } : row));
+                                                                                        }
+                                                                                    } else {
+                                                                                        selectResult = selectStagedProduct(item.id, selectedProd, origIdx);
+                                                                                    }
                                                                                 }
                                                                                 setActiveRowSearchQuery(null);
-                                                                                setActiveDropdownRowIndex(null);
+                                                                                setActiveDropdownRowId(null);
 
-                                                                                const nextIdx = idx + 1;
-                                                                                const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
-                                                                                if (nextInput) {
-                                                                                    nextInput.focus({ preventScroll: true });
-                                                                                    nextInput.select();
-                                                                                    scrollToStagedRow(nextIdx);
-                                                                                } else {
-                                                                                    const confirmBtn = document.getElementById('confirm-inject-button');
-                                                                                    if (confirmBtn) {
-                                                                                        confirmBtn.focus();
-                                                                                        confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                                                if (selectResult === 'selected') {
+                                                                                    const nextIdx = visIdx + 1;
+                                                                                    const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
+                                                                                    if (nextInput) {
+                                                                                        nextInput.focus({ preventScroll: true });
+                                                                                        nextInput.select();
+                                                                                        scrollToStagedRow(nextIdx);
+                                                                                    } else {
+                                                                                        const confirmBtn = document.getElementById('confirm-inject-button');
+                                                                                        if (confirmBtn) {
+                                                                                            confirmBtn.focus();
+                                                                                            confirmBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                                                                        }
                                                                                     }
                                                                                 }
                                                                             } else if (e.key === 'ArrowDown') {
                                                                                 e.preventDefault();
-                                                                                if (activeDropdownRowIndex !== idx) {
-                                                                                    setActiveDropdownRowIndex(idx);
+                                                                                if (activeDropdownRowId !== item.id) {
+                                                                                    setActiveDropdownRowId(item.id);
                                                                                     setFocusedDropdownItemIndex(0);
                                                                                 } else if (scoredList.length > 0) {
                                                                                     setFocusedDropdownItemIndex(prev => Math.min(prev + 1, scoredList.length - 1));
                                                                                 } else {
-                                                                                    const nextIdx = idx + 1;
+                                                                                    const nextIdx = visIdx + 1;
                                                                                     const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
                                                                                     if (nextInput) {
                                                                                         nextInput.focus({ preventScroll: true });
@@ -9303,10 +9408,10 @@ ${primaryAdminNotes}`.trim();
                                                                                 }
                                                                             } else if (e.key === 'ArrowUp') {
                                                                                 e.preventDefault();
-                                                                                if (activeDropdownRowIndex === idx && focusedDropdownItemIndex > 0) {
+                                                                                if (activeDropdownRowId === item.id && focusedDropdownItemIndex > 0) {
                                                                                     setFocusedDropdownItemIndex(prev => Math.max(prev - 1, 0));
                                                                                 } else {
-                                                                                    const prevIdx = idx - 1;
+                                                                                    const prevIdx = visIdx - 1;
                                                                                     if (prevIdx >= 0) {
                                                                                         const prevInput = document.getElementById(`sku-input-${prevIdx}`) as HTMLInputElement | null;
                                                                                         if (prevInput) {
@@ -9318,12 +9423,12 @@ ${primaryAdminNotes}`.trim();
                                                                                 }
                                                                             } else if (e.key === 'Escape') {
                                                                                 setActiveRowSearchQuery(null);
-                                                                                setActiveDropdownRowIndex(null);
+                                                                                setActiveDropdownRowId(null);
                                                                             }
                                                                         }}
                                                                         onChange={(e) => {
                                                                             const val = e.target.value;
-                                                                            setActiveDropdownRowIndex(idx);
+                                                                            setActiveDropdownRowId(item.id);
                                                                             setFocusedDropdownItemIndex(0);
                                                                             setActiveRowSearchQuery(val);
                                                                         }}
@@ -9344,8 +9449,8 @@ ${primaryAdminNotes}`.trim();
                                                                     />
 
                                                                     {/* Custom Pareto Floating Dropdown */}
-                                                                    {activeDropdownRowIndex === idx && (() => {
-                                                                        const currentQuery = (activeDropdownRowIndex === idx && activeRowSearchQuery !== null)
+                                                                    {activeDropdownRowId === item.id && (() => {
+                                                                        const currentQuery = (activeDropdownRowId === item.id && activeRowSearchQuery !== null)
                                                                             ? activeRowSearchQuery 
                                                                             : (item.searchQuery !== undefined ? item.searchQuery : (item.suggestedProduct ? item.suggestedProduct.name : ''));
                                                                         const scoredList = getScoredProductsForQuery(currentQuery);
@@ -9354,7 +9459,7 @@ ${primaryAdminNotes}`.trim();
 
                                                                         return (
                                                                             <div 
-                                                                                id={`dropdown-container-${idx}`}
+                                                                                id={`dropdown-container-${visIdx}`}
                                                                                 style={{
                                                                                     position: 'absolute',
                                                                                     top: '100%',
@@ -9384,25 +9489,26 @@ ${primaryAdminNotes}`.trim();
                                                                                     return (
                                                                                         <div
                                                                                             key={p.id}
-                                                                                            id={`dropdown-item-${idx}-${pIdx}`}
+                                                                                            id={`dropdown-item-${item.id}-${pIdx}`}
                                                                                             onMouseDown={(e) => {
                                                                                                 e.preventDefault();
                                                                                                 if (isScarcityLocked) {
                                                                                                     showToast(`"${p.name}" no se puede agregar: Insumo bloqueado por escasez.`, 'error');
                                                                                                     return;
                                                                                                 }
-                                                                                                skipNextStagedBlurRef.current = true;
+                                                                                                skipNextStagedBlurRef.current = item.id;
                                                                                                 if (p.options_config?.length > 0) {
-                                                                                                    selectStagedProduct(item.id, p, idx, undefined, undefined, true);
+                                                                                                    selectStagedProduct(item.id, p, origIdx, undefined, undefined, true);
                                                                                                 } else {
-                                                                                                    selectStagedProduct(item.id, p, idx);
-
-                                                                                                    const nextIdx = idx + 1;
-                                                                                                    const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
-                                                                                                    if (nextInput) {
-                                                                                                        nextInput.focus({ preventScroll: true });
-                                                                                                        nextInput.select();
-                                                                                                        scrollToStagedRow(nextIdx);
+                                                                                                    const selectResult = selectStagedProduct(item.id, p, origIdx);
+                                                                                                    if (selectResult === 'selected') {
+                                                                                                        const nextIdx = visIdx + 1;
+                                                                                                        const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
+                                                                                                        if (nextInput) {
+                                                                                                            nextInput.focus({ preventScroll: true });
+                                                                                                            nextInput.select();
+                                                                                                            scrollToStagedRow(nextIdx);
+                                                                                                        }
                                                                                                     }
                                                                                                 }
                                                                                             }}
@@ -9567,15 +9673,18 @@ ${primaryAdminNotes}`.trim();
                                                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
                                                                         <input 
                                                                             type="text"
-                                                                            id={`staged-qty-input-${idx}`}
+                                                                            id={`staged-qty-input-${visIdx}`}
                                                                             value={item.quantity}
                                                                             onFocus={(e) => {
                                                                                 e.target.select();
-                                                                                scrollToStagedRow(idx);
+                                                                                scrollToStagedRow(visIdx);
                                                                             }}
                                                                             onKeyDown={(e) => {
-                                                                                if (e.key === 'Enter') {
+                                                                                if (e.key === 'Tab') {
+                                                                                    e.stopPropagation();
+                                                                                } else if (e.key === 'Enter') {
                                                                                     e.preventDefault();
+                                                                                    e.stopPropagation();
                                                                                     skipNextStagedQtyBlurRef.current = item.id;
                                                                                     const val = evaluateMathExpression(e.currentTarget.value);
                                                                                     setStagedItems(prev => prev.map(row => row.id === item.id ? {
@@ -9588,7 +9697,7 @@ ${primaryAdminNotes}`.trim();
                                                                                         _conversionApplied: true,
                                                                                         isConfirmed: true
                                                                                     } : row));
-                                                                                    const nextIdx = idx + 1;
+                                                                                    const nextIdx = visIdx + 1;
                                                                                     const nextInput = document.getElementById(`sku-input-${nextIdx}`) as HTMLInputElement | null;
                                                                                     if (nextInput) {
                                                                                         nextInput.focus();
@@ -9724,7 +9833,8 @@ ${primaryAdminNotes}`.trim();
                                                                 </td>
                                                             </tr>
                                                         );
-                                                    })}
+                                                    });
+                                                    })()}
                                                 </tbody>
                                             </table>
 
@@ -10744,6 +10854,8 @@ ${primaryAdminNotes}`.trim();
                                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
                                                         <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #E2E8F0', borderRadius: '8px', overflow: 'hidden', backgroundColor: '#F8FAFC', height: '36px' }}>
                                                             <button
+                                                                type="button"
+                                                                tabIndex={-1}
                                                                 onClick={() => {
                                                                     const nextQty = Math.max(0.5, parseFloat(item.qty.toString().replace(',', '.')) - 0.5);
                                                                     setCart(prev => prev.map((c, i) => i === idx ? { ...c, qty: nextQty, originalQty: nextQty, conversion_factor: 1, originalUnit: item.product.unit_of_measure || 'Kg' } : c));
@@ -10759,6 +10871,7 @@ ${primaryAdminNotes}`.trim();
                                                                 onKeyDown={(e) => {
                                                                     if (e.key === 'Enter') {
                                                                         e.preventDefault();
+                                                                        e.stopPropagation();
                                                                         const evaluated = evaluateMathExpression(item.qty);
                                                                         if (evaluated > 0) {
                                                                             setCart(prev => prev.map((c, i) => i === idx ? { ...c, qty: evaluated, originalQty: evaluated, conversion_factor: 1, originalUnit: item.product.unit_of_measure || 'Kg' } : c));
@@ -10791,6 +10904,7 @@ ${primaryAdminNotes}`.trim();
                                                                             productSearchInputRef.current?.focus();
                                                                         }
                                                                     } else if (e.key === 'Tab') {
+                                                                        e.stopPropagation();
                                                                         const evaluated = evaluateMathExpression(item.qty);
                                                                         if (evaluated > 0) {
                                                                             setCart(prev => prev.map((c, i) => i === idx ? { ...c, qty: evaluated, originalQty: evaluated, conversion_factor: 1, originalUnit: item.product.unit_of_measure || 'Kg' } : c));
@@ -10834,6 +10948,8 @@ ${primaryAdminNotes}`.trim();
                                                                 style={{ width: '80px', height: '100%', border: 'none', textAlign: 'center', fontWeight: '800', fontSize: '0.95rem', outline: 'none', backgroundColor: 'white' }}
                                                             />
                                                             <button
+                                                                type="button"
+                                                                tabIndex={-1}
                                                                 onClick={() => {
                                                                     const nextQty = parseFloat(item.qty.toString().replace(',', '.')) + 0.5;
                                                                     setCart(prev => prev.map((c, i) => i === idx ? { ...c, qty: nextQty, originalQty: nextQty, conversion_factor: 1, originalUnit: item.product.unit_of_measure || 'Kg' } : c));
@@ -10911,6 +11027,8 @@ ${primaryAdminNotes}`.trim();
                                                     {/* Actions (Edit and Delete) */}
                                                     <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', alignItems: 'center' }}>
                                                         <button
+                                                            type="button"
+                                                            tabIndex={-1}
                                                             onClick={() => startEditingCartItem(idx)}
                                                             style={{ width: '28px', height: '28px', borderRadius: '6px', border: 'none', backgroundColor: '#EFF6FF', color: '#1D4ED8', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}
                                                             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#DBEAFE'}
@@ -10920,6 +11038,8 @@ ${primaryAdminNotes}`.trim();
                                                             <Pencil size={14} />
                                                         </button>
                                                         <button
+                                                            type="button"
+                                                            tabIndex={-1}
                                                             onClick={() => removeFromCart(idx)}
                                                             style={{ width: '28px', height: '28px', borderRadius: '6px', border: 'none', backgroundColor: '#FEE2E2', color: '#B91C1C', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', transition: 'all 0.2s' }}
                                                             onMouseEnter={e => e.currentTarget.style.backgroundColor = '#FECACA'}
@@ -12001,6 +12121,7 @@ ${primaryAdminNotes}`.trim();
                 const handleSelectKeyDown = (e: React.KeyboardEvent, index: number, totalOptions: number) => {
                     if (e.key === 'Enter' || (e.key === 'Tab' && !e.shiftKey)) {
                         e.preventDefault();
+                        e.stopPropagation();
                         let foundNext = false;
                         for (let k = index + 1; k < totalOptions; k++) {
                             const nextSelect = document.getElementById(`modal-select-${k}`);
@@ -12602,12 +12723,14 @@ ${primaryAdminNotes}`.trim();
                                         onKeyDown={(e) => {
                                             if (e.key === 'Enter') {
                                                 e.preventDefault();
+                                                e.stopPropagation();
                                                 const evaluated = evaluateMathExpression(modalQuantity);
                                                 const finalVal = evaluated > 0 ? String(evaluated) : '1';
                                                 setModalQuantity(finalVal);
                                                 confirmModalAdd(finalVal);
                                             } else if (e.key === 'Tab' && !e.shiftKey) {
                                                 e.preventDefault();
+                                                e.stopPropagation();
                                                 const evaluated = evaluateMathExpression(modalQuantity);
                                                 const finalVal = evaluated > 0 ? String(evaluated) : '1';
                                                 setModalQuantity(finalVal);
@@ -12618,6 +12741,7 @@ ${primaryAdminNotes}`.trim();
                                                     const prevSelect = document.getElementById(`modal-select-${k}`);
                                                     if (prevSelect) {
                                                         e.preventDefault();
+                                                        e.stopPropagation();
                                                         (prevSelect as HTMLElement).focus();
                                                         break;
                                                     }
@@ -12736,6 +12860,7 @@ ${primaryAdminNotes}`.trim();
                                             onKeyDown={(e) => {
                                                 if (e.key === 'Enter') {
                                                     e.preventDefault();
+                                                    e.stopPropagation();
                                                     confirmModalAdd();
                                                 }
                                             }}
@@ -12857,6 +12982,15 @@ ${primaryAdminNotes}`.trim();
                                     type="button"
                                     tabIndex={0}
                                     onClick={confirmModalAdd}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            confirmModalAdd();
+                                        } else if (e.key === 'Tab') {
+                                            e.stopPropagation();
+                                        }
+                                    }}
                                     style={{ flex: 1, padding: '0.9rem', borderRadius: '10px', border: 'none', backgroundColor: '#059669', color: 'white', fontWeight: '700', fontSize: '1rem', cursor: 'pointer', outline: 'none', transition: 'all 0.2s ease-in-out' }}
                                     onFocus={(e) => {
                                         e.target.style.backgroundColor = '#047857';
@@ -14435,6 +14569,15 @@ ${primaryAdminNotes}`.trim();
                     </div>
                 </div>
             )}
+            <SplitOrderSpecialCloseModal
+                data={splitSpecialClose}
+                confirmLabel="Entendido, Ir a Despacho"
+                onConfirm={() => {
+                    const target = splitSpecialClose?.redirectPath || '/admin/orders/loading';
+                    setSplitSpecialClose(null);
+                    router.push(target);
+                }}
+            />
         </main>
     );
 }

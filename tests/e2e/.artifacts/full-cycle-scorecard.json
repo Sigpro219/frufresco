@@ -1,0 +1,53 @@
+{
+  "timestamp": "2026-12-12T13:27:45.900Z",
+  "mode": "headless_0_tokens",
+  "targetDate": "2026-12-12",
+  "httpErrors": [],
+  "checks": [
+    {
+      "id": "PASO-0",
+      "ok": true,
+      "detail": "Corte limpio Sandbox completado para 2026-12-12"
+    },
+    {
+      "id": "AUTH-ADMIN",
+      "ok": true,
+      "detail": "Sesion iniciada como qa_admin_sandbox@frufresco.com"
+    },
+    {
+      "id": "PARTE-1-LAUNCH",
+      "ok": true,
+      "detail": "64 pedidos lanzados a para_compra"
+    },
+    {
+      "id": "PARTE-1-TRANSPORT",
+      "ok": true,
+      "detail": "Planeacion y sellado de rutas ejecutados en /admin/transport"
+    },
+    {
+      "id": "PARTE-2-ABASTECIMIENTO",
+      "ok": true,
+      "detail": "Compras/Recepcion 1x completados y contrastados en Tablero Aeropuerto"
+    },
+    {
+      "id": "PARTE-3A-PICKING-RECT",
+      "ok": true,
+      "detail": "Picking (via trigger nativo 1x), Tablero y Rectificacion verificados"
+    },
+    {
+      "id": "PARTE-3B-OPS-SABANA",
+      "ok": true,
+      "detail": "Driver, Devoluciones, Caja Roja y Sabana recorridos en navegador"
+    },
+    {
+      "id": "CONCILIACION-MASA",
+      "ok": true,
+      "detail": "Balance de masas cuadrado (0.00 kg deriva)"
+    },
+    {
+      "id": "HTTP-ERRORS",
+      "ok": true,
+      "detail": "0 errores HTTP >= 400"
+    }
+  ]
+}

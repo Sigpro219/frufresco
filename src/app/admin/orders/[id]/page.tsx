@@ -429,7 +429,12 @@ export default function OrderDetailPage() {
 
     const addProductToEditList = async (product: any, qty: number, options: any, label: any) => {
         let price = 0;
+        let pricingJson: any = null;
         const clientId = (order as any)?.profile_id || (order as any)?.profile?.id;
+        const isB2C = (order as any)?.type === 'b2c' || (order as any)?.profile?.role === 'b2c_client';
+        const ordLog = (order as any)?.logistics_data || {};
+        const isExemptOrder = isB2C || Boolean(ordLog.is_replacement) || Boolean(ordLog.is_gift_remission);
+
         if (clientId) {
             try {
                 const res = await fetch('/api/orders/resolve-agreement-pricing', {
@@ -438,11 +443,11 @@ export default function OrderDetailPage() {
                     body: JSON.stringify({
                         client_id: clientId,
                         delivery_date: order?.delivery_date,
-                        client_type: (order as any)?.type === 'b2c' ? 'B2C' : 'B2B'
+                        client_type: isB2C ? 'B2C' : 'B2B'
                     })
                 });
                 if (res.ok) {
-                    const pricingJson = await res.json();
+                    pricingJson = await res.json();
                     const resolved = pricingJson?.contractPrices?.[product.id];
                     if (resolved !== undefined && resolved !== null && Number(resolved) > 0) {
                         price = Number(resolved);
@@ -450,6 +455,17 @@ export default function OrderDetailPage() {
                 }
             } catch (err) {
                 console.warn('Error resolviendo tarifa en addProductToEditList (fail-closed $0):', err);
+            }
+        }
+
+        if (!isExemptOrder && price <= 0 && (pricingJson?.activeAgreement || pricingJson?.hasAssignedAgreement)) {
+            if (pricingJson?.allowOffAgreementPurchases === false) {
+                alert(`Acuerdo Cerrado (Solo Convenio): "${product.name}" está fuera del acuerdo vigente y este cliente no permite productos fuera de convenio.`);
+                return;
+            }
+            if (!ordLog.is_off_agreement_split) {
+                alert(`"${product.name}" está fuera del acuerdo ($0 COP). Para no mezclar ítems a $0 en este Pedido A, créalo como Remisión $0 independiente desde Nuevo Pedido.`);
+                return;
             }
         }
 
@@ -556,7 +572,16 @@ export default function OrderDetailPage() {
                 throw new Error(result.error || 'Error al persistir cambios');
             }
 
-            alert(`Cambios guardados exitosamente por ${userEmail || 'Usuario'}`);
+            if (result.requiresRemissionReprint) {
+                const wantsReprint = window.confirm(
+                    '⚠️ ATENCIÓN: La remisión de este pedido ya había sido impresa anteriormente.\n\nPara evitar que salga incompleta o desactualizada en bodega, debes REIMPRIMIRLA ahora.\n\n¿Deseas abrir la remisión actualizada para reimprimir?'
+                );
+                if (wantsReprint) {
+                    window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${id}&useLiveNet=1`, '_blank', 'noopener,noreferrer');
+                }
+            } else {
+                alert(`Cambios guardados exitosamente por ${userEmail || 'Usuario'}`);
+            }
 
             setIsEditing(false);
             fetchOrderDetails();
@@ -1246,7 +1271,7 @@ export default function OrderDetailPage() {
 
                             {!isEditing && (
                                 <Link
-                                    href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}`}
+                                    href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}${order?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
                                     target="_blank"
                                     style={{
                                         display: 'inline-flex',
