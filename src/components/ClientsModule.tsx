@@ -7,6 +7,7 @@ import Toast from '@/components/Toast';
 import { parseLogisticsText, formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 import {
     AlertTriangle,
     Check,
@@ -5744,7 +5745,6 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
         const targetParentId = formData.parent_id;
         const targetClientId = editData?.id;
 
-        // Si no hay matriz vinculada ni cliente existente, no hay acuerdo por consultar
         if (!targetParentId && !targetClientId) {
             setAgreement(null);
             setInheritedFromParent(false);
@@ -5753,94 +5753,88 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
 
         setLoadingAgreement(true);
         try {
-            if (targetParentId) {
-                // 1. Acuerdo activo directo de la Casa Matriz
-                const { data: parentData } = await supabase
+            const fetchDirectQuote = async (clientId: string) => {
+                const { data } = await supabase
                     .from('quotes')
                     .select('id, quote_number, status, start_date, valid_until, client_id, model_snapshot_name, created_at')
-                    .eq('client_id', targetParentId)
+                    .eq('client_id', clientId)
                     .eq('status', 'agreement')
                     .order('created_at', { ascending: false })
                     .limit(1)
                     .maybeSingle();
+                return data || null;
+            };
 
-                let resolvedAgreement = parentData || null;
-
-                // 2. Si no tiene acuerdo directo, verificar si la Matriz tiene active_master_agreement_id
-                if (!resolvedAgreement) {
-                    const { data: parentProfile } = await supabase
-                        .from('profiles')
-                        .select('logistics_data')
-                        .eq('id', targetParentId)
-                        .maybeSingle();
-                    const masterId = parentProfile?.logistics_data?.active_master_agreement_id;
-                    if (masterId) {
-                        const { data: mQuote } = await supabase
-                            .from('quotes')
-                            .select('id, quote_number, status, start_date, valid_until, client_id, model_snapshot_name, created_at')
-                            .eq('id', masterId)
-                            .eq('status', 'agreement')
-                            .maybeSingle();
-                        if (mQuote) resolvedAgreement = mQuote;
-                    }
-                }
-
-                // 3. Si aún no hay acuerdo, verificar listas maestras compartidas (app_settings: agreement_clients:*)
-                if (!resolvedAgreement) {
-                    const { data: sharedSettings } = await supabase
-                        .from('app_settings')
-                        .select('key, value')
-                        .ilike('key', 'agreement_clients:%');
-                    if (sharedSettings) {
-                        for (const item of sharedSettings) {
-                            try {
-                                const linkedIds: string[] = JSON.parse(item.value || '[]');
-                                if (linkedIds.includes(targetParentId)) {
-                                    const quoteId = item.key.replace('agreement_clients:', '');
-                                    const { data: sm } = await supabase
-                                        .from('quotes')
-                                        .select('id, quote_number, status, start_date, valid_until, client_id, model_snapshot_name, created_at')
-                                        .eq('id', quoteId)
-                                        .eq('status', 'agreement')
-                                        .maybeSingle();
-                                    if (sm) {
-                                        resolvedAgreement = sm;
-                                        break;
-                                    }
-                                }
-                            } catch {
-                                // ignore json error
-                            }
-                        }
-                    }
-                }
-
-                if (resolvedAgreement) {
-                    setAgreement(resolvedAgreement);
-                    setInheritedFromParent(true);
-                } else {
-                    setAgreement(null);
-                    setInheritedFromParent(false);
-                }
-            } else if (targetClientId) {
-                // Cliente individual existente
-                const { data: ownData } = await supabase
+            const fetchQuoteById = async (quoteId: string) => {
+                const { data } = await supabase
                     .from('quotes')
                     .select('id, quote_number, status, start_date, valid_until, client_id, model_snapshot_name, created_at')
-                    .eq('client_id', targetClientId)
+                    .eq('id', quoteId)
                     .eq('status', 'agreement')
-                    .order('created_at', { ascending: false })
-                    .limit(1)
                     .maybeSingle();
+                return data || null;
+            };
 
-                if (ownData) {
-                    setAgreement(ownData);
-                    setInheritedFromParent(false);
-                } else {
-                    setAgreement(null);
-                    setInheritedFromParent(false);
+            const lookupClientIds = [targetClientId, targetParentId].filter((id): id is string => Boolean(id));
+            const [samRes, samClientsRes, sharedSettingsRes] = await Promise.all([
+                supabase.from('special_agreement_models').select('id, master_quote_id'),
+                lookupClientIds.length > 0
+                    ? supabase.from('special_agreement_model_clients').select('model_id, client_id').in('client_id', lookupClientIds)
+                    : Promise.resolve({ data: [] }),
+                supabase.from('app_settings').select('key, value').ilike('key', 'agreement_clients:%')
+            ]);
+
+            const { linksByQuoteId, authoritativeQuoteIds } = buildUnifiedMasterClientLinks({
+                models: samRes.data || [],
+                modelClients: samClientsRes.data || [],
+                appSettingsRows: sharedSettingsRes.data || []
+            });
+
+            const findMasterQuoteForClient = async (cid: string, authoritativeOnly: boolean) => {
+                for (const [quoteId, linkedIds] of Object.entries(linksByQuoteId)) {
+                    const isAuth = authoritativeQuoteIds.has(quoteId);
+                    if (authoritativeOnly ? !isAuth : isAuth) continue;
+                    if (linkedIds.includes(cid)) {
+                        const q = await fetchQuoteById(quoteId);
+                        if (q) return q;
+                    }
                 }
+                return null;
+            };
+
+            let resolvedAgreement: Awaited<ReturnType<typeof fetchDirectQuote>> = null;
+            let isInherited = false;
+
+            // F4 (1): targetClientId C3
+            if (targetClientId) {
+                resolvedAgreement = await fetchDirectQuote(targetClientId);
             }
+            // F4 (2): targetClientId C2 (autoritativo)
+            if (!resolvedAgreement && targetClientId) {
+                resolvedAgreement = await findMasterQuoteForClient(targetClientId, true);
+            }
+            // F4 (3): targetParentId C3
+            if (!resolvedAgreement && targetParentId) {
+                resolvedAgreement = await fetchDirectQuote(targetParentId);
+                if (resolvedAgreement) isInherited = true;
+            }
+            // F4 (4): targetParentId C2 (autoritativo)
+            if (!resolvedAgreement && targetParentId) {
+                resolvedAgreement = await findMasterQuoteForClient(targetParentId, true);
+                if (resolvedAgreement) isInherited = true;
+            }
+            // F4 (5): Fallback app_settings targetClientId
+            if (!resolvedAgreement && targetClientId) {
+                resolvedAgreement = await findMasterQuoteForClient(targetClientId, false);
+            }
+            // F4 (6): Fallback app_settings targetParentId
+            if (!resolvedAgreement && targetParentId) {
+                resolvedAgreement = await findMasterQuoteForClient(targetParentId, false);
+                if (resolvedAgreement) isInherited = true;
+            }
+
+            setAgreement(resolvedAgreement);
+            setInheritedFromParent(Boolean(resolvedAgreement && isInherited));
         } catch (err) {
             console.error('Error fetching customer agreement:', err);
         } finally {

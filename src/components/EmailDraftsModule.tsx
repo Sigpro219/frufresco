@@ -29,6 +29,8 @@ import { getBogotaWeekdayShort } from '@/lib/orders/bogotaDateParser';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { fetchPendingDraftsComplete, fetchDraftsByStatusPage, fetchDraftTabCounts, searchOrderDraftsServer, detectPoSubjectMismatch, type DraftTabCounts } from '@/lib/orders/draftInboxQuery';
 import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
+import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
+import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 import {
     matchItemsToTextLines,
     matchItemsToExcelRows,
@@ -3838,6 +3840,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   const [agreements, setAgreements] = useState<any[]>([]);
   const [agreementPrices, setAgreementPrices] = useState<Record<string, Record<string, number>>>({});
   const [sharedAgreementLinks, setSharedAgreementLinks] = useState<Record<string, string[]>>({});
+  const [authoritativeMasterQuoteIds, setAuthoritativeMasterQuoteIds] = useState<Set<string>>(new Set());
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [campaignTargets, setCampaignTargets] = useState<any[]>([]);
   const [campaignItems, setCampaignItems] = useState<any[]>([]);
@@ -3850,47 +3853,63 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     return `ACI ${day}${month} ${paddedSeq}`;
   };
 
-  // Candado 3: Cortocircuito Jerárquico Estricto de Resolución de Acuerdos (SPEC.md §7.5.6 & Escenario 301)
-  // Nivel 1: Sucursal > Nivel 2: Matriz > Nivel 3: Lista Maestra Compartida
-  // Si un nivel posee un acuerdo asignado, se suprime por completo cualquier evaluación de niveles inferiores.
+  // Candado 3 (Escenario 627 F4): (1) branchId C3 -> (2) branchId C2 -> (3) parentId C3 -> (4) parentId C2 -> (5) app_settings branchId -> (6) app_settings parentId
   const resolveActiveAgreementForClient = (
     branchId: string | null | undefined, 
     parentId: string | null | undefined,
-    profileObj?: any,
-    parentObj?: any
+    _profileObj?: unknown,
+    _parentObj?: unknown
   ) => {
-    // Nivel 1: Sucursal directa (Cortocircuito Estricto)
+    const findMasterQuoteForClient = (cid: string, authoritativeOnly: boolean) => {
+      for (const [quoteId, clientIds] of Object.entries(sharedAgreementLinks)) {
+        const isAuth = authoritativeMasterQuoteIds.has(quoteId);
+        if (authoritativeOnly ? !isAuth : isAuth) continue;
+        if (clientIds.includes(cid)) {
+          const sAgr = agreements.find(q => q.id === quoteId);
+          if (sAgr) return sAgr;
+        }
+      }
+      return null;
+    };
+
+    // (1) Nivel 1 C3: Sucursal directa en quotes
     if (branchId) {
       const bAgrs = agreements
         .filter(q => q.client_id === branchId)
         .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-      if (bAgrs.length > 0) {
-        return bAgrs[0];
-      }
+      if (bAgrs.length > 0) return bAgrs[0];
     }
 
-    // Nivel 2: Matriz / Padre corporativo (Solo si Nivel 1 no posee acuerdo)
+    // (2) Nivel 2 C2: Sucursal directa en special_agreement_model_clients (autoritativo)
+    if (branchId) {
+      const bC2 = findMasterQuoteForClient(branchId, true);
+      if (bC2) return bC2;
+    }
+
+    // (3) Nivel 3 C3: Matriz directa en quotes
     if (parentId) {
       const mAgrs = agreements
         .filter(q => q.client_id === parentId)
         .sort((a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
-      if (mAgrs.length > 0) {
-        return mAgrs[0];
-      }
+      if (mAgrs.length > 0) return mAgrs[0];
     }
 
-    // Nivel 3: Lista Maestra Compartida (Solo si Nivel 1 y 2 no poseen acuerdo)
-    const masterId = profileObj?.logistics_data?.active_master_agreement_id || parentObj?.logistics_data?.active_master_agreement_id;
-    if (masterId) {
-      const sAgr = agreements.find(q => q.id === masterId);
-      if (sAgr) return sAgr;
+    // (4) Nivel 4 C2: Matriz en special_agreement_model_clients (autoritativo)
+    if (parentId) {
+      const pC2 = findMasterQuoteForClient(parentId, true);
+      if (pC2) return pC2;
     }
-    const targetIds = [branchId, parentId].filter(Boolean) as string[];
-    for (const [quoteId, clientIds] of Object.entries(sharedAgreementLinks)) {
-      if (targetIds.some(id => clientIds.includes(id))) {
-        const sAgr = agreements.find(q => q.id === quoteId);
-        if (sAgr) return sAgr;
-      }
+
+    // (5) Fallback app_settings branchId (solo acuerdos sin modelo C2)
+    if (branchId) {
+      const bApp = findMasterQuoteForClient(branchId, false);
+      if (bApp) return bApp;
+    }
+
+    // (6) Fallback app_settings parentId (solo acuerdos sin modelo C2)
+    if (parentId) {
+      const pApp = findMasterQuoteForClient(parentId, false);
+      if (pApp) return pApp;
     }
 
     return null;
@@ -3996,57 +4015,58 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           Object.keys(agreementMap).forEach(id => agrProdIds.add(id));
         }
       } else {
-        // 2. Fetch pricing model if no agreement
-        const resolvedModelId = currentProfileForContract?.pricing_model_id || parentProfile?.pricing_model_id || null;
+        // Escenario 626 (SDD 482 / 521 F5): B2B sin acuerdo vigente resuelve estrictamente a $0 COP (sin General Institucional ni pricing_model_id residual)
+        const isB2CProfile = currentProfileForContract?.role === 'b2c_client';
+        const isGift = isGiftRemissionProfile(currentProfileForContract, parentProfile);
 
-        if (resolvedModelId) {
-          const pm = pricingModels.find(m => m.id === resolvedModelId);
-          if (pm) {
-            resolvedModel = pm;
-            if (deliveryDate) {
-              const delivery = deliveryDate.split('T')[0];
-              const start = pm.start_date?.split('T')[0];
-              const end = pm.end_date?.split('T')[0];
-              if (start && start > delivery) {
-                expired = true;
-              }
-              if (end && end < delivery) {
-                expired = true;
+        if (!isB2CProfile && !isGift) {
+          resolvedModel = null;
+          expired = false;
+          b2cFallback = false;
+          loadedPrices = {};
+        } else {
+          const resolvedModelId = currentProfileForContract?.pricing_model_id || parentProfile?.pricing_model_id || null;
+
+          if (resolvedModelId) {
+            const pm = pricingModels.find(m => m.id === resolvedModelId);
+            if (pm) {
+              resolvedModel = pm;
+              if (deliveryDate) {
+                const delivery = deliveryDate.split('T')[0];
+                const start = pm.start_date?.split('T')[0];
+                const end = pm.end_date?.split('T')[0];
+                if (start && start > delivery) expired = true;
+                if (end && end < delivery) expired = true;
               }
             }
           }
-        }
 
-        // Fallback to Clientes Hogar (B2C) or General Institucional if no model or if expired
-        if (!resolvedModel || expired) {
-          b2cFallback = true;
-          const defaultModel = pricingModels.find(m => m.name === 'General institucional dinámico') 
-            || pricingModels.find(m => m.name === 'Clientes Hogar')
-            || pricingModels.find(m => m.is_base_model);
-          if (defaultModel) {
-            resolvedModel = defaultModel;
-            expired = false;
-          }
-        }
-
-        // Load prices for resolved pricing model
-        if (resolvedModel) {
-          const pmPrices = allModelPrices[resolvedModel.id];
-          if (pmPrices) {
-            loadedPrices = { ...pmPrices };
-          }
-        }
-
-        // Resiliencia y fallback universal: si algún producto no tiene tarifa en el modelo, rellenar con General Institucional y precio base
-        const genInst = pricingModels.find(m => m.name === 'General institucional dinámico' || m.name === 'General Institucional' || m.is_base_model);
-        const genPrices = genInst ? allModelPrices[genInst.id] : null;
-        products.forEach(p => {
-          if (loadedPrices[p.id] === undefined || loadedPrices[p.id] === null || loadedPrices[p.id] <= 0) {
-            if (genPrices && genPrices[p.id] !== undefined && genPrices[p.id] > 0) {
-              loadedPrices[p.id] = genPrices[p.id];
+          if (isB2CProfile && (!resolvedModel || expired)) {
+            b2cFallback = true;
+            const hogarModel = pricingModels.find(m => m.name === 'Clientes Hogar');
+            if (hogarModel) {
+              resolvedModel = hogarModel;
+              expired = false;
             }
           }
-        });
+
+          if (resolvedModel) {
+            const pmPrices = allModelPrices[resolvedModel.id];
+            if (pmPrices) {
+              loadedPrices = { ...pmPrices };
+            }
+          }
+
+          if (isB2CProfile) {
+            const hogarModel = pricingModels.find(m => m.name === 'Clientes Hogar');
+            const hogarPrices = hogarModel ? allModelPrices[hogarModel.id] : null;
+            products.forEach(p => {
+              if ((loadedPrices[p.id] === undefined || loadedPrices[p.id] === null || loadedPrices[p.id] <= 0) && hogarPrices && hogarPrices[p.id] > 0) {
+                loadedPrices[p.id] = hogarPrices[p.id];
+              }
+            });
+          }
+        }
       }
 
       setAgreementProductIds(agrProdIds);
@@ -4511,24 +4531,20 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         setAgreementPrices({});
       }
 
-      // Fetch shared master agreement links from app_settings
-      const { data: linkSettings } = await supabase
-        .from('app_settings')
-        .select('key, value')
-        .ilike('key', 'agreement_clients:%');
+      // Escenario 627: Fuente única Camino 2 (special_agreement_model_clients) + fallback app_settings
+      const [samRes, samClientsRes, linkSettingsRes] = await Promise.all([
+        supabase.from('special_agreement_models').select('id, master_quote_id'),
+        supabase.from('special_agreement_model_clients').select('model_id, client_id'),
+        supabase.from('app_settings').select('key, value').ilike('key', 'agreement_clients:%')
+      ]);
 
-      const linksMap: Record<string, string[]> = {};
-      if (linkSettings) {
-        linkSettings.forEach(s => {
-          const qId = s.key.replace('agreement_clients:', '');
-          try {
-            linksMap[qId] = JSON.parse(s.value || '[]');
-          } catch (e) {
-            linksMap[qId] = [];
-          }
-        });
-      }
-      setSharedAgreementLinks(linksMap);
+      const { linksByQuoteId, authoritativeQuoteIds } = buildUnifiedMasterClientLinks({
+        models: samRes.data || [],
+        modelClients: samClientsRes.data || [],
+        appSettingsRows: linkSettingsRes.data || []
+      });
+      setSharedAgreementLinks(linksByQuoteId);
+      setAuthoritativeMasterQuoteIds(authoritativeQuoteIds);
 
       // Fetch commercial campaigns
       const { data: campaignData } = await supabase
@@ -4607,19 +4623,19 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
 
     if (!foundBase) {
-      // Fallback to pricing model or parent pricing model
-      let modelId = profile?.pricing_model_id || null;
-      if (!modelId && profile?.parent_id) {
-        const parent = profiles.find(p => p.id === profile.parent_id);
-        if (parent) {
-          modelId = parent.pricing_model_id || null;
-        }
+      const parentProf = profile?.parent_id ? profiles.find(p => p.id === profile.parent_id) : null;
+      const isB2CClient = profile?.role === 'b2c_client';
+      const isGiftClient = isGiftRemissionProfile(profile, parentProf);
+
+      // Escenario 626: B2B sin acuerdo vigente jamás hereda General Institucional, pricing_model_id residual ni allModelPrices
+      if (!isB2CClient && !isGiftClient) {
+        return 0;
       }
 
+      let modelId = profile?.pricing_model_id || parentProf?.pricing_model_id || null;
       let resolvedModelId = modelId;
       let expiredModel = false;
 
-      // Verify expiration of pricing model
       if (modelId && pricingModels.length > 0) {
         const pm = pricingModels.find(m => m.id === modelId);
         if (pm) {
@@ -4635,11 +4651,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         }
       }
 
-      if (!resolvedModelId || expiredModel) {
-        const defaultModel = pricingModels.find(m => m.name === 'General institucional dinámico') 
-          || pricingModels.find(m => m.name === 'Clientes Hogar')
-          || pricingModels.find(m => m.is_base_model);
-        resolvedModelId = defaultModel?.id || null;
+      if (isB2CClient && (!resolvedModelId || expiredModel)) {
+        const hogarModel = pricingModels.find(m => m.name === 'Clientes Hogar');
+        resolvedModelId = hogarModel?.id || null;
       }
 
       if (resolvedModelId && allModelPrices[resolvedModelId]) {
@@ -4647,28 +4661,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         if (pr !== undefined && pr !== null) {
           basePrice = pr;
           foundBase = true;
-        }
-      }
-    }
-
-    if (!foundBase) {
-      const genInstModel = pricingModels.find(m => m.name === 'General institucional dinámico')
-        || pricingModels.find(m => m.name === 'General Institucional')
-        || pricingModels.find(m => m.is_base_model);
-      if (genInstModel && allModelPrices[genInstModel.id]?.[productId] !== undefined && Number(allModelPrices[genInstModel.id][productId]) > 0) {
-        basePrice = Number(allModelPrices[genInstModel.id][productId]);
-        foundBase = true;
-      }
-    }
-
-    if (!foundBase) {
-      // Fallback a cualquier otro modelo cargado que tenga precio para este producto
-      for (const mId in allModelPrices) {
-        const pr = allModelPrices[mId]?.[productId];
-        if (pr !== undefined && pr !== null && Number(pr) > 0) {
-          basePrice = Number(pr);
-          foundBase = true;
-          break;
         }
       }
     }
@@ -5504,10 +5496,16 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             setPriceList(activeAgreement.model_snapshot_name || formatAgreementNumber(activeAgreement.quote_number, activeAgreement.start_date));
           } else {
             const parentProfile = matchedProfile.parent_id ? profiles.find(p => p.id === matchedProfile.parent_id) : null;
-            const resolvedModelId = matchedProfile.pricing_model_id || parentProfile?.pricing_model_id || null;
-            const pm = resolvedModelId ? pricingModels.find(m => m.id === resolvedModelId) : null;
-            const defaultModel = pricingModels.find(m => m.name === 'General institucional dinámico') || pricingModels.find(m => m.name === 'Clientes Hogar');
-            setPriceList(pm ? pm.name : (defaultModel ? defaultModel.name : 'General institucional dinámico'));
+            const isB2CMatched = matchedProfile.role === 'b2c_client';
+            const isGiftMatched = isGiftRemissionProfile(matchedProfile, parentProfile);
+            if (!isB2CMatched && !isGiftMatched) {
+              setPriceList('Sin Acuerdo (Remisión $0)');
+            } else {
+              const resolvedModelId = matchedProfile.pricing_model_id || parentProfile?.pricing_model_id || null;
+              const pm = resolvedModelId ? pricingModels.find(m => m.id === resolvedModelId) : null;
+              const hogarModel = pricingModels.find(m => m.name === 'Clientes Hogar');
+              setPriceList(pm ? pm.name : (hogarModel ? hogarModel.name : 'Clientes Hogar'));
+            }
           }
         } else {
           setPriceList('');
@@ -6757,7 +6755,15 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       }));
       setDrafts(prev => prev.map(d => d.id === selectedDraft.id ? { ...d, extracted_items: updatedExtractedItems } : d));
 
-      // 4. Open floating modal confirmation (invoice) instead of redirecting
+      // 4. Paridad de bloqueo de sucursal inactiva antes de abrir modal de confirmación (Escenario 626)
+      const currentMatchedProfile = profiles.find(p => p.id === selectedDraft.profile_id);
+      if (currentMatchedProfile && currentMatchedProfile.is_active === false && !unlockedInactiveDraftIds.has(selectedDraft.id)) {
+        setSaving(false);
+        setShowInactiveUnlockModal(true);
+        return;
+      }
+
+      // Open floating modal confirmation (invoice) instead of redirecting
       setSaving(false);
       setSendConfirmationEmail(true);
       setDeliverySlot(editableDeliverySlot === 'PM' ? 'PM' : 'AM');
@@ -6974,8 +6980,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         return;
       }
 
-      // Escenario 221 / 287 Canónico: Cero Split - Siempre Pedido Único
-      // Ordenamiento Canónico: productos con precio > 0 primero, productos fuera de acuerdo a $0 al final
+      // Escenario 626 / 482 Canónico: Partición atómica A/B (Pedido A Acuerdo + Pedido B Hijo Remisión $0)
       const sortedItemsData = [...itemsData].sort((a, b) => {
         const priceA = Number(a.unit_price || 0);
         const priceB = Number(b.unit_price || 0);
@@ -6987,21 +6992,21 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       const offAgreementItemsData = hasActiveAgreementSplit
         ? sortedItemsData.filter(itm => !agreementProductIds.has(itm.product_id))
         : [];
-      // Escenario 440 SDD: Solo ítems con tarifa final en $0 se consideran pendientes
       const unpricedOffAgreementItems = offAgreementItemsData.filter(itm => Number(itm.unit_price || 0) === 0);
 
+      const shouldSplitAB = hasActiveAgreementSplit && agreementItemsData.length > 0 && unpricedOffAgreementItems.length > 0;
       const hasOffAgreementItems = unpricedOffAgreementItems.length > 0;
       const isOnlyOffAgreement = hasActiveAgreementSplit && agreementItemsData.length === 0 && unpricedOffAgreementItems.length > 0;
 
-      const primaryItemsGroup = sortedItemsData;
+      const primaryItemsGroup = shouldSplitAB ? agreementItemsData : sortedItemsData;
       const primaryTotalAmount = isOnlyOffAgreement ? 0 : primaryItemsGroup.reduce((acc, itm) => acc + (Number(itm.unit_price || 0) * Number(itm.quantity || 0)), 0);
       const primaryTotalWeight = primaryItemsGroup.reduce((acc, itm) => acc + Number(itm._weight_kg || 0), 0);
 
       let primaryAdminNotes = finalAdminNotes;
-      if (hasOffAgreementItems) {
+      if (isOnlyOffAgreement) {
         const offNames = unpricedOffAgreementItems.map(u => u._prod_name).join(', ');
         primaryAdminNotes = `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${offNames}]\n${primaryAdminNotes}`.trim();
-      } else if (unpricedItems.length > 0 && allowZeroPriceDispatch) {
+      } else if (!shouldSplitAB && unpricedItems.length > 0 && allowZeroPriceDispatch) {
         const unpricedNames = unpricedItems.map(u => u.prod.name).join(', ');
         primaryAdminNotes = `[DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${unpricedNames}]\n${primaryAdminNotes}`.trim();
       }
@@ -7017,6 +7022,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         (metadata?.attachments && metadata.attachments[0]?.url) ||
         null;
 
+      const isPrimaryUnpricedRemission = isOnlyOffAgreement || (!hasActiveAgreementSplit && resolvedDraftClientRole !== 'b2c_client' && unpricedItems.length > 0 && allowZeroPriceDispatch && !hasOpenConsumption);
       const orderPayload: any = {
         profile_id: finalProfileId,
         type: (resolvedDraftClientRole === 'b2c_client' || resolvedDraftClientRole === 'client') ? 'b2c' : 'b2b',
@@ -7034,7 +7040,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         latitude: draftCoordinates?.lat || metadata?.latitude || null,
         longitude: draftCoordinates?.lng || metadata?.longitude || null,
         document_url: draftAttachmentUrl,
-        ...((isOnlyOffAgreement || (unpricedItems.length > 0 && allowZeroPriceDispatch && !hasOpenConsumption)) ? {
+        ...(isPrimaryUnpricedRemission ? {
           logistics_data: {
             document_type_override: 'remission',
             remission_with_prices_override: false,
@@ -7086,27 +7092,79 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         throw new Error('Error al registrar ítems: ' + itemsError.message);
       }
 
+      // 3B. Pedido B Hijo (Remisión $0 fuera de acuerdo cuando hay ítems mixtos)
+      let splitOrder: any = null;
+      if (shouldSplitAB && order) {
+        const offNames = unpricedOffAgreementItems.map(u => u._prod_name).join(', ');
+        const splitWeight = unpricedOffAgreementItems.reduce((acc, itm) => acc + Number(itm._weight_kg || 0), 0);
+        const splitPayload: any = {
+          profile_id: finalProfileId,
+          type: 'b2b',
+          total: 0,
+          total_weight_kg: splitWeight,
+          status: 'pending_approval',
+          payment_status: 'Pendiente',
+          payment_method: paymentMethod,
+          origin: 'Email Ingest',
+          origin_source: 'email',
+          delivery_date: deliveryDate,
+          delivery_slot: editableDeliverySlot || metadata?.deliverySlot || 'AM',
+          admin_notes: `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL: ${offNames}]\n${finalAdminNotes}`.trim(),
+          shipping_address: editableAddress || metadata?.address || 'Dirección por definir',
+          latitude: draftCoordinates?.lat || metadata?.latitude || null,
+          longitude: draftCoordinates?.lng || metadata?.longitude || null,
+          document_url: draftAttachmentUrl,
+          ...(purchaseOrder?.trim() ? { purchase_order_number: purchaseOrder.trim() } : {}),
+          logistics_data: {
+            document_type_override: 'remission',
+            remission_with_prices_override: false,
+            is_off_agreement_split: true,
+            off_agreement_priced: false,
+            unpriced_reason: 'off_agreement',
+            parent_agreement_order_id: order.id
+          }
+        };
+        const { data: spData, error: spErr } = await supabase
+          .from('orders')
+          .insert(splitPayload)
+          .select()
+          .single();
+        if (spErr) {
+          throw new Error('Error al registrar Pedido B (Remisión $0): ' + spErr.message);
+        }
+        splitOrder = spData;
+        const splitItemsData = unpricedOffAgreementItems.map(({ _weight_kg, _prod_name, ...itm }) => ({
+          order_id: splitOrder.id,
+          ...itm
+        }));
+        const { error: spItemsErr } = await supabase.from('order_items').insert(splitItemsData);
+        if (spItemsErr) {
+          throw new Error('Error al registrar ítems de Pedido B (Remisión $0): ' + spItemsErr.message);
+        }
+      }
+
       void triggerStagingSpaceRebalance([deliveryDate]);
 
-      // Escenario 221 / 287 Canónico: Cero Split - Emitir tarea comercial si incluye Fuera de Acuerdo o Sin Precio
-      if (order && (hasOffAgreementItems || (unpricedItems.length > 0 && allowZeroPriceDispatch))) {
+      // Emitir tarea comercial si el pedido único o el Pedido B Hijo incluye Fuera de Acuerdo o Sin Precio
+      const unpricedTargetOrder = splitOrder || ((isOnlyOffAgreement || (!hasActiveAgreementSplit && unpricedItems.length > 0 && allowZeroPriceDispatch)) ? order : null);
+      if (unpricedTargetOrder && (hasOffAgreementItems || (unpricedItems.length > 0 && allowZeroPriceDispatch))) {
         try {
           const clientName = selectedDraft.client_detected_name || 'Cliente por Correo';
           const unpricedNames = hasOffAgreementItems
-            ? offAgreementItemsData.map(u => u._prod_name).join(', ')
+            ? unpricedOffAgreementItems.map(u => u._prod_name).join(', ')
             : unpricedItems.map(u => u.prod.name).join(', ');
-          const remSeq = order.sequence_id ? `PED-${order.sequence_id}` : `#${order.id.slice(0, 8)}`;
+          const remSeq = unpricedTargetOrder.sequence_id ? `PED-${unpricedTargetOrder.sequence_id}` : `#${unpricedTargetOrder.id.slice(0, 8)}`;
           await supabase
             .from('admin_tasks')
             .insert([{
               type: 'price_extension_request',
               title: `ASIGNAR PRECIO URGENTE: Pedido ${remSeq} (${clientName})`,
-              description: `El pedido ${remSeq} del cliente "${clientName}" fue despachado con precio provisional $0 COP en ${hasOffAgreementItems ? offAgreementItemsData.length : unpricedItems.length} producto(s) fuera del acuerdo (${unpricedNames}) para entrega el ${deliveryDate}. Debes asignar el precio comercial antes del cierre del corte de facturación para liberar la factura.`,
+              description: `El pedido ${remSeq} del cliente "${clientName}" fue despachado con precio provisional $0 COP en ${hasOffAgreementItems ? unpricedOffAgreementItems.length : unpricedItems.length} producto(s) fuera del acuerdo (${unpricedNames}) para entrega el ${deliveryDate}. Debes asignar el precio comercial antes del cierre del corte de facturación para liberar la factura.`,
               priority: 'critical',
               status: 'pending',
               client_id: finalProfileId,
               client_name: clientName,
-              related_entity_id: order.id,
+              related_entity_id: unpricedTargetOrder.id,
               target_role: 'comercial',
               created_by: user?.id || null
             }]);

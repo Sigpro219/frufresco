@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { resolvePricingModelId, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import { resolvePricingModelId, isB2BProfile, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
+import { getBogotaDateString } from '@/lib/dateUtils';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
@@ -165,57 +167,92 @@ export async function POST(request: Request) {
             const { data: { session } } = await serverSupabase.auth.getSession();
             const userId = session?.user?.id;
 
-            let pricingModelId = (order.type === 'b2c_client') 
-                ? CLIENTES_HOGAR_ID 
+            let pricingModelId = (order.type === 'b2c_client')
+                ? CLIENTES_HOGAR_ID
                 : GENERAL_INSTITUCIONAL_ID;
             const agreementPricesMap = new Map<string, number>();
+            let isAuthenticatedB2B = false;
+            let allowOffAgreementB2B = true;
+            let agreementProductIdsB2B = new Set<string>();
 
             if (userId) {
                 const { data: profile } = await serverSupabase
                     .from('profiles')
-                    .select('id, role, profile_type, company_name, pricing_model_id, parent_id, logistics_data, parent:parent_id(pricing_model_id)')
+                    .select('id, role, profile_type, company_name, pricing_model_id, parent_id, is_active, logistics_data, parent:parent_id(pricing_model_id)')
                     .eq('id', userId)
                     .single();
                 if (profile) {
-                    pricingModelId = resolvePricingModelId({ ...profile, parent: Array.isArray(profile.parent) ? profile.parent[0] : profile.parent });
-                    const effectiveClientId = profile.parent_id || userId;
-                    let targetAgreementId: string | null = null;
-                    const { data: activeAgreement } = await supabase
-                        .from('quotes')
-                        .select('id')
-                        .eq('client_id', effectiveClientId)
-                        .eq('status', 'agreement')
-                        .maybeSingle();
-
-                    if (activeAgreement?.id) {
-                        targetAgreementId = activeAgreement.id;
-                    } else {
-                        const { data: modelRow } = await supabase
-                            .from('special_agreement_model_clients')
-                            .select('model_id')
-                            .in('client_id', [userId, profile.parent_id].filter(Boolean))
-                            .limit(1)
-                            .maybeSingle();
-                        if (modelRow?.model_id) {
-                            const { data: sam } = await supabase
-                                .from('special_agreement_models')
-                                .select('master_quote_id')
-                                .eq('id', modelRow.model_id)
-                                .maybeSingle();
-                            if (sam?.master_quote_id) targetAgreementId = sam.master_quote_id;
+                    const normalizedProfile = { ...profile, parent: Array.isArray(profile.parent) ? profile.parent[0] : profile.parent };
+                    isAuthenticatedB2B = isB2BProfile(normalizedProfile) && profile.role !== 'b2c_client';
+                    if (isAuthenticatedB2B) {
+                        if (profile.is_active === false) {
+                            return NextResponse.json({ error: 'Tu cuenta o sucursal se encuentra inactiva.' }, { status: 403 });
                         }
-                    }
-
-                    if (targetAgreementId) {
-                        const { data: qItems } = await supabase
-                            .from('quote_items')
-                            .select('product_id, unit_price')
-                            .eq('quote_id', targetAgreementId);
-                        qItems?.forEach((qi: { product_id: string; unit_price: number }) => {
-                            if (Number(qi.unit_price) > 0) {
-                                agreementPricesMap.set(qi.product_id, Number(qi.unit_price));
+                        const todayBogota = getBogotaDateString();
+                        const pRes = await resolveAgreementPricingServer(
+                            userId,
+                            order.delivery_date || todayBogota,
+                            'B2B',
+                            todayBogota
+                        );
+                        if (pRes.status !== 200 || !pRes.data?.success) {
+                            return NextResponse.json({ error: pRes.data?.error || 'Error resolviendo acuerdo comercial B2B.' }, { status: 500 });
+                        }
+                        if (pRes.data.isUnpricedNoAgreement || pRes.data.isExpiredOver30Days) {
+                            return NextResponse.json(
+                                { error: 'Tu cuenta B2B no cuenta con un acuerdo comercial vigente para confirmar pedidos web.' },
+                                { status: 403 }
+                            );
+                        }
+                        allowOffAgreementB2B = pRes.data.allowOffAgreementPurchases !== false;
+                        agreementProductIdsB2B = new Set<string>(Array.isArray(pRes.data.agreementProductIds) ? pRes.data.agreementProductIds : []);
+                        const cPrices = pRes.data.contractPrices || {};
+                        for (const [pid, priceVal] of Object.entries(cPrices)) {
+                            if (Number(priceVal) > 0) {
+                                agreementPricesMap.set(pid, Number(priceVal));
                             }
-                        });
+                        }
+                    } else {
+                        pricingModelId = resolvePricingModelId({ ...profile, parent: Array.isArray(profile.parent) ? profile.parent[0] : profile.parent });
+                        const effectiveClientId = profile.parent_id || userId;
+                        let targetAgreementId: string | null = null;
+                        const { data: activeAgreement } = await supabase
+                            .from('quotes')
+                            .select('id')
+                            .eq('client_id', effectiveClientId)
+                            .eq('status', 'agreement')
+                            .maybeSingle();
+
+                        if (activeAgreement?.id) {
+                            targetAgreementId = activeAgreement.id;
+                        } else {
+                            const { data: modelRow } = await supabase
+                                .from('special_agreement_model_clients')
+                                .select('model_id')
+                                .in('client_id', [userId, profile.parent_id].filter(Boolean))
+                                .limit(1)
+                                .maybeSingle();
+                            if (modelRow?.model_id) {
+                                const { data: sam } = await supabase
+                                    .from('special_agreement_models')
+                                    .select('master_quote_id')
+                                    .eq('id', modelRow.model_id)
+                                    .maybeSingle();
+                                if (sam?.master_quote_id) targetAgreementId = sam.master_quote_id;
+                            }
+                        }
+
+                        if (targetAgreementId) {
+                            const { data: qItems } = await supabase
+                                .from('quote_items')
+                                .select('product_id, unit_price')
+                                .eq('quote_id', targetAgreementId);
+                            qItems?.forEach((qi: { product_id: string; unit_price: number }) => {
+                                if (Number(qi.unit_price) > 0) {
+                                    agreementPricesMap.set(qi.product_id, Number(qi.unit_price));
+                                }
+                            });
+                        }
                     }
                 }
             }
@@ -328,7 +365,12 @@ export async function POST(request: Request) {
                     if (agreedUnitPrice && agreedUnitPrice > 0) {
                         basePrices.push(agreedUnitPrice);
                     }
-                    if (dbProd.pricing_model_prices) {
+                    if (isAuthenticatedB2B && !isCrateDepositItem) {
+                        if (!agreementProductIdsB2B.has(item.product_id) && !allowOffAgreementB2B) {
+                            return NextResponse.json({ error: 'Producto fuera de acuerdo comercial para esta cuenta B2B.' }, { status: 403 });
+                        }
+                        // Escenario 626: Cuenta B2B autenticada jamás hereda pricing_model_prices (ni General Institucional)
+                    } else if (dbProd.pricing_model_prices) {
                         for (const p of dbProd.pricing_model_prices) {
                             if (manualFixedModelIds.has(p.model_id)) continue;
                             if (p.price > 0 && !(agreementPricesMap.size > 0 && p.model_id === GENERAL_INSTITUCIONAL_ID)) {
@@ -368,9 +410,10 @@ export async function POST(request: Request) {
 
                     const positiveAllowed = allowedPrices.filter(p => p > 0);
                     const sentUnitPrice = Number(item.unit_price);
+                    const isAllowedB2BOffAgreementZero = isAuthenticatedB2B && !isCrateDepositItem && allowOffAgreementB2B && !agreementProductIdsB2B.has(item.product_id) && sentUnitPrice === 0;
                     const isPriceValid = isCrateDepositItem
                         ? sentUnitPrice >= 0
-                        : positiveAllowed.length > 0 && positiveAllowed.some(ap => Math.abs(ap - sentUnitPrice) <= 2);
+                        : isAllowedB2BOffAgreementZero || (positiveAllowed.length > 0 && positiveAllowed.some(ap => Math.abs(ap - sentUnitPrice) <= 2));
 
                     if (!isPriceValid) {
                         console.error(`Price validation rejected: Product: ${item.product_id}, Sent price: ${sentUnitPrice}, Allowed:`, positiveAllowed);

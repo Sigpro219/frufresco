@@ -17,6 +17,7 @@ import {
     type BranchAgreementException,
 } from '@/lib/commercial/agreementConflictGuard';
 import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
+import { STRUCTURAL_QUOTE_TO_MODEL } from '@/lib/commercial/specialAgreementLinks';
 
 const formatCompactMoney = (num: number): string => {
     if (Math.abs(num) >= 1_000_000) {
@@ -617,20 +618,13 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
 
     const fetchModelsAndRoster = async () => {
         try {
-            const [modelsRes, rosterRes, profilesRes, settingsRes] = await Promise.all([
+            const [modelsRes, rosterRes, profilesRes] = await Promise.all([
                 supabase.from('special_agreement_models').select('*'),
                 supabase.from('special_agreement_model_clients').select('model_id, client_id, is_default_selected, last_applied_at'),
-                supabase.from('profiles').select('id, company_name, contact_name, nit, parent_id, is_corporate_parent').eq('role', 'b2b_client').order('company_name').range(0, 999),
-                supabase.from('app_settings').select('key, value').ilike('key', 'agreement_clients:%')
+                supabase.from('profiles').select('id, company_name, contact_name, nit, parent_id, is_corporate_parent').eq('role', 'b2b_client').order('company_name').range(0, 999)
             ]);
 
-            const quoteIdToModelId: Record<string, SpecialModelId> = {
-                'ab9c0c14-a27e-4317-9995-dfb4ba9bcb80': 'nutresa',
-                '445c8f85-f693-4e05-a1fd-7c3a74c47162': 'colsubsidio',
-                '5afc3173-4ced-4635-a71f-56ef57e144f8': 'colsubsidio',
-                'b5a2abae-68f1-44fe-87a3-84b1817026db': 'general_quincenal',
-                '6572e7d6-4925-4576-8960-caca64a3c47f': 'general_mensual'
-            };
+            const quoteIdToModelId: Record<string, SpecialModelId> = { ...STRUCTURAL_QUOTE_TO_MODEL } as Record<string, SpecialModelId>;
 
             const typedModels = (modelsRes.data || []) as DbModelRow[];
             if (typedModels.length > 0) {
@@ -683,25 +677,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 if (r.last_applied_at) lastAppMap[r.client_id] = r.last_applied_at;
             });
 
-            // Unificar también cualquier vinculación guardada en app_settings desde Acuerdos Comerciales (Single Source of Truth)
-            const typedSettings = (settingsRes.data || []) as DbAppSettingRow[];
-            typedSettings.forEach((s) => {
-                const qId = String(s.key || '').replace('agreement_clients:', '');
-                const mId = quoteIdToModelId[qId];
-                if (mId && newMap[mId]) {
-                    try {
-                        const ids: string[] = JSON.parse(s.value || '[]');
-                        ids.forEach(cid => {
-                            if (!newMap[mId].includes(cid)) newMap[mId].push(cid);
-                            if (!clientSubs[cid]) clientSubs[cid] = [];
-                            if (!clientSubs[cid].includes(mId)) clientSubs[cid].push(mId);
-                        });
-                    } catch (parseErr) {
-                        console.warn('Error parseando agreement_clients en app_settings:', parseErr);
-                    }
-                }
-            });
-
+            // Escenario 627: special_agreement_model_clients es la única fuente autoritativa en Camino 2 (cero unión ciega con app_settings)
             setModelClientsMap(newMap);
 
             // Enriquecer los 519 clientes B2B (94 Casas Matrices + 425 Sucursales) con relación Casa Matriz -> Sucursales

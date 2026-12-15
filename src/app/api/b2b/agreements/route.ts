@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 
 export const revalidate = 0;
 
@@ -52,82 +53,81 @@ export async function GET(request: Request) {
             return quotesData || [];
         };
 
-        // Level 1: Individual branch/client agreement
+        // Escenario 627 F4: (1) targetClientId C3 -> (2) targetClientId C2 -> (3) parentId C3 -> (4) parentId C2 -> (5) fallback app_settings targetClientId -> (6) fallback app_settings parentId
         let activeQuotes = await fetchQuoteWithItems('client_id', targetClientId);
 
-        // Level 2: Parent matrix agreement (if no individual agreement exists)
-        if (activeQuotes.length === 0 && parentId) {
-            activeQuotes = await fetchQuoteWithItems('client_id', parentId);
-        }
+        const resolveMasterQuote = async (
+            cid: string,
+            authoritativeOnly: boolean,
+            linksByQuoteId: Record<string, string[]>,
+            authoritativeQuoteIds: Set<string>
+        ) => {
+            for (const [quoteId, linkedIds] of Object.entries(linksByQuoteId)) {
+                const isAuth = authoritativeQuoteIds.has(quoteId);
+                if (authoritativeOnly ? !isAuth : isAuth) continue;
+                if (linkedIds.includes(cid)) {
+                    const masterQuotes = await fetchQuoteWithItems('id', quoteId);
+                    if (masterQuotes.length > 0) {
+                        const { data: specialModel } = await supabase
+                            .from('special_agreement_models')
+                            .select('name, start_date, valid_until')
+                            .eq('master_quote_id', quoteId)
+                            .maybeSingle();
 
-        // Level 3: Master shared agreement
+                        return masterQuotes.map((mq) => {
+                            const mqEnd = mq.valid_until ? String(mq.valid_until).split('T')[0] : '';
+                            const smEnd = specialModel?.valid_until ? String(specialModel.valid_until).split('T')[0] : '';
+                            const useSpecial = Boolean(smEnd && (!mqEnd || smEnd >= mqEnd));
+                            return {
+                                ...mq,
+                                start_date: useSpecial ? (specialModel?.start_date || mq.start_date) : mq.start_date,
+                                valid_until: useSpecial ? specialModel!.valid_until : mq.valid_until,
+                                model_snapshot_name: mq.model_snapshot_name || specialModel?.name || `Acuerdo ${mq.quote_number}`,
+                            };
+                        });
+                    }
+                }
+            }
+            return [];
+        };
+
         if (activeQuotes.length === 0) {
-            let masterId = currentProfile?.logistics_data?.active_master_agreement_id
-                || parentProfile?.logistics_data?.active_master_agreement_id;
+            const lookupIds = [targetClientId, parentId].filter((id): id is string => Boolean(id));
+            const [samRes, samClientsRes, sharedSettingsRes] = await Promise.all([
+                supabase.from('special_agreement_models').select('id, master_quote_id'),
+                lookupIds.length > 0
+                    ? supabase.from('special_agreement_model_clients').select('model_id, client_id').in('client_id', lookupIds)
+                    : Promise.resolve({ data: [] }),
+                supabase.from('app_settings').select('key, value').ilike('key', 'agreement_clients:%')
+            ]);
 
-            if (!masterId) {
-                const targetIds = [targetClientId, parentId].filter(Boolean);
-                const { data: modelRow } = await supabase
-                    .from('special_agreement_model_clients')
-                    .select('model_id')
-                    .in('client_id', targetIds)
-                    .limit(1)
-                    .maybeSingle();
+            const { linksByQuoteId, authoritativeQuoteIds } = buildUnifiedMasterClientLinks({
+                models: samRes.data || [],
+                modelClients: samClientsRes.data || [],
+                appSettingsRows: sharedSettingsRes.data || []
+            });
 
-                if (modelRow?.model_id) {
-                    const { data: sam } = await supabase
-                        .from('special_agreement_models')
-                        .select('master_quote_id')
-                        .eq('id', modelRow.model_id)
-                        .maybeSingle();
-                    if (sam?.master_quote_id) {
-                        masterId = sam.master_quote_id;
-                    }
-                }
+            // (2) targetClientId C2
+            activeQuotes = await resolveMasterQuote(targetClientId, true, linksByQuoteId, authoritativeQuoteIds);
+
+            // (3) parentId C3
+            if (activeQuotes.length === 0 && parentId) {
+                activeQuotes = await fetchQuoteWithItems('client_id', parentId);
             }
 
-            if (!masterId) {
-                const { data: sharedSettings } = await supabase
-                    .from('app_settings')
-                    .select('key, value')
-                    .ilike('key', 'agreement_clients:%');
-
-                if (sharedSettings) {
-                    for (const item of sharedSettings) {
-                        try {
-                            const linkedIds: string[] = JSON.parse(item.value || '[]');
-                            if (linkedIds.includes(targetClientId) || (parentId && linkedIds.includes(parentId))) {
-                                masterId = item.key.replace('agreement_clients:', '');
-                                break;
-                            }
-                        } catch {
-                            // ignore json error
-                        }
-                    }
-                }
+            // (4) parentId C2
+            if (activeQuotes.length === 0 && parentId) {
+                activeQuotes = await resolveMasterQuote(parentId, true, linksByQuoteId, authoritativeQuoteIds);
             }
 
-            if (masterId) {
-                const masterQuotes = await fetchQuoteWithItems('id', masterId);
-                if (masterQuotes.length > 0) {
-                    const { data: specialModel } = await supabase
-                        .from('special_agreement_models')
-                        .select('name, start_date, valid_until')
-                        .eq('master_quote_id', masterId)
-                        .maybeSingle();
+            // (5) fallback app_settings targetClientId
+            if (activeQuotes.length === 0) {
+                activeQuotes = await resolveMasterQuote(targetClientId, false, linksByQuoteId, authoritativeQuoteIds);
+            }
 
-                    activeQuotes = masterQuotes.map(mq => {
-                        const mqEnd = mq.valid_until ? String(mq.valid_until).split('T')[0] : '';
-                        const smEnd = specialModel?.valid_until ? String(specialModel.valid_until).split('T')[0] : '';
-                        const useSpecial = Boolean(smEnd && (!mqEnd || smEnd >= mqEnd));
-                        return {
-                            ...mq,
-                            start_date: useSpecial ? (specialModel?.start_date || mq.start_date) : mq.start_date,
-                            valid_until: useSpecial ? specialModel!.valid_until : mq.valid_until,
-                            model_snapshot_name: mq.model_snapshot_name || specialModel?.name || `Acuerdo ${mq.quote_number}`,
-                        };
-                    });
-                }
+            // (6) fallback app_settings parentId
+            if (activeQuotes.length === 0 && parentId) {
+                activeQuotes = await resolveMasterQuote(parentId, false, linksByQuoteId, authoritativeQuoteIds);
             }
         }
 

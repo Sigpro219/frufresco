@@ -16,6 +16,12 @@ import {
     type BranchAgreementException,
 } from '@/lib/commercial/agreementConflictGuard';
 import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
+import {
+    STRUCTURAL_QUOTE_TO_MODEL,
+    isStructuralMasterQuoteId,
+    resolveSpecialModelIdForQuote,
+    buildUnifiedMasterClientLinks,
+} from '@/lib/commercial/specialAgreementLinks';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { 
     Search, 
@@ -662,6 +668,16 @@ export default function CommercialAgreementsModule() {
         if (!revokeTarget) return;
         setRevoking(true);
         try {
+            const { data: samModels } = await supabase
+                .from('special_agreement_models')
+                .select('id, master_quote_id');
+            const matchedModelId = resolveSpecialModelIdForQuote(revokeTarget.id, samModels || []);
+            if (matchedModelId || isStructuralMasterQuoteId(revokeTarget.id)) {
+                showToast('Este acuerdo pertenece a una Lista Maestra (Camino 2). Adminístralo o desvincúlalo desde Acuerdos Especiales.', 'warning');
+                setRevokeTarget(null);
+                return;
+            }
+
             // Cancelar el acuerdo en BD (libera el índice parcial único sin eliminar historial contable)
             const { error } = await supabase
                 .from('quotes')
@@ -684,9 +700,10 @@ export default function CommercialAgreementsModule() {
             showToast(`Acuerdo #${revokeTarget.quote_number} revocado exitosamente. Cliente liberado.`, 'success');
             setRevokeTarget(null);
             fetchAgreements();
-        } catch (err: any) {
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
             console.error('Error revoking agreement:', err);
-            showToast('Error al revocar acuerdo: ' + (err.message || err), 'error');
+            showToast('Error al revocar acuerdo: ' + msg, 'error');
         } finally {
             setRevoking(false);
         }
@@ -709,25 +726,19 @@ export default function CommercialAgreementsModule() {
 
             if (error) throw error;
 
-            // Also load shared agreement links from app_settings
-            const { data: linkSettings } = await supabase
-                .from('app_settings')
-                .select('key, value')
-                .ilike('key', 'agreement_clients:%');
+            // Escenario 627: Fuente única Camino 2 (special_agreement_model_clients) + fallback app_settings
+            const [samRes, samClientsRes, linkSettingsRes] = await Promise.all([
+                supabase.from('special_agreement_models').select('id, master_quote_id'),
+                supabase.from('special_agreement_model_clients').select('model_id, client_id'),
+                supabase.from('app_settings').select('key, value').ilike('key', 'agreement_clients:%')
+            ]);
 
-            const linksMap: Record<string, string[]> = {};
-            if (linkSettings) {
-                linkSettings.forEach(s => {
-                    const quoteId = s.key.replace('agreement_clients:', '');
-                    try {
-                        linksMap[quoteId] = JSON.parse(s.value || '[]');
-                    } catch (e) {
-                        console.warn('Error parseando agreement_clients en fetchAgreements:', e);
-                        linksMap[quoteId] = [];
-                    }
-                });
-            }
-            setSharedLinks(linksMap);
+            const { linksByQuoteId } = buildUnifiedMasterClientLinks({
+                models: samRes.data || [],
+                modelClients: samClientsRes.data || [],
+                appSettingsRows: linkSettingsRes.data || []
+            });
+            setSharedLinks(linksByQuoteId);
             setAgreements(data || []);
 
             const { data: histData } = await supabase
@@ -767,17 +778,13 @@ export default function CommercialAgreementsModule() {
 
             const { data: samMatch } = await supabase
                 .from('special_agreement_models')
-                .select('id')
+                .select('id, master_quote_id')
                 .eq('master_quote_id', quoteId)
                 .maybeSingle();
-            const STRUCTURAL_QUOTE_TO_MODEL: Record<string, string> = {
-                'ab9c0c14-a27e-4317-9995-dfb4ba9bcb80': 'nutresa',
-                '445c8f85-f693-4e05-a1fd-7c3a74c47162': 'colsubsidio',
-                '5afc3173-4ced-4635-a71f-56ef57e144f8': 'colsubsidio',
-                'b5a2abae-68f1-44fe-87a3-84b1817026db': 'general_quincenal',
-                '6572e7d6-4925-4576-8960-caca64a3c47f': 'general_mensual'
-            };
-            const matchedModelId = samMatch?.id || STRUCTURAL_QUOTE_TO_MODEL[quoteId];
+            const matchedModelId = resolveSpecialModelIdForQuote(
+                quoteId,
+                samMatch ? [samMatch] : []
+            ) ?? STRUCTURAL_QUOTE_TO_MODEL[quoteId];
 
             // 0. Portero Único de Conflictos (Escenario 480 & 521 F4) para nuevos clientes añadidos
             if (addedIds.length > 0) {
@@ -4501,12 +4508,7 @@ export default function CommercialAgreementsModule() {
                                             {(() => {
                                                 const isSharedMaster = !agreement.client_id || (sharedLinks[agreement.id] && sharedLinks[agreement.id].length > 0);
                                                 const linkedClientIds = sharedLinks[agreement.id] || [];
-                                                const isStructuralMaster = [
-                                                    'ab9c0c14-a27e-4317-9995-dfb4ba9bcb80',
-                                                    '5afc3173-4ced-4635-a71f-56ef57e144f8',
-                                                    'b5a2abae-68f1-44fe-87a3-84b1817026db',
-                                                    '6572e7d6-4925-4576-8960-caca64a3c47f'
-                                                ].includes(agreement.id);
+                                                const isStructuralMaster = isStructuralMasterQuoteId(agreement.id);
                                                 
                                                 if (isSharedMaster) {
                                                     return (

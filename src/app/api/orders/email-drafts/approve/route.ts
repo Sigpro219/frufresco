@@ -4,6 +4,7 @@ import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBea
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
+import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -67,6 +68,13 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: `Cliente con ID ${clientId} no encontrado` }, { status: 404 });
     }
 
+    if (profile.is_active === false && body.allowInactiveOverride !== true) {
+      return NextResponse.json(
+        { error: 'La sucursal/cliente está inactiva. Se requiere desbloqueo explícito.' },
+        { status: 403 }
+      );
+    }
+
     // Consultar metadatos de los productos para paridad fiscal (IVA) y logística (Peso Kilos)
     const productIds = items.map((i: any) => i.productId || i.product_id || i.id).filter(Boolean);
     const { data: dbProducts } = await supabaseAdmin
@@ -104,31 +112,27 @@ export async function POST(req: Request) {
     const isGiftRemission = isGiftRemissionProfile(profile, parentProfile);
     const isB2C = profile.role === 'b2c_client' || clientType === 'b2c_client' || clientType === 'b2c';
 
-    // Escenario 437 & 479 SDD: Resolver tarifas del Acuerdo Comercial oficial del cliente
-    let contractPrices: Record<string, number> = {};
-    let hasAssignedAgreement = false;
-    let isExpiredOver30Days = false;
-    let isUnpricedNoAgreement = false;
-    let agreementProductIdsSet = new Set<string>();
-    try {
-      const todayBogota = getBogotaDateString();
-      const pricingUrl = new URL('/api/orders/resolve-agreement-pricing', req.url);
-      pricingUrl.searchParams.set('client_id', clientId);
-      pricingUrl.searchParams.set('order_date', todayBogota);
-      if (deliveryDate) pricingUrl.searchParams.set('delivery_date', deliveryDate);
-      pricingUrl.searchParams.set('client_type', isB2C ? 'B2C' : 'B2B');
-      const pricingRes = await fetch(pricingUrl.toString());
-      if (pricingRes.ok) {
-        const pData = await pricingRes.json();
-        contractPrices = pData.contractPrices || {};
-        hasAssignedAgreement = Boolean(pData.activeAgreement || pData.candidateAgreement);
-        isExpiredOver30Days = Boolean(pData.isExpiredOver30Days);
-        isUnpricedNoAgreement = Boolean(pData.isUnpricedNoAgreement);
-        agreementProductIdsSet = new Set<string>(Array.isArray(pData.agreementProductIds) ? pData.agreementProductIds : []);
-      }
-    } catch (e) {
-      console.warn('Error resolviendo precios de acuerdo en approve route:', e);
+    // Escenario 626 / 437 / 479 SDD: Llamada directa al motor único (fail-closed, cero HTTP loopback)
+    const todayBogota = getBogotaDateString();
+    const pricingRes = await resolveAgreementPricingServer(
+      clientId,
+      deliveryDate || todayBogota,
+      isB2C ? 'B2C' : 'B2B',
+      todayBogota
+    );
+    if (pricingRes.status !== 200 || !pricingRes.data?.success) {
+      return NextResponse.json(
+        { error: pricingRes.data?.error || 'Error resolviendo tarifas oficiales del cliente.' },
+        { status: 500 }
+      );
     }
+    const pData = pricingRes.data;
+    const contractPrices: Record<string, number> = pData.contractPrices || {};
+    const hasAssignedAgreement = Boolean(pData.activeAgreement || pData.candidateAgreement);
+    const isExpiredOver30Days = Boolean(pData.isExpiredOver30Days);
+    const isUnpricedNoAgreement = Boolean(pData.isUnpricedNoAgreement);
+    const allowOffAgreementPurchases = pData.allowOffAgreementPurchases !== false;
+    const agreementProductIdsSet = new Set<string>(Array.isArray(pData.agreementProductIds) ? pData.agreementProductIds : []);
 
     // Calcular subtotales, IVA y Peso acumulado idéntico a create/page.tsx
     let totalTax = 0;
@@ -216,12 +220,54 @@ export async function POST(req: Request) {
       };
     });
 
-    const hasZeroPriceB2B = !isB2C && !isGiftRemission && formattedItems.some((it: any) => Number(it.unit_price || 0) <= 0);
-    const taxes = (isGiftRemission && totalGross === 0) ? 0 : Math.round(totalTax * 100) / 100;
-    const subtotal = (isGiftRemission && totalGross === 0) ? 0 : Math.round((totalGross - taxes) * 100) / 100;
-    const shippingFee = 0;
-    const totalAmount = (isGiftRemission && totalGross === 0) ? 0 : (totalGross + shippingFee);
-    const roundedWeight = Math.round(totalWeightKg * 1000) / 1000;
+    if (!isB2C && !isGiftRemission && hasAssignedAgreement && !isExpiredOver30Days && !allowOffAgreementPurchases && agreementProductIdsSet.size > 0) {
+      const forbiddenItems = formattedItems.filter((it: any) => !agreementProductIdsSet.has(it.product_id));
+      if (forbiddenItems.length > 0) {
+        return NextResponse.json(
+          { error: 'Acuerdo Cerrado (Solo Convenio): el cliente no permite productos fuera del acuerdo comercial.' },
+          { status: 400 }
+        );
+      }
+    }
+
+    const canSplitAB = !isB2C && !isGiftRemission && hasAssignedAgreement && !isExpiredOver30Days && agreementProductIdsSet.size > 0;
+    const agreementItems = canSplitAB
+      ? formattedItems.filter((it: any) => agreementProductIdsSet.has(it.product_id) && Number(it.unit_price || 0) > 0)
+      : formattedItems;
+    const offAgreementZeroItems = canSplitAB
+      ? formattedItems.filter((it: any) => !agreementProductIdsSet.has(it.product_id) && Number(it.unit_price || 0) <= 0)
+      : [];
+    const shouldSplitAB = canSplitAB && agreementItems.length > 0 && offAgreementZeroItems.length > 0;
+
+    const primaryItems = shouldSplitAB ? agreementItems : formattedItems;
+    const calcTotalsForGroup = (grp: any[]) => {
+      let grpGross = 0;
+      let grpTax = 0;
+      let grpWeight = 0;
+      for (const it of grp) {
+        const lineTotal = Number(it.unit_price || 0) * Number(it.quantity || 0);
+        grpGross += lineTotal;
+        const dbProd = productsMap.get(it.product_id);
+        const rate = isGiftRemission ? 0 : (dbProd?.iva_rate !== null && dbProd?.iva_rate !== undefined ? Number(dbProd.iva_rate) : 0);
+        if (rate > 0) grpTax += lineTotal * (rate / (100 + rate));
+        const unit = String(it.unit || dbProd?.unit_of_measure || 'Kg').toLowerCase().trim();
+        const wf = ['kg', 'kilo', 'kilos', 'kilogramo', 'kilogramos', 'kg.'].includes(unit)
+          ? 1.0
+          : (['libra', 'libras', 'lb', 'lbs', '500g'].includes(unit) ? 0.5 : (Number(dbProd?.weight_kg) > 0 ? Number(dbProd.weight_kg) : 1.0));
+        grpWeight += Number(it.quantity || 0) * wf;
+      }
+      const taxes = (isGiftRemission && grpGross === 0) ? 0 : Math.round(grpTax * 100) / 100;
+      const subtotal = (isGiftRemission && grpGross === 0) ? 0 : Math.round((grpGross - taxes) * 100) / 100;
+      const totalAmount = (isGiftRemission && grpGross === 0) ? 0 : grpGross;
+      return { taxes, subtotal, totalAmount, roundedWeight: Math.round(grpWeight * 1000) / 1000 };
+    };
+
+    const primaryTotals = calcTotalsForGroup(primaryItems);
+    const hasZeroPriceB2B = !isB2C && !isGiftRemission && primaryItems.some((it: any) => Number(it.unit_price || 0) <= 0);
+    const taxes = primaryTotals.taxes;
+    const subtotal = primaryTotals.subtotal;
+    const totalAmount = primaryTotals.totalAmount;
+    const roundedWeight = primaryTotals.roundedWeight;
 
     // 2. Insert order header into 'orders' table
     const baseAdminNotes = notes || `Pedido ingresado desde Borrador de Correo ID: ${draftId || 'N/A'}`;
@@ -250,6 +296,7 @@ export async function POST(req: Request) {
           : baseAdminNotes,
       logistics_data: {
         ...(isGiftRemission ? { is_gift_remission: true } : {}),
+        ...(profile.is_active === false && body.allowInactiveOverride === true ? { inactive_override_authorized: true } : {}),
         ...(hasZeroPriceB2B ? {
           document_type_override: 'remission',
           remission_with_prices_override: false,
@@ -277,7 +324,7 @@ export async function POST(req: Request) {
     }
 
     // 3. Insert order items into 'order_items' table
-    const orderItemsToInsert = formattedItems.map((itm: any) => ({
+    const orderItemsToInsert = primaryItems.map((itm: any) => ({
       order_id: newOrder.id,
       ...itm
     }));
@@ -291,6 +338,62 @@ export async function POST(req: Request) {
       // Clean up order if items insertion failed
       await supabaseAdmin.from('orders').delete().eq('id', newOrder.id);
       return NextResponse.json({ error: `Error al guardar ítems del pedido: ${itemsErr.message}` }, { status: 500 });
+    }
+
+    // 3B. Pedido B Hijo (Remisión $0 fuera de acuerdo) si hubo mezcla
+    let splitOrder: any = null;
+    if (shouldSplitAB) {
+      const splitTotals = calcTotalsForGroup(offAgreementZeroItems);
+      const splitOrderData: any = {
+        profile_id: clientId,
+        type: 'b2b',
+        document_type: 'remission',
+        remission_with_prices: false,
+        status: 'pending_approval',
+        subtotal: 0,
+        tax: 0,
+        total: 0,
+        total_weight_kg: splitTotals.roundedWeight,
+        payment_status: 'Pendiente',
+        payment_method: 'Crédito B2B',
+        delivery_date: deliveryDate || getBogotaDateString(),
+        delivery_slot: deliverySlot || 'AM',
+        shipping_address: address || profile.address || 'Bogotá',
+        admin_notes: `[FUERA DE ACUERDO - DESPACHADO SIN PRECIO - PENDIENTE FIJAR TARIFA COMERCIAL] ${baseAdminNotes}`,
+        logistics_data: {
+          ...(profile.is_active === false && body.allowInactiveOverride === true ? { inactive_override_authorized: true } : {}),
+          document_type_override: 'remission',
+          remission_with_prices_override: false,
+          is_off_agreement_split: true,
+          off_agreement_priced: false,
+          unpriced_reason: 'off_agreement',
+          parent_agreement_order_id: newOrder.id,
+          created_by_id: auth.userId,
+          created_by_name: auth.actorName,
+          created_by_email: auth.actorEmail,
+        },
+        origin_source: originSource || 'email',
+        document_url: finalDocumentUrl
+      };
+      const { data: spOrder, error: spErr } = await supabaseAdmin
+        .from('orders')
+        .insert([splitOrderData])
+        .select()
+        .single();
+      if (spErr) {
+        console.error('[Approve Email Draft] Error inserting split order B:', spErr);
+        return NextResponse.json({ error: `Error al crear Pedido B (Remisión $0): ${spErr.message}` }, { status: 500 });
+      }
+      splitOrder = spOrder;
+      const splitItemsToInsert = offAgreementZeroItems.map((itm: any) => ({
+        order_id: splitOrder.id,
+        ...itm
+      }));
+      const { error: spItemsErr } = await supabaseAdmin.from('order_items').insert(splitItemsToInsert);
+      if (spItemsErr) {
+        await supabaseAdmin.from('orders').delete().eq('id', splitOrder.id);
+        return NextResponse.json({ error: `Error al guardar ítems de Pedido B: ${spItemsErr.message}` }, { status: 500 });
+      }
     }
 
     try {
@@ -358,6 +461,7 @@ export async function POST(req: Request) {
     return NextResponse.json({
       success: true,
       orderId: newOrder.id,
+      splitOrderId: splitOrder?.id || null,
       orderNumber: newOrder.order_number || newOrder.id,
       message: 'Pedido creado exitosamente desde borrador de correo'
     });

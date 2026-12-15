@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { isOrderUnpricedOffAgreement } from '@/lib/commercial/billingOrderUtils';
 import type { PreCutPriceAuditState } from '@/lib/commercial/preCutPriceAudit';
+import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
@@ -623,7 +624,7 @@ export default function CommercialUnifiedDashboard({
             (profilesData || []).forEach(p => profileMap.set(p.id, p));
 
             // 2. Fetch Active Products Catalog, Matrix Costs, Purchases, Leads, Quotes, Bulletin Audit & Special Agreements
-            const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, preCutPendingRes] = await Promise.all([
+            const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, samRes, samClientsRes, preCutPendingRes] = await Promise.all([
                 supabase
                     .from('products')
                     .select('id, name, sku, accounting_id, category, unit_of_measure, is_active')
@@ -663,6 +664,12 @@ export default function CommercialUnifiedDashboard({
                     .from('app_settings')
                     .select('key, value')
                     .like('key', 'agreement_clients:%'),
+                supabase
+                    .from('special_agreement_models')
+                    .select('id, master_quote_id'),
+                supabase
+                    .from('special_agreement_model_clients')
+                    .select('model_id, client_id'),
                 supabase
                     .from('orders')
                     .select('id, sequence_id, created_at, delivery_date, total, logistics_data, profiles (company_name, contact_name)')
@@ -787,15 +794,15 @@ export default function CommercialUnifiedDashboard({
             let unbilledOrdersCount = 0;
             const activeClientSet = new Set<string>();
 
-            // Special Agreements clients padrón
+            // Special Agreements clients padrón (Escenario 627: C2 autoritativo + fallback app_settings)
             const specialClientSet = new Set<string>();
-            (agreementSettingsRes?.data || []).forEach((s: any) => {
-                try {
-                    const arr = JSON.parse(typeof s.value === 'string' ? s.value : JSON.stringify(s.value));
-                    if (Array.isArray(arr)) {
-                        arr.forEach((id: string) => specialClientSet.add(id));
-                    }
-                } catch (e) {}
+            const { linksByQuoteId } = buildUnifiedMasterClientLinks({
+                models: samRes?.data || [],
+                modelClients: samClientsRes?.data || [],
+                appSettingsRows: agreementSettingsRes?.data || []
+            });
+            Object.values(linksByQuoteId).forEach((clientIds) => {
+                clientIds.forEach((id) => specialClientSet.add(id));
             });
 
             // Canal aggregation map (Mix de Venta vs Utilidad)
