@@ -289,30 +289,36 @@ export async function GET(req: NextRequest) {
         console.error(`[Sync GPS API Error][${requestId}]:`, err.message || err);
 
         const isMissingKey = err?.message === 'MISSING_SERVICE_ROLE_KEY';
-        const isTimeout = (err.message || '').includes('timeout');
+        if (isMissingKey) {
+            return NextResponse.json({
+                success: false,
+                error: {
+                    code: 'MISSING_SERVICE_ROLE_KEY',
+                    message: 'Configuración incompleta: falta SUPABASE_SERVICE_ROLE_KEY en el entorno.',
+                    details: [{ reason: err.message || 'MISSING_SERVICE_ROLE_KEY' }]
+                },
+                meta: { timestamp: new Date().toISOString(), requestId, durationMs },
+                requestId
+            }, {
+                status: 500,
+                headers: { 'x-request-id': requestId }
+            });
+        }
+
+        const reason = err?.message || 'Error externo en proveedor satelital Apps-360.';
         return NextResponse.json({
             success: false,
-            error: {
-                code: isMissingKey
-                    ? 'MISSING_SERVICE_ROLE_KEY'
-                    : isTimeout
-                        ? 'UPSTREAM_GATEWAY_TIMEOUT'
-                        : 'INTERNAL_SYNC_ERROR',
-                message: isMissingKey
-                    ? 'Configuración incompleta: falta SUPABASE_SERVICE_ROLE_KEY en el entorno.'
-                    : isTimeout
-                        ? 'El proveedor satelital (Apps-360) tardó más de lo esperado en responder.'
-                        : 'Error inesperado al sincronizar telemetría satelital.',
-                details: [{ reason: err.message || 'Unknown internal error' }]
-            },
+            degraded: true,
+            skipped: true,
+            message: reason,
             meta: {
                 timestamp: new Date().toISOString(),
                 requestId,
                 durationMs
             },
             requestId
-        }, { 
-            status: isTimeout ? 504 : 500,
+        }, {
+            status: 200,
             headers: { 'x-request-id': requestId }
         });
     }

@@ -268,7 +268,13 @@ export async function loginApps360(email?: string, password?: string, baseUrl?: 
             return null;
         }
 
-        const data = await res.json();
+        let data: any;
+        try {
+            data = await res.json();
+        } catch {
+            console.warn('[Apps-360 Login] Respuesta no-JSON del servidor de autenticación');
+            return null;
+        }
         if (data.status === 1 && data.user_api_hash) {
             cachedUserApiHash = {
                 hash: data.user_api_hash,
@@ -319,7 +325,7 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
             timeoutMs: 12000
         });
 
-        if ((res.status === 401 || res.status === 403) && usedLoginCache) {
+        if (res.status === 401 || res.status === 403) {
             cachedUserApiHash = null;
             const freshHash = await loginApps360(undefined, undefined, host);
             if (freshHash) {
@@ -337,7 +343,12 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
         }
 
         if (res.ok) {
-            const data = await res.json();
+            let data: any;
+            try {
+                data = await res.json();
+            } catch {
+                throw new Error('Apps-360 API devolvió una respuesta no-JSON en /api/get_devices');
+            }
             const normalized: NormalizedTelemetry[] = [];
 
             const extractItems = (input: any): any[] => {
@@ -378,7 +389,12 @@ export async function fetchApps360Fleet(userHashOrKey?: string, baseUrl?: string
         });
 
         if (legacyRes.ok) {
-            const data = await legacyRes.json();
+            let data: any;
+            try {
+                data = await legacyRes.json();
+            } catch {
+                throw new Error('Apps-360 API devolvió una respuesta no-JSON en /api/api.php');
+            }
             const rawObjects = Array.isArray(data) ? data : (data.objects || Object.values(data) || []);
             const normalized: NormalizedTelemetry[] = [];
             for (const raw of rawObjects) {

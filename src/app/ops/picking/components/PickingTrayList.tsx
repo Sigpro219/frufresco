@@ -207,6 +207,23 @@ export default function PickingTrayList({
                     )}
                 </div>
 
+                {(item.structuredSpec || item.pickingNote) && (
+                    <div
+                        style={{
+                            padding: '0.22rem 0.5rem',
+                            borderRadius: '6px',
+                            backgroundColor: 'var(--ops-warning-soft, rgba(245,158,11,0.16))',
+                            border: '1px solid var(--ops-warning, #F59E0B)',
+                            color: 'var(--ops-text)',
+                            fontSize: '0.74rem',
+                            fontWeight: 800,
+                            lineHeight: 1.25,
+                        }}
+                    >
+                        {[item.structuredSpec, item.pickingNote].filter(Boolean).join(' · ')}
+                    </div>
+                )}
+
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
                     <span style={{ fontSize: '0.8rem', fontWeight: 700, color: 'var(--ops-text-muted)' }}>
                         {item.branchName}

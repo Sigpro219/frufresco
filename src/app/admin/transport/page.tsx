@@ -617,15 +617,26 @@ export default function TransportControlTower() {
         // 1. Carga inmediata de estado local
         fetchTransportData(controller.signal);
 
-        // 2. Sincronización satelital en caliente desde Apps-360 al segundo 1
-        fetch('/api/transport/sync-gps')
-            .then(res => res.json())
-            .then(data => {
-                if (data.success && isMounted.current) {
-                    fetchTransportData(undefined, true);
-                }
-            })
-            .catch(() => {});
+        // 2. Sincronización satelital en caliente desde Apps-360 solo si la pestaña efectiva es 'map'
+        const initialParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const initialTabParam = initialParams?.get('tab') as TransportTab | null;
+        const effectiveTab: TransportTab =
+            initialTabParam && VALID_TABS.includes(initialTabParam)
+                ? initialTabParam
+                : initialParams?.get('date')
+                    ? 'planner'
+                    : 'map';
+
+        if (effectiveTab === 'map') {
+            fetch('/api/transport/sync-gps')
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && isMounted.current) {
+                        fetchTransportData(undefined, true);
+                    }
+                })
+                .catch(() => {});
+        }
 
         return () => { 
             isMounted.current = false;

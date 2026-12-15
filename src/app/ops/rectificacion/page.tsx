@@ -371,7 +371,9 @@ export default function RectificacionListPage() {
                                         </div>
                                         <div>
                                             <div style={{ fontSize: '0.65rem', fontWeight: '800', color: 'var(--ops-text-muted)' }}>PESO TOTAL</div>
-                                            <div style={{ fontSize: '0.95rem', fontWeight: '900', color: 'var(--ops-text)' }}>{route.total_kilos} Kg</div>
+                                            <div style={{ fontSize: '0.95rem', fontWeight: '900', color: 'var(--ops-text)' }}>
+                                                {Number(route.total_kilos || 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })} Kg
+                                            </div>
                                         </div>
                                     </div>
 

@@ -955,6 +955,7 @@ export default function InventoryDailyBalanceTab({
     const handleDateChange = (newDate: string) => {
         startTransition(() => {
             setBalanceDate(newDate);
+            setCollapsedFamilies({});
             setColumnOrder(DEFAULT_COLUMN_ORDER);
             setColumnFilters({});
         });
@@ -1583,10 +1584,12 @@ interface CommittedSaleData {
                     });
                 });
 
-                setCommittedSalesMap(salesMap);
-                setPostCutoffSalesMap(postCutoffMap);
-                setSalesLoadError(null);
-                setSalesLoaded(true);
+                startTransition(() => {
+                    setCommittedSalesMap(salesMap);
+                    setPostCutoffSalesMap(postCutoffMap);
+                    setSalesLoadError(null);
+                    setSalesLoaded(true);
+                });
             } catch (salesErr: any) {
                 if (reqId !== loadRequestIdRef.current) return;
                 const msg = salesErr?.message || 'Error desconocido consultando ventas de pedidos.';
@@ -1600,8 +1603,10 @@ interface CommittedSaleData {
             console.error('Error cargando balance diario de inventario:', err);
         } finally {
             if (reqId === loadRequestIdRef.current) {
-                setLoading(false);
-                setRefreshing(false);
+                startTransition(() => {
+                    setLoading(false);
+                    setRefreshing(false);
+                });
             }
         }
     }, [balanceDate, isSandbox, authLoading, user?.id]);

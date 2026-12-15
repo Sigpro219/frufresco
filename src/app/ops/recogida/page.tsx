@@ -1186,12 +1186,18 @@ export default function RecogidaPage() {
           primaryLabel={myTripPurchases.length > 0 ? 'Zorrito' : canDispatch ? 'Despacho' : 'Mi Viaje'}
           primaryValue={
             myTripPurchases.length > 0
-              ? `${myTripLoadedKg}/${config.cart_capacity_kg} kg`
+              ? `${Number(myTripLoadedKg.toFixed(1))}/${config.cart_capacity_kg} kg${myTripLoadedKg > config.cart_capacity_kg ? ' (EXCESO)' : ''}`
               : canDispatch
                 ? `${availableForDispatch.length} pendientes`
                 : 'En espera'
           }
-          primaryAccent={myTripPurchases.length > 0 ? 'green' : waves.some((w) => w.maturity === 'urgent') ? 'amber' : 'neutral'}
+          primaryAccent={
+            myTripPurchases.length > 0
+              ? (myTripLoadedKg > config.cart_capacity_kg ? 'red' : 'green')
+              : waves.some((w) => w.maturity === 'urgent')
+                ? 'amber'
+                : 'neutral'
+          }
           onPrimaryClick={() =>
             setActiveTab(myTripPurchases.length > 0 ? 'my_trip' : canDispatch ? 'dispatch' : 'my_trip')
           }

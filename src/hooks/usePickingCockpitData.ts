@@ -50,6 +50,12 @@ import {
     type SupplyStageResult,
     type TruckRiskReport,
 } from '@/lib/ops/truckRiskEngine';
+import {
+    buildNicknamesMap,
+    lookupNicknameException,
+    resolveEffectiveSelectedOptions,
+    type NicknamesMap,
+} from '@/lib/procurement/nicknameOptions';
 
 const supabase = createClient();
 
@@ -311,7 +317,7 @@ export function usePickingCockpitData(params: {
                     nicknameProfileIds.length > 0 && productIds.length > 0
                         ? supabase
                               .from('product_nicknames')
-                              .select('customer_id, product_id, picking_note')
+                              .select('customer_id, product_id, picking_note, preferred_options')
                               .in('customer_id', nicknameProfileIds)
                               .in('product_id', productIds)
                         : Promise.resolve({ data: [], error: null }),
@@ -390,12 +396,7 @@ export function usePickingCockpitData(params: {
                 }
                 familyCatalogMapRef.current = nextFamilyMap;
 
-                const nickMap = new Map<string, string>();
-                ((nickRes as any)?.data || []).forEach((n: any) => {
-                    if (n?.customer_id && n?.product_id && n?.picking_note) {
-                        nickMap.set(`${n.customer_id}::${n.product_id}`, String(n.picking_note).trim());
-                    }
-                });
+                const nicknamesMap: NicknamesMap = buildNicknamesMap((nickRes as any)?.data || []);
 
                 const profilesById: Record<string, any> = {};
                 ordersList.forEach((o) => {
@@ -527,13 +528,12 @@ export function usePickingCockpitData(params: {
                             (hasNoStock && item.quality_status === 'yellow' && pickedQuantity === 0);
                         const tray: CockpitTrayKey = isComplete ? 'completed' : hasNoStock ? 'missing' : 'ready';
 
-                        const masterPickingNote =
-                            (clientId ? nickMap.get(`${clientId}::${item.product_id}`) : undefined) ||
-                            (parentProfileId ? nickMap.get(`${parentProfileId}::${item.product_id}`) : undefined) ||
-                            null;
+                        const exc = lookupNicknameException(nicknamesMap, clientId, parentProfileId, item.product_id);
+                        const mergedOpts = resolveEffectiveSelectedOptions(item.selected_options, exc);
+                        const masterPickingNote = exc?.picking_note ? String(exc.picking_note).trim() : null;
 
                         const { structuredSpec, pickingNote } = buildSabanaSpecTags({
-                            selectedOptions: item.selected_options,
+                            selectedOptions: Object.keys(mergedOpts).length > 0 ? mergedOpts : null,
                             variantLabel: item.variant_label,
                             productName: prod.name,
                             masterPickingNote,
