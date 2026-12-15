@@ -790,6 +790,15 @@ export default function BillingDashboard() {
         pendingCleanOrders?: any[];
     } | null>(null);
     const [sendingToCommercialReview, setSendingToCommercialReview] = useState(false);
+    const [remissionPriceConfirmed, setRemissionPriceConfirmed] = useState(false);
+    const [confirmingRemissionPrice, setConfirmingRemissionPrice] = useState(false);
+
+    const formatF10DateTimeBogota = (iso?: string | null) =>
+        formatBogotaDate(
+            iso,
+            { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: true },
+            'Sin fecha'
+        );
 
     // Zero-Gap Sticky Dock Telemetry
     const billingDockRef = useRef<HTMLDivElement>(null);
@@ -2924,52 +2933,50 @@ export default function BillingDashboard() {
         const blockingResults = allResults.filter((r) => r.semaphore === 'red');
         const warningResults = allResults.filter((r) => r.semaphore === 'yellow');
 
-        if (blockingResults.length > 0) {
-            const blockingSet = new Set(blockingResults.map((r) => r.orderId));
+        if (blockingResults.length > 0 || warningResults.length > 0) {
+            const affectedSet = new Set([...blockingResults, ...warningResults].map((r) => r.orderId));
+            setRemissionPriceConfirmed(false);
             setPreCutAuditGate({
                 context,
                 blockingResults,
                 warningResults,
                 pendingCleanOrders:
                     context === 'pending_export' && pendingCleanOrders
-                        ? pendingCleanOrders.filter((o) => !blockingSet.has(o.id))
+                        ? pendingCleanOrders.filter((o) => !affectedSet.has(o.id))
                         : undefined,
             });
-            showToast({
-                type: 'error',
-                title: 'Semáforo Pre-Corte (F10) Bloqueado',
-                message: `${blockingResults.length} pedido(s) tienen diferencias de precio frente al acuerdo vigente.`,
-            });
+            if (blockingResults.length > 0) {
+                showToast({
+                    type: 'error',
+                    title: 'Semáforo Pre-Corte (F10) Bloqueado',
+                    message: `${blockingResults.length} pedido(s) tienen diferencias de precio frente al acuerdo vigente.`,
+                });
+            } else {
+                showToast({
+                    type: 'warning',
+                    title: 'Corte detenido (F10)',
+                    message: `${warningResults.length} pedido(s) tienen un acuerdo modificado después de su creación. Revisa las fechas y decide cómo proceder.`,
+                });
+            }
             return false;
         }
 
-        if (warningResults.length > 0) {
-            setPreCutAuditGate({
-                context,
-                blockingResults: [],
-                warningResults,
-            });
-            showToast({
-                type: 'warning',
-                title: 'Aviso Tarifario (Amarillo)',
-                message: `${warningResults.length} pedido(s) tienen lista actualizada después de su creación (no bloquea el corte).`,
-            });
-        } else {
-            setPreCutAuditGate(null);
-        }
-
+        setPreCutAuditGate(null);
+        setRemissionPriceConfirmed(false);
         return true;
     };
 
     const handleSendPreCutToCommercial = async () => {
-        if (!preCutAuditGate || preCutAuditGate.blockingResults.length === 0) return;
+        if (!preCutAuditGate) return;
+        const targetResults = [...preCutAuditGate.blockingResults, ...preCutAuditGate.warningResults];
+        if (targetResults.length === 0) return;
         setSendingToCommercialReview(true);
         try {
             const { data: sessionData } = await supabase.auth.getSession();
             const accessToken = sessionData?.session?.access_token;
             if (!accessToken) throw new Error('Sesión expirada.');
 
-            const targetIds = preCutAuditGate.blockingResults.map((r) => r.orderId);
+            const targetIds = targetResults.map((r) => r.orderId);
             const resp = await fetch('/api/commercial/billing/resolve-price-audit', {
                 method: 'POST',
                 headers: {
@@ -2986,18 +2993,23 @@ export default function BillingDashboard() {
                 throw new Error(payload?.error || 'Error enviando alertas a Comercial.');
             }
 
+            const markPending = (r: PreCutOrderAuditResult): PreCutOrderAuditResult => ({
+                ...r,
+                reason: 'En revisión por el Área Comercial',
+                persistedAudit: {
+                    ...(r.persistedAudit || {
+                        discrepancies: [...r.blockingDiscrepancies, ...r.warningDiscrepancies],
+                    }),
+                    status: 'pending_commercial',
+                },
+            });
+
             setPreCutAuditGate((prev) =>
                 prev
                     ? {
                           ...prev,
-                          blockingResults: prev.blockingResults.map((r) => ({
-                              ...r,
-                              reason: 'En revisión por el Área Comercial',
-                              persistedAudit: {
-                                  ...(r.persistedAudit || { discrepancies: r.blockingDiscrepancies }),
-                                  status: 'pending_commercial',
-                              },
-                          })),
+                          blockingResults: prev.blockingResults.map(markPending),
+                          warningResults: prev.warningResults.map(markPending),
                       }
                     : null
             );
@@ -3015,12 +3027,16 @@ export default function BillingDashboard() {
     };
 
     const handleExcludePreCutBlockingOrders = async () => {
-        if (!preCutAuditGate || preCutAuditGate.blockingResults.length === 0) return;
-        const blockingSet = new Set(preCutAuditGate.blockingResults.map((r) => r.orderId));
+        if (!preCutAuditGate) return;
+        const blockingSet = new Set(
+            [...preCutAuditGate.blockingResults, ...preCutAuditGate.warningResults].map((r) => r.orderId)
+        );
+        if (blockingSet.size === 0) return;
 
         if (preCutAuditGate.context === 'pending_export') {
             const cleanOrders = preCutAuditGate.pendingCleanOrders || [];
             setPreCutAuditGate(null);
+            setRemissionPriceConfirmed(false);
             if (cleanOrders.length === 0) {
                 showToast({
                     type: 'warning',
@@ -3039,11 +3055,58 @@ export default function BillingDashboard() {
         const renumbered = recalculateProjectedInvoiceNumbers(filtered, activePrefix, startNumber);
         setPreviewOrders(renumbered);
         setPreCutAuditGate(null);
+        setRemissionPriceConfirmed(false);
         showToast({
             type: 'info',
             title: 'Pedidos con Novedad Excluidos',
             message: `Se excluyeron ${blockingSet.size} pedido(s) y se renumeraron contiguamente ${renumbered.length} facturas FV sin saltos.`,
         });
+    };
+
+    const handleConfirmRemissionPrices = async () => {
+        if (
+            !preCutAuditGate ||
+            preCutAuditGate.blockingResults.length > 0 ||
+            preCutAuditGate.warningResults.length === 0 ||
+            !remissionPriceConfirmed
+        ) {
+            return;
+        }
+        setConfirmingRemissionPrice(true);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const accessToken = sessionData?.session?.access_token;
+            if (!accessToken) throw new Error('Sesión expirada.');
+
+            const targetIds = preCutAuditGate.warningResults.map((r) => r.orderId);
+            const resp = await fetch('/api/commercial/billing/resolve-price-audit', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${accessToken}`,
+                },
+                body: JSON.stringify({
+                    action: 'confirm_remission_price',
+                    orderIds: targetIds,
+                }),
+            });
+            const payload = await resp.json().catch(() => ({}));
+            if (!resp.ok || !payload?.success) {
+                throw new Error(payload?.error || 'No se pudo confirmar el precio de remisión.');
+            }
+
+            setPreCutAuditGate(null);
+            setRemissionPriceConfirmed(false);
+            showToast({
+                type: 'success',
+                title: 'Precio de remisión confirmado',
+                message: `Precio de remisión confirmado para ${payload.updatedCount ?? targetIds.length} pedido(s). Ya puedes confirmar/exportar el corte.`,
+            });
+        } catch (err: any) {
+            showToast({ type: 'error', message: err?.message || 'Error confirmando precio de remisión.' });
+        } finally {
+            setConfirmingRemissionPrice(false);
+        }
     };
 
     // Execute Official Cut Generation
@@ -9354,12 +9417,12 @@ export default function BillingDashboard() {
                                             <span>
                                                 {preCutAuditGate.blockingResults.length > 0
                                                     ? `Semáforo Pre-Corte (F10): ${preCutAuditGate.blockingResults.length} pedido(s) bloqueados por discrepancia tarifaria`
-                                                    : `Aviso Tarifario: ${preCutAuditGate.warningResults.length} pedido(s) con lista actualizada después del pedido`}
+                                                    : `Corte detenido (F10): ${preCutAuditGate.warningResults.length} pedido(s) con acuerdo modificado después de crear la remisión`}
                                             </span>
                                         </div>
                                         <button
                                             type="button"
-                                            onClick={() => setPreCutAuditGate(null)}
+                                            onClick={() => { setPreCutAuditGate(null); setRemissionPriceConfirmed(false); }}
                                             style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'inherit', padding: '2px' }}
                                         >
                                             <X size={15} />
@@ -9388,23 +9451,91 @@ export default function BillingDashboard() {
                                         </div>
                                     )}
 
-                                    {preCutAuditGate.blockingResults.length > 0 && (
-                                        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
-                                            <button
-                                                type="button"
-                                                onClick={handleExcludePreCutBlockingOrders}
-                                                style={{ backgroundColor: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', padding: '0.45rem 0.85rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.76rem', cursor: 'pointer' }}
-                                            >
-                                                Excluir pedidos con novedad y continuar
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={handleSendPreCutToCommercial}
-                                                disabled={sendingToCommercialReview}
-                                                style={{ backgroundColor: '#DC2626', color: 'white', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                                            >
-                                                <ShieldAlert size={14} /> {sendingToCommercialReview ? 'Enviando...' : 'Enviar a Revisión Comercial'}
-                                            </button>
+                                    {preCutAuditGate.warningResults.length > 0 && (
+                                        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '8px', border: '1px solid #FDE68A', padding: '0.6rem', marginBottom: '0.65rem' }}>
+                                            <div style={{ fontSize: '0.76rem', fontWeight: '800', color: '#92400E', marginBottom: '0.4rem' }}>
+                                                Ojo — La remisión y el acuerdo no coinciden porque el acuerdo se modificó después de crear el pedido
+                                            </div>
+                                            <div style={{ maxHeight: '170px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+                                                {preCutAuditGate.warningResults.map((res) => (
+                                                    <div key={res.orderId} style={{ padding: '0.45rem 0.5rem', borderBottom: '1px solid #FEF3C7', fontSize: '0.75rem' }}>
+                                                        <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                                            <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
+                                                            <span style={{ color: '#B45309' }}>
+                                                                {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : 'Requiere decisión'}
+                                                            </span>
+                                                        </div>
+                                                        <div style={{ marginTop: '2px', fontSize: '0.72rem', color: '#92400E', fontWeight: '600' }}>
+                                                            Remisión/Pedido creado: <strong>{formatF10DateTimeBogota(res.orderCreatedAt)}</strong> → Acuerdo modificado después: <strong>{formatF10DateTimeBogota(res.warningDiscrepancies[0]?.agreementUpdatedAt)}</strong>
+                                                        </div>
+                                                        <div style={{ marginTop: '3px', display: 'flex', flexDirection: 'column', gap: '2px', color: '#475569' }}>
+                                                            {res.warningDiscrepancies.map((d) => (
+                                                                <div key={d.orderItemId}>
+                                                                    #{d.accountingId ?? 'S/N'} {d.productName}: Remisión <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo actual <strong>{formatMoney(d.agreementUnitPrice)}</strong> ({d.diffAmount > 0 ? `+${formatMoney(d.diffAmount)}` : formatMoney(d.diffAmount)})
+                                                                </div>
+                                                            ))}
+                                                        </div>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                            <div style={{ marginTop: '0.45rem', fontSize: '0.72rem', color: '#78350F', lineHeight: 1.35 }}>
+                                                Si confirmas continuar sin corregir, la factura electrónica saldrá con el precio anterior de la remisión. Si Comercial ya acordó cobrar el precio nuevo, envíalo a Revisión Comercial.
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {(preCutAuditGate.blockingResults.length > 0 || preCutAuditGate.warningResults.length > 0) && (
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
+                                            {preCutAuditGate.blockingResults.length === 0 && preCutAuditGate.warningResults.length > 0 && (
+                                                <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.75rem', fontWeight: '700', color: '#78350F', cursor: 'pointer', backgroundColor: '#FEF3C7', padding: '0.45rem 0.6rem', borderRadius: '6px', border: '1px solid #FDE68A' }}>
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={remissionPriceConfirmed}
+                                                        onChange={(e) => setRemissionPriceConfirmed(e.target.checked)}
+                                                        style={{ marginTop: '2px', cursor: 'pointer' }}
+                                                    />
+                                                    <span>Entiendo que el acuerdo se modificó después de crear la remisión y autorizo facturar con el precio original de la remisión.</span>
+                                                </label>
+                                            )}
+                                            <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleExcludePreCutBlockingOrders}
+                                                    style={{ backgroundColor: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', padding: '0.45rem 0.85rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.76rem', cursor: 'pointer' }}
+                                                >
+                                                    Excluir pedidos con novedad y continuar
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={handleSendPreCutToCommercial}
+                                                    disabled={sendingToCommercialReview}
+                                                    style={{ backgroundColor: '#DC2626', color: 'white', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: '800', fontSize: '0.76rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                                                >
+                                                    <ShieldAlert size={14} /> {sendingToCommercialReview ? 'Enviando...' : 'Enviar a Revisión Comercial'}
+                                                </button>
+                                                {preCutAuditGate.blockingResults.length === 0 && preCutAuditGate.warningResults.length > 0 && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={handleConfirmRemissionPrices}
+                                                        disabled={!remissionPriceConfirmed || confirmingRemissionPrice}
+                                                        style={{
+                                                            backgroundColor: remissionPriceConfirmed ? '#0D7A57' : '#CBD5E1',
+                                                            color: remissionPriceConfirmed ? 'white' : '#64748B',
+                                                            border: 'none',
+                                                            padding: '0.45rem 0.95rem',
+                                                            borderRadius: '8px',
+                                                            fontWeight: '800',
+                                                            fontSize: '0.76rem',
+                                                            cursor: remissionPriceConfirmed && !confirmingRemissionPrice ? 'pointer' : 'not-allowed',
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '5px',
+                                                        }}
+                                                    >
+                                                        <CheckCircle2 size={14} /> {confirmingRemissionPrice ? 'Confirmando...' : 'Confirmar y facturar con precio de remisión'}
+                                                    </button>
+                                                )}
+                                            </div>
                                         </div>
                                     )}
                                 </div>
@@ -9472,46 +9603,101 @@ export default function BillingDashboard() {
                 )}
 
                 {/* F10: PRE-CUT AUDIT GATE MODAL FOR DIRECT PENDING EXPORT */}
-                {preCutAuditGate && preCutAuditGate.context === 'pending_export' && preCutAuditGate.blockingResults.length > 0 && (
+                {preCutAuditGate && preCutAuditGate.context === 'pending_export' && (preCutAuditGate.blockingResults.length > 0 || preCutAuditGate.warningResults.length > 0) && (
                     <div style={{ position: 'fixed', inset: 0, zIndex: 110, backgroundColor: 'rgba(15, 23, 42, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-                        <div style={{ backgroundColor: 'white', borderRadius: '14px', width: '100%', maxWidth: '680px', maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
-                            <div style={{ padding: '1rem 1.25rem', backgroundColor: '#FEF2F2', borderBottom: '1px solid #FECACA', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#991B1B', fontWeight: '800', fontSize: '0.95rem' }}>
-                                    <ShieldAlert size={19} style={{ color: '#DC2626' }} />
-                                    <span>Semáforo Pre-Corte (F10): {preCutAuditGate.blockingResults.length} pedido(s) bloqueados</span>
+                        <div style={{ backgroundColor: 'white', borderRadius: '14px', width: '100%', maxWidth: '720px', maxHeight: '85vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
+                            <div style={{ padding: '1rem 1.25rem', backgroundColor: preCutAuditGate.blockingResults.length > 0 ? '#FEF2F2' : '#FFFBEB', borderBottom: `1px solid ${preCutAuditGate.blockingResults.length > 0 ? '#FECACA' : '#FDE68A'}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: preCutAuditGate.blockingResults.length > 0 ? '#991B1B' : '#92400E', fontWeight: '800', fontSize: '0.95rem' }}>
+                                    {preCutAuditGate.blockingResults.length > 0 ? (
+                                        <ShieldAlert size={19} style={{ color: '#DC2626' }} />
+                                    ) : (
+                                        <AlertTriangle size={19} style={{ color: '#D97706' }} />
+                                    )}
+                                    <span>
+                                        {preCutAuditGate.blockingResults.length > 0
+                                            ? `Semáforo Pre-Corte (F10): ${preCutAuditGate.blockingResults.length} pedido(s) bloqueados`
+                                            : `Corte detenido (F10): ${preCutAuditGate.warningResults.length} pedido(s) con acuerdo modificado después de crear la remisión`}
+                                    </span>
                                 </div>
-                                <button type="button" onClick={() => setPreCutAuditGate(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#991B1B' }}>
+                                <button type="button" onClick={() => { setPreCutAuditGate(null); setRemissionPriceConfirmed(false); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: preCutAuditGate.blockingResults.length > 0 ? '#991B1B' : '#92400E' }}>
                                     <X size={18} />
                                 </button>
                             </div>
                             <div style={{ padding: '1rem 1.25rem', overflowY: 'auto', flex: 1 }}>
-                                <p style={{ fontSize: '0.8rem', color: '#475569', marginTop: 0, marginBottom: '0.75rem' }}>
-                                    Se detectaron precios diferentes al acuerdo vigente del cliente. Puedes excluir estos pedidos para exportar el resto sin bloqueos, o enviarlos a Comercial para alinear o ratificar.
-                                </p>
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                                    {preCutAuditGate.blockingResults.map((res) => (
-                                        <div key={res.orderId} style={{ padding: '0.65rem 0.75rem', border: '1px solid #FECACA', borderRadius: '8px', backgroundColor: '#FFFBFB', fontSize: '0.76rem' }}>
-                                            <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between' }}>
-                                                <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
-                                                <span style={{ color: '#B91C1C' }}>
-                                                    {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : (res.reason || 'Discrepancia')}
-                                                </span>
-                                            </div>
-                                            <div style={{ marginTop: '4px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                                                {res.blockingDiscrepancies.map((d) => (
-                                                    <div key={d.orderItemId}>
-                                                        #{d.accountingId ?? 'S/N'} {d.productName}: Pedido <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo <strong>{formatMoney(d.agreementUnitPrice)}</strong>
+                                {preCutAuditGate.blockingResults.length > 0 && (
+                                    <>
+                                        <p style={{ fontSize: '0.8rem', color: '#475569', marginTop: 0, marginBottom: '0.75rem' }}>
+                                            Se detectaron precios diferentes al acuerdo vigente del cliente. Puedes excluir estos pedidos para exportar el resto sin bloqueos, o enviarlos a Comercial para alinear o ratificar.
+                                        </p>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', marginBottom: '0.85rem' }}>
+                                            {preCutAuditGate.blockingResults.map((res) => (
+                                                <div key={res.orderId} style={{ padding: '0.65rem 0.75rem', border: '1px solid #FECACA', borderRadius: '8px', backgroundColor: '#FFFBFB', fontSize: '0.76rem' }}>
+                                                    <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between' }}>
+                                                        <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
+                                                        <span style={{ color: '#B91C1C' }}>
+                                                            {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : (res.reason || 'Discrepancia')}
+                                                        </span>
                                                     </div>
-                                                ))}
-                                            </div>
+                                                    <div style={{ marginTop: '4px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                        {res.blockingDiscrepancies.map((d) => (
+                                                            <div key={d.orderItemId}>
+                                                                #{d.accountingId ?? 'S/N'} {d.productName}: Pedido <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo <strong>{formatMoney(d.agreementUnitPrice)}</strong>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
                                         </div>
-                                    ))}
-                                </div>
+                                    </>
+                                )}
+                                {preCutAuditGate.warningResults.length > 0 && (
+                                    <div style={{ padding: '0.75rem', border: '1px solid #FDE68A', borderRadius: '8px', backgroundColor: '#FFFBEB' }}>
+                                        <div style={{ fontSize: '0.8rem', fontWeight: '800', color: '#92400E', marginBottom: '0.45rem' }}>
+                                            Ojo — La remisión y el acuerdo no coinciden porque el acuerdo se modificó después de crear el pedido
+                                        </div>
+                                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                                            {preCutAuditGate.warningResults.map((res) => (
+                                                <div key={res.orderId} style={{ padding: '0.6rem 0.7rem', border: '1px solid #FDE68A', borderRadius: '8px', backgroundColor: '#FFFFFF', fontSize: '0.76rem' }}>
+                                                    <div style={{ fontWeight: '800', color: '#0F172A', display: 'flex', justifyContent: 'space-between', gap: '8px' }}>
+                                                        <span>Pedido #{res.sequenceId || res.orderId.slice(0, 8)} · {res.clientName}</span>
+                                                        <span style={{ color: '#B45309' }}>
+                                                            {res.persistedAudit?.status === 'pending_commercial' ? 'En revisión Comercial' : 'Requiere decisión'}
+                                                        </span>
+                                                    </div>
+                                                    <div style={{ marginTop: '3px', fontSize: '0.73rem', color: '#92400E', fontWeight: '600' }}>
+                                                        Remisión/Pedido creado: <strong>{formatF10DateTimeBogota(res.orderCreatedAt)}</strong> → Acuerdo modificado después: <strong>{formatF10DateTimeBogota(res.warningDiscrepancies[0]?.agreementUpdatedAt)}</strong>
+                                                    </div>
+                                                    <div style={{ marginTop: '4px', color: '#475569', display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                                                        {res.warningDiscrepancies.map((d) => (
+                                                            <div key={d.orderItemId}>
+                                                                #{d.accountingId ?? 'S/N'} {d.productName}: Remisión <strong>{formatMoney(d.orderUnitPrice)}</strong> vs Acuerdo actual <strong>{formatMoney(d.agreementUnitPrice)}</strong> ({d.diffAmount > 0 ? `+${formatMoney(d.diffAmount)}` : formatMoney(d.diffAmount)})
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                </div>
+                                            ))}
+                                        </div>
+                                        <p style={{ fontSize: '0.74rem', color: '#78350F', marginTop: '0.55rem', marginBottom: 0, lineHeight: 1.4 }}>
+                                            Si confirmas continuar sin corregir, la factura electrónica saldrá con el precio anterior de la remisión. Si Comercial ya acordó cobrar el precio nuevo, envíalo a Revisión Comercial.
+                                        </p>
+                                    </div>
+                                )}
+                                {preCutAuditGate.blockingResults.length === 0 && preCutAuditGate.warningResults.length > 0 && (
+                                    <label style={{ marginTop: '0.75rem', display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '0.78rem', fontWeight: '700', color: '#78350F', cursor: 'pointer', backgroundColor: '#FEF3C7', padding: '0.6rem 0.75rem', borderRadius: '8px', border: '1px solid #FDE68A' }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={remissionPriceConfirmed}
+                                            onChange={(e) => setRemissionPriceConfirmed(e.target.checked)}
+                                            style={{ marginTop: '2px', cursor: 'pointer' }}
+                                        />
+                                        <span>Entiendo que el acuerdo se modificó después de crear la remisión y autorizo facturar con el precio original de la remisión.</span>
+                                    </label>
+                                )}
                             </div>
                             <div style={{ padding: '0.85rem 1.25rem', borderTop: `1px solid ${THEME.colors.border}`, display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap', backgroundColor: '#F8FAFC' }}>
                                 <button
                                     type="button"
-                                    onClick={() => setPreCutAuditGate(null)}
+                                    onClick={() => { setPreCutAuditGate(null); setRemissionPriceConfirmed(false); }}
                                     style={{ backgroundColor: '#FFFFFF', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.45rem 0.9rem', borderRadius: '8px', fontWeight: '700', fontSize: '0.78rem', cursor: 'pointer' }}
                                 >
                                     Cancelar
@@ -9531,6 +9717,28 @@ export default function BillingDashboard() {
                                 >
                                     <ShieldAlert size={14} /> {sendingToCommercialReview ? 'Enviando...' : 'Enviar a Revisión Comercial'}
                                 </button>
+                                {preCutAuditGate.blockingResults.length === 0 && preCutAuditGate.warningResults.length > 0 && (
+                                    <button
+                                        type="button"
+                                        onClick={handleConfirmRemissionPrices}
+                                        disabled={!remissionPriceConfirmed || confirmingRemissionPrice}
+                                        style={{
+                                            backgroundColor: remissionPriceConfirmed ? '#0D7A57' : '#CBD5E1',
+                                            color: remissionPriceConfirmed ? 'white' : '#64748B',
+                                            border: 'none',
+                                            padding: '0.45rem 1rem',
+                                            borderRadius: '8px',
+                                            fontWeight: '800',
+                                            fontSize: '0.78rem',
+                                            cursor: remissionPriceConfirmed && !confirmingRemissionPrice ? 'pointer' : 'not-allowed',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '5px',
+                                        }}
+                                    >
+                                        <CheckCircle2 size={14} /> {confirmingRemissionPrice ? 'Confirmando...' : 'Confirmar y facturar con precio de remisión'}
+                                    </button>
+                                )}
                             </div>
                         </div>
                     </div>

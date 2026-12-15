@@ -22,7 +22,7 @@ export interface PreCutPriceAuditState {
     status: 'pending_commercial' | 'approved_by_commercial' | 'aligned_to_agreement';
     discrepancies: PreCutPriceDiscrepancy[];
     approved_prices_snapshot?: Record<string, number>;
-    action?: 'align_to_agreement' | 'ratify_special_price';
+    action?: 'align_to_agreement' | 'ratify_special_price' | 'confirm_remission_price';
     justification?: string | null;
     requested_by?: string | null;
     requested_at_bogota?: string | null;
@@ -44,6 +44,7 @@ export interface PreCutOrderAuditResult {
     warningDiscrepancies: PreCutPriceDiscrepancy[];
     persistedAudit: PreCutPriceAuditState | null;
     approvalInvalidatedByDrift: boolean;
+    orderCreatedAt?: string | null;
 }
 
 export interface PreCutAgreementPriceEntry {
@@ -164,6 +165,7 @@ export function evaluateOrderPreCutAudit(input: EvaluatePreCutOrderInput): PreCu
         warningDiscrepancies,
         persistedAudit,
         approvalInvalidatedByDrift,
+        orderCreatedAt: order.created_at ?? null,
     });
 
     const isB2B =
@@ -262,9 +264,52 @@ export function evaluateOrderPreCutAudit(input: EvaluatePreCutOrderInput): PreCu
 
     if (blockingDiscrepancies.length === 0) {
         if (warningDiscrepancies.length > 0) {
+            if (
+                persistedAudit &&
+                (persistedAudit.status === 'approved_by_commercial' ||
+                    persistedAudit.status === 'aligned_to_agreement') &&
+                persistedAudit.approved_prices_snapshot
+            ) {
+                const snapshot = persistedAudit.approved_prices_snapshot;
+                const allWarningsMatchSnapshot = warningDiscrepancies.every((disc) => {
+                    const snapped = snapshot[disc.orderItemId];
+                    return (
+                        typeof snapped === 'number' &&
+                        Number.isFinite(snapped) &&
+                        Math.abs(disc.orderUnitPrice - snapped) <= toleranceCop
+                    );
+                });
+
+                if (allWarningsMatchSnapshot) {
+                    const resolvedReason =
+                        persistedAudit.action === 'confirm_remission_price'
+                            ? 'Confirmado por Facturación (precio de remisión)'
+                            : persistedAudit.status === 'aligned_to_agreement'
+                              ? 'Alineado al acuerdo por Comercial'
+                              : 'Precio especial ratificado por Comercial';
+                    return baseResult(
+                        'validated_commercial',
+                        resolvedReason,
+                        [],
+                        warningDiscrepancies,
+                        false
+                    );
+                }
+
+                return baseResult(
+                    'yellow',
+                    'Confirmación invalidada: un precio fue modificado después de la validación',
+                    [],
+                    warningDiscrepancies,
+                    true
+                );
+            }
+
             return baseResult(
                 'yellow',
-                'Lista actualizada después del pedido (no bloquea corte)',
+                persistedAudit?.status === 'pending_commercial'
+                    ? 'En revisión por el Área Comercial'
+                    : 'Acuerdo modificado después de crear la remisión (requiere decisión de Facturación)',
                 [],
                 warningDiscrepancies
             );

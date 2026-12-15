@@ -62,7 +62,9 @@ export async function POST(req: Request) {
 
             const batchAudit = await auditPreCutOrdersBatch(supabaseAdmin, orderIds);
             const targetResults = batchAudit.results.filter(
-                (r) => r.semaphore === 'red' && r.blockingDiscrepancies.length > 0
+                (r) =>
+                    (r.semaphore === 'red' && r.blockingDiscrepancies.length > 0) ||
+                    (r.semaphore === 'yellow' && r.warningDiscrepancies.length > 0)
             );
 
             if (targetResults.length === 0) {
@@ -93,7 +95,7 @@ export async function POST(req: Request) {
 
                 const auditPayload: PreCutPriceAuditState = {
                     status: 'pending_commercial',
-                    discrepancies: res.blockingDiscrepancies,
+                    discrepancies: [...res.blockingDiscrepancies, ...res.warningDiscrepancies],
                     requested_by: auth.actorName,
                     requested_at_bogota: `${bogotaDateNow} (${nowIso})`,
                 };
@@ -184,7 +186,9 @@ export async function POST(req: Request) {
             const discrepanciesToResolve =
                 orderAudit.blockingDiscrepancies.length > 0
                     ? orderAudit.blockingDiscrepancies
-                    : Array.isArray(prevAudit.discrepancies)
+                    : orderAudit.warningDiscrepancies.length > 0
+                      ? orderAudit.warningDiscrepancies
+                      : Array.isArray(prevAudit.discrepancies)
                         ? prevAudit.discrepancies
                         : [];
 
@@ -376,6 +380,111 @@ export async function POST(req: Request) {
                 action: 'ratify_special_price',
                 orderId,
                 preCutPriceAudit: nextAuditState,
+            });
+        }
+
+        if (action === 'confirm_remission_price') {
+            const orderIds = Array.isArray(body?.orderIds)
+                ? body.orderIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
+                : [];
+            if (orderIds.length === 0) {
+                return NextResponse.json(
+                    { success: false, error: 'Se requiere al menos un orderId para confirmar precio de remisión.' },
+                    { status: 400 }
+                );
+            }
+
+            const batchAudit = await auditPreCutOrdersBatch(supabaseAdmin, orderIds);
+            const hasRedBlocking = batchAudit.results.some(
+                (r) => r.semaphore === 'red' && r.blockingDiscrepancies.length > 0
+            );
+            if (hasRedBlocking) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: 'No se puede confirmar precio de remisión en pedidos con error tarifario previo al acuerdo (Rojo).',
+                    },
+                    { status: 409 }
+                );
+            }
+
+            const yellowResults = batchAudit.results.filter(
+                (r) => r.semaphore === 'yellow' && r.warningDiscrepancies.length > 0
+            );
+            if (yellowResults.length === 0) {
+                return NextResponse.json({
+                    success: true,
+                    updatedCount: 0,
+                    orderIds: [],
+                });
+            }
+
+            const targetIds = yellowResults.map((r) => r.orderId);
+            const { data: existingOrders, error: fetchErr } = await supabaseAdmin
+                .from('orders')
+                .select('id, sequence_id, logistics_data, order_items ( id, unit_price )')
+                .in('id', targetIds);
+            if (fetchErr) {
+                throw new Error(`Error cargando pedidos para confirmar precio de remisión: ${fetchErr.message}`);
+            }
+
+            const existingMap = new Map<string, any>();
+            for (const o of (existingOrders || []) as any[]) {
+                existingMap.set(o.id, o);
+            }
+
+            let updatedCount = 0;
+            for (const res of yellowResults) {
+                const existing = existingMap.get(res.orderId);
+                if (!existing) continue;
+                const prevLogistics =
+                    existing.logistics_data && typeof existing.logistics_data === 'object'
+                        ? existing.logistics_data
+                        : {};
+                const approvedPricesSnapshot = buildCurrentPricesSnapshot(
+                    Array.isArray(existing.order_items) ? existing.order_items : []
+                );
+                const nextAuditState: PreCutPriceAuditState = {
+                    status: 'approved_by_commercial',
+                    action: 'confirm_remission_price',
+                    discrepancies: res.warningDiscrepancies,
+                    approved_prices_snapshot: approvedPricesSnapshot,
+                    justification: 'Confirmado por Facturación: acuerdo modificado después de crear la remisión',
+                    resolved_by: auth.actorName,
+                    resolved_at_bogota: `${bogotaDateNow} (${nowIso})`,
+                };
+
+                const { error: updErr } = await supabaseAdmin
+                    .from('orders')
+                    .update({
+                        logistics_data: {
+                            ...prevLogistics,
+                            pre_cut_price_audit: nextAuditState,
+                        },
+                    })
+                    .eq('id', res.orderId);
+                if (updErr) {
+                    throw new Error(`Error confirmando pedido #${res.sequenceId || res.orderId}: ${updErr.message}`);
+                }
+                updatedCount++;
+            }
+
+            await insertAuditLogSafe(supabaseAdmin, {
+                action: 'F10_BILLING_CONFIRM_REMISSION_PRICE',
+                module: 'billing_pre_cut_audit',
+                collaboratorName: auth.actorName,
+                collaboratorId: auth.userId,
+                details: {
+                    order_ids: targetIds,
+                    updated_count: updatedCount,
+                    bogota_date: bogotaDateNow,
+                },
+            });
+
+            return NextResponse.json({
+                success: true,
+                updatedCount,
+                orderIds: targetIds,
             });
         }
 

@@ -23247,7 +23247,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 639 — Semáforo Pre-Corte (`F10`): Compuerta Bloqueante Consciente para Acuerdos Modificados Después del Pedido/Remisión (`2026-12-15`)
-- **Estado:** 🟡 EN DISEÑO / PRE-VUELO GOLDFISH (Hallazgo Caso `#3124` RESTAURANTES WOK — Factura `70917`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (CERTIFICADO `/GOLDFISH POST-VUELO`) (Hallazgo Caso `#3124` RESTAURANTES WOK — Factura `70917`)
 - **Contexto / Origen (Gemba):**
   - El pedido `#3124` (`RESTAURANTES WOK`, entrega `2026-12-14`) se creó el `11/12/2026 4:03 p. m.` COT con `#106 Cebolla cabezona blanca` a `$4.800`; al día siguiente (`12/12/2026 8:58 a. m.`) Comercial actualizó el acuerdo `#195` a `$4.900`.
   - En `Escenario 521` (`F10`), cuando `agreementUpdatedAfterOrder === true`, `evaluateOrderPreCutAudit` clasificaba el pedido como `'yellow'` y `runPreCutPriceAuditGate` en `src/app/admin/commercial/billing/page.tsx:2946-2961` disparaba un toast fugaz y retornaba `true`, emitiendo el corte en milisegundos sin que Facturación alcanzara a leer la discordancia ni decidir si enviarlo a Comercial o confirmar el precio de la remisión.

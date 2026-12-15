@@ -230,3 +230,102 @@ test('GC-F10-4: B2C Hogar, Gift, Replacement, Open Consumption, and Off-Agreemen
         'green'
     );
 });
+
+test('Escenario 639 GC-1: Caso real #3124 RESTAURANTES WOK (acuerdo modificado después de crear pedido) expone orderCreatedAt y warningDiscrepancies', () => {
+    const wokPrices = new Map([
+        ['prod-106', { unitPrice: 4900, updatedAt: '2026-12-12T13:58:01.839Z' }],
+    ]);
+
+    const res = evaluateOrderPreCutAudit({
+        order: {
+            id: 'order-3124',
+            sequence_id: 3124,
+            created_at: '2026-12-11T21:03:25.000Z',
+            type: 'b2b',
+        },
+        profile: { id: 'wok-id', role: 'b2b_client', company_name: 'RESTAURANTES WOK' },
+        parentProfile: null,
+        agreementSourceLabel: 'Acuerdo #195',
+        agreementPrices: wokPrices,
+        items: [
+            {
+                id: 'item-106',
+                product_id: 'prod-106',
+                unit_price: 4800,
+                products: { id: 'prod-106', name: 'Cebolla cabezona blanca', accounting_id: 106 },
+            },
+        ],
+    });
+
+    assert.equal(res.semaphore, 'yellow');
+    assert.equal(res.orderCreatedAt, '2026-12-11T21:03:25.000Z');
+    assert.equal(res.blockingDiscrepancies.length, 0);
+    assert.equal(res.warningDiscrepancies.length, 1);
+    assert.equal(res.warningDiscrepancies[0].agreementUpdatedAt, '2026-12-12T13:58:01.839Z');
+    assert.equal(res.warningDiscrepancies[0].diffAmount, -100);
+});
+
+test('Escenario 639 GC-2: Confirmación consciente de precio de remisión desbloquea corte y detecta drift si cambia el precio', () => {
+    const wokPrices = new Map([
+        ['prod-106', { unitPrice: 4900, updatedAt: '2026-12-12T13:58:01.839Z' }],
+    ]);
+
+    const persistedConfirm = {
+        status: 'approved_by_commercial' as const,
+        action: 'confirm_remission_price' as const,
+        discrepancies: [],
+        approved_prices_snapshot: { 'item-106': 4800 },
+    };
+
+    const validated = evaluateOrderPreCutAudit({
+        order: {
+            id: 'order-3124',
+            sequence_id: 3124,
+            created_at: '2026-12-11T21:03:25.000Z',
+            type: 'b2b',
+            logistics_data: { pre_cut_price_audit: persistedConfirm },
+        },
+        profile: { id: 'wok-id', role: 'b2b_client', company_name: 'RESTAURANTES WOK' },
+        parentProfile: null,
+        agreementSourceLabel: 'Acuerdo #195',
+        agreementPrices: wokPrices,
+        items: [
+            {
+                id: 'item-106',
+                product_id: 'prod-106',
+                unit_price: 4800,
+                products: { id: 'prod-106', name: 'Cebolla cabezona blanca', accounting_id: 106 },
+            },
+        ],
+    });
+
+    assert.equal(validated.semaphore, 'validated_commercial');
+    assert.match(validated.reason || '', /Confirmado por Facturación/);
+    assert.equal(validated.approvalInvalidatedByDrift, false);
+
+    // Drift: si el precio del ítem cambia a $4.700 después de confirmar, vuelve a bloquear ('yellow')
+    const drifted = evaluateOrderPreCutAudit({
+        order: {
+            id: 'order-3124',
+            sequence_id: 3124,
+            created_at: '2026-12-11T21:03:25.000Z',
+            type: 'b2b',
+            logistics_data: { pre_cut_price_audit: persistedConfirm },
+        },
+        profile: { id: 'wok-id', role: 'b2b_client', company_name: 'RESTAURANTES WOK' },
+        parentProfile: null,
+        agreementSourceLabel: 'Acuerdo #195',
+        agreementPrices: wokPrices,
+        items: [
+            {
+                id: 'item-106',
+                product_id: 'prod-106',
+                unit_price: 4700,
+                products: { id: 'prod-106', name: 'Cebolla cabezona blanca', accounting_id: 106 },
+            },
+        ],
+    });
+
+    assert.equal(drifted.semaphore, 'yellow');
+    assert.equal(drifted.approvalInvalidatedByDrift, true);
+});
