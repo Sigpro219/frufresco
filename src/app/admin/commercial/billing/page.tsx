@@ -219,13 +219,13 @@ export interface CutPreviewOrder {
     origin_source?: string;
     payment_method?: string | null;
     payment_status?: string | null;
-    wompi_transaction_id?: string | null;
     profile: {
         company_name: string;
         razon_social?: string;
         nit: string;
         iva_responsible: boolean;
-        payment_days: number;
+        payment_days: number | null;
+        parent?: { payment_days?: number | null } | null;
         parent_id?: string;
         role?: string;
         document_type?: string;
@@ -390,7 +390,7 @@ export function resolveOrderBillingInfo(order: any, parentsMap: Map<string, any>
         // B2C
         const method = (order?.payment_method || prof.preferred_payment_method || '').toLowerCase();
         const status = (order?.payment_status || '').toLowerCase();
-        const isPaidOnline = status === 'paid' || status === 'pagado' || status === 'approved' || Boolean(order?.wompi_transaction_id);
+        const isPaidOnline = status === 'paid' || status === 'pagado' || status === 'approved' || /\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(order?.admin_notes || ''));
         const isWompiPending = !isPaidOnline && (method.includes('wompi') || method.includes('bold') || method.includes('pasarela'));
 
         if (isPaidOnline) {
@@ -2604,6 +2604,8 @@ export default function BillingDashboard() {
                     type,
                     logistics_data,
                     origin_source,
+                    payment_method,
+                    payment_status,
                     billing_invoices!billing_invoices_order_id_fkey(id, invoice_number, is_credit_note),
                     order_items (
                         id,
@@ -2627,7 +2629,8 @@ export default function BillingDashboard() {
                         parent_id,
                         is_corporate_parent,
                         role,
-                        logistics_data
+                        logistics_data,
+                        parent:parent_id(payment_days)
                     )
                 `);
 
@@ -2857,13 +2860,13 @@ export default function BillingDashboard() {
                     origin_source: o.origin_source,
                     payment_method: o.payment_method ?? null,
                     payment_status: o.payment_status ?? null,
-                    wompi_transaction_id: o.wompi_transaction_id ?? null,
                     profile: prof ? {
                         company_name: prof.company_name || 'Cliente sin nombre',
                         razon_social: prof.razon_social,
                         nit: prof.nit || 'N/A',
                         iva_responsible: !!prof.iva_responsible,
-                        payment_days: prof.payment_days || 0,
+                        payment_days: typeof prof.payment_days === 'number' ? prof.payment_days : null,
+                        parent: Array.isArray(prof.parent) ? (prof.parent[0] ?? null) : (prof.parent ?? null),
                         parent_id: prof.parent_id,
                         role: prof.role,
                         document_type: prof.document_type,
@@ -3211,7 +3214,7 @@ export default function BillingDashboard() {
                 const ordPayStatus = String(orderObj?.payment_status || '').toLowerCase();
                 const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
                     && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
-                    && !orderObj?.wompi_transaction_id;
+                    && !/\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(orderObj?.admin_notes || ''));
                 return {
                     payment_status: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
                     due_date: addBogotaDays(getBogotaDateString(), creditDays)
@@ -4952,7 +4955,7 @@ export default function BillingDashboard() {
             const { data: fullOrders, error: fullErr } = await supabase
                 .from('orders')
                 .select(`
-                    id, total, subtotal, tax, sequence_id, logistics_data, type, payment_method, payment_status, wompi_transaction_id,
+                    id, total, subtotal, tax, sequence_id, logistics_data, type, payment_method, payment_status, admin_notes,
                     profiles ( id, nit, company_name, razon_social, iva_responsible, role, parent_id, payment_days, logistics_data, parent:parent_id(payment_days, logistics_data) ),
                     order_items ( id, product_id, quantity, picked_quantity, unit_price, unit, nickname, selected_options, products(id, name, accounting_id, iva_rate, unit_of_measure) ),
                     billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number )
@@ -4995,7 +4998,7 @@ export default function BillingDashboard() {
             const unifyPayStatus = String(primaryOrder?.payment_status || '').toLowerCase();
             const unifyUnpaidWompi = (unifyMethod.includes('wompi') || unifyMethod.includes('bold') || unifyMethod.includes('pasarela'))
                 && !['paid', 'pagado', 'approved'].includes(unifyPayStatus)
-                && !primaryOrder?.wompi_transaction_id;
+                && !/\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(primaryOrder?.admin_notes || ''));
 
             const newCut = await createBatchBillingCut(selected.length, totalFinal);
             createdCutId = newCut.id;
@@ -5084,7 +5087,7 @@ export default function BillingDashboard() {
             const { data: fullOrdersForBatch, error: batchOrdErr } = await supabase
                 .from('orders')
                 .select(`
-                    id, total, subtotal, tax, logistics_data, type, payment_method, payment_status, wompi_transaction_id,
+                    id, total, subtotal, tax, logistics_data, type, payment_method, payment_status, admin_notes,
                     profiles ( id, role, parent_id, payment_days, logistics_data, parent:parent_id(payment_days, logistics_data) ),
                     order_items ( id, product_id, quantity, picked_quantity, unit_price, selected_options, products(id, name, iva_rate) ),
                     billing_returns ( id, product_id, quantity_returned, calculated_amount, status, reason, source, credit_note_number )
@@ -5121,7 +5124,7 @@ export default function BillingDashboard() {
                 const ordPayStatus = String(o.payment_status || '').toLowerCase();
                 const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
                     && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
-                    && !o.wompi_transaction_id;
+                    && !/\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(o.admin_notes || ''));
 
                 batchTotalsByOrder.set(o.id, {
                     sub: round2(sub),

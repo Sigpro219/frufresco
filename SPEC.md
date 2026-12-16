@@ -1099,6 +1099,11 @@ Para salvaguardar la estricta concordancia fiscal con la DIAN y World Office Des
    - Queda prohibido cualquier *fallback* en cliente que elimine `invoice_prefix`, `invoice_number_raw`, `payment_status` o `due_date` al insertar.
    - Al anular un corte, el rebobinado de `app_settings` se ejecuta mediante el RPC `rewind_billing_sequence_on_cut_delete` bajo el mismo lock transaccional, retrocediendo solo si el rango eliminado correspondía exactamente a la cola contigua del contador.
    - En conciliación CADENA/RADIAN (`CadenaRadianReconciliationSubmodule`), toda actualización de `invoice_number` sincroniza también `invoice_prefix` e `invoice_number_raw`.
+   - **Soberanía de Columnas y Proyección de Cartera en los 3 Emisores (Poka-Yoke Anti-Columna Fantasma):**
+     * `public.orders` **no posee** columna `wompi_transaction_id`; queda prohibido proyectarla en consultas `.select(...)` de PostgREST (`handleOpenCutPreview`, `handleUnifyOrdersIntoSingleInvoice`, `handleBillOrdersOneByOne`) ni depender de ella en `PreviewOrder`.
+     * La detección de pago online Wompi/Bold/Pasarela usa exclusivamente columnas físicas reales de `public.orders`: `payment_method` (`string | null`) y `payment_status` (`string | null`, pagado si en minúsculas está en `['paid', 'pagado', 'approved']`; con `admin_notes` como respaldo opcional si contiene `/\[PAGO:\s*Wompi\b.*APPROVED/i`).
+     * `handleOpenCutPreview` debe proyectar `payment_method` y `payment_status` en `orders`, proyectar `parent:parent_id(payment_days)` en `profiles`, y mapear `profile.payment_days` como `number | null` (`typeof prof.payment_days === 'number' ? prof.payment_days : null`, jamás `prof.payment_days || 0`) junto con `profile.parent` para que `buildPaymentMeta` herede `parent.payment_days` o aplique el fallback `30` (B2B) / `0` (B2C) idéntico a Lotes.
+     * Se conserva `delete order.wompi_transaction_id;` en `src/app/api/orders/public/route.ts` como guarda defensiva anti-spoofing.
 
 3. **Algoritmo de Asignación 1-a-1 por Jerarquía de Orden de Entrega:**
    Al procesar y emitir las facturas de un corte (AM, PM o ADJ), los pedidos se ordenan determinísticamente antes de enviarse al RPC:
