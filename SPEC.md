@@ -22856,7 +22856,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 628 — Ingesta Resiliente de Correos Pesados (hasta 20 MB) y Guarda Anti-Tapón > 20 MB en Hostinger IMAP (`2026-12-14`)
-- **Estado:** 🟡 EN DISEÑO / ACTUALIZANDO CONTRATO (2026-12-14)
+- **Estado:** ✅ IMPLEMENTADO EN DISCO (2026-12-14; complementado por Escenario 642)
 - **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
   - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
   - **Principio de Negocio (Cero Pedidos Perdidos):** Un correo de 8–18 MB (PDF escaneado o fotos de orden) es un pedido real y **debe ingerirse automáticamente**; únicamente correos extremos `> 20 MB` (límite de Gemini) pueden derivarse a alerta en Webmail.
@@ -22909,7 +22909,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 628 — Ingesta Resiliente de Correos Pesados (hasta 20 MB) y Guarda Anti-Tapón > 20 MB en Hostinger IMAP (`2026-12-14`)
-- **Estado:** 🟡 EN DISEÑO / ACTUALIZANDO CONTRATO (2026-12-14)
+- **Estado:** ✅ IMPLEMENTADO EN DISCO (2026-12-14; complementado por Escenario 642)
 - **Contexto / Origen (Gemba `pedidos@frufresco.co`):**
   - El `UID 2097` (`10.85 MB`, `12-dic 12:30 COT`) excedió `IMAP_CMD_TIMEOUT_MS = 15_000` al descargar `BODY.PEEK[]` en `hostingerImapSync.ts` y `hostingerImapWatchdog.ts` (`Watchdog raw timeout (R10)`), congelando `lastSyncedUid = 2096` y represando `88` correos posteriores (`UID 2098–2185`).
   - **Principio de Negocio (Cero Pedidos Perdidos):** Un correo de 8–18 MB (PDF escaneado o fotos de orden) es un pedido real y **debe ingerirse automáticamente**; únicamente correos extremos `> 20 MB` (límite de Gemini) pueden derivarse a alerta en Webmail.
@@ -23403,3 +23403,38 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3 (Receso Vigente / Futuro):** `store_status = 'vacation_preorder'` con `endDate >= todayBogota` mantiene `storeStatus: 'vacation_preorder'` y `isVacationRecessActive: true`.
   - **GC-4 (Soberanía de `closed`):** `store_status = 'closed'` con `endDate` vencido sigue devolviendo `effectiveStatus: 'closed'` (nunca reabre automáticamente).
   - **GC-5 (Auditorías):** `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`), `npm.cmd test` verde (incluyendo `tests/orders/deliveryDateGate.test.ts`), y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 642 — Blindaje Total Anti-Pérdida de Correos en Canal 3 (Anti-Zombi "Desconocido", HTTP 500 Real, Anti-Tapón `rawEml` Vacío, Watchdog Cron 24/7 y Drenaje Acelerado) (`2026-12-16`)
+- **Estado:** 🟡 EN DISEÑO / PRE-VUELO GOLDFISH (`2026-12-16`)
+- **Contexto / Origen (Gemba `PEDIDO CARRERA7`):**
+  - El correo de `bta.carrera7@presto.com.co` (`PEDIDO CARRERA7`, Hostinger `UID 2183`, enviado el `14-dic 18:56 COT`) quedó represado tras el tapón de `UID 2097`, drenó a las `22:25:34 COT` (`5` correos cada `5` min en horario desatendido) y aterrizó en `order_drafts` (`233cb173-1fb2-4b21-8e85-d013e3afb8c6`) asociado al perfil zombi `88d3f850-9e92-4a80-895f-19a7de062aa7` (`company_name: "Desconocido"`, `nit: "No detectado"`, `role: "b2c_client"`), ocultándolo frente al perfil real `BTA CARRERA 7` (`951b8004-9057-4099-9203-521ac4c136ca`).
+- **Reglas de Negocio y Contratos:**
+  1. **Bloque 1 — Guarda Anti-Perfil Zombi y Matching Resiliente (`email-ingest` + `EmailDraftsModule`):**
+     - Definir helper puro `isPlaceholderProfile({ company_name, nit })` en `src/lib/orders/profilePlaceholderGuard.ts` (compartido cliente/servidor) que retorne `true` si `company_name` (normalizado en minúsculas/trim) está vacío o pertenece a `{'desconocido', 'cliente desconocido', 'cliente por correo', 'sin nombre', 'n/a', 'no detectado'}`, o si `nit` normalizado equivale a `'no detectado'`.
+     - `src/components/EmailDraftsModule.tsx` (`L6315-6334` y `L6823-6842`): prohibido insertar un nuevo registro en `public.profiles` cuando `isPlaceholderProfile` sea `true` (evaluado antes y después del fallback `'Cliente por Correo'` en `L6830,6835`); bloquear la creación y mostrar toast operativo exigiendo seleccionar o completar un cliente real.
+     - `src/app/api/orders/email-ingest/route.ts`:
+       * Excluir perfiles donde `isPlaceholderProfile` sea `true` durante el matching por `senderEmail` (`L1392-1404`) y en la búsqueda fuzzy global sobre `allProfiles` (`L1473-1477`).
+       * En `scoreProfileMatch` (`L1406-1435`), prohibir el bono `+5000` (y cualquier bono de nombre/NIT) cuando `detectedName` o el perfil evaluado sean placeholder, para que nunca bloquee la búsqueda global fuzzy.
+       * En `namesMatch` (`L1442-1445`), separar fronteras letra-dígito (`str.replace(/([a-z])(\d)/gi, '$1 $2').replace(/(\d)([a-z])/gi, '$1 $2')`) y conservar tokens numéricos (`t.length > 2 || /^\d+$/.test(t)`) para empatar `"CARRERA7"` con `"BTA CARRERA 7"`.
+       * Eliminar el `import` muerto `resolveClientProfile` (`L15`).
+  2. **Bloque 2 — Erradicación del Falso `200 OK` (`src/app/api/orders/email-ingest/route.ts:L2355-2386`):**
+     - En el `try/catch` interno de `processMailAsync()` (`L2355-2371`), re-lanzar la excepción (`throw err`) tras registrar el error/fallback, **y eliminar (o re-lanzar en) el segundo `try/catch` intermedio que envuelve `await processMailAsync()` (`L2375-2379`)**, de modo que la excepción alcance el `catch` externo de `POST` (`L2383-2386`), responda HTTP `500` e impida que `hostingerImapSync.ts:L912` avance `lastSyncedUid` en falso.
+     - Eliminar la columna inexistente `client_type` del payload fallback en el `catch` (`L2364`).
+  3. **Bloque 3 — Guarda Anti-Tapón por `rawEml` Vacío/Corrupto (`src/lib/orders/hostingerImapSync.ts:L612-634`):**
+     - Ampliar `HostingerFetchedItem` con `kind: 'empty_corrupt'` (`{ uid, kind: 'empty_corrupt', subject, from, sizeBytes }`).
+     - Si `rawEml.trim().length === 0` tras `BODY.PEEK[]`, emitir `empty_corrupt`, insertar una alerta visible `status: 'pending'` en `order_drafts` (`[CORREO VACÍO/CORRUPTO - REVISAR EN WEBMAIL] ...`) y avanzar `lastSyncedUid` para nunca bloquear la cola.
+  4. **Bloque 4 — Watchdog Autónomo 24/7 + Drenaje Acelerado (`vercel.json` + `hostingerImapSync.ts` + `hostingerImapWatchdog.ts`):**
+     - Registrar `{ "path": "/api/orders/imap-watchdog", "schedule": "*/15 * * * *" }` en `vercel.json`.
+     - Aumentar `MAX_BATCH_SIZE` de `5` a `8` en `src/lib/orders/hostingerImapSync.ts` (preservando `MAX_EXECUTION_BUDGET_MS = 40_000` y aislamiento de correos `> 3 MB`).
+     - En `src/lib/orders/hostingerImapWatchdog.ts`: cuando `unrecoveredCount > 0` (`missingItems.length > recoveredCount`, equivalente a `status.missingCount > 0`) tras el intento de rescate, insertar alerta visible `status: 'pending'` en `order_drafts` (`[ALERTA WATCHDOG IMAP] ...`).
+       * **Aislamiento de Deduplicación:** El `extracted_items[0]` de la alerta usará `{ isMetadata: true, isWatchdogAlert: true, watchdogAlertDate: getBogotaDateString(), unrecoveredUids: [...] }` **sin** `hostingerUid` ni `messageId`, y la recolección de `knownUids`/`knownFingerprints` (`L437-452`) excluirá filas con `isWatchdogAlert === true` para que la alerta nunca bloquee el re-intento de recuperación de los UIDs reales en corridas posteriores. Deduplicar por `watchdogAlertDate` y `unrecoveredUids`.
+  5. **Bloque 5 — Saneamiento Puntual de Datos en BD (0 migraciones SQL):**
+     - Marcar `status = 'rejected'` el borrador `233cb173-1fb2-4b21-8e85-d013e3afb8c6`, desactivar/limpiar `email` del perfil zombi `88d3f850-9e92-4a80-895f-19a7de062aa7` (`is_active = false`, `email = null`) y registrar `bta.carrera7@presto.com.co` en `logistics_data.contact_email` del perfil real `951b8004-9057-4099-9203-521ac4c136ca` (`BTA CARRERA 7`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `isPlaceholderProfile` bloquea `"Desconocido"` / `"No detectado"` en creación (`EmailDraftsModule`) y matching (`email-ingest`).
+  - **GC-2:** `namesMatch("CARRERA7", "BTA CARRERA 7") === true`.
+  - **GC-3:** Un `UID` con `rawEml` vacío genera alerta `empty_corrupt` en `order_drafts` y avanza `lastSyncedUid`.
+  - **GC-4:** Excepción no controlada en `processMailAsync` retorna HTTP `500` sin columna fantasma `client_type`.
+  - **GC-5:** `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.

@@ -23,6 +23,7 @@ import { isValidPurchaseOrderCode } from '@/lib/orderDuplicates';
 import { getFriendlyOrderId, buildDualUnitMetadata, resolvePhysicalInstruction, resolveProductCharacteristicsBadges, isRedundantAttribute } from '@/lib/orderUtils';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { isSpreadsheetFile, parseSpreadsheetWorkbook } from '@/lib/spreadsheets';
+import { isPlaceholderProfile } from '@/lib/orders/profilePlaceholderGuard';
 import { useAuth } from '@/lib/authContext';
 import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, parseStoreVacationConfig } from '@/lib/colombianHolidays';
 import { getBogotaWeekdayShort } from '@/lib/orders/bogotaDateParser';
@@ -6313,6 +6314,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
           // A. Crear perfil de cliente si no existe
           if (!finalProfileId) {
+            if (isPlaceholderProfile({ company_name: editableClientName, nit: editableClientNit })) {
+              throw new Error('Selecciona o ingresa un cliente real antes de aprobar (no se permiten perfiles "Desconocido", "Cliente por Correo" o NIT "No detectado").');
+            }
             finalProfileId = crypto.randomUUID();
             const { error: profileError } = await supabase
               .from('profiles')
@@ -6821,18 +6825,25 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
       // 1. If no profile exists (new client), create one
       if (!finalProfileId) {
+        const candidateCompanyName = selectedDraft.client_detected_name || 'Cliente por Correo';
+        if (
+          isPlaceholderProfile({ company_name: selectedDraft.client_detected_name, nit: metadata?.nit }) ||
+          isPlaceholderProfile({ company_name: candidateCompanyName, nit: metadata?.nit })
+        ) {
+          throw new Error('Selecciona o asigna un cliente real antes de aprobar (no se permiten perfiles "Desconocido", "Cliente por Correo" o NIT "No detectado").');
+        }
         finalProfileId = crypto.randomUUID();
         const { error: profileError } = await supabase
           .from('profiles')
           .insert({
             id: finalProfileId,
             role: metadata?.clientType || 'b2c_client',
-            contact_name: selectedDraft.client_detected_name || 'Cliente por Correo',
+            contact_name: candidateCompanyName,
             contact_phone: metadata?.phone || '',
             phone: metadata?.phone || '',
             address: editableAddress || metadata?.address || '',
             city: 'Bogotá',
-            company_name: selectedDraft.client_detected_name || 'Cliente por Correo',
+            company_name: candidateCompanyName,
             created_at: new Date().toISOString(),
             email: selectedDraft.source_email || null,
             nit: metadata?.nit || null,

@@ -9,6 +9,10 @@
       "schedule": "*/5 * * * *"
     },
     {
+      "path": "/api/orders/imap-watchdog",
+      "schedule": "*/15 * * * *"
+    },
+    {
       "path": "/api/cron/purge-gps-logs",
       "schedule": "30 5 * * *"
     },

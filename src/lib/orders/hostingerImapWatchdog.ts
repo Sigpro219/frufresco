@@ -8,6 +8,7 @@ import * as tls from 'tls';
 import { createClient } from '@supabase/supabase-js';
 import { POST as emailIngestPost } from '@/app/api/orders/email-ingest/route';
 import { isSandboxMode } from '@/lib/sandboxGuard';
+import { getBogotaDateString } from '@/lib/dateUtils';
 import {
   formatImapDate,
   isGenuineChannel3CoEmail,
@@ -432,9 +433,17 @@ export async function runHostingerImapWatchdog(options?: {
     const knownMessageIds = new Set<string>();
     const knownUids = new Set<number>();
     const knownFingerprints = new Set<string>();
+    const existingWatchdogAlertKeys = new Set<string>();
 
     for (const d of recentDrafts || []) {
       const meta = Array.isArray(d.extracted_items) ? d.extracted_items[0] : d.extracted_items;
+      if (meta?.isWatchdogAlert === true) {
+        if (meta?.watchdogAlertDate && Array.isArray(meta?.unrecoveredUids)) {
+          const sortedUids = [...meta.unrecoveredUids].map(Number).sort((a, b) => a - b);
+          existingWatchdogAlertKeys.add(`${meta.watchdogAlertDate}:${sortedUids.join(',')}`);
+        }
+        continue;
+      }
       if (meta?.messageId) knownMessageIds.add(String(meta.messageId).trim().toLowerCase());
       if (meta?.hostingerUid) knownUids.add(Number(meta.hostingerUid));
 
@@ -548,11 +557,41 @@ export async function runHostingerImapWatchdog(options?: {
       }
     }
 
+    const unrecoveredCount = Math.max(0, missingItems.length - recoveredCount);
+    if (unrecoveredCount > 0) {
+      const unrecoveredItems = missingItems.filter((m) => !recoveredUids.has(m.uid));
+      const unrecoveredUids = unrecoveredItems.map((m) => m.uid).sort((a, b) => a - b);
+      const alertDate = getBogotaDateString();
+      const alertKey = `${alertDate}:${unrecoveredUids.join(',')}`;
+
+      if (!existingWatchdogAlertKeys.has(alertKey)) {
+        const summaryLines = unrecoveredItems
+          .slice(0, 15)
+          .map((m) => `• UID ${m.uid} | ${extractBareEmail(m.headers['from'] || '') || 'desconocido'} | ${m.headers['subject'] || 'Sin asunto'}`)
+          .join('\n');
+
+        await supabaseAdmin.from('order_drafts').insert([{
+          email_subject: `[ALERTA WATCHDOG IMAP] ${unrecoveredItems.length} correo(s) sin recuperar (${alertDate})`.slice(0, 240),
+          source_email: user,
+          email_body: `ALERTA AUTOMÁTICA WATCHDOG IMAP (${alertDate}): Se detectaron ${unrecoveredItems.length} correo(s) en ${user} que no han podido recuperarse automáticamente en order_drafts.\n\n${summaryLines}\n\nAcción requerida: Revisar directamente en Webmail (${user}).`,
+          status: 'pending',
+          extracted_items: [
+            {
+              isMetadata: true,
+              isWatchdogAlert: true,
+              watchdogAlertDate: alertDate,
+              unrecoveredUids,
+            },
+          ],
+        }]);
+      }
+    }
+
     const status: HostingerWatchdogStatus = {
       lastCheckedAt: new Date().toISOString(),
       mailboxCount7d: relevantEmails.length,
       matchedCount: relevantEmails.length - missingItems.length,
-      missingCount: Math.max(0, missingItems.length - recoveredCount),
+      missingCount: unrecoveredCount,
       recoveredCount,
       missingSamples: missingItems.slice(0, 10).map((m) => ({
         uid: m.uid,

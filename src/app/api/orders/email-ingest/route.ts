@@ -12,7 +12,8 @@ const getSupabaseAdmin = () => {
   return createClient(url, key);
 };
 
-import { fetchGeminiExtraction, resolveClientProfile, findBestProductMatch, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
+import { fetchGeminiExtraction, findBestProductMatch, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
+import { isPlaceholderName, isPlaceholderProfile, normalizeNameTokensForMatch } from '@/lib/orders/profilePlaceholderGuard';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { hasExplicitLibraWord, isKgUnitName } from '@/lib/orders/unitConversionEngine';
 import { buildBogotaCalendarContext, hasExplicitNumericDate, resolveExplicitRelativeDeliveryDate, stripQuotedEmailHistory } from '@/lib/orders/bogotaDateParser';
@@ -1398,24 +1399,27 @@ export async function POST(req: Request) {
       if (emailError) {
         console.error('[Email Ingest] Error querying profiles by email:', emailError);
       } else if (profilesByEmail && profilesByEmail.length > 0) {
-        console.log(`[Email Ingest] Found ${profilesByEmail.length} profile(s) matching sender email.`);
-        candidateProfiles = profilesByEmail;
+        const validEmailProfiles = profilesByEmail.filter((p) => !isPlaceholderProfile(p));
+        if (validEmailProfiles.length > 0) {
+          console.log(`[Email Ingest] Found ${validEmailProfiles.length} valid profile(s) matching sender email.`);
+          candidateProfiles = validEmailProfiles;
+        }
       }
     }
 
     const scoreProfileMatch = (detName: string, prof: any, detectedAddress?: string): number => {
       let score = 0;
-      if (prof.is_active === false) score -= 10000; // Despriorizar fuertemente perfiles inactivos
+      if (prof.is_active === false || isPlaceholderProfile(prof)) score -= 50000;
 
       const profName = (prof.company_name || prof.contact_name || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
       const normDet = (detName || '').toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
 
-      if (normDet && profName) {
+      if (normDet && profName && !isPlaceholderName(detName) && !isPlaceholderName(prof.company_name || prof.contact_name)) {
         if (profName === normDet) score += 5000;
         else if (profName.includes(normDet) || normDet.includes(profName)) score += 3000;
 
-        const wordsDet = normDet.split(/\s+/).filter(w => w.length > 2);
-        const wordsProf = profName.split(/\s+/).filter(w => w.length > 2);
+        const wordsDet = normalizeNameTokensForMatch(detName);
+        const wordsProf = normalizeNameTokensForMatch(prof.company_name || prof.contact_name || '');
         const commonWords = wordsDet.filter(w => wordsProf.includes(w));
         score += commonWords.length * 500;
       }
@@ -1435,14 +1439,11 @@ export async function POST(req: Request) {
     };
 
     const namesMatch = (detName: string, profName: string): boolean => {
-      if (!detName || !profName) return false;
-      const norm1 = detName.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      const norm2 = profName.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
-      
-      const words1 = norm1.split(/\s+/).filter(w => w.length > 2);
-      const words2 = norm2.split(/\s+/).filter(w => w.length > 2);
-      
-      return words1.some(w => words2.includes(w));
+      if (isPlaceholderName(detName) || isPlaceholderName(profName)) return false;
+      const words1 = normalizeNameTokensForMatch(detName);
+      const words2 = normalizeNameTokensForMatch(profName);
+      if (words1.length === 0 || words2.length === 0) return false;
+      return words1.some((w) => words2.includes(w));
     };
 
     // If still no profile found, try a global fuzzy name match search against the whole database
@@ -1470,7 +1471,7 @@ export async function POST(req: Request) {
         // Excluir inactivos y evitar auto-match con el NIT propio de FruFresco/Investments Cortes (901393217) salvo remitente interno
         const isOwnVendorName = /investments\s*cortes|frufresco/i.test(detectedNameForFuzzy) && !/investments|cortes|frufresco/i.test(senderEmail || '');
         const matched = isOwnVendorName ? [] : allProfiles
-          .filter(p => p.is_active !== false)
+          .filter(p => p.is_active !== false && !isPlaceholderProfile(p))
           .filter(p => String(p.nit || '').replace(/\D/g, '') !== '901393217')
           .filter(p => 
             namesMatch(detectedNameForFuzzy, p.contact_name || '') || namesMatch(detectedNameForFuzzy, p.company_name || '')
@@ -2361,22 +2362,18 @@ export async function POST(req: Request) {
             email_subject: subject || 'Error en Ingesta',
             source_email: fromField || 'desconocido',
             status: 'rejected',
-            client_type: 'b2b_client',
             extracted_items: { 
               error: err?.message || 'Fatal error in processMailAsync',
               stack: err?.stack,
               name: err?.name
             }
           }]);
+          throw err;
         }
       };
 
       // Execute complete email parsing and AI extraction synchronously
-      try {
-        await processMailAsync();
-      } catch (err: any) {
-        console.error('[Email Inbound] Process execution error:', err);
-      }
+      await processMailAsync();
 
       return NextResponse.json({ success: true, message: 'Email received and processed.', mailId: mailRecord?.id });
 

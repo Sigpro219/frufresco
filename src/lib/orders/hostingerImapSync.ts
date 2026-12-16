@@ -4,7 +4,7 @@
  *
  * Responsabilidad:
  * - Conectar directamente vía Node.js `node:tls` (puerto 993) a `pedidos@frufresco.co` en `imap.hostinger.com`.
- * - Descargar incrementalmente correos nuevos (máximo 3 por corrida, presupuesto de 40s) en modo `BODY.PEEK[]`.
+ * - Descargar incrementalmente correos nuevos (máximo 8 por corrida, presupuesto de 40s) en modo `BODY.PEEK[]`.
  * - Cerrar el socket TLS inmediatamente antes de invocar el pipeline de IA (`/api/orders/email-ingest`).
  * - Parsear MIME RFC822 en memoria (cabeceras RFC 2047, texto plano/HTML, adjuntos Base64).
  * - Inyectar en `POST /api/orders/email-ingest` con `ingestChannel: 'channel_3_co'` y avanzar `lastSyncedUid` correo por correo.
@@ -42,7 +42,7 @@ export interface ParsedMimeEmail {
 }
 
 const SYNC_SETTINGS_KEY = 'hostinger_imap_sync_state';
-const MAX_BATCH_SIZE = 5;
+const MAX_BATCH_SIZE = 8;
 const MAX_EXECUTION_BUDGET_MS = 40_000;
 const COOLDOWN_MS = 20_000;
 const LEASE_LOCK_MS = 55_000;
@@ -56,6 +56,13 @@ export type HostingerFetchedItem =
   | {
       uid: number;
       kind: 'oversized';
+      sizeBytes: number;
+      headers: Record<string, string>;
+      internalDate: string | null;
+    }
+  | {
+      uid: number;
+      kind: 'empty_corrupt';
       sizeBytes: number;
       headers: Record<string, string>;
       internalDate: string | null;
@@ -630,6 +637,14 @@ async function fetchNewMessagesFromHostingerImap(params: {
 
         if (rawEml.trim().length > 0) {
           fetchedItems.push({ uid, kind: 'eml', rawEml });
+        } else {
+          fetchedItems.push({
+            uid,
+            kind: 'empty_corrupt',
+            sizeBytes,
+            headers: parsedHeaders,
+            internalDate: internalDateIso,
+          });
         }
 
         if (isHeavyMessage) {
@@ -872,6 +887,41 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
           });
         } catch (oversizeErr) {
           console.error('[Hostinger Sync] Error registrando alerta de correo >6MB:', oversizeErr);
+          batchAborted = true;
+          break;
+        }
+        continue;
+      }
+
+      if (item.kind === 'empty_corrupt') {
+        const origSubject = item.headers['subject'] || `UID ${item.uid}`;
+        const origFrom = item.headers['from'] || 'desconocido';
+        const messageId = item.headers['message-id'] || `hostinger-uid-${item.uid}`;
+        try {
+          await supabaseAdmin.from('order_drafts').insert([{
+            email_subject: `[CORREO VACÍO/CORRUPTO - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
+            source_email: origFrom,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE INGESTA IMAP: BODY.PEEK[] devolvió contenido vacío o corrupto (${item.sizeBytes} bytes) y se generó esta alerta para evitar bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${item.uid}\n• Acción requerida: Verificar directamente en Webmail (${activeUser}).`,
+            status: 'pending',
+            extracted_items: [
+              {
+                isMetadata: true,
+                ingestChannel: 'channel_3_co',
+                hostingerUid: item.uid,
+                messageId,
+                autoRejectedReason: 'BODY.PEEK[] devolvió contenido vacío o corrupto',
+              },
+            ],
+          }]);
+          ingestedCount++;
+          await persistState({
+            account: activeUser,
+            lastSyncedUid: Math.max(state.lastSyncedUid, item.uid),
+            totalIngested: (state.totalIngested || 0) + 1,
+            lastRunAt: new Date().toISOString(),
+          });
+        } catch (emptyErr) {
+          console.error('[Hostinger Sync] Error registrando alerta de correo vacío/corrupto:', emptyErr);
           batchAborted = true;
           break;
         }
