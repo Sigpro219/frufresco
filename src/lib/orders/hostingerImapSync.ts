@@ -167,17 +167,72 @@ export function splitHeadersAndBody(rawBlock: string): { headers: Record<string,
   return { headers, body };
 }
 
-function extractParam(headerVal: string | undefined, paramName: string): string | null {
+export function inferExtensionFromMime(contentType?: string | null): string {
+  const mime = String(contentType || '').trim().toLowerCase();
+  if (!mime) return '.bin';
+  if (mime.includes('pdf')) return '.pdf';
+  if (mime.includes('spreadsheet') || mime.includes('excel')) return '.xlsx';
+  if (mime.includes('csv')) return '.csv';
+  if (mime.includes('image/png')) return '.png';
+  if (mime.includes('image/jpeg') || mime.includes('image/jpg')) return '.jpg';
+  if (mime.includes('image/webp')) return '.webp';
+  return '.bin';
+}
+
+export function extractParam(headerVal: string | undefined, paramName: string): string | null {
   if (!headerVal) return null;
-  const regex = new RegExp(`${paramName}\\*?\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^;\\s]+))`, 'i');
+  const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+  const multiRegex = new RegExp(
+    `(?:^|[;\\s])${escaped}\\*(\\d+)(\\*?)\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^;\\s]+))`,
+    'gi'
+  );
+  const segments: Array<{ idx: number; isExtended: boolean; value: string }> = [];
+  let segMatch: RegExpExecArray | null;
+  while ((segMatch = multiRegex.exec(headerVal)) !== null) {
+    const rawVal = segMatch[3] ?? segMatch[4] ?? segMatch[5] ?? '';
+    segments.push({
+      idx: Number(segMatch[1]),
+      isExtended: segMatch[2] === '*',
+      value: rawVal,
+    });
+  }
+  if (segments.length > 0) {
+    segments.sort((a, b) => a.idx - b.idx);
+    const joined = segments.map(s => s.value).join('');
+    const hasExtended = segments.some(s => s.isExtended);
+    const extMatch = joined.match(/^([^']*)'[^']*'(.*)$/);
+    if (hasExtended || extMatch) {
+      const encoded = extMatch ? extMatch[2] : joined;
+      try {
+        return decodeURIComponent(encoded);
+      } catch (_) {
+        return encoded;
+      }
+    }
+    return decodeRfc2047(joined);
+  }
+
+  const singleExtRegex = new RegExp(
+    `(?:^|[;\\s])${escaped}\\*\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^;\\s]+))`,
+    'i'
+  );
+  const singleExtMatch = headerVal.match(singleExtRegex);
+  if (singleExtMatch) {
+    const raw = singleExtMatch[1] ?? singleExtMatch[2] ?? singleExtMatch[3] ?? '';
+    const extMatch = raw.match(/^([^']*)'[^']*'(.*)$/);
+    const encoded = extMatch ? extMatch[2] : raw;
+    try {
+      return decodeURIComponent(encoded);
+    } catch (_) {
+      return encoded;
+    }
+  }
+
+  const regex = new RegExp(`(?:^|[;\\s])${escaped}\\s*=\\s*(?:"([^"]+)"|'([^']+)'|([^;\\s]+))`, 'i');
   const m = headerVal.match(regex);
   if (!m) return null;
   const raw = m[1] || m[2] || m[3] || '';
-  if (raw.toLowerCase().startsWith("utf-8''")) {
-    try {
-      return decodeURIComponent(raw.slice(7));
-    } catch (_) {}
-  }
   return decodeRfc2047(raw);
 }
 
@@ -241,7 +296,7 @@ export function parseRfc822Email(rawEml: string): ParsedMimeEmail {
       }
 
       if (base64Content.length > 0) {
-        const resolvedName = filename || `adjunto_${attachments.length + 1}.bin`;
+        const resolvedName = filename || `adjunto_${attachments.length + 1}${inferExtensionFromMime(contentType)}`;
         attachments.push({
           filename: resolvedName,
           file_name: resolvedName,

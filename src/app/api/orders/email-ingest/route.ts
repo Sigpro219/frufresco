@@ -14,6 +14,7 @@ const getSupabaseAdmin = () => {
 
 import { fetchGeminiExtraction, findBestProductMatch, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
 import { isPlaceholderName, isPlaceholderProfile, normalizeNameTokensForMatch } from '@/lib/orders/profilePlaceholderGuard';
+import { inferExtensionFromMime } from '@/lib/orders/hostingerImapSync';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { hasExplicitLibraWord, isKgUnitName } from '@/lib/orders/unitConversionEngine';
 import { buildBogotaCalendarContext, hasExplicitNumericDate, resolveExplicitRelativeDeliveryDate, stripQuotedEmailHistory } from '@/lib/orders/bogotaDateParser';
@@ -309,7 +310,7 @@ export async function POST(req: Request) {
                 if (!att || !att.content) continue;
                 (att as any)._rawIndex = attIdx;
 
-                const attFileName = att.file_name || att.filename || `inline_${attIdx}.png`;
+                const attFileName = att.file_name || att.filename || `inline_${attIdx}${inferExtensionFromMime(att.content_type || 'image/png')}`;
                 let mimeType = att.content_type || 'image/png';
                 const lowerName = attFileName.toLowerCase();
                 if (!att.content_type || att.content_type === 'application/octet-stream') {
@@ -641,7 +642,7 @@ export async function POST(req: Request) {
             for (let i = 0; i < attachments.length; i++) {
               const att = attachments[i];
               try {
-                const attFileName = att.file_name || att.filename || `adjunto_${i}.bin`;
+                const attFileName = att.file_name || att.filename || `adjunto_${i}${inferExtensionFromMime(att.content_type)}`;
                 const base64Data = att.content;
                 let mimeType = att.content_type || 'application/octet-stream';
                 const lowerName = attFileName.toLowerCase();
@@ -881,7 +882,7 @@ export async function POST(req: Request) {
 
       // Process ALL attachments in parallel (Storage upload + AI Parse)
       const attachmentPromises = attachments.map(async (attachment, i) => {
-        const attFileName = attachment.file_name || attachment.filename || `adjunto_${i}.bin`;
+        const attFileName = attachment.file_name || attachment.filename || `adjunto_${i}${inferExtensionFromMime(attachment.content_type)}`;
         const base64Data = attachment.content;
         let mimeType = attachment.content_type || 'application/octet-stream';
         const lowerName = attFileName.toLowerCase();
@@ -1081,6 +1082,7 @@ export async function POST(req: Request) {
         return {
           name: attFileName,
           url: publicUrl,
+          content_type: mimeType,
           content_id: cleanContentId || null,
           is_inline: !!cleanContentId || (attachment.disposition && attachment.disposition.toLowerCase() === 'inline'),
           processed: false,

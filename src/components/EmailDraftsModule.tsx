@@ -53,6 +53,15 @@ import {
     isSubPhysicalKgOrderLine
 } from '@/lib/orders/unitConversionEngine';
 
+function isPdfAttachment(att: any, fallbackName?: string | null): boolean {
+  const name = String(att?.name || att?.file_name || att?.filename || fallbackName || '').trim().toLowerCase();
+  if (name.endsWith('.pdf')) return true;
+  const mime = String(att?.content_type || att?.mimeType || '').trim().toLowerCase();
+  if (mime.includes('pdf')) return true;
+  const docType = String(att?.documentType || '').trim().toUpperCase();
+  return docType === 'PDF';
+}
+
 const findBlockingUnitReviewItem = (items: any[], catalog: any[]) => {
   for (const it of items) {
     if (it.isDeleted || it.isMetadata) continue;
@@ -866,9 +875,9 @@ const GmailMessageViewer = ({
 
       {/* Document Notice Banner in Gmail viewer */}
       {(() => {
-        const docAtt = (attachments || []).find((a: any) => isSpreadsheetFile(a.name) || (a.name || '').toLowerCase().endsWith('.pdf'));
+        const docAtt = (attachments || []).find((a: any) => isSpreadsheetFile(a.name, a.content_type) || isPdfAttachment(a, a.name));
         if (!docAtt) return null;
-        const isSheet = isSpreadsheetFile(docAtt.name);
+        const isSheet = isSpreadsheetFile(docAtt.name, docAtt.content_type);
         const docIdx = attachments.indexOf(docAtt);
         return (
           <div style={{
@@ -1006,9 +1015,9 @@ const GmailMessageViewer = ({
               {attachments.map((att: any, attIdx: number) => {
                 const name = att.name || att.file_name || att.filename || `Adjunto_${attIdx + 1}`;
                 const lowerName = name.toLowerCase();
-                const isImg = lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.webp');
-                const isPdf = lowerName.endsWith('.pdf');
-                const isSpreadsheet = isSpreadsheetFile(name);
+                const isImg = lowerName.endsWith('.png') || lowerName.endsWith('.jpg') || lowerName.endsWith('.jpeg') || lowerName.endsWith('.webp') || String(att?.content_type || '').toLowerCase().startsWith('image/');
+                const isPdf = isPdfAttachment(att, name);
+                const isSpreadsheet = isSpreadsheetFile(name, att?.content_type);
 
                 return (
                   <div
@@ -1635,7 +1644,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         if (firstWithItems !== -1) {
           defaultIndex = firstWithItems;
         } else {
-          const firstSpreadsheet = attachments.findIndex((att: any) => isSpreadsheetFile(att.name));
+          const firstSpreadsheet = attachments.findIndex((att: any) => isSpreadsheetFile(att.name, att.content_type));
           if (firstSpreadsheet !== -1) {
             defaultIndex = firstSpreadsheet;
           } else {
@@ -1646,9 +1655,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           }
         }
 
-        const selectedAttName = attachments[defaultIndex]?.name || metadata.attachmentName || '';
-        const isSpreadsheet = isSpreadsheetFile(selectedAttName);
-        const isPdf = selectedAttName.toLowerCase().endsWith('.pdf');
+        const selectedAtt = attachments[defaultIndex];
+        const selectedAttName = selectedAtt?.name || metadata.attachmentName || '';
+        const isSpreadsheet = isSpreadsheetFile(selectedAttName, selectedAtt?.content_type);
+        const isPdf = isPdfAttachment(selectedAtt, selectedAttName);
         const emailBody = (selectedDraft.email_body || (metadata as any).rawText || '').trim();
         const isForwardOrBrief = emailBody.length < 80 || emailBody.includes('Gráfico / Firma inline no disponible') || emailBody.includes('Consulta la pestaña Adjunto');
 
@@ -1688,9 +1698,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     // Choose correct attachment URL and Name based on selectedAttachmentIndex
     let currentUrl = metadata.attachmentUrl;
     let currentName = metadata.attachmentName;
+    let currentAtt: any = null;
     if (metadata.attachments && Array.isArray(metadata.attachments) && metadata.attachments.length > 0) {
       const selectedAtt = metadata.attachments[selectedAttachmentIndex];
       if (selectedAtt) {
+        currentAtt = selectedAtt;
         currentUrl = selectedAtt.url;
         currentName = selectedAtt.name;
       }
@@ -1703,7 +1715,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     
     let activeBlobUrl: string | null = null;
 
-    if (isSpreadsheetFile(attachmentName)) {
+    if (isSpreadsheetFile(attachmentName, currentAtt?.content_type)) {
       setLoadingAttachment(true);
       setAttachmentError(null);
       setAttachmentHtml(null);
@@ -1728,7 +1740,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         .finally(() => {
           setLoadingAttachment(false);
         });
-    } else if (ext === 'pdf') {
+    } else if (isPdfAttachment(currentAtt, attachmentName)) {
       setLoadingAttachment(true);
       setAttachmentError(null);
       setPdfBlobUrl(null);
@@ -10234,14 +10246,15 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         const metadata = getDraftMetadata(selectedDraft);
                         let currentUrl = metadata.attachmentUrl;
                         let currentName = metadata.attachmentName;
-                        if (metadata.attachments && metadata.attachments[selectedAttachmentIndex]) {
-                          currentUrl = metadata.attachments[selectedAttachmentIndex].url;
-                          currentName = metadata.attachments[selectedAttachmentIndex].name;
+                        const currentAtt = metadata.attachments?.[selectedAttachmentIndex] || null;
+                        if (currentAtt) {
+                          currentUrl = currentAtt.url;
+                          currentName = currentAtt.name;
                         }
                         if (!currentUrl) return null;
 
                         const ext = (currentName || '').split('.').pop()?.toLowerCase() || '';
-                        const isExcel = isSpreadsheetFile(currentName);
+                        const isExcel = isSpreadsheetFile(currentName, currentAtt?.content_type);
 
                         if (isExcel) {
                           return (
@@ -10284,9 +10297,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                       if (activeTab === 'attachment') {
                         let currentUrl = metadata.attachmentUrl;
                         let currentName = metadata.attachmentName;
+                        let currentAtt: any = null;
                         if (metadata.attachments && Array.isArray(metadata.attachments) && metadata.attachments.length > 0) {
                           const selectedAtt = metadata.attachments[selectedAttachmentIndex] || metadata.attachments[0];
                           if (selectedAtt) {
+                            currentAtt = selectedAtt;
                             currentUrl = selectedAtt.url || currentUrl;
                             currentName = selectedAtt.name || currentName;
                           }
@@ -10389,7 +10404,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         };
 
                         // PDF
-                        if (ext === 'pdf') {
+                        if (isPdfAttachment(currentAtt, attachmentName)) {
                           return wrapContent(
                             <div style={{ flex: 1, backgroundColor: '#F8FAFC', position: 'relative', overflow: 'hidden', minHeight: 0, height: '100%' }}>
                               <PdfCanvasViewer file={null} fileUrl={currentUrl} />
@@ -10399,7 +10414,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         }
 
                         // Hoja de Cálculo (.xlsx, .xls, .ods, .csv, etc.)
-                        if (isSpreadsheetFile(attachmentName)) {
+                        if (isSpreadsheetFile(attachmentName, currentAtt?.content_type)) {
                           if (loadingAttachment) {
                             return wrapContent(
                               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, gap: '12px', padding: '24px', backgroundColor: '#F8FAFC', minHeight: 0 }}>
@@ -10717,7 +10732,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         }
 
                         // Imagen con Sistema de Visualización Continua Apilada o Zoom Individual
-                        if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) {
+                        if (['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext) || String(currentAtt?.content_type || '').toLowerCase().startsWith('image/')) {
                           const allImageAtts = (metadata.attachments || []).filter((a: any) => {
                             const u = a.url || '';
                             const n = (a.name || '').toLowerCase();

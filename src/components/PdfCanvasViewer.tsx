@@ -83,6 +83,9 @@ export default function PdfCanvasViewer({ file, fileUrl }: PdfCanvasViewerProps)
                     arrayBuffer = await file.arrayBuffer();
                 } else if (fileUrl) {
                     const res = await fetch(fileUrl);
+                    if (!res.ok) {
+                        throw new Error(`No se pudo descargar el PDF (HTTP ${res.status})`);
+                    }
                     arrayBuffer = await res.arrayBuffer();
                 } else {
                     return;

@@ -23616,3 +23616,28 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** Retroceder un salto previo sin emitir hasta `maxEmittedRaw + 1` es permitido sin romper unicidad.
   - **GC-4:** Usuario sin permiso de configuración recibe HTTP `403`; prefijo sucio en UI retorna HTTP `409`; un corte concurrente no pierde consistencia gracias a `pg_advisory_xact_lock`.
   - **GC-5:** `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
+
+---
+
+### Escenario 646 — Decodificación RFC 2231 Multi-Segmento, Extensión Soberana por MIME y Visor PDF Resiliente para Adjuntos `.bin` (Aldimark) (`2026-12-16`)
+- **Estado:** 🟢 IMPLEMENTADO (`2026-12-16`)
+- **Contexto / Origen (Gemba `adjunto_3.bin` Aldimark):**
+  - Los adjuntos PDF con nombre largo enviados por Aldimark (`filename*0*=utf-8''...; filename*1*=...`) no eran ensamblados por `extractParam` en `hostingerImapSync.ts`, cayendo al fallback `adjunto_3.bin` pese a venir con `content_type: application/pdf`. Aunque Gemini extrajo los 15 ítems y guardó `documentType: 'PDF'`, el visor izquierdo de `EmailDraftsModule.tsx` solo evaluaba `ext === 'pdf'` y mostraba `"Descargar Documento"`.
+- **Reglas de Negocio y Contratos:**
+  1. **Bloque 1 — Parser MIME RFC 2231 & Fallback por MIME (`src/lib/orders/hostingerImapSync.ts:L170-182, L244`):**
+     - En `extractParam(headerVal, paramName)`, exigir frontera `(?:^|[;\s])` para evitar colisiones de sufijo (`name` dentro de `filename=`).
+     - Ensamblar parámetros RFC 2231 multi-segmento (`param*0*=...`, `param*1*=...`, `param*0=...`) ordenados numéricamente por índice (`Number(idx)`), decodificando `charset'lang'value` con `/^([^']*)'[^']*'(.*)$/` y `decodeURIComponent` sobre la concatenación percent-encoded.
+     - Si `filename` sigue siendo nulo, inferir la extensión desde `contentType` (`application/pdf` → `.pdf`, `spreadsheet`/`excel` → `.xlsx`, `csv` → `.csv`, `image/png` → `.png`, `image/jpeg` → `.jpg`, `image/webp` → `.webp`) antes de caer en `.bin`.
+  2. **Bloque 2 — Persistencia de `content_type` y Fallback por MIME en Ingesta (`src/app/api/orders/email-ingest/route.ts:L312, L644, L884, L1081-1098`):**
+     - Persistir `content_type: mimeType` en los objetos de `attachmentPromises` (`L1081-1098`) dentro de `order_drafts.extracted_items[0].attachments[]`.
+     - Aplicar extensión inferida por `content_type` en los fallbacks de `L312` (inline), `L644` y `L884`.
+  3. **Bloque 3 — Visor PDF Resiliente (`src/components/EmailDraftsModule.tsx:L869, L1010, L1651, L1731, L10244, L10392, L10402, L10720`):**
+     - Definir helper puro `isPdfAttachment(att, name)`: retorna `true` si `ext === 'pdf'`, `(att?.content_type || att?.mimeType || '').toLowerCase().includes('pdf')`, o igualdad exacta `String(att?.documentType || '').trim().toUpperCase() === 'PDF'` (**jamás** `.includes('pdf')` debido al fallback `'Imagen/WhatsApp/PDF'`).
+     - Elevar `currentAtt` de scope en `L1691-1731` y `L10285-10392`, aplicar `isPdfAttachment` en `L869`, `L1010`, `L1651`, `L1731` y `L10392`, pasar `att?.content_type` como segundo argumento a `isSpreadsheetFile(name, att?.content_type)` y soportar `(currentAtt?.content_type || '').startsWith('image/')` en `L10720`.
+  4. **Bloque 4 — Guarda HTTP en Visor PDF (`src/components/PdfCanvasViewer.tsx:L85`):**
+     - Validar `if (!res.ok) throw new Error(...)` tras `fetch(fileUrl)` antes de leer `res.arrayBuffer()`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `extractParam` ensambla correctamente `filename*0*=utf-8''81700_INVESTMENTS%20; filename*1*=CORTES.pdf`.
+  - **GC-2:** Adjunto sin `filename` con `content_type: application/pdf` recibe extensión `.pdf` (jamás `.bin`).
+  - **GC-3:** Borrador histórico con `adjunto_3.bin` y `documentType: 'PDF'` abre automáticamente la pestaña `Adjunto` y renderiza en `PdfCanvasViewer`.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
