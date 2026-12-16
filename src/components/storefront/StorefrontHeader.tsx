@@ -79,7 +79,7 @@ function buildTopNotice(config: StorefrontRuntimeConfig, locale: Locale): string
   }
 
   const nextLabel = formatNextDeliveryShort(config.nextValidDeliveryDate);
-  if (config.storeStatus === 'vacation_preorder' || config.isVacationRecessActive || vac?.enabled) {
+  if (config.storeStatus === 'vacation_preorder' || config.isVacationRecessActive) {
     const title = vac?.reasonTitle ? `${vac.reasonTitle} · ` : '';
     if (locale === 'en') {
       return nextLabel

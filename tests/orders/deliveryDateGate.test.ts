@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { validatePublicOrderDeliveryGate } from '@/lib/orders/deliveryDateGate';
-import { isValidDeliveryDate, parseStoreVacationConfig } from '@/lib/colombianHolidays';
+import { isValidDeliveryDate, parseStoreVacationConfig, resolveEffectiveStoreStatus } from '@/lib/colombianHolidays';
 import { buildStorefrontRuntimeConfig } from '@/lib/storefront/storefrontEngine';
 import { getBogotaDateString, addBogotaDays, parseBogotaDate } from '../../src/lib/dateUtils';
 
@@ -112,6 +112,9 @@ test('validatePublicOrderDeliveryGate excludes b2cAllowedDays for B2B and wareho
 });
 
 test('buildStorefrontRuntimeConfig precomputes nextValidDeliveryDate and isVacationRecessActive', () => {
+  const today = getBogotaDateString();
+  const futureStart = addBogotaDays(today, 2);
+  const futureEnd = addBogotaDays(today, 3);
   const cfg = buildStorefrontRuntimeConfig(
     [
       { key: 'store_status', value: 'vacation_preorder' },
@@ -122,8 +125,8 @@ test('buildStorefrontRuntimeConfig precomputes nextValidDeliveryDate and isVacat
         key: 'store_vacation_config',
         value: JSON.stringify({
           enabled: true,
-          startDate: '2026-12-08',
-          endDate: '2026-12-09',
+          startDate: futureStart,
+          endDate: futureEnd,
           reopenTime: '06:00 AM',
           reasonTitle: 'Cierre Operativo',
         }),
@@ -135,6 +138,49 @@ test('buildStorefrontRuntimeConfig precomputes nextValidDeliveryDate and isVacat
   assert.equal(cfg.storeStatus, 'vacation_preorder');
   assert.equal(cfg.isVacationRecessActive, true);
   assert.match(cfg.nextValidDeliveryDate || '', /^\d{4}-\d{2}-\d{2}$/);
-  assert.notEqual(cfg.nextValidDeliveryDate, '2026-12-08');
-  assert.notEqual(cfg.nextValidDeliveryDate, '2026-12-09');
+  assert.notEqual(cfg.nextValidDeliveryDate, futureStart);
+  assert.notEqual(cfg.nextValidDeliveryDate, futureEnd);
+});
+
+test('buildStorefrontRuntimeConfig auto-expires vacation_preorder when endDate is in the past', () => {
+  const today = getBogotaDateString();
+  const pastStart = addBogotaDays(today, -6);
+  const pastEnd = addBogotaDays(today, -5);
+  const cfg = buildStorefrontRuntimeConfig(
+    [
+      { key: 'store_status', value: 'vacation_preorder' },
+      {
+        key: 'store_vacation_config',
+        value: JSON.stringify({
+          enabled: true,
+          startDate: pastStart,
+          endDate: pastEnd,
+          reopenTime: '06:00 AM',
+          reasonTitle: 'Festivo Vencido',
+        }),
+      },
+    ],
+    []
+  );
+
+  assert.equal(cfg.storeStatus, 'open');
+  assert.equal(cfg.isVacationRecessActive, false);
+});
+
+test('resolveEffectiveStoreStatus never auto-expires manual closed status even with expired vacation endDate', () => {
+  const today = getBogotaDateString();
+  const res = resolveEffectiveStoreStatus(
+    'closed',
+    {
+      enabled: true,
+      startDate: addBogotaDays(today, -6),
+      endDate: addBogotaDays(today, -5),
+      reopenTime: '06:00 AM',
+      reasonTitle: 'Festivo Vencido',
+    },
+    today
+  );
+
+  assert.equal(res.effectiveStatus, 'closed');
+  assert.equal(res.isVacationRecessActive, false);
 });

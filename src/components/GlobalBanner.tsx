@@ -6,7 +6,7 @@ import { useSearchParams, usePathname } from 'next/navigation';
 import { translations, Locale } from '../lib/translations';
 
 import { ClipboardList, Truck, Clock, Headphones, Building2, PhoneCall, Sparkles, CalendarClock, BookmarkCheck } from 'lucide-react';
-import { parseStoreVacationConfig, StoreVacationConfig, calculateStandardMinDeliveryDate, addDaysISO } from '../lib/colombianHolidays';
+import { parseStoreVacationConfig, resolveEffectiveStoreStatus, StoreVacationConfig, calculateStandardMinDeliveryDate, addDaysISO } from '../lib/colombianHolidays';
 
 function formatSpanishDate(dateVal: string | Date): string {
     let d: Date;
@@ -130,8 +130,10 @@ export default function GlobalBanner() {
     };
   }, [pathname]);
 
+  const { effectiveStatus, isVacationRecessActive } = resolveEffectiveStoreStatus(storeStatus, vacationConfig);
+
   // OVERRIDE 1: TIENDA CERRADA TEMPORALMENTE (MODO VITRINA / CARRITO GUARDADO - CERO WHATSAPP)
-  if (storeStatus === 'closed') {
+  if (effectiveStatus === 'closed') {
     const returnDayFormatted = vacationConfig?.endDate
       ? formatSpanishDate(addDaysISO(vacationConfig.endDate, 1))
       : null;
@@ -190,7 +192,7 @@ export default function GlobalBanner() {
   }
 
   // OVERRIDE 2: MODO PREVENTA / RECESO OPERATIVO ACTIVO (SEMANA SANTA / VACACIONES - CERO WHATSAPP)
-  if (storeStatus === 'vacation_preorder' || (vacationConfig?.enabled && vacationConfig.startDate && vacationConfig.endDate)) {
+  if (effectiveStatus === 'vacation_preorder' || isVacationRecessActive) {
     const nextValidDate = calculateStandardMinDeliveryDate(
       cutoffEnabled,
       cutoffHourPublic,
@@ -200,7 +202,7 @@ export default function GlobalBanner() {
     );
     const formattedReturnDelivery = formatSpanishDate(nextValidDate);
 
-    if (storeStatus === 'vacation_preorder') {
+    if (effectiveStatus === 'vacation_preorder') {
       return (
         <div style={{
           position: 'sticky',

@@ -10,6 +10,7 @@ import ManageAttributesModal from '@/components/ManageAttributesModal';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { 
     AlertCircle, 
+    AlertTriangle,
     Settings as SettingsIcon, 
     Sliders, 
     Palette, 
@@ -36,7 +37,7 @@ import {
     Mail,
     Clock
 } from 'lucide-react';
-import { parseStoreVacationConfig, getHolyWeekRange, StoreVacationConfig } from '@/lib/colombianHolidays';
+import { parseStoreVacationConfig, isVacationConfigExpired, getHolyWeekRange, StoreVacationConfig } from '@/lib/colombianHolidays';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { triggerStorefrontSettingsRevalidation } from '@/lib/revalidate';
 
@@ -1065,7 +1066,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'email_notifications_mode' ? (
                                                 <select 
                                                     value={setting.value || 'sandbox'} 
-                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
+                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)}
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 
@@ -1108,7 +1109,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'cutoff_hour_admin' || setting.key === 'cutoff_hour_public' ? (
                                                 <select 
                                                     value={setting.value || (setting.key === 'cutoff_hour_admin' ? '20' : '17')} 
-                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
+                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)}
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 
@@ -1162,6 +1163,32 @@ export default function AdminSettingsPage() {
                                                             ? 'Recomendado en Semana Santa/Vacaciones: La tienda sigue facturando 24/7 y agenda entregas automáticamente para el primer día hábil de retorno.'
                                                             : 'Tienda operando con normalidad según las reglas de hora de corte, domingos y festivos.'}
                                                     </div>
+                                                    {(() => {
+                                                        const vacSetting = settings.find(s => s.key === 'store_vacation_config');
+                                                        const currentVac = parseStoreVacationConfig(vacSetting?.value);
+                                                        const showExpiredNotice = (setting.value === 'vacation_preorder' || currentVac.enabled) && isVacationConfigExpired(currentVac);
+                                                        if (!showExpiredNotice) return null;
+                                                        return (
+                                                            <div style={{ marginTop: '8px', padding: '8px 10px', borderRadius: '8px', backgroundColor: '#FEF3C7', border: '1px solid #F59E0B', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                                                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.74rem', fontWeight: 700, color: '#92400E' }}>
+                                                                    <AlertTriangle size={14} />
+                                                                    Receso vencido (inactivo automáticamente en tienda)
+                                                                </span>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        handleUpdateSetting('store_status', 'open');
+                                                                        if (currentVac.enabled) {
+                                                                            handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false }));
+                                                                        }
+                                                                    }}
+                                                                    style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #D97706', backgroundColor: '#FFFFFF', color: '#92400E', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
+                                                                >
+                                                                    Restablecer a Abierta
+                                                                </button>
+                                                            </div>
+                                                        );
+                                                    })()}
                                                 </div>
                                             ) : setting.key === 'store_vacation_config' ? (
                                                 (() => {
@@ -1419,7 +1446,7 @@ export default function AdminSettingsPage() {
                                             ) : setting.key === 'enable_b2b_lead_capture' || setting.key === 'allow_sunday_deliveries' || setting.key === 'allow_holiday_deliveries' || setting.key === 'packaging_fee_enabled' ? (
                                                 <select 
                                                     value={setting.value} 
-                                                    onChange={(e) => { const nextStatus = e.target.value; handleUpdateSetting(setting.key, nextStatus); if (nextStatus === 'open') { const vacSetting = settings.find(s => s.key === 'store_vacation_config'); const currentVac = parseStoreVacationConfig(vacSetting?.value); if (currentVac.enabled) { handleUpdateSetting('store_vacation_config', JSON.stringify({ ...currentVac, enabled: false })); } } }} 
+                                                    onChange={(e) => handleUpdateSetting(setting.key, e.target.value)}
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '8px 12px', 

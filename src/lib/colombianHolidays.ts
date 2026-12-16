@@ -3,6 +3,7 @@
  * 
  * Calcula exactamente los 19 días festivos de Colombia para cualquier año (2026, 2027, ..., 2050+).
  */
+import { getBogotaDateString } from './dateUtils';
 
 /**
  * Calcula la fecha del Domingo de Pascua para un año dado usando la fórmula de Gauss / Meeus (Computus).
@@ -181,6 +182,74 @@ export function parseStoreVacationConfig(raw?: string | null): StoreVacationConf
             customMessage: 'Puedes dejar tu pedido confirmado hoy mismo y nuestro sistema lo agendará con Prioridad #1 de Abastecimiento para el primer día hábil de retorno.'
         };
     }
+}
+
+export type EffectiveStoreStatus = 'open' | 'vacation_preorder' | 'closed';
+
+/**
+ * Retorna true únicamente cuando `vacationConfig.endDate` es YYYY-MM-DD válido
+ * y la fecha calendario actual en Bogotá (`todayBogota`) ya superó `endDate`.
+ */
+export function isVacationConfigExpired(
+    vacationConfig?: StoreVacationConfig | null,
+    todayBogota: string = getBogotaDateString()
+): boolean {
+    const end = String(vacationConfig?.endDate || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(end)) return false;
+    return todayBogota > end;
+}
+
+/**
+ * Fuente única de verdad para resolver el estado operativo vigente de la tienda.
+ * - `closed` es un cierre manual soberano y nunca auto-expira por fecha.
+ * - `vacation_preorder` auto-expira a `'open'` cuando `todayBogota > vacationConfig.endDate`.
+ */
+export function resolveEffectiveStoreStatus(
+    rawStatus?: string | null,
+    vacationConfig?: StoreVacationConfig | null,
+    todayBogota: string = getBogotaDateString()
+): {
+    effectiveStatus: EffectiveStoreStatus;
+    isVacationRecessActive: boolean;
+    isVacationExpired: boolean;
+} {
+    const normalized = String(rawStatus || 'open').trim();
+    const expired = isVacationConfigExpired(vacationConfig, todayBogota);
+
+    if (normalized === 'closed') {
+        return {
+            effectiveStatus: 'closed',
+            isVacationRecessActive: false,
+            isVacationExpired: expired,
+        };
+    }
+
+    if (normalized === 'vacation_preorder') {
+        if (expired) {
+            return {
+                effectiveStatus: 'open',
+                isVacationRecessActive: false,
+                isVacationExpired: true,
+            };
+        }
+        return {
+            effectiveStatus: 'vacation_preorder',
+            isVacationRecessActive: true,
+            isVacationExpired: false,
+        };
+    }
+
+    const activeRecess = Boolean(
+        vacationConfig?.enabled &&
+        vacationConfig.startDate &&
+        vacationConfig.endDate &&
+        !expired
+    );
+    return {
+        effectiveStatus: 'open',
+        isVacationRecessActive: activeRecess,
+        isVacationExpired: Boolean(vacationConfig?.enabled && expired),
+    };
 }
 
 /**

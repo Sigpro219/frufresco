@@ -1,6 +1,7 @@
 import { cache } from 'react';
 import { unstable_cache } from 'next/cache';
-import { supabase, createAdminClient, type Product } from './supabase';
+import { supabase, createAdminClient, fetchAllRows, type Product } from './supabase';
+import { addBogotaDays, getBogotaDateString } from './dateUtils';
 import { filterStorefrontProductsByFrioganMode } from './storefront/storefrontEngine';
 import type { FrioganStorefrontMode } from './storefront/storefrontContracts';
 import { evaluateCostAndonStatus } from './commercial/costFreshnessGuard';
@@ -130,16 +131,41 @@ const getProductSalesRankingCached = unstable_cache(
       } catch {
         // Safe fallback
       }
-      const { data, error } = await dbClient
-        .from('order_items')
-        .select('product_id')
-        .not('product_id', 'is', null)
-        .limit(3000);
-      if (error || !data) return {};
+      const todayBogota = getBogotaDateString();
+      const startDate = addBogotaDays(todayBogota, -6);
+
+      const { data: recentOrders, error: ordersErr } = await fetchAllRows<{ id: string }>((from, to) =>
+        dbClient
+          .from('orders')
+          .select('id')
+          .gte('delivery_date', startDate)
+          .lte('delivery_date', todayBogota)
+          .not('status', 'in', '("cancelled","rejected")')
+          .order('id', { ascending: true })
+          .range(from, to)
+      );
+      if (ordersErr || !recentOrders || recentOrders.length === 0) return {};
+
       const counts: Record<string, number> = {};
-      for (const row of data as Array<{ product_id?: string | null }>) {
-        if (row?.product_id) {
-          counts[row.product_id] = (counts[row.product_id] || 0) + 1;
+      const orderIds = recentOrders.map((o) => o.id).filter(Boolean);
+      const CHUNK_SIZE = 150;
+
+      for (let i = 0; i < orderIds.length; i += CHUNK_SIZE) {
+        const chunk = orderIds.slice(i, i + CHUNK_SIZE);
+        const { data: items, error: itemsErr } = await fetchAllRows<{ product_id?: string | null }>((from, to) =>
+          dbClient
+            .from('order_items')
+            .select('product_id')
+            .in('order_id', chunk)
+            .not('product_id', 'is', null)
+            .order('id', { ascending: true })
+            .range(from, to)
+        );
+        if (itemsErr || !items) continue;
+        for (const row of items) {
+          if (row?.product_id) {
+            counts[row.product_id] = (counts[row.product_id] || 0) + 1;
+          }
         }
       }
       return counts;
@@ -147,7 +173,7 @@ const getProductSalesRankingCached = unstable_cache(
       return {};
     }
   },
-  ['product-sales-ranking'],
+  ['product-sales-ranking-7d'],
   { revalidate: 3600, tags: ['orders', 'products'] }
 );
 

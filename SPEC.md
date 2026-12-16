@@ -23359,3 +23359,42 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2 (Liberación Parcial):** Fecha con 40 liberados (`para_compra`) y 5 aún en `pending_approval` → `state: 'partial_release'`, `launchedCount: 40`, `pendingCount: 5`, alerta ámbar visible incluso si ya había rutas selladas.
   - **GC-3 (100% Liberada + Exclusión `warehouse_pickup` y `cancelled`):** Fecha con 50 liberados + 3 `cancelled` + 2 `warehouse_pickup` en `pending_approval` → `state: 'released'`, `pendingCount: 0`, `launchedCount: 50`, `unroutedCount: 50`, con `launchCutoff` si existe en `app_settings`.
   - **GC-4 (Seguridad y Auditorías):** `GET /api/transport/release-status` sin sesión → `401`; sin `date` válido → `400`; `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 1 y Modo 2.
+
+---
+
+### Escenario 641 — Ranking Semanal Real (7 Días sin Tope PostgREST) y Auto-Expiración de Receso Operativo Vencido
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):**
+  1. La sección *"Lo más vendido de la semana"* (`src/app/page.tsx`) consumía `getProductSalesRanking()` en `src/lib/data.ts`, que consultaba `order_items` con `.limit(3000)` sin `ORDER BY`, sin join a `orders`, sin filtro de fecha ni exclusión de cancelados, por lo que PostgREST lo cortaba silenciosamente en 1.000 filas históricas viejas (de >22.000) y rellenaba con orden alfabético.
+  2. La cinta/banner superior del storefront (`StorefrontHeader.tsx`), `GlobalBanner.tsx`, `checkout/page.tsx` y Portal B2B seguían mostrando el receso `"Festivo 8 de Diciembre"` (`store_status = 'vacation_preorder'`, `store_vacation_config.endDate = '2026-12-08'`) el 16 de diciembre porque ningún consumidor validaba expiración de `endDate` contra `getBogotaDateString()`.
+- **Reglas de Negocio y Contratos:**
+  1. **Bloque A — Ranking Semanal Real (`src/lib/data.ts` y `src/app/page.tsx`):**
+     - `getProductSalesRanking()` conserva su firma de retorno `Promise<Record<string, number>>` (consumida por `src/app/page.tsx`, `src/components/ProductGridContainer.tsx` y `src/app/api/storefront/products/route.ts`).
+     - **Ventana temporal (`America/Bogota`):** últimos 7 días calendario por `orders.delivery_date` desde `startDate = addBogotaDays(todayBogota, -6)` hasta `endDate = todayBogota` (`getBogotaDateString()`), sumando ambos canales (B2B + B2C) y excluyendo `orders.status` en `('cancelled', 'rejected')`.
+     - **Consulta paginada sin truncamiento (2 pasos con `fetchAllRows` en `src/lib/supabase.ts`):**
+       - Paso 1: obtener todos los `orders.id` en la ventana usando `fetchAllRows` con `.order('id', { ascending: true })`. Si es vacío, retornar `{}`.
+       - Paso 2: consultar `order_items.product_id` en bloques de `150` `order_id`s usando `fetchAllRows` con `.not('product_id', 'is', null).order('id', { ascending: true })`.
+     - **Métrica y fallback:** conteo de apariciones/líneas (`COUNT`), manteniendo en `src/app/page.tsx` el desempate (`salesRanking` desc → `isOfferOrPromoProduct` → alfabético A–Z) si hay `< 10` productos en la semana.
+     - **Higiene:** eliminar la función muerta `selectFeaturedProducts` en `src/app/page.tsx` (que usaba `new Date().getDate()`).
+  2. **Bloque B — Auto-Expiración Soberana de Receso/Festivo Vencido (`src/lib/colombianHolidays.ts` + Consumidores):**
+     - Exportar en `src/lib/colombianHolidays.ts`:
+       - `isVacationConfigExpired(vacationConfig?: StoreVacationConfig | null, todayBogota?: string): boolean`: retorna `true` únicamente cuando `vacationConfig?.endDate` cumple `/^\d{4}-\d{2}-\d{2}$/` y `todayBogota > vacationConfig.endDate` (con `todayBogota = getBogotaDateString()` por defecto).
+       - `resolveEffectiveStoreStatus(rawStatus?: string | null, vacationConfig?: StoreVacationConfig | null, todayBogota?: string): { effectiveStatus: 'open' | 'vacation_preorder' | 'closed'; isVacationRecessActive: boolean; isVacationExpired: boolean }`:
+         - `'closed'`: **NO auto-expira nunca** (`effectiveStatus: 'closed'`, `isVacationRecessActive: false`).
+         - `'vacation_preorder'`: si `isVacationConfigExpired(vacationConfig, todayBogota)` es `true` → auto-expira a `{ effectiveStatus: 'open', isVacationRecessActive: false, isVacationExpired: true }`; en caso contrario (incluyendo días previos `todayBogota <= endDate`) → `{ effectiveStatus: 'vacation_preorder', isVacationRecessActive: true, isVacationExpired: false }`.
+         - `'open'` (o vacío/desconocido): `{ effectiveStatus: 'open', isVacationRecessActive: Boolean(vacationConfig?.enabled && vacationConfig.startDate && vacationConfig.endDate && !expired), isVacationExpired: Boolean(vacationConfig?.enabled && expired) }`.
+     - **Consumidores unificados (misma fuente de verdad, cero `|| vac?.enabled` directos):**
+       - `src/lib/storefront/storefrontEngine.ts` (`buildStorefrontRuntimeConfig`): usa `resolveEffectiveStoreStatus(rawStatus, parsedVac)`.
+       - `src/components/storefront/StorefrontHeader.tsx` (`buildTopNotice`): evaluar únicamente `config.storeStatus === 'vacation_preorder' || config.isVacationRecessActive` (eliminar `|| vac?.enabled`).
+       - `src/components/GlobalBanner.tsx`: evaluar overrides usando `resolveEffectiveStoreStatus(storeStatus, vacationConfig).effectiveStatus`.
+       - `src/app/checkout/page.tsx`: inicializar `storeStatus` con `resolveEffectiveStoreStatus(rawStatus, parsedVac).effectiveStatus` y condicionar la tarjeta verde de receso a `effectiveStatus === 'vacation_preorder' || isVacationRecessActive`.
+       - `src/hooks/useB2BDashboardData.ts`: asignar `setStoreStatus(resolveEffectiveStoreStatus(rawStatus, parsedVac).effectiveStatus)`.
+     - **Admin Settings (`src/app/admin/settings/page.tsx`):**
+       - Limpiar los 3 `onChange` clonados erróneamente (`email_notifications_mode`, `cutoff_hour_admin`/`cutoff_hour_public`, y toggles booleanos) dejando únicamente `handleUpdateSetting(setting.key, e.target.value)`.
+       - Si el registro crudo de BD tiene `store_status === 'vacation_preorder'` o `currentVac.enabled` con `isVacationConfigExpired(currentVac) === true`, mostrar nota ámbar (icono Lucide `AlertTriangle`, cero emojis): *"Receso vencido (inactivo automáticamente en tienda)"* con botón compacto *"Restablecer a Abierta"* que actualice `store_status = 'open'` y `store_vacation_config.enabled = false`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Ranking Semanal 7 Días sin Tope 1.000):** Con >1.000 `order_items` en los últimos 7 días (`delivery_date` en `[today-6, today]`, excluyendo `cancelled`/`rejected`), `getProductSalesRanking()` pagina con `fetchAllRows` y devuelve conteos reales sin truncar.
+  - **GC-2 (Auto-Expiración `vacation_preorder`):** `store_status = 'vacation_preorder'` con `endDate < todayBogota` → `resolveEffectiveStoreStatus` y `buildStorefrontRuntimeConfig` devuelven `storeStatus: 'open'`, `isVacationRecessActive: false`; `StorefrontHeader`, `GlobalBanner`, `checkout` y B2B muestran operación normal sin el aviso vencido.
+  - **GC-3 (Receso Vigente / Futuro):** `store_status = 'vacation_preorder'` con `endDate >= todayBogota` mantiene `storeStatus: 'vacation_preorder'` y `isVacationRecessActive: true`.
+  - **GC-4 (Soberanía de `closed`):** `store_status = 'closed'` con `endDate` vencido sigue devolviendo `effectiveStatus: 'closed'` (nunca reabre automáticamente).
+  - **GC-5 (Auditorías):** `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run audit:dates` (`0` violaciones), `node scripts/bdd-guard.mjs` (`EXIT 0`), `npm.cmd test` verde (incluyendo `tests/orders/deliveryDateGate.test.ts`), y certificación `/goldfish` Modo 2.

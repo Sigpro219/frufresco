@@ -65,7 +65,7 @@ import {
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useAuth } from '../../lib/authContext';
-import { getNextValidDeliveryDate, isValidDeliveryDate, parseStoreVacationConfig, StoreVacationConfig, getMaxFutureDeliveryDate, formatDateToYYYYMMDD } from '@/lib/colombianHolidays';
+import { getNextValidDeliveryDate, isValidDeliveryDate, parseStoreVacationConfig, resolveEffectiveStoreStatus, StoreVacationConfig, getMaxFutureDeliveryDate, formatDateToYYYYMMDD } from '@/lib/colombianHolidays';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import dynamic from 'next/dynamic';
 import GooglePlacesAddressInput from '@/components/checkout/GooglePlacesAddressInput';
@@ -1116,9 +1116,8 @@ export default function CheckoutPage() {
                         }
                     } catch {}
                 }
-                if (rawStatus === 'closed' || rawStatus === 'vacation_preorder' || rawStatus === 'open') {
-                    setStoreStatus(rawStatus);
-                }
+                const { effectiveStatus } = resolveEffectiveStoreStatus(rawStatus, parsedVac);
+                setStoreStatus(effectiveStatus);
 
                 const now = new Date();
                 const utc = now.getTime() + (now.getTimezoneOffset() * 60000);
@@ -2639,7 +2638,10 @@ export default function CheckoutPage() {
                         </div>
 
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                            {(storeStatus === 'vacation_preorder' || (vacationConfig?.enabled && vacationConfig.startDate && vacationConfig.endDate)) && (
+                            {(() => {
+                                const { effectiveStatus, isVacationRecessActive } = resolveEffectiveStoreStatus(storeStatus, vacationConfig);
+                                return effectiveStatus === 'vacation_preorder' || isVacationRecessActive;
+                            })() && (
                                 <div style={{
                                     padding: '0.75rem 0.9rem',
                                     borderRadius: '12px',

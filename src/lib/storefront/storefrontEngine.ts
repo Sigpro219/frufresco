@@ -1,7 +1,7 @@
 import type { Product } from '../supabase';
 import type { CartItem } from '../cartContext';
 import type { Locale } from '../translations';
-import { calculateStandardMinDeliveryDate, parseStoreVacationConfig } from '../colombianHolidays';
+import { calculateStandardMinDeliveryDate, parseStoreVacationConfig, resolveEffectiveStoreStatus } from '../colombianHolidays';
 import type {
   CanonicalRecipeId,
   FrioganStorefrontMode,
@@ -423,8 +423,6 @@ export function buildStorefrontRuntimeConfig(
 
   const frioganMode = parseFrioganStorefrontMode(map.get('friogan_storefront_mode'));
   const rawStatus = (map.get('store_status') || 'open').trim();
-  const storeStatus: StoreStatusMode =
-    rawStatus === 'closed' || rawStatus === 'vacation_preorder' ? rawStatus : 'open';
   const cutoffParsed = Number(map.get('cutoff_hour_public'));
   const cutoffHourPublic = Number.isFinite(cutoffParsed) && cutoffParsed > 0 ? cutoffParsed : 17;
   const cutoffEnabled = map.get('enable_cutoff_rules') !== 'false';
@@ -432,7 +430,7 @@ export function buildStorefrontRuntimeConfig(
   const allowHolidays = map.get('allow_holiday_deliveries') === 'true';
   const vacationConfigRaw = map.get('store_vacation_config') || null;
   const parsedVac = parseStoreVacationConfig(vacationConfigRaw);
-  const isVacationRecessActive = Boolean(parsedVac.enabled && parsedVac.startDate && parsedVac.endDate);
+  const { effectiveStatus: storeStatus, isVacationRecessActive } = resolveEffectiveStoreStatus(rawStatus, parsedVac);
 
   let b2cAllowedDays: number[] | null = null;
   const rawAllowedDays = map.get('b2c_delivery_allowed_days');

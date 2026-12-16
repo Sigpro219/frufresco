@@ -24,64 +24,6 @@ import ScrollToTopButton from '@/components/storefront/ScrollToTopButton';
 
 export const dynamic = 'force-dynamic';
 
-function selectFeaturedProducts(products: Product[], locale: Locale): Product[] {
-  const priced = products.filter((p) => {
-    const pres = resolveProductStorefrontPresentation(p, locale);
-    return resolveStorefrontPrice(p, pres.defaultOption).isPriceAvailable;
-  });
-
-  const result: Product[] = [];
-  const addedIds = new Set<string>();
-  const catCount: Record<string, number> = {};
-
-  const hasTag = (p: Product, keys: string[]) =>
-    Array.isArray(p.tags) &&
-    p.tags.some((tag) => keys.some((k) => String(tag || '').toLowerCase().includes(k)));
-
-  for (const p of priced.filter((item) => hasTag(item, ['promo', 'oferta', 'descuento', 'temporada']))) {
-    if (result.length >= 10) break;
-    if (!addedIds.has(p.id)) {
-      result.push(p);
-      addedIds.add(p.id);
-      const cat = p.category || 'Otros';
-      catCount[cat] = (catCount[cat] || 0) + 1;
-    }
-  }
-
-  for (const p of priced.filter((item) => hasTag(item, ['vendido', 'best', 'top', 'estrella']))) {
-    if (result.length >= 10) break;
-    if (!addedIds.has(p.id)) {
-      result.push(p);
-      addedIds.add(p.id);
-      const cat = p.category || 'Otros';
-      catCount[cat] = (catCount[cat] || 0) + 1;
-    }
-  }
-
-  if (result.length < 10) {
-    const dailySeed = new Date().getDate();
-    const remaining = priced
-      .filter((p) => !addedIds.has(p.id))
-      .sort((a, b) => {
-        const sA = (parseInt(a.id.slice(0, 8), 16) || a.name.length) * dailySeed;
-        const sB = (parseInt(b.id.slice(0, 8), 16) || b.name.length) * dailySeed;
-        return (sA % 100) - (sB % 100);
-      });
-
-    for (const p of remaining) {
-      if (result.length >= 10) break;
-      const cat = p.category || 'Otros';
-      if ((catCount[cat] || 0) < 2) {
-        result.push(p);
-        addedIds.add(p.id);
-        catCount[cat] = (catCount[cat] || 0) + 1;
-      }
-    }
-  }
-
-  return result;
-}
-
 export default async function Home({
   searchParams,
 }: {

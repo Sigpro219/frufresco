@@ -9,6 +9,7 @@ import {
     calculateStandardMinDeliveryDate,
     isValidDeliveryDate,
     parseStoreVacationConfig,
+    resolveEffectiveStoreStatus,
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
 import { B2BConsumptionKpis, B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
@@ -214,9 +215,8 @@ export function useB2BDashboardData() {
                 setAllowSundays(sundaysAllowed);
                 setAllowHolidays(holidaysAllowed);
                 setVacationConfig(parsedVac);
-                if (rawStatus === 'closed' || rawStatus === 'vacation_preorder' || rawStatus === 'open') {
-                    setStoreStatus(rawStatus);
-                }
+                const { effectiveStatus } = resolveEffectiveStoreStatus(rawStatus, parsedVac);
+                setStoreStatus(effectiveStatus);
 
                 const minDateStr = calculateStandardMinDeliveryDate(
                     cutoffEnabled,
