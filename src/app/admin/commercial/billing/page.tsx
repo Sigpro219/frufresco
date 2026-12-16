@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
@@ -977,9 +978,38 @@ export default function BillingDashboard() {
 
     // Sequences & Configuration State (COM-29)
     const [invoicePrefix, setInvoicePrefix] = useState('SETT');
+    const [persistedInvoicePrefix, setPersistedInvoicePrefix] = useState('FV');
     const [invoiceNextNumber, setInvoiceNextNumber] = useState(10003);
     const [ncPrefix, setNcPrefix] = useState('NC');
+    const [persistedNcPrefix, setPersistedNcPrefix] = useState('DMC');
     const [ncNextNumber, setNcNextNumber] = useState(1);
+    const [sequenceOverrideInfo, setSequenceOverrideInfo] = useState<{
+        invoice?: {
+            persistedPrefix: string;
+            currentNextNumber: number;
+            maxEmittedRaw: number;
+            minAllowed: number;
+            rangeFrom: number;
+            rangeTo: number;
+            lastOverride: { createdAt: string; actorName: string; previousNextNumber: number; newNextNumber: number; prefix: string; reason: string; skippedFromEmitted: number } | null;
+        };
+        creditNote?: {
+            persistedPrefix: string;
+            currentNextNumber: number;
+            maxEmittedRaw: number;
+            minAllowed: number;
+            rangeFrom: number;
+            rangeTo: number;
+            lastOverride: { createdAt: string; actorName: string; previousNextNumber: number; newNextNumber: number; prefix: string; reason: string; skippedFromEmitted: number } | null;
+        };
+    } | null>(null);
+    const [overrideModalOpen, setOverrideModalOpen] = useState(false);
+    const [overrideTarget, setOverrideTarget] = useState<'invoice' | 'creditNote'>('invoice');
+    const [overrideNewValue, setOverrideNewValue] = useState('');
+    const [overrideReason, setOverrideReason] = useState('');
+    const [overrideConfirmLargeJump, setOverrideConfirmLargeJump] = useState(false);
+    const [overrideSaving, setOverrideSaving] = useState(false);
+    const [overrideError, setOverrideError] = useState<string | null>(null);
     const [resolutionNumber, setResolutionNumber] = useState('18764000001');
     const [resolutionDate, setResolutionDate] = useState('2026-01-15');
     const [rangeFrom, setRangeFrom] = useState(1);
@@ -1839,9 +1869,15 @@ export default function BillingDashboard() {
 
             if (settingsData) {
                 settingsData.forEach(s => {
-                    if (s.key === 'billing_invoice_prefix' && s.value) setInvoicePrefix(s.value);
+                    if (s.key === 'billing_invoice_prefix' && s.value) {
+                        setInvoicePrefix(s.value);
+                        setPersistedInvoicePrefix(String(s.value).trim().toUpperCase());
+                    }
                     if (s.key === 'billing_invoice_next_number' && s.value) setInvoiceNextNumber(Number(s.value));
-                    if (s.key === 'billing_nc_prefix' && s.value) setNcPrefix(s.value);
+                    if (s.key === 'billing_nc_prefix' && s.value) {
+                        setNcPrefix(s.value);
+                        setPersistedNcPrefix(String(s.value).trim().toUpperCase());
+                    }
                     if (s.key === 'billing_nc_next_number' && s.value) setNcNextNumber(Number(s.value));
                     if (s.key === 'billing_resolution_number' && s.value) setResolutionNumber(s.value);
                     if (s.key === 'billing_resolution_date' && s.value) setResolutionDate(s.value);
@@ -4043,10 +4079,10 @@ export default function BillingDashboard() {
 
             // 6. Bitácora inmutable en audit_logs (Pilar 4 & Escenario 491)
             const finalReason = revertReason === 'Otro' ? revertCustomReason.trim() : revertReason;
-            const { error: auditErr } = await supabase.from('audit_logs').insert({
+            const okAudit = await logAuditEventClient({
                 action: 'REVERT_BILLING_CUT',
+                module: 'COMMERCIAL',
                 details: {
-                    module: 'COMMERCIAL',
                     actor_id: user?.id || null,
                     actor_email: user?.email || null,
                     actor_name: (profile as any)?.contact_name || (profile as any)?.company_name || user?.email || 'Operador Facturación',
@@ -4062,7 +4098,7 @@ export default function BillingDashboard() {
                     reverted_at: new Date().toISOString()
                 }
             });
-            if (auditErr) console.warn('No se pudo registrar audit_logs de reversión:', auditErr);
+            if (!okAudit) console.warn('No se pudo registrar audit_logs de reversión');
 
             showToast({
                 type: 'success',
@@ -4108,8 +4144,9 @@ export default function BillingDashboard() {
                 .delete()
                 .eq('id', cutId);
 
-            await supabase.from('audit_logs').insert({
+            await logAuditEventClient({
                 action: 'SELF_HEAL_ZOMBIE_CUT',
+                module: 'COMMERCIAL',
                 details: {
                     cut_id: cutId,
                     healed_at: new Date().toISOString()
@@ -5233,6 +5270,101 @@ export default function BillingDashboard() {
         });
     };
 
+    const fetchSequenceOverrideInfo = useCallback(async () => {
+        if (!hasConfigAccess) return;
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            if (!token) return;
+            const res = await fetch('/api/commercial/billing/sequence-override', {
+                headers: { Authorization: `Bearer ${token}` },
+            });
+            if (!res.ok) return;
+            const json = await res.json();
+            setSequenceOverrideInfo(json);
+            if (json?.invoice?.persistedPrefix) setPersistedInvoicePrefix(json.invoice.persistedPrefix);
+            if (json?.creditNote?.persistedPrefix) setPersistedNcPrefix(json.creditNote.persistedPrefix);
+        } catch (err) {
+            console.warn('Error loading sequence override info:', err);
+        }
+    }, [hasConfigAccess]);
+
+    useEffect(() => {
+        if (hasConfigAccess && activeTab === 'configuration') {
+            fetchSequenceOverrideInfo();
+        }
+    }, [hasConfigAccess, activeTab, fetchSequenceOverrideInfo]);
+
+    const openSequenceOverrideModal = async (target: 'invoice' | 'creditNote') => {
+        const uiPrefix = (target === 'invoice' ? invoicePrefix : ncPrefix).trim().toUpperCase();
+        const persistedPref = target === 'invoice' ? persistedInvoicePrefix : persistedNcPrefix;
+        if (uiPrefix !== persistedPref) {
+            showToast({
+                type: 'error',
+                message: `El prefijo en pantalla (${uiPrefix || 'vacío'}) tiene cambios sin guardar frente a BD (${persistedPref}). Pulsa "Guardar Parámetros" primero.`,
+            });
+            return;
+        }
+        setOverrideTarget(target);
+        setOverrideNewValue(String(target === 'invoice' ? invoiceNextNumber : ncNextNumber));
+        setOverrideReason('');
+        setOverrideConfirmLargeJump(false);
+        setOverrideError(null);
+        setOverrideModalOpen(true);
+        await fetchSequenceOverrideInfo();
+    };
+
+    const handleSubmitSequenceOverride = async () => {
+        setOverrideSaving(true);
+        setOverrideError(null);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            if (!token) {
+                throw new Error('Sesión expirada. Recarga la página e intenta de nuevo.');
+            }
+            const expectedPrefix = (overrideTarget === 'invoice' ? invoicePrefix : ncPrefix).trim().toUpperCase();
+            const res = await fetch('/api/commercial/billing/sequence-override', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    isCreditNote: overrideTarget === 'creditNote',
+                    expectedPrefix,
+                    newNextNumber: Number(overrideNewValue),
+                    reason: overrideReason.trim(),
+                    confirmLargeJump: overrideConfirmLargeJump,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                throw new Error(data?.error || 'No fue posible sincronizar el consecutivo.');
+            }
+            if (data?.snapshot) {
+                setSequenceOverrideInfo(data.snapshot);
+            }
+            if (overrideTarget === 'invoice') {
+                setInvoiceNextNumber(Number(overrideNewValue));
+            } else {
+                setNcNextNumber(Number(overrideNewValue));
+            }
+            setOverrideModalOpen(false);
+            showToast({
+                type: 'success',
+                message: data?.exceedsAuthorizedRange
+                    ? `Consecutivo actualizado a ${expectedPrefix}-${overrideNewValue} (advertencia: supera el rango DIAN ${rangeTo}).`
+                    : `Consecutivo ${expectedPrefix} sincronizado a ${overrideNewValue} con auditoría registrada.`,
+            });
+            fetchData();
+        } catch (err: any) {
+            setOverrideError(err?.message || 'Error al sincronizar consecutivo.');
+        } finally {
+            setOverrideSaving(false);
+        }
+    };
+
     // Save Configuration Settings in app_settings (COM-29)
     const handleSaveConfiguration = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -5262,8 +5394,11 @@ export default function BillingDashboard() {
                     }, { onConflict: 'key' });
             }
 
+            setPersistedInvoicePrefix(invoicePrefix.trim().toUpperCase() || 'FV');
+            setPersistedNcPrefix(ncPrefix.trim().toUpperCase() || 'DMC');
             showToast({ type: 'success', message: '¡Configuración fiscal y secuencias guardadas con éxito!' });
             fetchData();
+            fetchSequenceOverrideInfo();
         } catch (err: any) {
             console.error('Error saving config:', err);
             showToast({ type: 'error', message: `Error al guardar configuración: ${err.message}` });
@@ -9006,7 +9141,19 @@ export default function BillingDashboard() {
                                     />
                                 </div>
                                 <div>
-                                    <label style={labelStyle}>Próximo Consecutivo Factura (Solo lectura • Motor BD)</label>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                        <label style={labelStyle}>Próximo Consecutivo Factura (Solo lectura • Motor BD)</label>
+                                        {hasConfigAccess && (
+                                            <button
+                                                type="button"
+                                                onClick={() => openSequenceOverrideModal('invoice')}
+                                                title="Sincronizar consecutivo con World Office (con motivo y auditoría)"
+                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.2rem 0.55rem', fontSize: '0.7rem', fontWeight: 800, color: '#0F766E', backgroundColor: '#F0FDFA', border: '1px solid #99F6E4', borderRadius: '6px', cursor: 'pointer', marginBottom: '4px' }}
+                                            >
+                                                <Lock size={12} /> Sincronizar WO
+                                            </button>
+                                        )}
+                                    </div>
                                     <input
                                         type="number"
                                         value={invoiceNextNumber}
@@ -9016,6 +9163,11 @@ export default function BillingDashboard() {
                                         placeholder="Ej: 10003"
                                         required
                                     />
+                                    {sequenceOverrideInfo?.invoice?.lastOverride && (
+                                        <p style={{ margin: '4px 0 0 0', fontSize: '0.68rem', color: '#64748B' }}>
+                                            Último ajuste WO: {sequenceOverrideInfo.invoice.lastOverride.prefix}-{sequenceOverrideInfo.invoice.lastOverride.previousNextNumber} → {sequenceOverrideInfo.invoice.lastOverride.newNextNumber} por {sequenceOverrideInfo.invoice.lastOverride.actorName} ({formatBogotaDate(sequenceOverrideInfo.invoice.lastOverride.createdAt, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}) — “{sequenceOverrideInfo.invoice.lastOverride.reason}”
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label style={labelStyle}>Prefijo Nota Crédito</label>
@@ -9029,7 +9181,19 @@ export default function BillingDashboard() {
                                     />
                                 </div>
                                 <div>
-                                    <label style={labelStyle}>Próximo Consecutivo Nota Crédito (Solo lectura • Motor BD)</label>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                                        <label style={labelStyle}>Próximo Consecutivo Nota Crédito (Solo lectura • Motor BD)</label>
+                                        {hasConfigAccess && (
+                                            <button
+                                                type="button"
+                                                onClick={() => openSequenceOverrideModal('creditNote')}
+                                                title="Sincronizar consecutivo NC con World Office (con motivo y auditoría)"
+                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.2rem 0.55rem', fontSize: '0.7rem', fontWeight: 800, color: '#0F766E', backgroundColor: '#F0FDFA', border: '1px solid #99F6E4', borderRadius: '6px', cursor: 'pointer', marginBottom: '4px' }}
+                                            >
+                                                <Lock size={12} /> Sincronizar WO
+                                            </button>
+                                        )}
+                                    </div>
                                     <input
                                         type="number"
                                         value={ncNextNumber}
@@ -9039,6 +9203,11 @@ export default function BillingDashboard() {
                                         placeholder="Ej: 1"
                                         required
                                     />
+                                    {sequenceOverrideInfo?.creditNote?.lastOverride && (
+                                        <p style={{ margin: '4px 0 0 0', fontSize: '0.68rem', color: '#64748B' }}>
+                                            Último ajuste WO: {sequenceOverrideInfo.creditNote.lastOverride.prefix}-{sequenceOverrideInfo.creditNote.lastOverride.previousNextNumber} → {sequenceOverrideInfo.creditNote.lastOverride.newNextNumber} por {sequenceOverrideInfo.creditNote.lastOverride.actorName} ({formatBogotaDate(sequenceOverrideInfo.creditNote.lastOverride.createdAt, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}) — “{sequenceOverrideInfo.creditNote.lastOverride.reason}”
+                                        </p>
+                                    )}
                                 </div>
                                 <div>
                                     <label style={labelStyle}>Número Resolución DIAN</label>
@@ -11711,6 +11880,133 @@ export default function BillingDashboard() {
                     fetchData();
                 }}
             />
+
+            {overrideModalOpen && (() => {
+                const targetSnap = overrideTarget === 'invoice' ? sequenceOverrideInfo?.invoice : sequenceOverrideInfo?.creditNote;
+                const persistedPref = targetSnap?.persistedPrefix || (overrideTarget === 'invoice' ? persistedInvoicePrefix : persistedNcPrefix);
+                const maxRaw = targetSnap?.maxEmittedRaw ?? 0;
+                const minAllowed = targetSnap?.minAllowed ?? (maxRaw + 1);
+                const currentNext = targetSnap?.currentNextNumber ?? (overrideTarget === 'invoice' ? invoiceNextNumber : ncNextNumber);
+                const parsedNew = Number(overrideNewValue);
+                const isValidInt = Number.isInteger(parsedNew) && parsedNew >= 1;
+                const skippedFromEmitted = isValidInt ? parsedNew - minAllowed : 0;
+                const deltaFromCurrent = isValidInt ? parsedNew - currentNext : 0;
+                const needsLargeJumpConfirm = isValidInt && skippedFromEmitted > 5;
+                const exceedsDiAnRange = overrideTarget === 'invoice' && isValidInt && rangeTo > 0 && parsedNew > rangeTo;
+
+                return (
+                    <div style={{ position: 'fixed', inset: 0, zIndex: 90, backgroundColor: 'rgba(15, 23, 42, 0.55)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                        <div style={{ backgroundColor: '#FFFFFF', borderRadius: '16px', width: '100%', maxWidth: '500px', padding: '1.5rem', boxShadow: '0 20px 40px rgba(15, 23, 42, 0.25)', border: '1px solid #E2E8F0' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                    <Lock size={18} style={{ color: '#0F766E' }} />
+                                    <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: '#0F172A' }}>
+                                        Sincronizar {overrideTarget === 'invoice' ? 'Consecutivo Factura' : 'Consecutivo Nota Crédito'} con World Office
+                                    </h3>
+                                </div>
+                                <button type="button" onClick={() => setOverrideModalOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B' }}>
+                                    <X size={18} />
+                                </button>
+                            </div>
+
+                            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '0.75rem', marginBottom: '1rem', fontSize: '0.74rem' }}>
+                                <div>
+                                    <div style={{ color: '#64748B', fontWeight: 700 }}>Prefijo BD</div>
+                                    <div style={{ color: '#0F172A', fontWeight: 900 }}>{persistedPref}</div>
+                                </div>
+                                <div>
+                                    <div style={{ color: '#64748B', fontWeight: 700 }}>Último Emitido</div>
+                                    <div style={{ color: '#0F172A', fontWeight: 900 }}>{maxRaw > 0 ? `${persistedPref}-${maxRaw}` : 'Ninguno'}</div>
+                                </div>
+                                <div>
+                                    <div style={{ color: '#64748B', fontWeight: 700 }}>Próximo Actual</div>
+                                    <div style={{ color: '#0F766E', fontWeight: 900 }}>{persistedPref}-{currentNext}</div>
+                                </div>
+                            </div>
+
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+                                <div>
+                                    <label style={labelStyle}>Nuevo Próximo Consecutivo (Mínimo: {persistedPref}-{minAllowed})</label>
+                                    <input
+                                        type="number"
+                                        min={minAllowed}
+                                        value={overrideNewValue}
+                                        onChange={(e) => {
+                                            setOverrideNewValue(e.target.value);
+                                            setOverrideError(null);
+                                        }}
+                                        style={{ ...inputStyle, fontWeight: 800 }}
+                                    />
+                                    {isValidInt && parsedNew >= minAllowed && parsedNew !== currentNext && (
+                                        <p style={{ margin: '4px 0 0 0', fontSize: '0.72rem', color: deltaFromCurrent < 0 ? '#0F766E' : '#334155', fontWeight: 700 }}>
+                                            {deltaFromCurrent < 0
+                                                ? `Retroceso de ${Math.abs(deltaFromCurrent)} desde el próximo actual (quedan ${skippedFromEmitted} sin emitir desde ${persistedPref}-${maxRaw}).`
+                                                : `Adelanto de +${deltaFromCurrent} respecto al próximo actual (${skippedFromEmitted} consecutivos saltados desde el último emitido).`}
+                                        </p>
+                                    )}
+                                </div>
+
+                                {exceedsDiAnRange && (
+                                    <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', borderRadius: '8px', padding: '0.65rem', fontSize: '0.73rem', color: '#92400E' }}>
+                                        <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />
+                                        <span>Atención: {persistedPref}-{parsedNew} supera el Rango Autorizado Hasta ({rangeTo}). Verifica tu resolución DIAN vigente.</span>
+                                    </div>
+                                )}
+
+                                {needsLargeJumpConfirm && (
+                                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '0.65rem', fontSize: '0.73rem', color: '#991B1B', cursor: 'pointer', fontWeight: 700 }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={overrideConfirmLargeJump}
+                                            onChange={(e) => setOverrideConfirmLargeJump(e.target.checked)}
+                                            style={{ marginTop: '2px' }}
+                                        />
+                                        <span>Confirmo que estoy saltando {skippedFromEmitted} consecutivos respecto al último emitido en onFRU ({persistedPref}-{maxRaw}) porque ya fueron usados o reservados en World Office.</span>
+                                    </label>
+                                )}
+
+                                <div>
+                                    <label style={labelStyle}>Motivo del Ajuste (Obligatorio, mín. 10 caracteres)</label>
+                                    <textarea
+                                        rows={2}
+                                        value={overrideReason}
+                                        onChange={(e) => {
+                                            setOverrideReason(e.target.value);
+                                            setOverrideError(null);
+                                        }}
+                                        placeholder="Ej: Facturas FV-71023 y FV-71024 emitidas manualmente directo en World Office."
+                                        style={{ ...inputStyle, resize: 'vertical' }}
+                                    />
+                                </div>
+
+                                {overrideError && (
+                                    <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', borderRadius: '8px', padding: '0.6rem 0.75rem', fontSize: '0.75rem', fontWeight: 700 }}>
+                                        {overrideError}
+                                    </div>
+                                )}
+
+                                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '0.25rem' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setOverrideModalOpen(false)}
+                                        style={{ padding: '0.5rem 1rem', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}
+                                    >
+                                        Cancelar
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={overrideSaving || !isValidInt || parsedNew < minAllowed || parsedNew === currentNext || overrideReason.trim().length < 10 || (needsLargeJumpConfirm && !overrideConfirmLargeJump)}
+                                        onClick={handleSubmitSequenceOverride}
+                                        style={{ padding: '0.5rem 1.1rem', borderRadius: '8px', border: 'none', backgroundColor: '#0F766E', color: '#FFFFFF', fontWeight: 800, fontSize: '0.8rem', cursor: overrideSaving ? 'wait' : 'pointer', opacity: (overrideSaving || !isValidInt || parsedNew < minAllowed || parsedNew === currentNext || overrideReason.trim().length < 10 || (needsLargeJumpConfirm && !overrideConfirmLargeJump)) ? 0.5 : 1 }}
+                                    >
+                                        {overrideSaving ? 'Sincronizando...' : 'Confirmar Sincronización'}
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                );
+            })()}
         </main>
     );
 }
