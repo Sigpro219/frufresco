@@ -16,8 +16,11 @@ import {
   Loader2,
   Search,
   X,
+  Printer,
 } from 'lucide-react';
+import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
+import VendorSignaturePad from '@/components/ops/VendorSignaturePad';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
 import { THEME, formatMoney } from '@/lib/adminTheme';
 import { getBogotaDateString, getBogotaDayRangeUtcIso, addBogotaDays } from '@/lib/dateUtils';
@@ -30,6 +33,8 @@ import {
   CashRolloverPolicy,
   CashBudgetStatus,
   evaluateCashBalance,
+  summarizeCashMovementsForBalance,
+  EvaluableCashMovement,
   detectPurchaseAnomalies,
   computeWeeklyMedianPriceByProduct,
   filterLivePurchases,
@@ -400,6 +405,7 @@ export default function CeoProcurementCashTab() {
 
   const [budgets, setBudgets] = useState<CashBudgetRow[]>([]);
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
+  const [cashMovements, setCashMovements] = useState<EvaluableCashMovement[]>([]);
   const [receptionByPurchaseId, setReceptionByPurchaseId] = useState<Record<string, number>>({});
   const [productNameById, setProductNameById] = useState<Record<string, string>>({});
   const [providerTypeById, setProviderTypeById] = useState<Record<string, string>>({});
@@ -407,6 +413,15 @@ export default function CeoProcurementCashTab() {
   const [weeklyMedianByKey, setWeeklyMedianByKey] = useState<Record<string, number>>({});
 
   const [verifyingBudgetId, setVerifyingBudgetId] = useState<string | null>(null);
+  const [arqueoModalTarget, setArqueoModalTarget] = useState<{
+    budgetId: string;
+    buyerId: string;
+    buyerName: string;
+    expectedCashInHand: number;
+  } | null>(null);
+  const [arqueoCountedInput, setArqueoCountedInput] = useState<string>('');
+  const [arqueoVarianceReason, setArqueoVarianceReason] = useState<string>('');
+  const [arqueoSignatureData, setArqueoSignatureData] = useState<string | null>(null);
   const [inlineAmounts, setInlineAmounts] = useState<Record<string, string>>({});
   const [assigningInlineBuyerId, setAssigningInlineBuyerId] = useState<string | null>(null);
 
@@ -538,8 +553,7 @@ export default function CeoProcurementCashTab() {
         let q = supabase
           .from('purchases')
           .select(purchaseCols)
-          .is('voided_at', null)
-          .neq('status', 'rejected');
+          .is('voided_at', null);
         if (dayTaskIds.length > 0 && dayBudgetIds.length > 0) {
           q = q.or(`task_id.in.(${dayTaskIds.join(',')}),budget_id.in.(${dayBudgetIds.join(',')})`);
         } else if (dayTaskIds.length > 0) {
@@ -565,6 +579,15 @@ export default function CeoProcurementCashTab() {
         }
       }
       setPurchases(loadedPurchases);
+
+      // 4a. Gastos operativos & recuperaciones CoQ (cash_movements) del día o cajas activas
+      const { startUtcIso: dayStartIso, endUtcIso: dayEndIso } = getBogotaDayRangeUtcIso(selectedDate);
+      const movRes = await supabase
+        .from('cash_movements')
+        .select('id, type, category, amount, payment_method, budget_id, audit_status')
+        .gte('created_at', dayStartIso)
+        .lte('created_at', dayEndIso);
+      setCashMovements((movRes.data as EvaluableCashMovement[]) || []);
 
       // 4b. Recepciones en báscula (inventory_movements) para detectar desfases de cantidad
       const liveIds = filterLivePurchases(loadedPurchases).map((p) => p.id);
@@ -745,20 +768,64 @@ export default function CeoProcurementCashTab() {
     }
   };
 
-  const handleVerifyClose = async (budgetId: string) => {
-    setVerifyingBudgetId(budgetId);
+  const openArqueoModal = (
+    budgetId: string,
+    buyerId: string,
+    buyerName: string,
+    expectedCashInHand: number,
+    declaredReturnTotal: number
+  ) => {
+    const initialCount = declaredReturnTotal > 0 ? declaredReturnTotal : Math.max(0, expectedCashInHand);
+    setArqueoCountedInput(String(Math.round(initialCount)));
+    setArqueoVarianceReason('');
+    setArqueoSignatureData(null);
+    setArqueoModalTarget({ budgetId, buyerId, buyerName, expectedCashInHand });
+  };
+
+  const handleConfirmArqueoModal = async () => {
+    if (!arqueoModalTarget) return;
+    const verifiedAmount = Number(arqueoCountedInput) || 0;
+    const variance = verifiedAmount - arqueoModalTarget.expectedCashInHand;
+    if (Math.abs(variance) > 0.009 && !arqueoVarianceReason.trim()) {
+      showTempFeedback('Debes ingresar el motivo de la diferencia en el arqueo.');
+      return;
+    }
+
+    setVerifyingBudgetId(arqueoModalTarget.budgetId);
     try {
-      const { data: userRes } = await supabase.auth.getUser();
-      const { error } = await supabase
-        .from('cash_budgets')
-        .update({
-          status: 'closed_verified',
-          closed_verified_at: new Date().toISOString(),
-          closed_verified_by: userRes?.user?.id || null,
-        })
-        .eq('id', budgetId);
+      let closingSigUrl = '';
+      if (arqueoSignatureData) {
+        try {
+          const res = await fetch(arqueoSignatureData);
+          const blob = await res.blob();
+          const path = `arqueo-signatures/${selectedDate}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
+          const { error: upErr } = await supabase.storage.from('vouchers').upload(path, blob, {
+            contentType: 'image/png',
+            upsert: false,
+          });
+          if (!upErr) {
+            const { data: pub } = supabase.storage.from('vouchers').getPublicUrl(path);
+            closingSigUrl = pub?.publicUrl || arqueoSignatureData;
+          } else {
+            closingSigUrl = arqueoSignatureData;
+          }
+        } catch {
+          closingSigUrl = arqueoSignatureData;
+        }
+      }
+
+      const { data, error } = await supabase.rpc('close_cash_budgets_arqueo', {
+        p_buyer_id: arqueoModalTarget.buyerId,
+        p_target_date: selectedDate,
+        p_verified_return_amount: verifiedAmount,
+        p_variance_amount: variance,
+        p_variance_reason: arqueoVarianceReason.trim(),
+        p_closing_signature_url: closingSigUrl,
+      });
       if (error) throw error;
-      showTempFeedback('Cierre de caja verificado y sellado.');
+      const arqNum = (data as any)?.arqueo_voucher_number || 'ARQ';
+      setArqueoModalTarget(null);
+      showTempFeedback(`Cierre de caja verificado y sellado (${arqNum}).`);
       await loadData();
     } catch (err: any) {
       showTempFeedback('Error verificando cierre: ' + (err?.message || err));
@@ -848,11 +915,28 @@ export default function CeoProcurementCashTab() {
     });
 
     return Array.from(ledgerByBuyer.values()).map((entry) => {
+      const buyerBudgetIds = new Set(
+        budgets
+          .filter((b) => {
+            const meta = parseNotesMeta(b.notes);
+            const rawName = b.buyer_name || meta.buyer_name || '';
+            const id = b.buyer_id || meta.buyer_id || (rawName ? `name:${rawName.toLowerCase().trim()}` : 'general');
+            return id === entry.buyerId;
+          })
+          .map((b) => b.id)
+          .filter(Boolean) as string[]
+      );
+      const buyerMovements = cashMovements.filter(
+        (m) => m.budget_id && buyerBudgetIds.has(m.budget_id)
+      );
+      const movSummary = summarizeCashMovementsForBalance(buyerMovements);
       const balance = evaluateCashBalance({
         rolloverIn: entry.rolloverIn,
         delivered: entry.delivered,
         cashSpent: entry.cashSpent,
         creditSpent: entry.creditSpent,
+        cashExpenses: movSummary.cashExpenses,
+        coqRecoveries: movSummary.coqRecoveries,
       });
       const receptionByProduct: Record<string, number> = {};
       entry.purchases.forEach((p) => {
@@ -885,7 +969,7 @@ export default function CeoProcurementCashTab() {
         statusPriority.find((st) => entry.statuses.includes(st)) || entry.statuses[0] || 'pending';
       return { ...entry, balance, anomalies, primaryStatus };
     });
-  }, [budgets, purchases, receptionByPurchaseId, productNameById, refPriceByProduct, weeklyMedianByKey, providerTypeById, policy]);
+  }, [budgets, purchases, cashMovements, receptionByPurchaseId, productNameById, refPriceByProduct, weeklyMedianByKey, providerTypeById, policy]);
 
   const allAnomalies: Array<PurchaseAnomaly & { buyerName: string }> = useMemo(() => {
     const out: Array<PurchaseAnomaly & { buyerName: string }> = [];
@@ -970,6 +1054,44 @@ export default function CeoProcurementCashTab() {
           >
             <RefreshCw size={14} /> Actualizar
           </button>
+          <Link
+            href={`/admin/procurement/equivalents-print?mode=cash-delivery&date=${selectedDate}`}
+            target="_blank"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '0.45rem 0.8rem',
+              borderRadius: '8px',
+              border: `1px solid ${THEME.colors.border}`,
+              backgroundColor: '#ECFDF5',
+              color: '#065F46',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              textDecoration: 'none',
+            }}
+          >
+            <Printer size={14} /> Actas CAJ
+          </Link>
+          <Link
+            href={`/admin/procurement/equivalents-print?mode=cash-arqueo&date=${selectedDate}`}
+            target="_blank"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '0.45rem 0.8rem',
+              borderRadius: '8px',
+              border: `1px solid ${THEME.colors.border}`,
+              backgroundColor: '#EFF6FF',
+              color: '#1D4ED8',
+              fontSize: '0.78rem',
+              fontWeight: 700,
+              textDecoration: 'none',
+            }}
+          >
+            <Printer size={14} /> Arqueos ARQ
+          </Link>
         </div>
       </div>
 
@@ -1372,7 +1494,15 @@ export default function CeoProcurementCashTab() {
                       <button
                         type="button"
                         disabled={verifyingBudgetId === card.pendingCloseBudgetIds[0]}
-                        onClick={() => handleVerifyClose(card.pendingCloseBudgetIds[0])}
+                        onClick={() =>
+                          openArqueoModal(
+                            card.pendingCloseBudgetIds[0],
+                            card.buyerId,
+                            card.buyerName,
+                            card.balance.expectedCashInHand,
+                            card.declaredReturnTotal
+                          )
+                        }
                         style={{
                           padding: '0.45rem 0.7rem',
                           borderRadius: '8px',
@@ -1386,7 +1516,7 @@ export default function CeoProcurementCashTab() {
                       >
                         {verifyingBudgetId === card.pendingCloseBudgetIds[0]
                           ? 'Verificando...'
-                          : 'Verificar Cierre y Sellar'}
+                          : 'Verificar Cierre y Sellar (ARQ)'}
                       </button>
                     )}
 
@@ -1446,6 +1576,130 @@ export default function CeoProcurementCashTab() {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {arqueoModalTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.7)',
+            zIndex: 1100,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '1rem',
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: 'white',
+              borderRadius: '14px',
+              maxWidth: '460px',
+              width: '100%',
+              padding: '1.25rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.8rem',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900 }}>
+                Arqueo Físico y Cierre (ARQ)
+              </h3>
+              <button
+                type="button"
+                onClick={() => setArqueoModalTarget(null)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer' }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div style={{ fontSize: '0.82rem', color: THEME.colors.textSecondary }}>
+              Comprador: <strong>{arqueoModalTarget.buyerName}</strong> · Saldo esperado:{' '}
+              <strong>{formatMoney(arqueoModalTarget.expectedCashInHand)}</strong>
+            </div>
+            <div>
+              <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, marginBottom: '0.25rem' }}>
+                Efectivo físico contado (COP) *
+              </label>
+              <input
+                type="number"
+                value={arqueoCountedInput}
+                onChange={(e) => setArqueoCountedInput(e.target.value)}
+                style={{
+                  width: '100%',
+                  padding: '0.5rem 0.7rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${THEME.colors.border}`,
+                  fontWeight: 800,
+                }}
+              />
+            </div>
+            {Math.abs((Number(arqueoCountedInput) || 0) - arqueoModalTarget.expectedCashInHand) > 0.009 && (
+              <div>
+                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#DC2626', marginBottom: '0.25rem' }}>
+                  Diferencia:{' '}
+                  {formatMoney((Number(arqueoCountedInput) || 0) - arqueoModalTarget.expectedCashInHand)}
+                </div>
+                <input
+                  type="text"
+                  placeholder="Motivo obligatorio de la diferencia *"
+                  value={arqueoVarianceReason}
+                  onChange={(e) => setArqueoVarianceReason(e.target.value)}
+                  style={{
+                    width: '100%',
+                    padding: '0.5rem 0.7rem',
+                    borderRadius: '8px',
+                    border: '1px solid #F59E0B',
+                    fontSize: '0.82rem',
+                  }}
+                />
+              </div>
+            )}
+            <VendorSignaturePad
+              value={arqueoSignatureData}
+              onChange={setArqueoSignatureData}
+              defaultOpen={true}
+              capturedLabel="Firma de arqueo capturada (cambiar)"
+              emptyButtonLabel="Firmar Arqueo ARQ"
+              modalTitle="Firma de Verificación de Arqueo"
+              placeholderLabel="Firma Tesorería / Comprador aquí"
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={() => setArqueoModalTarget(null)}
+                style={{
+                  padding: '0.5rem 0.9rem',
+                  borderRadius: '8px',
+                  border: `1px solid ${THEME.colors.border}`,
+                  backgroundColor: 'white',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={verifyingBudgetId === arqueoModalTarget.budgetId}
+                onClick={handleConfirmArqueoModal}
+                style={{
+                  padding: '0.5rem 1rem',
+                  borderRadius: '8px',
+                  border: 'none',
+                  backgroundColor: '#059669',
+                  color: 'white',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                }}
+              >
+                {verifyingBudgetId === arqueoModalTarget.budgetId ? 'Sellando...' : 'Sellar Arqueo (ARQ)'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -1,7 +1,7 @@
 # 🗺️ Atlas Integral del Sistema & Matriz de Estrellas Rojas (Lean VSM)
 ## Plataforma: onFRU / FruFresco — SCOS (Supply Chain Operating System)
 ## Marco Contractual: Auditado contra SPEC.md (Contrato Normativo Canónico) & TECHNICAL_DEBT.md
-## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo: 2026-12-08 | Cobertura: 100% de los bytes inspeccionados en Mega-Módulo de Pedidos
+## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo: 2026-12-16 (Cobertura OPS 18/18 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · hasta Escenario 641)
 
 > **Vínculo Constitucional con el SDD:**  
 > Este Atlas no redefine el alcance ni prescribe nuevas reglas de negocio. Su función es levantar la radiografía física del 100% de los bytes en disco y auditar el código vivo contra los escenarios estipulados en el [`SPEC.md`](./SPEC.md). Toda discrepancia donde el código no cumpla el contrato o presente cables pelados se etiqueta como **Estrella Roja (Red Tag)** hasta su erradicación.
@@ -480,7 +480,7 @@ flowchart TD
   - **`582-B` (Motor de Riesgo por Camión — "Calculadora Casio"):** [`src/lib/ops/truckRiskEngine.ts`](file:///c:/Projects/frufresco/src/lib/ops/truckRiskEngine.ts) (puro, `$0`, `classifySupplyStage` en 5 etapas + ritmo/holgura por camión desde `picked_at` + responsable exacto), tira visual Andon en Cockpit y test congelado `tests/ops/pickingEngine.cockpit.test.ts`.
   - **`582-C` (Tableros TV `RED-PICK-01..06`):** `isPlazaShortage` en [`usePickingBoardData.ts`](file:///c:/Projects/frufresco/src/hooks/usePickingBoardData.ts) + [`pickingBoardEngine.ts`](file:///c:/Projects/frufresco/src/lib/ops/pickingBoardEngine.ts), cobertura con `unitConversionEngine`, parche optimista `'item-picked'` en `'picking-dual-board-realtime'` (`p95 < 1s`).
 - **Escenario 583 (Torre de Control Andon Inter-Módulos & Web Push por Takt Time de Camión — Fase 2 del 80/20):**
-  - **Estado:** `🟠 Pendiente Fase 2 — Blindado en SPEC` (consume `truckRiskEngine.ts` de `582-B` sin reimplementarlo). Tabla `ops_andon_alerts`, `/api/ops/andon/evaluate`, `opsPush.ts` (Web Push en Compras, Recogida, Recepción y Picking) y `<OpsAndonStrip />` con umbrales `90m / 45m` y cooldown `10m`.
+  - **Estado:** `🟢 Implementado en disco (/api/ops/andon/{active,evaluate,manual,resolve} + /api/ops/push/subscribe)` (consume `truckRiskEngine.ts` de `582-B` sin reimplementarlo). Tabla `ops_andon_alerts`, `/api/ops/andon/evaluate`, `opsPush.ts` (Web Push en Compras, Recogida, Recepción y Picking) y `<OpsAndonStrip />` con umbrales `90m / 45m` y cooldown `10m`.
 - **Escenario 584 (Corte 1 — Saneamiento Rectificación de Muelle & Poda de Precinto Numerado):**
   - **Estado:** `🟢 Implementado en local` — Listo para `/goldfish` Post-Vuelo. Poda de `seal_number` (`SPEC` + `driver/route/[id]`), eliminación de `routes.validated_orders`, query acotada a ventana operativa, cero `crates_count || 10`, protección `picked_quantity`, persistencia previa de faltantes (`total_weight_kg` vía `computeLineWeightKg` + `defect_category_l1/l2`, `imputed_responsible`) antes de reimprimir, [`src/app/api/ops/rectificacion/certify/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/rectificacion/certify/route.ts), [`src/lib/telemetry/serverBlackBox.ts`](file:///c:/Projects/frufresco/src/lib/telemetry/serverBlackBox.ts), cero `alert`/`confirm` y tokens `--ops-*`.
 - **Escenario 585 (Corte 2 — Blindaje de Transporte, POD Real con `VendorSignaturePad` en `delivery-evidence` & Cierre `Escenario 574`):**
@@ -512,3 +512,127 @@ flowchart TD
   - **Estado:** `🟢 Certificado`
   - **Cockpit (`P1-1`, `P1-2`):** Visibilidad parcial (`pickedQuantity/quantity` + `Faltan X`), toasts PQR diferenciados (creada vs previa vigente) y badges/toasts de estado (`SOBREPESO +X`, `OBSERVACIÓN`, `RECHAZO`) en [`usePickingCockpitData.ts`](file:///c:/Projects/frufresco/src/hooks/usePickingCockpitData.ts), [`PickingTrayList.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/components/PickingTrayList.tsx), [`PickingConfirmPanel.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/components/PickingConfirmPanel.tsx) y [`PickingAdjustDrawer.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/components/PickingAdjustDrawer.tsx).
   - **Tablero TV (`P2-4`, `P2-5`, `P2-6`):** Paginación táctil `>= 36px` + `Auto 14s / Pausar` + holgura `.sf-sandbox-badge` en [`PickingKpisView.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/dashboard/components/PickingKpisView.tsx), apilado limpio sin truncar en [`PickingFidsView.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/dashboard/components/PickingFidsView.tsx), reubicación de `andonAlert` en [`dashboard/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/dashboard/page.tsx) y exclusión de `<PQRFloatingWidget />` en [`ClientLayout.tsx`](file:///c:/Projects/frufresco/src/components/ClientLayout.tsx).
+
+---
+
+## Anexo Cartográfico — Radiografía Integral OPS & Transporte (Escenarios 614–641 · Re-auditoría 2026-12-16)
+
+### 1. 📊 Macro-Diagrama E2E OPS & Transporte (VSM Gemba en Vivo)
+
+```mermaid
+flowchart TD
+    PED["Pedidos / Lanzamiento"] -->|"Semáforo Esc. 640: /api/transport/release-status"| PLN["Planeador Rutas (/admin/transport)"]
+    PLN -->|"Optimización VRPTW & Confirmación"| GPS["Telemetría GPS / Baliza (/api/transport/sync-gps, gps-kits, gps-webhook, beacon/token, beacon/verify)"]
+    PED -->|"Demanda Operativa"| CMP["Compras Plaza (/ops/compras)"]
+    CMP -->|"/api/ops/compras/shortage & settle-novelty"| CAJ["Control de Caja (/ops/control-caja)"]
+    CMP -->|"Compras confirmadas"| REC["Recogida Plaza (/ops/recogida · /api/ops/recogida/assign, accept, reassign, operators, display)"]
+    REC -->|"Entrega a Muelle"| RCP["Recepción Ciega (/ops/recepcion) & Supervisor (/ops/recepcion/supervisor)"]
+    RCP -->|"Transformación / Cuarto Proceso"| PRC["Procesados (/ops/procesados)"]
+    RCP -->|"Stock Disponible + Kardex Opción A"| PCK["Picking Cockpit (/ops/picking) & TV (/ops/picking/dashboard)"]
+    PCK -->|"Alertas Takt Time"| AND["Torre Andon & Push (/api/ops/andon/active, evaluate, manual, resolve · /api/ops/push/subscribe)"]
+    RCP -->|"Merma / Cuarentena"| RBX["Caja Roja Intramuros (/api/ops/red-box, metrics, [id]/transition)"]
+    PCK -->|"Opción B / Rechazo"| RBX
+    PCK -->|"Cargue Certificado"| RCT["Rectificación Muelle (/ops/rectificacion · /api/ops/rectificacion/certify)"]
+    RCT -->|"Manifiesto & Odómetro (/api/transport/driver-odometer)"| DRV["Conductor (/ops/driver, route/[id], delivery/[id], route-map/[id])"]
+    DRV -->|"POD / COD / Novedades"| DEV["Devoluciones & Arqueo (/ops/devoluciones · /api/ops/devoluciones/reconcile)"]
+    DEV -->|"Donar / Cuarentena"| RBX
+```
+
+### 2. 📋 Censo Completo de Rutas y APIs Incorporadas (Cierre de Brecha `2026-12-16`)
+
+| Capa | Ruta / Endpoint en Disco | Métodos | Guardia Auth Verificada | Tablas / Persistencia |
+| :--- | :--- | :---: | :--- | :--- |
+| **UI** | `src/app/ops/procesados/page.tsx` (`1.050 L`) | — | Auth OPS cliente | `warehouses`, `products`, `inventory_movements` |
+| **API OPS** | `/api/ops/andon/active` | `GET` | `verifyOpsAndonAccess` | `ops_andon_alerts` |
+| **API OPS** | `/api/ops/andon/manual` | `POST` | `verifyOpsAndonAccess` | `ops_andon_alerts`, `routes`, `products` |
+| **API OPS** | `/api/ops/andon/resolve` | `POST` | `verifyOpsAndonAccess` | `ops_andon_alerts` |
+| **API OPS** | `/api/ops/compras/settle-novelty` | `POST` | `verifyRedBoxStaff` | `provider_novelties` |
+| **API OPS** | `/api/ops/push/subscribe` | `POST` | `verifySessionAndRole` | `push_subscriptions` |
+| **API OPS** | `/api/ops/recogida/accept` | `POST` | `verifySessionAndRole` | `pickup_dispatches` |
+| **API OPS** | `/api/ops/red-box` | `GET`, `POST` | `verifyRedBoxStaff` | `red_box_items`, `products`, `warehouses`, `red_box_transitions`, `inventory_movements` |
+| **API OPS** | `/api/ops/red-box/metrics` | `GET` | `verifyRedBoxStaff` | `red_box_items`, `billing_returns`, `products`, `provider_novelties`, `weight_discrepancies` |
+| **API OPS** | `/api/ops/red-box/[id]/transition` | `POST` | `verifyRedBoxStaff` | `red_box_items`, `red_box_transitions`, `inventory_movements`, `purchases`, `provider_novelties` |
+| **API Transp.** | `/api/transport/driver-odometer` | `POST` | `verifySessionAndPermission` | `fleet_vehicles` |
+| **API Transp.** | `/api/transport/release-status` | `GET` | `verifySessionAndPermission` | `orders`, `app_settings` |
+| **API Transp.** | `/api/transport/sync-gps` | `GET`, `POST` | `verifySessionAndPermission` | `fleet_vehicles`, `vehicle_gps_logs` |
+| **API Transp.** | `/api/transport/beacon/token` | `POST` | `verifySessionAndPermission` | `routes`, `fleet_vehicles` |
+| **API Transp.** | `/api/transport/beacon/verify` | `GET` | Token / `x-gps` | `routes` |
+| **API Transp.** | `/api/transport/gps-kits` | `GET`, `POST`, `PATCH`, `DELETE` | `verifySessionAndPermission` | `fleet_vehicles`, `portable_gps_kits` |
+| **API Transp.** | `/api/transport/gps-webhook` | `POST` | `WEBHOOK_SECRET` / `x-gps` | `fleet_vehicles`, `vehicle_gps_logs` |
+| **API Transp.** | `/api/transport/kpis` | `GET` | `verifySessionAndPermission` | `routes` |
+| **API Transp.** | `/api/transport/vehicles` | `POST` | `verifySessionAndPermission` | `fleet_vehicles`, `maintenance_schedules`, `portable_gps_kits` |
+
+### 3. 🧭 Bitácora Topológica Escenarios `614`–`641`
+
+- **Caja Roja & Calidad (`Escenarios 614, 618, 619, 620`):** Motor intramuros Kardex Opción A (`red_box_items`, `red_box_transitions`), descongelamiento UI (`RED_BOX_UI_FROZEN = false`), endpoints `/api/ops/red-box`, `/api/ops/red-box/metrics`, `/api/ops/red-box/[id]/transition` y liquidación `/api/ops/compras/settle-novelty` con `provider_novelties.notes`.
+- **Rectificación, Conductor & Devoluciones (`Escenarios 615, 616, 617, 623`):** Progreso y RCA fiel en `/ops/rectificacion`, modo solo-lectura post-certificación, puente real Driver → `billing_returns` con Kardex 1x Opción A en `/api/ops/devoluciones/reconcile`, pre-marcado de cargue certificado en `/ops/driver` y escalamiento ampliado en `/ops/devoluciones`.
+- **Balance Diario, Compras & Hardening E2E (`Escenarios 621, 622, 624`):** Paridad nocturna Col G/K en Balance Diario, blindaje de caja en `/ops/compras`, lock en `/ops/picking`, FIDS post-despacho y cierre P1 post-QA E2E (`2026-12-14`).
+- **Paridad Sábana & Blindaje Transporte Producción (`Escenarios 625-OPS, 626-OPS, 640`):** Paridad sábana impresa en `/ops/picking`, resiliencia `sync-gps`, `/api/transport/driver-odometer` (`.ilike('plate')`), firma/POD/COD en `/ops/driver/delivery/[id]` y semáforo `/api/transport/release-status` integrado en `RoutePlanner.tsx`.
+- **Comercial, Inventarios & Storefront (`Escenarios 625–639, 641`):** Unificación Camino 2, ingesta correos hasta 20 MB, desacople `Vta. Adicional`, motor `massBalanceEngine.ts`, acta inmutable de cierre, Split A/B, reimpresión obligatoria, blindaje Enter global, semáforo Pre-Corte F10 y **`Escenario 641`** (ranking semanal real 7 días en `src/lib/data.ts` + auto-expiración `resolveEffectiveStoreStatus` en `src/lib/colombianHolidays.ts`).
+
+### 4. 🚨 Tablero de Estrellas Rojas Abiertas (`2026-12-16`)
+
+| Tag ID | Dominio | Ubicación / Entorno | Hallazgo | Prioridad | Estado |
+| :--- | :---: | :--- | :--- | :---: | :---: |
+| **RED-OPS-SIZE-01** | Procesados | `src/app/ops/procesados/page.tsx` | Archivo de `1.050` líneas (supera umbral `<= 600 L` de refactor modular) | 🟡 P3 Higiene | Abierto |
+| **RED-OPS-DOC-01** | Contrato | `SPEC.md` (`L22807/23180`, `L22829/23202`, `L22855/22908`) | Numeración repetida en `Escenario 625`, `626` y `628` por sesiones paralelas | 🟡 P3 Doc | Abierto |
+| **RED-OPS-ENV-01** | Producción | Supabase Prod (`profiles`) | `0` cuentas activas con rol `CONDUCTOR` (`ops.driver`) antes de encender ruta digital | 🟠 P2 Operativa | Abierto |
+| **RED-OPS-ENV-02** | Infra | `frufresco-sandbox.vercel.app` | Nube Sandbox aún en despliegue manual antiguo (`1ac275f`, 3 dic) frente a Prod (`fdfab2ba`) | 🟡 P3 Infra | Abierto |
+
+### 5. 🏁 Certificación Pericial de Cobertura (`2026-12-16`)
+
+- **Pantallas OPS (`src/app/ops/**`):** **18 / 18 (100%)**
+- **Endpoints `/api/ops/*`:** **18 / 18 (100% mapeados, 100% autenticados)**
+- **Endpoints `/api/transport/*`:** **15 / 15 (100% mapeados, 100% autenticados)**
+- **Último escenario vinculado:** **`Escenario 641`** ([`SPEC.md`](./SPEC.md))
+- **Dictamen Cartográfico:** `🟢 ATLAS OPS & TRANSPORTE SINCRONIZADO AL 100% EN DISCO`
+
+---
+
+## Anexo Cartográfico — Módulo de Compras, Tesorería & Puentes Financieros (D4 / `/admin/procurement/*` ↔ OPS — Escenario 643)
+
+### 1. 📊 Diagrama de Flujo Financiero & Documental (Producto = Costo | No-Producto = Gasto)
+
+```mermaid
+flowchart LR
+    CAJ_E["Tesorería Entrega Efectivo (cash_budgets)"] -->|"Acta CAJ-XXXXX + Firma Comprador"| CMP["/ops/compras (Producto = Costo)"]
+    CAJ_E -->|"Saldo Compartido"| GST["/ops/gastos (No-Producto = Gasto · PUC 523550)"]
+    CMP -->|"Contado + Firma Proveedor / Crédito"| RCP["/ops/recepcion (Báscula net_received_root_qty)"]
+    RCP -->|"Novedades / CoQ"| RBX["Caja Roja & settle-novelty (coq_recovery)"]
+    CMP -->|"Contado / Crédito"| MESA["/admin/procurement (Mesa de Liquidación & Causación)"]
+    GST -->|"Contado / Crédito"| MESA
+    RCP -->|"Triple Conciliación"| MESA
+    RBX -->|"Deducciones CoQ"| MESA
+    MESA -->|"RPC emit_procurement_settlement_batch (DSI / EQ)"| WO["Exportador WorldOffice 45-Col (FC/DSI/EQ)"]
+    MESA -->|"Media Carta 2xHoja"| PRT["/admin/procurement/equivalents-print"]
+    CAJ_E -->|"Cierre Físico RPC close_cash_budgets_arqueo"| ARQ["/ops/control-caja (Acta ARQ-XXXXX)"]
+    ARQ -->|"Comprobante Arqueo"| PRT
+```
+
+### 2. 📋 Rutas, APIs, RPCs y Tablas Vinculadas (`Escenario 643`)
+
+| Capa | Ruta / Artefacto | Función / Propósito | Persistencia / RPC |
+| :--- | :--- | :--- | :--- |
+| **UI Admin** | `src/app/admin/procurement/page.tsx` | Mesa de Liquidación & Causación (Espejo Facturación: Productos, Servicios/Gastos, Historial Lotes) | `purchases`, `cash_movements`, `inventory_movements`, `provider_novelties`, `emit_procurement_settlement_batch` |
+| **UI Admin** | `src/app/admin/procurement/treasury/page.tsx` | Tesorería Compras & Control de Efectivo (`CeoProcurementCashTab` consolidado) | `cash_budgets`, `purchases`, `cash_movements`, `close_cash_budgets_arqueo` |
+| **UI Admin** | `src/app/admin/procurement/equivalents-print/page.tsx` | Impresión Media Carta (2 por hoja Carta): `equivalents`, `cash-delivery` (`CAJ`), `cash-arqueo` (`ARQ`) | `procurement_settlement_documents`, `cash_budgets`, `DirectPdfSaveButton` |
+| **UI OPS** | `src/app/ops/gastos/page.tsx` | Captura móvil de gastos operativos (No-Producto = Gasto, PUC `523550`, vehículo opcional, foto `vouchers`) | `cash_movements`, `fleet_vehicles`, `providers`, `cash_budgets` |
+| **UI OPS** | `src/app/ops/compras/page.tsx` | Plaza: firma proveedor siempre visible por defecto + aceptación `CAJ-XXXXX` + guard sobregiro | `purchases`, `assign_cash_budget_voucher`, `provider_novelties` |
+| **UI OPS** | `src/app/ops/control-caja/page.tsx` | Arqueo físico de caja menor con firma, diferencia obligatoria y acta `ARQ-XXXXX` | `close_cash_budgets_arqueo`, `cash_budgets`, `cash_movements` |
+| **Lib** | `src/lib/procurement/worldOfficeProcurementExport.ts` | Motor independiente 45 cols (`Encab + Movim.Inven LOTES`, `FC/DSI/EQ`, `#accounting_id`, TZ Bogotá) | `app_settings` (`procurement_wo_*`) |
+| **Lib** | `src/lib/procurement/doubleEntryCashEngine.ts` | Ecuación canónica Partida Doble (sin doble resta `[COQ_ESCALADO]`, incluye gastos y `coq_recovery`) | — |
+| **API OPS** | `src/app/api/ops/compras/settle-novelty/route.ts` | Liquidación CoQ (`resolved = true`) + ingreso automático `coq_recovery` en caja abierta | `provider_novelties`, `cash_movements`, `cash_budgets` |
+
+### 3. 🚨 Registro de Estrellas Rojas de Compras (`RED-CMP-01..09`)
+
+| Tag ID | Hallazgo | Estado |
+| :--- | :--- | :---: |
+| **RED-CMP-01** | Bug P0 `is_resolved` vs `resolved` en `/api/ops/compras/settle-novelty` | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-02** | Doble resta potencial `[COQ_ESCALADO]` entre `CeoProcurementCashTab` y `doubleEntryCashEngine` | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-03** | `cash_movements` ausente de ecuación de balance y bloqueado por RLS a roles OPS | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-04** | Cierre legado `/ops/control-caja` (`status='closed'`, `closed_at` inexistente, N× duplicación) | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-05** | Exportador obsoleto 50 cols en `/admin/procurement/export` exponiendo `SKU` y omitiendo Crédito | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-06** | Falta de RBAC explícito en `/ops/layout.tsx` para `/ops/gastos` | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-07** | `guard_cash_budget_buyer_update()` permitía mutaciones amplias sin blindar `closed_verified` | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-08** | Firma del proveedor colapsada por defecto en `/ops/compras` | ✅ Resuelto (`Escenario 643`) |
+| **RED-CMP-09** | Falta de cable conectado para pagos bancarios de CxP (`ap_payment_status = 'external_wo'`) | 🔌 Cable Pelado Documentado (`Escenario 643`) |

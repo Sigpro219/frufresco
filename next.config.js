@@ -22,6 +22,9 @@ const nextConfig = {
   experimental: {
     optimizePackageImports: ['lucide-react', 'date-fns'],
   },
+  outputFileTracingIncludes: {
+    '/api/admin/system-copilot': ['./src/generated/functional-kb.json'],
+  },
   env: {
     NEXT_PUBLIC_BUILD_TIME: new Date().toISOString(),
   },

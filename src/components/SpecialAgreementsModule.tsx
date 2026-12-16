@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react';
 import Image from 'next/image';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 import {
@@ -17,6 +18,8 @@ import {
     type BranchAgreementException,
 } from '@/lib/commercial/agreementConflictGuard';
 import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
+import { PostCutoffExceptionModal } from '@/components/admin/commercial/PostCutoffExceptionModal';
+import { consumeSystemExceptionClient } from '@/lib/audit/exceptionClient';
 import { STRUCTURAL_QUOTE_TO_MODEL } from '@/lib/commercial/specialAgreementLinks';
 
 const formatCompactMoney = (num: number): string => {
@@ -2052,16 +2055,16 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             }));
 
             if (postCutoffConfirmed) {
-                try {
-                    const { data: authData } = await supabase.auth.getUser();
-                    await supabase.from('audit_logs').insert({
-                        user_id: authData?.user?.id || null,
-                        action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
-                        details: `Camino 2 ("${currentMeta.name}") consagrado con vigencia desde ${modalStartDate} a las ${effectiveEval.formattedTime} para ${finalClientIds.length} clientes/sedes.`
-                    });
-                } catch (auditErr) {
-                    console.warn('Advertencia registrando auditoría post-1PM:', auditErr);
-                }
+                await logAuditEventClient({
+                    action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
+                    module: 'COMMERCIAL',
+                    details: {
+                        summary: `Camino 2 ("${currentMeta.name}") consagrado con vigencia desde ${modalStartDate} a las ${effectiveEval.formattedTime} para ${finalClientIds.length} clientes/sedes.`,
+                        target_summary: currentMeta.name,
+                        start_date: modalStartDate,
+                        affected_count: finalClientIds.length,
+                    },
+                });
             }
 
             await fetchModelsAndRoster();
@@ -2079,24 +2082,49 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
         }
     };
 
+    const [postCutoffModal, setPostCutoffModal] = useState<{
+        isOpen: boolean;
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+        resolve: ((res: { proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }) => void) | null;
+    }>({
+        isOpen: false,
+        targetSummary: '',
+        startDate: '',
+        formattedTime: '',
+        resolve: null,
+    });
+    const requestPostCutoffException = (params: {
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+    }) =>
+        new Promise<{ proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }>((resolve) => {
+            setPostCutoffModal({ isOpen: true, ...params, resolve });
+        });
+
     const handleConfirmConsagration = async () => {
         const finalClientIds = Array.from(new Set(selectedClientIdsForRun));
-        const effectiveEval = evaluateAgreementEffectiveWindow(modalStartDate);
+        let effectiveStart = modalStartDate;
+        const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStart);
         let postCutoffConfirmed = false;
+        let approvedExceptionId: string | null = null;
 
         if (effectiveEval.requiresPostCutoffWarning) {
-            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, finalClientIds);
-            const confirmed = window.confirm(
-                buildPostCutoffConfirmMessage({
-                    agreementName: modelsMeta[selectedClient]?.name || selectedClient,
-                    startDate: modalStartDate,
-                    formattedTime: effectiveEval.formattedTime,
-                    openUnbilledOrdersCount: openUnbilledCount,
-                    affectedClientsCount: finalClientIds.length,
-                })
-            );
-            if (!confirmed) return;
-            postCutoffConfirmed = true;
+            const gate = await requestPostCutoffException({
+                targetSummary: modelsMeta[selectedClient]?.name || selectedClient,
+                startDate: effectiveStart,
+                formattedTime: effectiveEval.formattedTime,
+            });
+            if (!gate.proceed) return;
+            if (gate.scheduleTomorrowDate) {
+                effectiveStart = gate.scheduleTomorrowDate;
+                setModalStartDate(gate.scheduleTomorrowDate);
+            } else {
+                approvedExceptionId = gate.exceptionId || null;
+                postCutoffConfirmed = true;
+            }
         }
 
         const currentMeta = modelsMeta[selectedClient];
@@ -2105,20 +2133,33 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             excludeModelId: selectedClient,
         });
 
+        const runWithConsumption = async () => {
+            if (approvedExceptionId) {
+                const consumed = await consumeSystemExceptionClient({
+                    exceptionId: approvedExceptionId,
+                    ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                    targetEntityId: selectedClient,
+                });
+                if (!consumed.ok) {
+                    alert(consumed.error || 'No se pudo validar el permiso especial.');
+                    return;
+                }
+            }
+            await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
+        };
+
         if (conflicts.length > 0) {
             setPathSwitchModal({
                 isOpen: true,
                 targetName: currentMeta?.name || selectedClient,
                 conflicts,
                 branchExceptions,
-                onProceed: async () => {
-                    await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
-                },
+                onProceed: runWithConsumption,
             });
             return;
         }
 
-        await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
+        await runWithConsumption();
     };
 
     // Filtros y Ordenamiento Multidimensional de la Tabla Principal (Desglosa cadenas individuales en Nutresa)
@@ -6047,6 +6088,29 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     const fn = pathSwitchModal.onProceed;
                     setPathSwitchModal({ isOpen: false, targetName: '', conflicts: [], branchExceptions: [], onProceed: null });
                     if (fn) await fn();
+                }}
+            />
+            <PostCutoffExceptionModal
+                isOpen={postCutoffModal.isOpen}
+                targetEntityType="special_agreement"
+                targetEntityId={selectedClient}
+                targetSummary={postCutoffModal.targetSummary}
+                startDate={postCutoffModal.startDate}
+                formattedTime={postCutoffModal.formattedTime}
+                onClose={() => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: false });
+                }}
+                onScheduleTomorrow={(tomorrowDate) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, scheduleTomorrowDate: tomorrowDate });
+                }}
+                onProceedWithException={(exceptionId) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, exceptionId });
                 }}
             />
         </div>

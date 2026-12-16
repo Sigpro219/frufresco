@@ -14,7 +14,8 @@ export type DirectPdfDocKey =
     | 'inventory'
     | 'labels'
     | 'manifest'
-    | 'contingency';
+    | 'contingency'
+    | 'procurement_equivalents';
 
 interface PdfPageSpec {
     orientation: 'portrait' | 'landscape';
@@ -81,6 +82,14 @@ const PDF_PAGE_SPECS: Record<DirectPdfDocKey, PdfPageSpec> = {
         marginXMm: 5,
         marginYMm: 5,
         defaultPrefix: 'Remisiones_Entrega',
+    },
+    procurement_equivalents: {
+        orientation: 'portrait',
+        widthMm: 215.9,
+        heightMm: 279.4,
+        marginXMm: 8,
+        marginYMm: 6,
+        defaultPrefix: 'Documentos_Equivalentes_FruFresco',
     },
 };
 

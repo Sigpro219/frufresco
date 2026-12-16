@@ -110,11 +110,6 @@ const ControlTowerKPIs = dynamic(() => import('@/components/ControlTowerKPIs'), 
     ssr: false
 });
 
-const CeoProcurementCashTab = dynamic(() => import('@/components/transport/CeoProcurementCashTab'), {
-    loading: () => <SubtabSkeleton title="Compras & Caja" />,
-    ssr: false
-});
-
 interface ActiveRoute {
     id: string;
     vehicle_plate: string;
@@ -264,8 +259,8 @@ function LiveFleetMapControls({
     return null;
 }
 
-type TransportTab = 'map' | 'planner' | 'staging' | 'fleet' | 'maintenance' | 'drivers_panel' | 'kpis' | 'crates' | 'procurement_cash';
-const VALID_TABS: TransportTab[] = ['map', 'planner', 'staging', 'fleet', 'maintenance', 'drivers_panel', 'kpis', 'crates', 'procurement_cash'];
+type TransportTab = 'map' | 'planner' | 'staging' | 'fleet' | 'maintenance' | 'drivers_panel' | 'kpis' | 'crates';
+const VALID_TABS: TransportTab[] = ['map', 'planner', 'staging', 'fleet', 'maintenance', 'drivers_panel', 'kpis', 'crates'];
 
 export default function TransportControlTower() {
     const { profile } = useAuth();
@@ -855,8 +850,7 @@ export default function TransportControlTower() {
                             { id: 'drivers_panel', label: 'Conductores', icon: <Users size={14} strokeWidth={2} /> },
                             { id: 'maintenance', label: 'Mantenimiento', icon: <Wrench size={14} strokeWidth={2} /> },
                             { id: 'kpis', label: 'Insights & KPIs', icon: <TrendingUp size={14} strokeWidth={2} /> },
-                            { id: 'crates', label: 'Canastillas', icon: <Package size={14} strokeWidth={2} /> },
-                            { id: 'procurement_cash', label: 'Compras & Caja', icon: <Wallet size={14} strokeWidth={2} /> }
+                            { id: 'crates', label: 'Canastillas', icon: <Package size={14} strokeWidth={2} /> }
                         ].map((tab) => {
                             const isActive = activeTab === tab.id;
                             return (
@@ -1868,8 +1862,6 @@ export default function TransportControlTower() {
                         <ControlTowerKPIs />
                     ) : activeTab === 'maintenance' ? (
                         <MaintenanceManagement readOnly={!canEdit} />
-                    ) : activeTab === 'procurement_cash' ? (
-                        <CeoProcurementCashTab />
                     ) : (
                         /* ── CRATES CONTROL TOWER TAB ── */
                         <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.xl, border: `1px solid ${THEME.colors.border}`, padding: '1.25rem', overflowY: 'auto', maxHeight: 'calc(100vh - 180px)' }}>

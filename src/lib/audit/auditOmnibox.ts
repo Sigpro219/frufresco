@@ -327,6 +327,10 @@ export function buildAuditOrClause(rawToken: string): string {
     ];
 
     for (const variant of searchVariants) {
+        if (/^aud-[0-9a-f]{4,8}$/i.test(variant)) {
+            // AUD-XXXXXXXX short code is matched in-memory via buildLogSearchableText
+            continue;
+        }
         const pattern = `%${variant}%`;
         for (const col of textCols) {
             clauses.push(`${col}.ilike.${pattern}`);
@@ -367,7 +371,10 @@ export function pickPrimaryToken(tokens: string[]): string | null {
  * incluyendo `details`, llaves/valores de `changes` y cadenas traducidas opcionales.
  */
 export function buildLogSearchableText(log: any, extraTexts: string[] = []): string {
+    const shortAud = log?.id ? `AUD-${String(log.id).replace(/-/g, '').slice(0, 8).toUpperCase()}` : '';
     const parts: string[] = [
+        shortAud,
+        String(log?.id || ''),
         String(log?.collaborator_name || ''),
         String(log?.action || ''),
         String(log?.module || ''),
@@ -509,6 +516,7 @@ export interface FetchAuditLogsParams {
     beforeCreatedAt?: string | null;
     excludeIds?: Set<string>;
     selectColumns?: string;
+    includeTechnicalNoise?: boolean;
     getExtraTexts?: (log: any) => string[];
 }
 
@@ -535,6 +543,7 @@ export async function fetchAuditLogsSmart(params: FetchAuditLogsParams): Promise
         beforeCreatedAt = null,
         excludeIds,
         selectColumns = '*',
+        includeTechnicalNoise = false,
         getExtraTexts,
     } = params;
 
@@ -564,6 +573,12 @@ export async function fetchAuditLogsSmart(params: FetchAuditLogsParams): Promise
 
         if (beforeCreatedAt) {
             q = q.lte('created_at', beforeCreatedAt);
+        }
+
+        if (!includeTechnicalNoise && effectiveAction !== 'login' && effectiveAction !== 'logout') {
+            q = q
+                .not('action', 'in', '("LOGIN","LOGOUT","USER_LOGIN","USER_LOGOUT")')
+                .or('details->>key.is.null,details->>key.not.in.("hostinger_imap_sync_state","hostinger_watchdog_status")');
         }
 
         if (effectiveAction === 'create') {
@@ -655,13 +670,17 @@ export async function fetchAuditLogsSmart(params: FetchAuditLogsParams): Promise
         return { rows, hitLimit: rows.length >= sqlLimit };
     };
 
+    const hasAudCodeToken = parsed.orGroups.some((grp) =>
+        grp.some((tok) => /^#?aud-[0-9a-f]{4,8}$/i.test(tok.trim())),
+    );
     const needsClientPostFilter =
         parsed.orGroups.length > 0 ||
         parsed.moduleTag !== null ||
         parsed.actionTag !== null ||
-        effectiveModule === 'CLIENTS';
+        effectiveModule === 'CLIENTS' ||
+        hasAudCodeToken;
 
-    const sqlLimit = needsClientPostFilter ? Math.max(limit * 3, 150) : limit + 1;
+    const sqlLimit = hasAudCodeToken ? Math.max(limit * 10, 500) : needsClientPostFilter ? Math.max(limit * 3, 150) : limit + 1;
 
     const groupsToRun = parsed.orGroups.length > 0 ? parsed.orGroups.slice(0, 4) : [[]];
     const groupResults = await Promise.all(groupsToRun.map((grp) => runGroup(grp, sqlLimit)));

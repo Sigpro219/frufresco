@@ -615,15 +615,6 @@ export default function Navbar() {
                                                             <DollarSign size={15} strokeWidth={1.5} style={dropdownIconStyle} /> {t.navBilling}
                                                         </Link>
                                                     )}
-                                                    {(hasPermission('procurement') || hasPermission('billing')) && (
-                                                        <Link href="/admin/procurement/treasury"
-                                                            onClick={() => setOperationsOpen(false)}
-                                                            style={dropdownLinkStyle}
-                                                            onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#F8FAFC'}
-                                                            onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}>
-                                                            <Wallet size={15} strokeWidth={1.5} style={dropdownIconStyle} /> Tesorería
-                                                        </Link>
-                                                    )}
                                                     {hasPermission('commercial') && (
                                                         <Link href="/admin/commercial"
                                                             onClick={() => setOperationsOpen(false)}
@@ -1217,11 +1208,6 @@ export default function Navbar() {
                             {hasPermission('transport') && (
                                 <Link href="/admin/transport" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
                                     <Truck size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navTransport}
-                                </Link>
-                            )}
-                            {(hasPermission('procurement') || hasPermission('billing')) && (
-                                <Link href="/admin/procurement/treasury" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
-                                    <Wallet size={16} strokeWidth={1.5} color={THEME.colors.primary} /> Tesorería
                                 </Link>
                             )}
                             {hasPermission('commercial') && (

@@ -11,6 +11,9 @@ import {
     cleanupConflictingAgreementsForClients
 } from '@/lib/commercial/agreementConflictGuard';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { evaluateAgreementEffectiveWindow } from '@/lib/commercial/agreementEffectiveGuard';
+import { PostCutoffExceptionModal } from '@/components/admin/commercial/PostCutoffExceptionModal';
+import { consumeSystemExceptionClient } from '@/lib/audit/exceptionClient';
 
 const getBogotaDateStr = (d: Date = new Date()): string => getBogotaDateString(d);
 
@@ -55,6 +58,27 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
         return getBogotaDateStr(d);
     });
     const [presetDays, setPresetDays] = useState<number>(30);
+    const [postCutoffModal, setPostCutoffModal] = useState<{
+        isOpen: boolean;
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+        resolve: ((res: { proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }) => void) | null;
+    }>({
+        isOpen: false,
+        targetSummary: '',
+        startDate: '',
+        formattedTime: '',
+        resolve: null,
+    });
+    const requestPostCutoffException = (params: {
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+    }) =>
+        new Promise<{ proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }>((resolve) => {
+            setPostCutoffModal({ isOpen: true, ...params, resolve });
+        });
 
     const handleOpenApproveModal = (quote: any) => {
         setQuoteToApprove(quote);
@@ -83,6 +107,27 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
             const clientName = quoteToApprove.client_name || quoteToApprove.profiles?.company_name || 'Cliente';
             const snapshotName = `${clientName} - Acuerdo ${day}-${month}-${yr}`;
 
+            let effectiveStartDate = approvalStartDate || getBogotaDateString();
+            const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStartDate);
+            let approvedExceptionId: string | null = null;
+            if (effectiveEval.requiresPostCutoffWarning) {
+                const gate = await requestPostCutoffException({
+                    targetSummary: snapshotName,
+                    startDate: effectiveStartDate,
+                    formattedTime: effectiveEval.formattedTime,
+                });
+                if (!gate.proceed) {
+                    setApproving(false);
+                    return;
+                }
+                if (gate.scheduleTomorrowDate) {
+                    effectiveStartDate = gate.scheduleTomorrowDate;
+                    setApprovalStartDate(gate.scheduleTomorrowDate);
+                } else {
+                    approvedExceptionId = gate.exceptionId || null;
+                }
+            }
+
             // Portero Único de Conflictos + Limpieza Atómica Cross-Canal (Escenario 480)
             if (quoteToApprove.client_id) {
                 const { conflicts } = await checkClientAgreementConflicts(supabase, [quoteToApprove.client_id], { excludeQuoteId: quoteToApprove.id });
@@ -93,12 +138,23 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                 await cleanupConflictingAgreementsForClients(supabase, [quoteToApprove.client_id], { keepQuoteId: quoteToApprove.id });
             }
 
+            if (approvedExceptionId) {
+                const consumed = await consumeSystemExceptionClient({
+                    exceptionId: approvedExceptionId,
+                    ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                    targetEntityId: quoteToApprove.client_id || quoteToApprove.id,
+                });
+                if (!consumed.ok) {
+                    throw new Error(consumed.error || 'No se pudo validar el permiso especial.');
+                }
+            }
+
             const { error: updErr } = await supabase
                 .from('quotes')
                 .update({
                     status: 'agreement',
                     model_snapshot_name: snapshotName,
-                    start_date: approvalStartDate,
+                    start_date: effectiveStartDate,
                     valid_until: approvalValidUntil
                 })
                 .eq('id', quoteToApprove.id);
@@ -1530,6 +1586,29 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                     </div>
                 </div>
             )}
+            <PostCutoffExceptionModal
+                isOpen={postCutoffModal.isOpen}
+                targetEntityType="quote"
+                targetEntityId={quoteToApprove?.client_id || quoteToApprove?.id || null}
+                targetSummary={postCutoffModal.targetSummary}
+                startDate={postCutoffModal.startDate}
+                formattedTime={postCutoffModal.formattedTime}
+                onClose={() => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: false });
+                }}
+                onScheduleTomorrow={(tomorrowDate) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, scheduleTomorrowDate: tomorrowDate });
+                }}
+                onProceedWithException={(exceptionId) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, exceptionId });
+                }}
+            />
         </main>
     );
 }

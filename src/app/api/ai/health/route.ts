@@ -34,6 +34,17 @@ const HEALTH_CACHE_TTL_MS = 60_000;
 let cachedHealthResponse: { data: AiHealthResponse; expiresAt: number } | null = null;
 let inFlightHealthCheck: Promise<{ body: AiHealthResponse; isHealthy: boolean }> | null = null;
 
+/**
+ * Passive snapshot reader for Governance Health Check: never triggers an active LLM ping.
+ */
+export function getCachedAiHealthSnapshot(): { data: AiHealthResponse; isFresh: boolean } | null {
+  if (!cachedHealthResponse) return null;
+  return {
+    data: { ...cachedHealthResponse.data, cached: true },
+    isFresh: Date.now() < cachedHealthResponse.expiresAt,
+  };
+}
+
 function isNonRetryableError(errMsg: string): boolean {
   return (
     errMsg.includes('429') ||

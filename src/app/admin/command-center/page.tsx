@@ -484,7 +484,11 @@ export default function CommandCenter() {
         if (typeof window !== 'undefined') {
             const params = new URLSearchParams(window.location.search);
             const tabParam = params.get('tab');
-            if (tabParam && ['governance', 'helpdesk', 'approvals', 'fleet', 'geofencing', 'audit'].includes(tabParam)) {
+            if (tabParam === 'audit') {
+                router.replace('/admin/audit');
+                return;
+            }
+            if (tabParam && ['governance', 'helpdesk', 'approvals', 'fleet', 'geofencing'].includes(tabParam)) {
                 setActiveTab(tabParam as any);
             }
         }
@@ -500,8 +504,8 @@ export default function CommandCenter() {
     useEffect(() => {
         if (activeTab === 'helpdesk') fetchTickets();
         if (activeTab === 'fleet') fetchTenants();
-        if (activeTab === 'audit') fetchAuditLogsInitial();
-    }, [activeTab, fetchTickets, fetchTenants, fetchAuditLogsInitial, auditRefreshKey]);
+        if (activeTab === 'audit') router.replace('/admin/audit');
+    }, [activeTab, fetchTickets, fetchTenants, router]);
 
     const toggleSelection = (id: string) => {
         setSelectedIds(prev => 
@@ -787,7 +791,13 @@ export default function CommandCenter() {
                         { id: 'fleet', label: 'Flota SaaS', icon: <Activity size={18}/> },
                         { id: 'audit', label: 'Auditoría / Logs', icon: <History size={18}/> }
                     ].map(tab => (
-                        <button key={tab.id} onClick={() => setActiveTab(tab.id as any)} style={{ padding: '12px 24px', backgroundColor: 'transparent', color: activeTab === tab.id ? '#111827' : '#6B7280', border: 'none', borderBottom: activeTab === tab.id ? '3px solid #111827' : '3px solid transparent', fontWeight: '800', fontSize: '0.9rem', cursor: 'pointer', transition: 'all 0.2s', marginBottom: '-1px', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap' }}>
+                        <button key={tab.id} onClick={() => {
+                            if (tab.id === 'audit') {
+                                router.push('/admin/audit');
+                                return;
+                            }
+                            setActiveTab(tab.id as any);
+                        }} style={{ padding: '12px 24px', backgroundColor: 'transparent', color: activeTab === tab.id ? '#111827' : '#6B7280', border: 'none', borderBottom: activeTab === tab.id ? '3px solid #111827' : '3px solid transparent', fontWeight: '800', fontSize: '0.9rem', cursor: 'pointer', transition: 'all 0.2s', marginBottom: '-1px', display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap' }}>
                             {tab.icon} {tab.label}
                         </button>
                     ))}

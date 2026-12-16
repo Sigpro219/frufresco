@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import Toast from '@/components/Toast';
 import { parseLogisticsText, formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
@@ -520,17 +521,21 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
             if (setErr) throw setErr;
 
             // 2. Auditoría de Seguridad
-            try {
-                await supabase.from('audit_logs').insert({
-                    action: 'UPDATE',
-                    table_name: 'products',
+            await logAuditEventClient({
+                action: 'UPDATE_products',
+                module: 'PRODUCTS',
+                details: {
                     record_id: prodId,
-                    old_data: { scarcity_status: 'active' },
-                    new_data: { scarcity_status: 'temp_disabled_scarcity', message: newRecord.message, user: userTag }
-                });
-            } catch (e) {
-                console.log('Audit trail info:', e);
-            }
+                    product_name: selectedScarcityProduct?.name || null,
+                    changes: {
+                        scarcity_status: {
+                            old: 'active',
+                            new: 'temp_disabled_scarcity',
+                        },
+                    },
+                    message: newRecord.message,
+                },
+            });
 
             setScarcityLockedMap(updatedMap);
             setIsScarcityModalOpen(false);
@@ -567,18 +572,20 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
             if (setErr) throw setErr;
 
             // 2. Auditoría de Seguridad
-            const userTag = profile?.contact_name || (profile as any)?.email || 'Comercial';
-            try {
-                await supabase.from('audit_logs').insert({
-                    action: 'UPDATE',
-                    table_name: 'products',
+            await logAuditEventClient({
+                action: 'UPDATE_products',
+                module: 'PRODUCTS',
+                details: {
                     record_id: prodId,
-                    old_data: { scarcity_status: 'temp_disabled_scarcity' },
-                    new_data: { scarcity_status: 'active', user: userTag }
-                });
-            } catch (e) {
-                console.log('Audit trail info:', e);
-            }
+                    product_name: prodName,
+                    changes: {
+                        scarcity_status: {
+                            old: 'temp_disabled_scarcity',
+                            new: 'active',
+                        },
+                    },
+                },
+            });
 
             setScarcityLockedMap(updatedMap);
             if (typeof window !== 'undefined' && (window as any).showToast) {

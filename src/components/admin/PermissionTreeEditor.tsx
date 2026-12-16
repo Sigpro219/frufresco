@@ -66,7 +66,8 @@ export const permissionTree: TreeNode[] = [
               { id: 'admin.dashboard.settings.edit', label: '1.1.5.2 Modificar Reglas de Cutoff', level: 4 }
             ]
           },
-          { id: 'admin.dashboard.audit', label: '1.1.6 Logs de Auditoría de Datos', level: 3 }
+          { id: 'admin.dashboard.audit', label: '1.1.6 Logs de Auditoría de Datos', level: 3 },
+          { id: 'admin.dashboard.governance', label: '1.1.7 Gobernanza del Sistema (Permisos Especiales y Asistente)', level: 3 }
         ]
       },
       {

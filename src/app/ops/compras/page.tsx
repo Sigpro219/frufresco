@@ -51,10 +51,12 @@ import {
   filterLivePurchases,
   buildWeeklyMedianKey,
   computeWeeklyMedianPriceByProduct,
+  summarizeCashMovementsForBalance,
   DEFAULT_CASH_ROLLOVER_POLICY,
   parseAppSettingJson,
   type CashRolloverPolicy,
   type SublistAssignmentMap,
+  type EvaluableCashMovement,
 } from '@/lib/procurement/doubleEntryCashEngine';
 import { 
   BookOpen, 
@@ -371,6 +373,10 @@ export default function ProcurementPage() {
   const [sortMode, setSortMode] = useState<BuyerSortMode>('route');
   const [routeRankMap, setRouteRankMap] = useState<Record<string, number>>({});
   const [cashBudgets, setCashBudgets] = useState<any[]>([]);
+  const [cashMovements, setCashMovements] = useState<EvaluableCashMovement[]>([]);
+  const [buyerAcceptSignatureByBudgetId, setBuyerAcceptSignatureByBudgetId] = useState<
+    Record<string, string | null>
+  >({});
   const [showVoucherPrintModal, setShowVoucherPrintModal] = useState(false);
   const [showMenuSheet, setShowMenuSheet] = useState(false);
   const [showTodayPurchasesSheet, setShowTodayPurchasesSheet] = useState(false);
@@ -999,14 +1005,40 @@ export default function ProcurementPage() {
     }
   };
 
+  const uploadSignatureDataUrlToVouchers = async (dataUrl: string, prefix: string): Promise<string> => {
+    try {
+      const res = await fetch(dataUrl);
+      const blob = await res.blob();
+      const path = `${prefix}/${getBogotaDateString()}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`;
+      const { error } = await supabase.storage.from('vouchers').upload(path, blob, {
+        contentType: 'image/png',
+        upsert: false,
+      });
+      if (error) return dataUrl;
+      const { data: pub } = supabase.storage.from('vouchers').getPublicUrl(path);
+      return pub?.publicUrl || dataUrl;
+    } catch {
+      return dataUrl;
+    }
+  };
+
   const fetchCashBudgets = async (targetDate: string, signal?: AbortSignal) => {
     if (!targetDate) return;
     try {
-      const { data, error } = await supabase
-        .from("cash_budgets")
-        .select("*")
-        .eq("target_date", targetDate)
-        .abortSignal(signal as any);
+      const { startUtcIso, endUtcIso } = getBogotaDayRangeUtcIso(targetDate);
+      const [{ data, error }, movRes] = await Promise.all([
+        supabase
+          .from("cash_budgets")
+          .select("*")
+          .eq("target_date", targetDate)
+          .abortSignal(signal as any),
+        supabase
+          .from("cash_movements")
+          .select("id, type, category, amount, payment_method, budget_id, audit_status")
+          .gte("created_at", startUtcIso)
+          .lte("created_at", endUtcIso)
+          .abortSignal(signal as any),
+      ]);
       if (error) {
         if (isAbortError(error)) return;
         console.warn("Error fetching cash_budgets:", error);
@@ -1014,6 +1046,7 @@ export default function ProcurementPage() {
       }
       if (isMounted.current && !signal?.aborted) {
         setCashBudgets(data || []);
+        setCashMovements((movRes.data as EvaluableCashMovement[]) || []);
       }
     } catch (err) {
       if (isAbortError(err)) return;
@@ -1499,26 +1532,32 @@ export default function ProcurementPage() {
     const parsed = parseBuyerNotes(p.notes);
     if (buyerId) {
       if (parsed.buyer_id) return parsed.buyer_id === buyerId;
-      if (p.budget_id && activeAuthorizedBudgetId) return p.budget_id === activeAuthorizedBudgetId;
+      if (p.budget_id && authorizedBudgets.some((b: any) => String(b.id) === String(p.budget_id))) {
+        return true;
+      }
       return false;
     }
     return true;
   });
 
   const handleAcceptCashBudget = async (budgetId: string) => {
+    const sigData = buyerAcceptSignatureByBudgetId[budgetId] || null;
+    if (!sigData) {
+      showToast("Firma en el recuadro antes de aceptar la caja menor (Acta CAJ).", "error");
+      return;
+    }
     setCashActionLoading(true);
     try {
-      const { error } = await supabase
-        .from("cash_budgets")
-        .update({
-          status: "accepted",
-          accepted_at: new Date().toISOString(),
-          accepted_by: buyerId || null,
-        })
-        .eq("id", budgetId);
+      const sigUrl = await uploadSignatureDataUrlToVouchers(sigData, 'caj-acceptance');
+      const { data, error } = await supabase.rpc('assign_cash_budget_voucher', {
+        p_budget_id: budgetId,
+        p_acceptance_signature_url: sigUrl,
+      });
       if (error) throw error;
+      const voucherNo = (data as any)?.voucher_number || 'CAJ';
+      setBuyerAcceptSignatureByBudgetId((prev) => ({ ...prev, [budgetId]: null }));
       if (selectedDate) await fetchCashBudgets(selectedDate);
-      showToast("Efectivo aceptado. Caja habilitada.", "success");
+      showToast(`Efectivo aceptado (${voucherNo}). Caja habilitada.`, "success");
     } catch (err: any) {
       showToast("Error aceptando efectivo: " + (err?.message || err), "error");
     } finally {
@@ -1667,6 +1706,9 @@ export default function ProcurementPage() {
           novelty_type: 'rejection',
           quantity: purchase.quantity,
           unit: purchase.unit || null,
+          unit_cost: Number(purchase.quantity) > 0 ? Math.round((Number(purchase.totalCost) || 0) / Number(purchase.quantity)) : 0,
+          refund_amount: Number(purchase.totalCost) || 0,
+          settlement_status: 'pending',
           reason: reasonTxt,
           description: 'Efectivo no devuelto por el vendedor; escalado a Tesorería CoQ.',
         });
@@ -1807,9 +1849,17 @@ export default function ProcurementPage() {
     }
   };
 
-  const spentCash = buyerDayPurchases
-    .filter((p: any) => (p.payment_method || 'cash') === 'cash')
-    .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0);
+  const authorizedBudgetIdSet = new Set(authorizedBudgets.map((b: any) => String(b.id)));
+  const buyerMovementSummary = summarizeCashMovementsForBalance(
+    cashMovements.filter((m) => m.budget_id && authorizedBudgetIdSet.has(String(m.budget_id)))
+  );
+
+  const spentCash =
+    buyerDayPurchases
+      .filter((p: any) => (p.payment_method || 'cash') === 'cash')
+      .reduce((sum: number, p: any) => sum + (Number(p.total_cost) || 0), 0) +
+    buyerMovementSummary.cashExpenses -
+    buyerMovementSummary.coqRecoveries;
 
   const creditTotal = buyerDayPurchases
     .filter((p: any) => p.payment_method === 'credit')
@@ -1914,6 +1964,7 @@ export default function ProcurementPage() {
         });
         setFormError("Error creando proveedor: " + err.message);
         setSubmitting(false);
+        submitLockRef.current = false;
         return;
       }
     }
@@ -1939,6 +1990,32 @@ export default function ProcurementPage() {
         ...(calcOrigin ? { calc_origin: calcOrigin } : {}),
       });
 
+      // Resolver firma del proveedor (subida a vouchers o reutilizada del mismo proveedor hoy)
+      const sameDayProviderSig =
+        !vendorSignatureData && providerId
+          ? (taskPurchases.find(
+              (p: any) =>
+                p.provider_id === providerId &&
+                p.voided_at == null &&
+                (p.vendor_signature_url || p.vendor_signature_data)
+            )?.vendor_signature_url ||
+              taskPurchases.find(
+                (p: any) =>
+                  p.provider_id === providerId &&
+                  p.voided_at == null &&
+                  (p.vendor_signature_url || p.vendor_signature_data)
+              )?.vendor_signature_data ||
+              null)
+          : null;
+
+      let resolvedVendorSigUrl: string | null = sameDayProviderSig;
+      if (vendorSignatureData) {
+        resolvedVendorSigUrl = await uploadSignatureDataUrlToVouchers(
+          vendorSignatureData,
+          'vendor-signatures'
+        );
+      }
+
       const { error: pErr } = await supabase.from("purchases").insert({
         task_id: selectedTask.id,
         product_id: selectedTask.product_id,
@@ -1959,6 +2036,7 @@ export default function ProcurementPage() {
         payment_method: paymentMethod,
         notes: notesPayload,
         ...(vendorSignatureData ? { vendor_signature_data: vendorSignatureData } : {}),
+        ...(resolvedVendorSigUrl ? { vendor_signature_url: resolvedVendorSigUrl } : {}),
       });
 
       if (pErr) throw pErr;
@@ -3063,6 +3141,18 @@ export default function ProcurementPage() {
                             <> + arrastre <strong>{formatMoney(Number(pb.rollover_in_amount) || 0)}</strong></>
                           )}
                         </div>
+                        <VendorSignaturePad
+                          value={buyerAcceptSignatureByBudgetId[pb.id] || null}
+                          onChange={(val) =>
+                            setBuyerAcceptSignatureByBudgetId((prev) => ({ ...prev, [pb.id]: val }))
+                          }
+                          disabled={cashActionLoading}
+                          defaultOpen={true}
+                          capturedLabel="Firma de aceptación capturada (cambiar)"
+                          emptyButtonLabel="Firmar Acta CAJ"
+                          modalTitle="Firma del comprador (Acta CAJ)"
+                          placeholderLabel="Firma del comprador aquí"
+                        />
                         <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
                           <button
                             type="button"
@@ -5247,6 +5337,7 @@ export default function ProcurementPage() {
                   value={vendorSignatureData}
                   onChange={setVendorSignatureData}
                   disabled={submitting}
+                  defaultOpen={paymentMethod === 'cash'}
                 />
 
                 {formError && (

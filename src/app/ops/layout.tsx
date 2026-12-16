@@ -20,7 +20,8 @@ import {
   ClipboardCheck,
   Layers,
   RotateCcw,
-  LayoutGrid
+  LayoutGrid,
+  Receipt
 } from 'lucide-react';
 import { OpsWafleDrawer, OpsWafleItem } from '@/components/ops/OpsWafleDrawer';
 
@@ -219,6 +220,9 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         if (pathname.startsWith('/ops/compras') || pathname.startsWith('/ops/control-caja')) {
             return hasPermission('ops.compras') || hasPermission('admin.orders');
         }
+        if (pathname.startsWith('/ops/gastos')) {
+            return hasPermission('ops.gastos');
+        }
         if (pathname.startsWith('/ops/recogida')) {
             return hasPermission('ops.recogida') || hasPermission('admin.orders');
         }
@@ -245,6 +249,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
 
     const isFieldExecutionRoute =
         Boolean(pathname?.startsWith('/ops/compras')) ||
+        Boolean(pathname?.startsWith('/ops/gastos')) ||
         Boolean(pathname?.startsWith('/ops/recogida')) ||
         Boolean(pathname?.startsWith('/ops/recepcion')) ||
         (Boolean(pathname?.startsWith('/ops/picking')) && !Boolean(pathname?.startsWith('/ops/picking/dashboard')));
@@ -262,6 +267,7 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
 
     const wafleItems: OpsWafleItem[] = [
         ...(hasPermission('ops.compras') ? [{ href: withDate('/ops/compras'), icon: ShoppingBag, label: 'COMPRAS' }] : []),
+        ...(hasPermission('ops.gastos') ? [{ href: withDate('/ops/gastos'), icon: Receipt, label: 'GASTOS' }] : []),
         ...(hasPermission('ops.recogida') ? [{ href: withDate('/ops/recogida'), icon: ShoppingCart, label: 'RECOGIDA' }] : []),
         ...(hasPermission('ops.recepcion') ? [{ href: withDate('/ops/recepcion'), icon: Scale, label: 'RECEPCIÓN' }] : []),
         ...((hasPermission('ops.picking') || hasPermission('ops.picking.terminal')) ? [{ href: withDate('/ops/picking'), icon: Package, label: 'ALISTAR' }] : []),

@@ -10,6 +10,7 @@ import {
     ArrowUp, ArrowDown, ArrowUpDown, Sliders
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { QRCodeSVG } from 'qrcode.react';
 import { THEME, formatNumber } from '@/lib/adminTheme';
 import { parseRcaFromRecord } from '@/lib/rcaTaxonomy';
@@ -904,13 +905,15 @@ export default function HRManagement() {
                 .eq('id', user.id);
             if (error) throw error;
             
-            await supabase.from('audit_logs').insert([{
+            await logAuditEventClient({
                 action: 'REGENERATE_QR',
                 module: 'HR',
-                collaborator_id: user.id,
-                collaborator_name: user.contact_name,
-                details: { token: newToken }
-            }]);
+                details: {
+                    target_collaborator_id: user.id,
+                    target_collaborator_name: user.contact_name,
+                    token_updated: true,
+                }
+            });
 
             setPrintingUser({ ...user, qr_token: newToken });
             setConfirmRegenQR(false);

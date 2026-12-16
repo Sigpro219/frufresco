@@ -3,9 +3,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
-import { getBogotaDateString, addBogotaDays } from '@/lib/dateUtils';
+import { getBogotaDateString, addBogotaDays, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { getOperationalTargetDate } from '@/lib/ops/operationalCells';
-import { isActiveCashBudgetStatus } from '@/lib/procurement/doubleEntryCashEngine';
+import { isActiveCashBudgetStatus, summarizeCashMovementsForBalance, EvaluableCashMovement } from '@/lib/procurement/doubleEntryCashEngine';
 import Link from 'next/link';
 import {
   Coins,
@@ -49,6 +49,9 @@ interface BuyerSummary {
   pendingAcceptanceAmount: number;
   cashPurchasesTotal: number;
   creditPurchasesTotal: number;
+  cashExpensesTotal: number;
+  coqRecoveriesTotal: number;
+  arqueoVoucherNumber?: string | null;
   cashPurchasesCount: number;
   vouchers: BuyerVoucher[];
   status: 'active' | 'pending_acceptance' | 'closed' | 'closed_verified' | 'disputed' | 'orphan';
@@ -124,6 +127,8 @@ export default function OpsControlCajaPage() {
 
   // Reconcile inline confirmation & toast (zero window.confirm / alert)
   const [confirmReconcileBuyer, setConfirmReconcileBuyer] = useState<BuyerSummary | null>(null);
+  const [verifiedReturnInput, setVerifiedReturnInput] = useState<string>('');
+  const [varianceReason, setVarianceReason] = useState<string>('');
   const [reconcilingKey, setReconcilingKey] = useState<string | null>(null);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
 
@@ -137,8 +142,9 @@ export default function OpsControlCajaPage() {
     try {
       setLoading(true);
 
-      // 1. Presupuestos de la fecha operativa + Tareas de la misma fecha operativa
-      const [budgetsRes, tasksRes] = await Promise.all([
+      // 1. Presupuestos de la fecha operativa + Tareas de la misma fecha operativa + Movimientos de caja
+      const { startUtcIso: dayStartIso, endUtcIso: dayEndIso } = getBogotaDayRangeUtcIso(selectedDate);
+      const [budgetsRes, tasksRes, movementsRes] = await Promise.all([
         supabase
           .from('cash_budgets')
           .select('*')
@@ -148,10 +154,17 @@ export default function OpsControlCajaPage() {
           .from('procurement_tasks')
           .select('id')
           .eq('delivery_date', selectedDate),
+        supabase
+          .from('cash_movements')
+          .select('id, type, category, amount, payment_method, budget_id, audit_status')
+          .gte('created_at', dayStartIso)
+          .lte('created_at', dayEndIso),
       ]);
 
       if (budgetsRes.error) throw budgetsRes.error;
       if (tasksRes.error) throw tasksRes.error;
+
+      const dayCashMovements = (movementsRes.data as EvaluableCashMovement[]) || [];
 
       const budgets = budgetsRes.data || [];
       const budgetIds = budgets.map((b: any) => b.id).filter(Boolean);
@@ -300,6 +313,14 @@ export default function OpsControlCajaPage() {
           0
         );
 
+        const gBudgetIdSet = new Set(g.budgets.map((b: any) => String(b.id)));
+        const buyerMovements = dayCashMovements.filter(
+          (m) => m.budget_id && gBudgetIdSet.has(String(m.budget_id))
+        );
+        const movSummary = summarizeCashMovementsForBalance(buyerMovements);
+        const arqueoVoucherNumber =
+          g.budgets.find((b: any) => b.arqueo_voucher_number)?.arqueo_voucher_number || null;
+
         let status: BuyerSummary['status'] = 'orphan';
         if (g.budgets.length === 0) {
           status = 'orphan';
@@ -341,6 +362,9 @@ export default function OpsControlCajaPage() {
           pendingAcceptanceAmount,
           cashPurchasesTotal,
           creditPurchasesTotal,
+          cashExpensesTotal: movSummary.cashExpenses,
+          coqRecoveriesTotal: movSummary.coqRecoveries,
+          arqueoVoucherNumber,
           cashPurchasesCount: cashPurchases.length,
           vouchers,
           status,
@@ -379,8 +403,9 @@ export default function OpsControlCajaPage() {
     const withBudget = buyersData.filter((b) => b.budgetIds.length > 0);
     const totalAssigned = buyersData.reduce((acc, b) => acc + b.assignedAmount, 0);
     const totalPendingAcceptance = buyersData.reduce((acc, b) => acc + b.pendingAcceptanceAmount, 0);
-    const totalCashSpent = buyersData.reduce((acc, b) => acc + b.cashPurchasesTotal, 0);
-    const totalReturns = totalAssigned - totalCashSpent;
+    const totalCashSpent = buyersData.reduce((acc, b) => acc + b.cashPurchasesTotal + b.cashExpensesTotal, 0);
+    const totalRecoveries = buyersData.reduce((acc, b) => acc + b.coqRecoveriesTotal, 0);
+    const totalReturns = totalAssigned - totalCashSpent + totalRecoveries;
     const totalReceipts = buyersData.reduce((acc, b) => acc + b.cashPurchasesCount, 0);
     const totalClosed = withBudget.filter(
       (b) => b.status === 'closed' || b.status === 'closed_verified'
@@ -399,32 +424,38 @@ export default function OpsControlCajaPage() {
     };
   }, [buyersData]);
 
+  const openReconcileModal = (b: BuyerSummary) => {
+    const expected = b.assignedAmount - b.cashPurchasesTotal - b.cashExpensesTotal + b.coqRecoveriesTotal;
+    setVerifiedReturnInput(String(Math.max(0, Math.round(expected))));
+    setVarianceReason('');
+    setConfirmReconcileBuyer(b);
+  };
+
   const handleConfirmReconcile = async (b: BuyerSummary) => {
-    if (b.activeBudgetIds.length === 0) return;
-    const expectedReturn = b.assignedAmount - b.cashPurchasesTotal;
+    if (b.activeBudgetIds.length === 0 || !b.buyerId) return;
+    const expectedReturn =
+      b.assignedAmount - b.cashPurchasesTotal - b.cashExpensesTotal + b.coqRecoveriesTotal;
+    const verifiedAmount = Number(verifiedReturnInput) || 0;
+    const variance = verifiedAmount - expectedReturn;
+    if (Math.abs(variance) > 0.009 && !varianceReason.trim()) {
+      showToast('Debes ingresar el motivo de la diferencia en el arqueo.', 'error');
+      return;
+    }
     setReconcilingKey(b.key);
     try {
-      const { error } = await supabase
-        .from('cash_budgets')
-        .update({
-          status: 'closed',
-          declared_return_amount: Math.max(0, expectedReturn),
-          closed_at: new Date().toISOString(),
-          notes: JSON.stringify({
-            buyer_id: b.buyerId,
-            buyer_name: b.buyerName,
-            zone: b.zone,
-            reconciled_at: new Date().toISOString(),
-            reconciled_by: profile?.contact_name || user?.email || 'Jefe de Compras',
-            expected_return: expectedReturn,
-            actual_return: expectedReturn,
-          }),
-        })
-        .in('id', b.activeBudgetIds);
+      const { data, error } = await supabase.rpc('close_cash_budgets_arqueo', {
+        p_buyer_id: b.buyerId,
+        p_target_date: selectedDate,
+        p_verified_return_amount: verifiedAmount,
+        p_variance_amount: variance,
+        p_variance_reason: varianceReason.trim(),
+        p_closing_signature_url: '',
+      });
 
       if (error) throw error;
+      const arqNum = (data as any)?.arqueo_voucher_number || 'ARQ';
       setConfirmReconcileBuyer(null);
-      showToast(`Caja de ${b.buyerName} conciliada correctamente.`, 'success');
+      showToast(`Caja de ${b.buyerName} cerrada y sellada (${arqNum}).`, 'success');
       await loadData();
     } catch (err: any) {
       showToast('Error al conciliar caja: ' + (err?.message || err), 'error');
@@ -626,7 +657,7 @@ export default function OpsControlCajaPage() {
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
             </button>
             <Link
-              href="/admin/transport?tab=procurement_cash"
+              href="/admin/procurement?tab=cash"
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -765,7 +796,7 @@ export default function OpsControlCajaPage() {
               </div>
             </div>
             <Link
-              href="/admin/transport?tab=procurement_cash"
+              href="/admin/procurement?tab=cash"
               style={{
                 padding: '0.45rem 0.85rem',
                 borderRadius: '8px',
@@ -953,14 +984,25 @@ export default function OpsControlCajaPage() {
                             Pendiente caja
                           </span>
                         ) : isClosed ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-primary)', padding: '4px 8px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.12)' }}>
-                            <Check size={14} strokeWidth={3} /> Conciliado
-                          </span>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.74rem', fontWeight: 800, color: 'var(--ops-primary)', padding: '4px 8px', borderRadius: '8px', backgroundColor: 'rgba(16, 185, 129, 0.12)' }}>
+                              <Check size={14} strokeWidth={3} /> {b.arqueoVoucherNumber || 'Conciliado'}
+                            </span>
+                            {b.buyerId && (
+                              <Link
+                                href={`/admin/procurement/equivalents-print?mode=cash-arqueo&date=${selectedDate}&buyerId=${b.buyerId}`}
+                                target="_blank"
+                                style={{ fontSize: '0.72rem', fontWeight: 700, color: '#38BDF8', textDecoration: 'none' }}
+                              >
+                                Imprimir
+                              </Link>
+                            )}
+                          </div>
                         ) : b.activeBudgetIds.length > 0 ? (
                           <button
                             type="button"
                             disabled={reconcilingKey === b.key}
-                            onClick={() => setConfirmReconcileBuyer(b)}
+                            onClick={() => openReconcileModal(b)}
                             style={{
                               padding: '0.42rem 0.8rem',
                               borderRadius: '8px',
@@ -1022,7 +1064,7 @@ export default function OpsControlCajaPage() {
                           {b.activeBudgetIds.length > 0 && !isClosed && (
                             <button
                               type="button"
-                              onClick={() => setConfirmReconcileBuyer(b)}
+                              onClick={() => openReconcileModal(b)}
                               style={{
                                 padding: '4px 10px',
                                 borderRadius: '8px',
@@ -1076,16 +1118,74 @@ export default function OpsControlCajaPage() {
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.6rem' }}>
               <CheckCircle2 size={20} color="#10B981" />
               <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: 900, color: 'var(--ops-text)' }}>
-                Confirmar Recepción Física
+                Arqueo Físico y Cierre (ARQ)
               </h3>
             </div>
-            <p style={{ margin: '0 0 1rem 0', fontSize: '0.84rem', color: 'var(--ops-text-secondary)', lineHeight: 1.45 }}>
-              ¿Confirmas haber recibido{' '}
-              <strong style={{ color: 'var(--ops-text)' }}>
-                {formatMoney(confirmReconcileBuyer.assignedAmount - confirmReconcileBuyer.cashPurchasesTotal)}
-              </strong>{' '}
-              en efectivo de <strong>{confirmReconcileBuyer.buyerName}</strong>?
-            </p>
+            {(() => {
+              const expected =
+                confirmReconcileBuyer.assignedAmount -
+                confirmReconcileBuyer.cashPurchasesTotal -
+                confirmReconcileBuyer.cashExpensesTotal +
+                confirmReconcileBuyer.coqRecoveriesTotal;
+              const counted = Number(verifiedReturnInput) || 0;
+              const diff = counted - expected;
+              return (
+                <>
+                  <p style={{ margin: '0 0 0.75rem 0', fontSize: '0.84rem', color: 'var(--ops-text-secondary)', lineHeight: 1.45 }}>
+                    Comprador: <strong>{confirmReconcileBuyer.buyerName}</strong> · Vueltas esperadas:{' '}
+                    <strong style={{ color: 'var(--ops-text)' }}>{formatMoney(expected)}</strong>
+                    {confirmReconcileBuyer.cashExpensesTotal > 0 && (
+                      <span> (incluye -{formatMoney(confirmReconcileBuyer.cashExpensesTotal)} gastos)</span>
+                    )}
+                    {confirmReconcileBuyer.coqRecoveriesTotal > 0 && (
+                      <span> (incluye +{formatMoney(confirmReconcileBuyer.coqRecoveriesTotal)} recup. CoQ)</span>
+                    )}
+                  </p>
+                  <div style={{ marginBottom: '0.75rem' }}>
+                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: 'var(--ops-text-secondary)', marginBottom: '0.25rem' }}>
+                      Efectivo físico contado (COP) *
+                    </label>
+                    <input
+                      type="number"
+                      value={verifiedReturnInput}
+                      onChange={(e) => setVerifiedReturnInput(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '0.55rem 0.75rem',
+                        borderRadius: '8px',
+                        border: '1px solid var(--ops-border)',
+                        backgroundColor: 'var(--ops-bg)',
+                        color: 'var(--ops-text)',
+                        fontWeight: 800,
+                        fontSize: '0.95rem',
+                      }}
+                    />
+                  </div>
+                  {Math.abs(diff) > 0.009 && (
+                    <div style={{ marginBottom: '0.75rem' }}>
+                      <div style={{ fontSize: '0.78rem', fontWeight: 800, color: diff < 0 ? '#EF4444' : '#F59E0B', marginBottom: '0.3rem' }}>
+                        Diferencia detectada: {diff > 0 ? 'Sobrante' : 'Faltante'} {formatMoney(Math.abs(diff))}
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Motivo obligatorio de la diferencia *"
+                        value={varianceReason}
+                        onChange={(e) => setVarianceReason(e.target.value)}
+                        style={{
+                          width: '100%',
+                          padding: '0.55rem 0.75rem',
+                          borderRadius: '8px',
+                          border: '1px solid #F59E0B',
+                          backgroundColor: 'var(--ops-bg)',
+                          color: 'var(--ops-text)',
+                          fontSize: '0.84rem',
+                        }}
+                      />
+                    </div>
+                  )}
+                </>
+              );
+            })()}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
               <button
                 type="button"

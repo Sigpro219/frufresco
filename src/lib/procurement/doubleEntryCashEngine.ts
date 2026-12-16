@@ -71,25 +71,75 @@ export function filterLivePurchases<T extends { voided_at?: string | null }>(pur
   return (purchases || []).filter((p) => p.voided_at == null);
 }
 
+export interface EvaluableCashMovement {
+  id?: string;
+  type?: string | null;
+  category?: string | null;
+  amount?: number | null;
+  payment_method?: string | null;
+  budget_id?: string | null;
+  audit_status?: string | null;
+}
+
+export function summarizeCashMovementsForBalance(movements: EvaluableCashMovement[]): {
+  cashExpenses: number;
+  creditExpenses: number;
+  coqRecoveries: number;
+} {
+  let cashExpenses = 0;
+  let creditExpenses = 0;
+  let coqRecoveries = 0;
+
+  for (const m of movements || []) {
+    if (!m) continue;
+    if (String(m.audit_status || '').toLowerCase() === 'rejected') continue;
+    const amt = Number(m.amount) || 0;
+    if (amt <= 0) continue;
+    const type = String(m.type || '').toLowerCase();
+    const payMethod = String(m.payment_method || 'cash').toLowerCase();
+    const category = String(m.category || '').toLowerCase();
+
+    if (type === 'expense') {
+      if (payMethod === 'credit') {
+        creditExpenses += amt;
+      } else {
+        cashExpenses += amt;
+      }
+    } else if (type === 'income' && category === 'coq_recovery') {
+      coqRecoveries += amt;
+    }
+  }
+
+  return { cashExpenses, creditExpenses, coqRecoveries };
+}
+
 export function evaluateCashBalance(input: {
   rolloverIn: number;
   delivered: number;
   cashSpent: number;
   creditSpent: number;
+  cashExpenses?: number;
+  coqRecoveries?: number;
 }): {
   totalAvailable: number;
   expectedCashInHand: number;
   creditTotal: number;
+  cashExpenses: number;
+  coqRecoveries: number;
 } {
   const rolloverIn = Number(input.rolloverIn) || 0;
   const delivered = Number(input.delivered) || 0;
   const cashSpent = Number(input.cashSpent) || 0;
   const creditSpent = Number(input.creditSpent) || 0;
+  const cashExpenses = Number(input.cashExpenses) || 0;
+  const coqRecoveries = Number(input.coqRecoveries) || 0;
   const totalAvailable = rolloverIn + delivered;
   return {
     totalAvailable,
-    expectedCashInHand: totalAvailable - cashSpent,
+    expectedCashInHand: totalAvailable - cashSpent - cashExpenses + coqRecoveries,
     creditTotal: creditSpent,
+    cashExpenses,
+    coqRecoveries,
   };
 }
 

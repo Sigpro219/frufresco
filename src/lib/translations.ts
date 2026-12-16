@@ -19,7 +19,7 @@ export const translations = {
     navOrders: "Pedidos",
     navTransport: "Transporte",
     navBilling: "Facturación y Cartera",
-    navProcurement: "Compras",
+    navProcurement: "Compras Bodega",
     navCommercial: "Comercial",
     navHR: "Talento Humano",
     navInventory: "Control de Inventarios",

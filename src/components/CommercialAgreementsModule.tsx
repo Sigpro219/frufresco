@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
+import { logAuditEventClient, logAuditBatchClient } from '@/lib/audit/auditClient';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
 import { getBogotaDateString, addBogotaDays, diffBogotaDays, formatBogotaDate, parseBogotaDate } from '@/lib/dateUtils';
 import {
@@ -16,6 +17,8 @@ import {
     type BranchAgreementException,
 } from '@/lib/commercial/agreementConflictGuard';
 import { AgreementPathSwitchModal } from '@/components/commercial/AgreementPathSwitchModal';
+import { PostCutoffExceptionModal } from '@/components/admin/commercial/PostCutoffExceptionModal';
+import { consumeSystemExceptionClient } from '@/lib/audit/exceptionClient';
 import {
     STRUCTURAL_QUOTE_TO_MODEL,
     isStructuralMasterQuoteId,
@@ -392,7 +395,37 @@ export default function CommercialAgreementsModule() {
             });
         });
     
-    // Details Drawer State
+    const [postCutoffModal, setPostCutoffModal] = useState<{
+        isOpen: boolean;
+        targetEntityType: string;
+        targetEntityId?: string | null;
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+        resolve: ((res: { proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }) => void) | null;
+    }>({
+        isOpen: false,
+        targetEntityType: 'agreement',
+        targetEntityId: null,
+        targetSummary: '',
+        startDate: '',
+        formattedTime: '',
+        resolve: null,
+    });
+    const requestPostCutoffException = (params: {
+        targetEntityType: string;
+        targetEntityId?: string | null;
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+    }) =>
+        new Promise<{ proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }>((resolve) => {
+            setPostCutoffModal({
+                isOpen: true,
+                ...params,
+                resolve,
+            });
+        });
     const [selectedAgreement, setSelectedAgreement] = useState<Agreement | null>(null);
     const [agreementItems, setAgreementItems] = useState<AgreementItem[]>([]);
     const [loadingItems, setLoadingItems] = useState(false);
@@ -874,10 +907,14 @@ export default function CommercialAgreementsModule() {
             }
 
             // 4. Audit log
-            await supabase.from('audit_logs').insert({
-                user_id: user?.id || null,
+            await logAuditEventClient({
                 action: 'UPDATE_shared_agreement_clients',
-                details: `Actualizadas vinculaciones de la lista maestra "${managingSharedAgreement.model_snapshot_name || managingSharedAgreement.client_name}": ${newIds.length} clientes/sucursales asociados.`
+                module: 'COMMERCIAL',
+                details: {
+                    target_summary: managingSharedAgreement.model_snapshot_name || managingSharedAgreement.client_name,
+                    affected_count: newIds.length,
+                    summary: `Actualizadas vinculaciones de la lista maestra "${managingSharedAgreement.model_snapshot_name || managingSharedAgreement.client_name}": ${newIds.length} clientes/sucursales asociados.`
+                }
             });
 
             showToast(`Vinculaciones guardadas con éxito (${newIds.length} clientes/sucursales asociados en cascada)`, 'success');
@@ -1941,11 +1978,9 @@ export default function CommercialAgreementsModule() {
             // 3. Register audit trail in audit_logs (Escenario 521 F11: validar { error } sin silenciar)
             const effectiveJustification = editingJustification.trim() || 'Ajuste periódico de cosecha / mercado';
 
-            const { error: auditErr } = await supabase.from('audit_logs').insert({
+            const okAudit = await logAuditEventClient({
                 action: 'UPDATE_quote_item_price',
                 module: 'COMMERCIAL',
-                collaborator_id: collaboratorId,
-                collaborator_name: collaboratorName,
                 details: {
                     quote_id: selectedAgreement.id,
                     quote_item_id: item.id,
@@ -1960,9 +1995,9 @@ export default function CommercialAgreementsModule() {
                     changed_at: nowIso
                 }
             });
-            if (auditErr) {
-                console.error('Error registrando auditoría UPDATE_quote_item_price:', auditErr);
-                showToast('Precio guardado, pero falló el registro en audit_logs: ' + auditErr.message, 'warning');
+            if (!okAudit) {
+                console.error('Error registrando auditoría UPDATE_quote_item_price');
+                showToast('Precio guardado, pero falló el registro en audit_logs', 'warning');
             }
 
             // Save justification in memory
@@ -2097,10 +2132,16 @@ export default function CommercialAgreementsModule() {
             setItemJustifications(prev => ({ ...prev, ...newJustifications }));
 
             if (auditPayload.length > 0) {
-                const { error: batchAuditErr } = await supabase.from('audit_logs').insert(auditPayload);
-                if (batchAuditErr) {
-                    console.error('Error registrando auditoría en adenda parcial:', batchAuditErr);
-                    showToast('Adenda aplicada, pero falló audit_logs: ' + batchAuditErr.message, 'warning');
+                const okBatch = await logAuditBatchClient(
+                    auditPayload.map((ev: any) => ({
+                        action: ev.action,
+                        module: ev.module || 'COMMERCIAL',
+                        details: ev.details || {}
+                    }))
+                );
+                if (!okBatch) {
+                    console.error('Error registrando auditoría en adenda parcial');
+                    showToast('Adenda aplicada, pero falló audit_logs', 'warning');
                 }
             }
 
@@ -2596,14 +2637,10 @@ export default function CommercialAgreementsModule() {
             fetchAgreementAuditLogs(selectedAgreement.id);
 
             // Audit log
-            const collaboratorName = (profile as any)?.contact_name || user?.email || (profile as any)?.company_name || 'Comercial FruFresco';
-            const collaboratorId = (profile as any)?.collaborator_id || null;
             try {
-                await supabase.from('audit_logs').insert({
+                await logAuditEventClient({
                     action: existingItem ? 'UPDATE_quote_item_price' : 'INSERT_quote_item',
                     module: 'COMMERCIAL',
-                    collaborator_id: collaboratorId,
-                    collaborator_name: collaboratorName,
                     details: {
                         quote_id: selectedAgreement.id,
                         product_id: selectedAddProduct.id,
@@ -3101,31 +3138,36 @@ export default function CommercialAgreementsModule() {
 
             if (targetClients.length === 0) throw new Error('No se encontraron clientes seleccionados');
 
-            // Escenario 521 (F3): Corte operativo 1:00 p.m. COT para vigencias el mismo día (no restrictivo)
-            const effectiveEval = evaluateAgreementEffectiveWindow(startDate || getBogotaDateString());
+            // Escenario 521 (F3) + Escenario 644: Corte operativo 1:00 p.m. COT bloqueante con permiso especial
+            let effectiveStartDate = startDate || getBogotaDateString();
+            const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStartDate);
             let postCutoffConfirmed = false;
+            let approvedExceptionId: string | null = null;
             const targetIds = targetClients.map(c => c.id).filter(Boolean);
             if (effectiveEval.requiresPostCutoffWarning) {
-                const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, targetIds);
                 const label = agreementName.trim() || targetClients[0]?.company_name || 'Nuevo Acuerdo Comercial';
-                const confirmed = window.confirm(
-                    buildPostCutoffConfirmMessage({
-                        agreementName: label,
-                        startDate: startDate || getBogotaDateString(),
-                        formattedTime: effectiveEval.formattedTime,
-                        openUnbilledOrdersCount: openUnbilledCount,
-                        affectedClientsCount: targetIds.length,
-                    })
-                );
-                if (!confirmed) {
+                const gate = await requestPostCutoffException({
+                    targetEntityType: 'agreement',
+                    targetEntityId: targetIds.length === 1 ? targetIds[0] : null,
+                    targetSummary: label,
+                    startDate: effectiveStartDate,
+                    formattedTime: effectiveEval.formattedTime,
+                });
+                if (!gate.proceed) {
                     setSavingAgreement(false);
                     return;
                 }
-                postCutoffConfirmed = true;
+                if (gate.scheduleTomorrowDate) {
+                    effectiveStartDate = gate.scheduleTomorrowDate;
+                    setStartDate(gate.scheduleTomorrowDate);
+                } else {
+                    approvedExceptionId = gate.exceptionId || null;
+                    postCutoffConfirmed = true;
+                }
             }
             
             const numDuration = Math.max(1, Number(durationValue) || 1);
-            const expiry = parseBogotaDate(startDate);
+            const expiry = parseBogotaDate(effectiveStartDate);
             if (durationUnit === 'days') {
                 expiry.setUTCDate(expiry.getUTCDate() + numDuration);
             } else if (durationUnit === 'weeks') {
@@ -3217,6 +3259,17 @@ export default function CommercialAgreementsModule() {
                     if (!confirmed) return;
                 }
 
+                if (approvedExceptionId) {
+                    const consumed = await consumeSystemExceptionClient({
+                        exceptionId: approvedExceptionId,
+                        ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                        targetEntityId: null,
+                    });
+                    if (!consumed.ok) {
+                        throw new Error(consumed.error || 'No se pudo validar el permiso especial.');
+                    }
+                }
+
                 const { data: newQuote, error: insertQErr } = await supabase
                     .from('quotes')
                     .insert({
@@ -3225,7 +3278,7 @@ export default function CommercialAgreementsModule() {
                         model_id: 'd90a91e5-827c-473d-9d4f-3e28c7c91e15', // General Institucional
                         model_snapshot_name: masterName,
                         status: 'agreement',
-                        start_date: startDate || getBogotaDateString(),
+                        start_date: effectiveStartDate,
                         valid_until: calculatedValidUntil,
                         version: 1,
                         subtotal_amount: subtotal,
@@ -3266,10 +3319,15 @@ export default function CommercialAgreementsModule() {
                     keepQuoteId: newQuote.id
                 });
 
-                await supabase.from('audit_logs').insert({
-                    user_id: user?.id || null,
+                await logAuditEventClient({
                     action: 'CREATE_shared_master_agreement',
-                    details: `Lista Maestra "${masterName}" creada con ${itemsTemplate.length} productos y ${selectedClientIds.length} clientes vinculados en cascada.`
+                    module: 'COMMERCIAL',
+                    details: {
+                        target_summary: masterName,
+                        affected_count: selectedClientIds.length,
+                        items_count: itemsTemplate.length,
+                        summary: `Lista Maestra "${masterName}" creada con ${itemsTemplate.length} productos y ${selectedClientIds.length} clientes vinculados en cascada.`
+                    }
                 });
 
                 showToast(`Lista Maestra "${masterName}" activada exitosamente con efecto cascada para ${selectedClientIds.length} clientes (${itemsTemplate.length} SKUs)!`, 'success');
@@ -3286,6 +3344,17 @@ export default function CommercialAgreementsModule() {
                         branchExceptions,
                     });
                     if (!confirmed) return;
+                }
+
+                if (approvedExceptionId) {
+                    const consumed = await consumeSystemExceptionClient({
+                        exceptionId: approvedExceptionId,
+                        ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                        targetEntityId: targetIds.length === 1 ? targetIds[0] : null,
+                    });
+                    if (!consumed.ok) {
+                        throw new Error(consumed.error || 'No se pudo validar el permiso especial.');
+                    }
                 }
 
                 for (const client of targetClients) {
@@ -3306,7 +3375,7 @@ export default function CommercialAgreementsModule() {
                             model_id: 'd90a91e5-827c-473d-9d4f-3e28c7c91e15', // General Institucional
                             model_snapshot_name: clientAgreementName,
                             status: 'agreement',
-                            start_date: startDate || getBogotaDateString(),
+                            start_date: effectiveStartDate,
                             valid_until: calculatedValidUntil,
                             version: 1,
                             subtotal_amount: subtotal,
@@ -3349,10 +3418,15 @@ export default function CommercialAgreementsModule() {
             }
 
             if (postCutoffConfirmed) {
-                await supabase.from('audit_logs').insert({
-                    user_id: user?.id || null,
+                await logAuditEventClient({
                     action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
-                    details: `Camino 3 (Creación): Acuerdo "${agreementName.trim() || targetClients[0]?.company_name || 'Institucional'}" activado con inicio ${startDate || getBogotaDateString()} a las ${effectiveEval.formattedTime} para ${targetIds.length} cliente(s).`
+                    module: 'COMMERCIAL',
+                    details: {
+                        target_summary: agreementName.trim() || targetClients[0]?.company_name || 'Institucional',
+                        affected_count: targetIds.length,
+                        start_date: startDate || getBogotaDateString(),
+                        summary: `Camino 3 (Creación): Acuerdo "${agreementName.trim() || targetClients[0]?.company_name || 'Institucional'}" activado con inicio ${startDate || getBogotaDateString()} a las ${effectiveEval.formattedTime} para ${targetIds.length} cliente(s).`
+                    }
                 });
             }
 
@@ -3520,31 +3594,45 @@ export default function CommercialAgreementsModule() {
     const handleEditSubmit = async () => {
         if (!editingAgreement) return;
 
-        // Escenario 521 (F3): Corte operativo 1:00 p.m. COT para vigencias el mismo día (no restrictivo)
-        const effectiveStart = editStartDate || getBogotaDateString();
+        // Escenario 521 (F3) + Escenario 644: Corte operativo 1:00 p.m. COT bloqueante con permiso especial
+        let effectiveStart = editStartDate || getBogotaDateString();
         const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStart);
         let postCutoffConfirmed = false;
+        let approvedEditExceptionId: string | null = null;
         if (effectiveEval.requiresPostCutoffWarning) {
-            const targetIds = editingAgreement.client_id ? [editingAgreement.client_id] : [];
-            const openUnbilledCount = await countOpenUnbilledOrdersForClients(supabase, targetIds);
             const agLabel = editingAgreement.model_snapshot_name || editingAgreement.profiles?.company_name || editingAgreement.client_name || 'Acuerdo Comercial';
-            const confirmed = window.confirm(
-                buildPostCutoffConfirmMessage({
-                    agreementName: agLabel,
-                    startDate: effectiveStart,
-                    formattedTime: effectiveEval.formattedTime,
-                    openUnbilledOrdersCount: openUnbilledCount,
-                    affectedClientsCount: Math.max(1, targetIds.length),
-                })
-            );
-            if (!confirmed) return;
-            postCutoffConfirmed = true;
+            const gate = await requestPostCutoffException({
+                targetEntityType: 'agreement',
+                targetEntityId: editingAgreement.client_id || editingAgreement.id,
+                targetSummary: agLabel,
+                startDate: effectiveStart,
+                formattedTime: effectiveEval.formattedTime,
+            });
+            if (!gate.proceed) return;
+            if (gate.scheduleTomorrowDate) {
+                effectiveStart = gate.scheduleTomorrowDate;
+                setEditStartDate(gate.scheduleTomorrowDate);
+            } else {
+                approvedEditExceptionId = gate.exceptionId || null;
+                postCutoffConfirmed = true;
+            }
         }
         
+        if (approvedEditExceptionId) {
+            const consumed = await consumeSystemExceptionClient({
+                exceptionId: approvedEditExceptionId,
+                ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                targetEntityId: editingAgreement.client_id || editingAgreement.id,
+            });
+            if (!consumed.ok) {
+                showToast(consumed.error || 'No se pudo validar el permiso especial.', 'error');
+                return;
+            }
+        }
         setEditSaving(true);
         try {
             const numEditDuration = Math.max(1, Number(editDurationValue) || 1);
-            const expiry = parseBogotaDate(editStartDate);
+            const expiry = parseBogotaDate(effectiveStart);
             if (editDurationUnit === 'days') {
                 expiry.setUTCDate(expiry.getUTCDate() + numEditDuration);
             } else if (editDurationUnit === 'weeks') {
@@ -3708,10 +3796,14 @@ export default function CommercialAgreementsModule() {
             }
 
             if (postCutoffConfirmed) {
-                await supabase.from('audit_logs').insert({
-                    user_id: user?.id || null,
+                await logAuditEventClient({
                     action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
-                    details: `Camino 3 (Edición): Acuerdo "${editingAgreement.model_snapshot_name || editingAgreement.client_name || editingAgreement.id}" actualizado con inicio ${effectiveStart} a las ${effectiveEval.formattedTime}.`
+                    module: 'COMMERCIAL',
+                    details: {
+                        target_summary: editingAgreement.model_snapshot_name || editingAgreement.client_name || editingAgreement.id,
+                        start_date: effectiveStart,
+                        summary: `Camino 3 (Edición): Acuerdo "${editingAgreement.model_snapshot_name || editingAgreement.client_name || editingAgreement.id}" actualizado con inicio ${effectiveStart} a las ${effectiveEval.formattedTime}.`
+                    }
                 });
             }
             
@@ -12220,6 +12312,29 @@ export default function CommercialAgreementsModule() {
                     const res = pathSwitchModal.resolve;
                     setPathSwitchModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
                     res?.(true);
+                }}
+            />
+            <PostCutoffExceptionModal
+                isOpen={postCutoffModal.isOpen}
+                targetEntityType={postCutoffModal.targetEntityType}
+                targetEntityId={postCutoffModal.targetEntityId}
+                targetSummary={postCutoffModal.targetSummary}
+                startDate={postCutoffModal.startDate}
+                formattedTime={postCutoffModal.formattedTime}
+                onClose={() => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: false });
+                }}
+                onScheduleTomorrow={(tomorrowDate) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, scheduleTomorrowDate: tomorrowDate });
+                }}
+                onProceedWithException={(exceptionId) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, exceptionId });
                 }}
             />
         </div>

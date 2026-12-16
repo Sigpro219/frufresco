@@ -2,9 +2,13 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import Link from 'next/link';
 import { THEME } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { evaluateAgreementEffectiveWindow, getBogotaHourMinute } from '@/lib/commercial/agreementEffectiveGuard';
+import { PostCutoffExceptionModal } from '@/components/admin/commercial/PostCutoffExceptionModal';
+import { consumeSystemExceptionClient } from '@/lib/audit/exceptionClient';
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import {
@@ -165,8 +169,33 @@ export default function QuoteDetailPage() {
     const [locatingGps, setLocatingGps] = useState(false);
 
     // PARÁMETROS DEL ACUERDO
+    const [agreementStartDate, setAgreementStartDate] = useState(() => {
+        const { hour } = getBogotaHourMinute();
+        return hour >= 13 ? addBogotaDays(getBogotaDateString(), 1) : getBogotaDateString();
+    });
     const [validityDaysPreset, setValidityDaysPreset] = useState<number>(180);
     const [validUntilDate, setValidUntilDate] = useState(() => addBogotaDays(getBogotaDateString(), 180));
+    const [postCutoffModal, setPostCutoffModal] = useState<{
+        isOpen: boolean;
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+        resolve: ((res: { proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }) => void) | null;
+    }>({
+        isOpen: false,
+        targetSummary: '',
+        startDate: '',
+        formattedTime: '',
+        resolve: null,
+    });
+    const requestPostCutoffException = (params: {
+        targetSummary: string;
+        startDate: string;
+        formattedTime: string;
+    }) =>
+        new Promise<{ proceed: boolean; exceptionId?: string | null; scheduleTomorrowDate?: string }>((resolve) => {
+            setPostCutoffModal({ isOpen: true, ...params, resolve });
+        });
 
     // MODAL PARA PEDIDO SPOT PUNTUAL
     const [showSpotOrderModal, setShowSpotOrderModal] = useState(false);
@@ -485,8 +514,11 @@ export default function QuoteDetailPage() {
         }
 
         // Preset inicial pactado (ej. 180 días / 6 meses)
+        const { hour } = getBogotaHourMinute();
+        const defaultStart = hour >= 13 ? addBogotaDays(getBogotaDateString(), 1) : getBogotaDateString();
+        setAgreementStartDate(defaultStart);
         setValidityDaysPreset(30);
-        setValidUntilDate(addBogotaDays(getBogotaDateString(), 30));
+        setValidUntilDate(addBogotaDays(defaultStart, 30));
 
         setShowFormalizeModal(true);
     };
@@ -628,6 +660,27 @@ export default function QuoteDetailPage() {
             const formattedDate = `${d}-${m}-${y.slice(-2)}`;
             const canonicalSnapshotName = `${finalClientName} - Acuerdo ${formattedDate}`;
 
+            let effectiveStartDate = agreementStartDate || getBogotaDateString();
+            const effectiveEval = evaluateAgreementEffectiveWindow(effectiveStartDate);
+            let approvedExceptionId: string | null = null;
+            if (effectiveEval.requiresPostCutoffWarning) {
+                const gate = await requestPostCutoffException({
+                    targetSummary: canonicalSnapshotName,
+                    startDate: effectiveStartDate,
+                    formattedTime: effectiveEval.formattedTime,
+                });
+                if (!gate.proceed) {
+                    setProcessing(false);
+                    return;
+                }
+                if (gate.scheduleTomorrowDate) {
+                    effectiveStartDate = gate.scheduleTomorrowDate;
+                    setAgreementStartDate(gate.scheduleTomorrowDate);
+                } else {
+                    approvedExceptionId = gate.exceptionId || null;
+                }
+            }
+
             // 2.1 Portero Único de Conflictos + Limpieza Atómica Cross-Canal (Escenario 480)
             if (finalClientId) {
                 const { conflicts } = await checkClientAgreementConflicts(supabase, [finalClientId], { excludeQuoteId: quote.id });
@@ -637,6 +690,17 @@ export default function QuoteDetailPage() {
                 await cleanupConflictingAgreementsForClients(supabase, [finalClientId], { keepQuoteId: quote.id });
             }
 
+            if (approvedExceptionId) {
+                const consumed = await consumeSystemExceptionClient({
+                    exceptionId: approvedExceptionId,
+                    ruleCode: 'AGREEMENT_POST_1PM_CUTOFF',
+                    targetEntityId: finalClientId || quote.id,
+                });
+                if (!consumed.ok) {
+                    throw new Error(consumed.error || 'No se pudo validar el permiso especial.');
+                }
+            }
+
             const { error: quoteErr } = await supabase
                 .from('quotes')
                 .update({
@@ -644,7 +708,7 @@ export default function QuoteDetailPage() {
                     client_id: finalClientId,
                     client_name: finalClientName,
                     valid_until: validUntilDate,
-                    start_date: getBogotaDateString(),
+                    start_date: effectiveStartDate,
                     // payment_terms_days stored in profiles & app_settings
                     model_snapshot_name: canonicalSnapshotName,
                     // notes tracked in audit_logs
@@ -655,29 +719,21 @@ export default function QuoteDetailPage() {
             try { await supabase.from('app_settings').upsert({ key: `quote_payment_days:${quote.id}`, value: String(formalForm.payment_days ?? 30), description: `Plazo de pago acuerdo ${quote.quote_number || quote.id}` }); } catch (ptErr) { console.warn(ptErr); }
 
             // 3. Registrar auditoría inmutable
-            try {
-                const { data: authData } = await supabase.auth.getUser();
-                const authUser = authData?.user;
-                await supabase.from('audit_logs').insert({
-                    action: 'ACTIVATE_commercial_agreement',
-                    module: 'COMMERCIAL',
-                    collaborator_id: authUser?.id || null,
-                    collaborator_name: authUser?.email || 'Comercial FruFresco',
-                    details: {
-                        quote_id: quote.id,
-                        quote_number: quote.quote_number,
-                        client_id: finalClientId,
-                        client_name: finalClientName,
-                        valid_until: validUntilDate,
-                        payment_days: formalForm.payment_days,
-                        items_count: items.length,
-                        total_amount: quote.total_amount,
-                        timestamp: new Date().toISOString()
-                    }
-                });
-            } catch (auditErr) {
-                console.warn('Notice: Could not log agreement activation:', auditErr);
-            }
+            await logAuditEventClient({
+                action: 'ACTIVATE_commercial_agreement',
+                module: 'COMMERCIAL',
+                details: {
+                    quote_id: quote.id,
+                    quote_number: quote.quote_number,
+                    client_id: finalClientId,
+                    client_name: finalClientName,
+                    valid_until: validUntilDate,
+                    payment_days: formalForm.payment_days,
+                    items_count: items.length,
+                    total_amount: quote.total_amount,
+                    timestamp: new Date().toISOString()
+                }
+            });
 
             setShowFormalizeModal(false);
             const validityMsg = validityDaysPreset === 180 ? '6 meses' : (validityDaysPreset > 0 ? `${validityDaysPreset} días` : 'el periodo pactado');
@@ -2056,19 +2112,32 @@ export default function QuoteDetailPage() {
                                     ))}
                                 </div>
 
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                    <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#92400E', whiteSpace: 'nowrap' }}>
-                                        Fecha límite exacta:
-                                    </label>
-                                    <input
-                                        type="date"
-                                        value={validUntilDate}
-                                        onChange={e => {
-                                            setValidUntilDate(e.target.value);
-                                            setValidityDaysPreset(0);
-                                        }}
-                                        style={{ padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid #FCD34D', fontWeight: 800, fontSize: '0.82rem', backgroundColor: 'white' }}
-                                    />
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#92400E', whiteSpace: 'nowrap' }}>
+                                            Fecha de inicio:
+                                        </label>
+                                        <input
+                                            type="date"
+                                            value={agreementStartDate}
+                                            onChange={e => setAgreementStartDate(e.target.value)}
+                                            style={{ padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid #FCD34D', fontWeight: 800, fontSize: '0.82rem', backgroundColor: 'white' }}
+                                        />
+                                    </div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#92400E', whiteSpace: 'nowrap' }}>
+                                            Fecha límite exacta:
+                                        </label>
+                                        <input
+                                            type="date"
+                                            value={validUntilDate}
+                                            onChange={e => {
+                                                setValidUntilDate(e.target.value);
+                                                setValidityDaysPreset(0);
+                                            }}
+                                            style={{ padding: '0.45rem 0.75rem', borderRadius: '6px', border: '1px solid #FCD34D', fontWeight: 800, fontSize: '0.82rem', backgroundColor: 'white' }}
+                                        />
+                                    </div>
                                 </div>
                             </div>
 
@@ -2170,6 +2239,29 @@ export default function QuoteDetailPage() {
                     </div>
                 </div>
             )}
+            <PostCutoffExceptionModal
+                isOpen={postCutoffModal.isOpen}
+                targetEntityType="quote"
+                targetEntityId={selectedExistingClient?.id || quote?.client_id || quote?.id || null}
+                targetSummary={postCutoffModal.targetSummary}
+                startDate={postCutoffModal.startDate}
+                formattedTime={postCutoffModal.formattedTime}
+                onClose={() => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: false });
+                }}
+                onScheduleTomorrow={(tomorrowDate) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, scheduleTomorrowDate: tomorrowDate });
+                }}
+                onProceedWithException={(exceptionId) => {
+                    const res = postCutoffModal.resolve;
+                    setPostCutoffModal((prev) => ({ ...prev, isOpen: false, resolve: null }));
+                    if (res) res({ proceed: true, exceptionId });
+                }}
+            />
         </main>
     );
 }

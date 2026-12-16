@@ -7,6 +7,7 @@ interface VendorSignaturePadProps {
   value: string | null;
   onChange: (dataUrl: string | null) => void;
   disabled?: boolean;
+  defaultOpen?: boolean;
   capturedLabel?: string;
   emptyButtonLabel?: string;
   modalTitle?: string;
@@ -17,13 +18,18 @@ export default function VendorSignaturePad({
   value,
   onChange,
   disabled = false,
+  defaultOpen = false,
   capturedLabel = 'Firma vendedor capturada (cambiar)',
   emptyButtonLabel = '+ Firma vendedor (opcional)',
   modalTitle = 'Firma del vendedor en plaza (opcional)',
   placeholderLabel = 'Firma del vendedor aquí',
 }: VendorSignaturePadProps) {
-  const [isOpen, setIsOpen] = useState(false);
+  const [isOpen, setIsOpen] = useState(defaultOpen);
   const [hasStroke, setHasStroke] = useState(false);
+
+  useEffect(() => {
+    setIsOpen(defaultOpen);
+  }, [defaultOpen]);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const drawingRef = useRef(false);
   const movedRef = useRef(false);

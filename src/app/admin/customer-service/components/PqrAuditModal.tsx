@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { formatMoney } from '@/lib/adminTheme';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { filterCaseBillingReturns } from '@/lib/pqrs/caseReturnsFilter';
@@ -3465,10 +3466,10 @@ export default function PqrAuditModal({
                 .eq('id', pqr.id);
             if (reopenErr) throw reopenErr;
 
-            await supabase.from('audit_logs').insert({
+            await logAuditEventClient({
                 action: 'REOPEN_PQR',
+                module: 'PQRS',
                 details: {
-                    module: 'CUSTOMER_SERVICE',
                     pqr_id: pqr.id,
                     order_id: pqr.order_id || null,
                     actor_email: user?.email || null,
