@@ -13,6 +13,7 @@ import {
     Clock,
     Check,
     Eye,
+    Bot,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
@@ -23,9 +24,10 @@ import { GovernanceTooltip } from './GovernanceTooltip';
 
 interface HealthAndAlertsTabProps {
     canManageGovernance: boolean;
+    onInvestigate?: (prompt: string) => void;
 }
 
-export function HealthAndAlertsTab({ canManageGovernance }: HealthAndAlertsTabProps) {
+export function HealthAndAlertsTab({ canManageGovernance, onInvestigate }: HealthAndAlertsTabProps) {
     const [cards, setCards] = useState<IntegrationHealthCard[]>([]);
     const [incidents, setIncidents] = useState<GroupedIncidentItem[]>([]);
     const [loading, setLoading] = useState(true);
@@ -468,9 +470,36 @@ export function HealthAndAlertsTab({ canManageGovernance }: HealthAndAlertsTabPr
                                         Qué hacer: {inc.suggestedAction}
                                     </div>
 
-                                    {canManageGovernance && inc.status !== 'resolved' && (
+                                    {canManageGovernance && (inc.status !== 'resolved' || onInvestigate) && (
                                         <div style={{ display: 'flex', gap: '8px', marginTop: '4px', flexWrap: 'wrap' }}>
-                                            {inc.status === 'open' && (
+                                            {onInvestigate && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                        onInvestigate(
+                                                            `Investiga el código de caso ${inc.traceCode} en el área ${inc.moduleLabel}: ${inc.humanTitle}`
+                                                        )
+                                                    }
+                                                    title="Abrir el Asistente de Investigación para analizar esta alerta"
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '5px',
+                                                        padding: '6px 12px',
+                                                        borderRadius: THEME.radius.sm,
+                                                        border: `1px solid ${THEME.colors.primary}`,
+                                                        backgroundColor: THEME.colors.primaryLight,
+                                                        color: THEME.colors.primary,
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    <Bot size={14} />
+                                                    Investigar
+                                                </button>
+                                            )}
+                                            {inc.status !== 'resolved' && inc.status === 'open' && (
                                                 <button
                                                     type="button"
                                                     disabled={updatingId === inc.id}
@@ -493,27 +522,29 @@ export function HealthAndAlertsTab({ canManageGovernance }: HealthAndAlertsTabPr
                                                     Marcar en revisión
                                                 </button>
                                             )}
-                                            <button
-                                                type="button"
-                                                disabled={updatingId === inc.id}
-                                                onClick={() => handleUpdateIncidentStatus(inc.id, 'resolved')}
-                                                style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '5px',
-                                                    padding: '6px 12px',
-                                                    borderRadius: THEME.radius.sm,
-                                                    border: 'none',
-                                                    backgroundColor: THEME.colors.primary,
-                                                    color: '#FFFFFF',
-                                                    fontSize: '0.78rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                <Check size={14} />
-                                                Marcar resuelto
-                                            </button>
+                                            {inc.status !== 'resolved' && (
+                                                <button
+                                                    type="button"
+                                                    disabled={updatingId === inc.id}
+                                                    onClick={() => handleUpdateIncidentStatus(inc.id, 'resolved')}
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '5px',
+                                                        padding: '6px 12px',
+                                                        borderRadius: THEME.radius.sm,
+                                                        border: 'none',
+                                                        backgroundColor: THEME.colors.primary,
+                                                        color: '#FFFFFF',
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    <Check size={14} />
+                                                    Marcar resuelto
+                                                </button>
+                                            )}
                                         </div>
                                     )}
                                 </div>

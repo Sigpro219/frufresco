@@ -73,7 +73,7 @@ export async function fetchGeminiExtraction(
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json', ...(modelName.includes('2.5-flash') || modelName.includes('flash-latest') ? { thinkingConfig: { thinkingBudget: 0 } } : {}) } }),
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json', ...(!modelName.includes('lite') && (modelName.includes('3.5-flash') || modelName.includes('flash-latest')) ? { thinkingConfig: { thinkingBudget: 0 } } : {}) } }),
         signal: signal
       });
 
@@ -116,7 +116,7 @@ export async function fetchGeminiExtraction(
       operationName: 'order-parser-extraction',
       timeoutMs,
       cascadeOnTimeout: true,
-      cascade: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-flash-latest'],
+      cascade: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'],
     }
   );
 

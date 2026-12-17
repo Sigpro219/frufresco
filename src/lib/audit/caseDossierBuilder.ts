@@ -1,15 +1,167 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { sanitizeAuditDetails, translateAuditLogToHuman, classifyTelemetryIncident } from './governanceEngine';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
+import { addBogotaDays, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 
 const BLACKBOX_ACTIVATION_DATE = '2026-12-07';
 
+function collectSqlErrors(checks: Array<[string, { error?: { message?: string } | null } | null | undefined]>): string[] {
+    const errors: string[] = [];
+    for (const [label, res] of checks) {
+        if (res?.error?.message) {
+            errors.push(`${label}: ${res.error.message}`);
+        }
+    }
+    return errors;
+}
+
+function resolveProfileName(o: any): string | null {
+    const p = Array.isArray(o?.profiles) ? o.profiles[0] : o?.profiles;
+    return p?.company_name || p?.contact_name || null;
+}
+
 export interface CaseDossierResult {
     found: boolean;
-    lookupType: 'order' | 'trace_code' | 'none';
+    lookupType: 'order' | 'trace_code' | 'audit_code' | 'invoice' | 'cut' | 'none';
     summaryLabel: string;
     blackboxNote: string | null;
     dossier: Record<string, any>;
+}
+
+export function extractAuditHexPrefix(raw: string): string | null {
+    const m = String(raw || '').trim().match(/^AUD-([0-9a-f]{8})$/i);
+    return m?.[1] ? m[1].toLowerCase() : null;
+}
+
+export async function resolveAuditCodeDossier(
+    supabaseAdmin: SupabaseClient,
+    auditCode: string
+): Promise<CaseDossierResult> {
+    const hex = extractAuditHexPrefix(auditCode);
+    const normalized = String(auditCode || '').trim().toUpperCase();
+    if (!hex) {
+        return {
+            found: false,
+            lookupType: 'audit_code',
+            summaryLabel: normalized || 'AUD',
+            blackboxNote: `El código "${auditCode}" no tiene formato AUD-XXXXXXXX válido.`,
+            dossier: {},
+        };
+    }
+
+    const minUuid = `${hex}-0000-0000-0000-000000000000`;
+    const maxUuid = `${hex}-ffff-ffff-ffff-ffffffffffff`;
+    const auditRes = await supabaseAdmin
+        .from('audit_logs')
+        .select('id, created_at, action, module, collaborator_id, collaborator_name, details')
+        .gte('id', minUuid)
+        .lte('id', maxUuid)
+        .order('created_at', { ascending: false })
+        .limit(5);
+
+    if (auditRes.error) {
+        return {
+            found: false,
+            lookupType: 'audit_code',
+            summaryLabel: normalized,
+            blackboxNote: `Error SQL al consultar la bitácora (${normalized}): ${auditRes.error.message}`,
+            dossier: { erroresConsulta: [`audit_logs: ${auditRes.error.message}`] },
+        };
+    }
+
+    const rows = auditRes.data;
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) {
+        return {
+            found: false,
+            lookupType: 'audit_code',
+            summaryLabel: normalized,
+            blackboxNote: `No se encontró ningún registro en la bitácora con el código ${normalized}.`,
+            dossier: {},
+        };
+    }
+
+    const translated = translateAuditLogToHuman(row);
+    const rawDetails = (row.details && typeof row.details === 'object' ? row.details : {}) as Record<string, any>;
+    const sanitizedDetails = sanitizeAuditDetails(rawDetails);
+
+    // Pivot to referenced orders if present in audit_logs.details
+    const singleOrderId =
+        typeof rawDetails.order_id === 'string'
+            ? rawDetails.order_id
+            : typeof rawDetails.orderId === 'string'
+            ? rawDetails.orderId
+            : null;
+    const arrayOrderIds: string[] = Array.isArray(rawDetails.order_ids)
+        ? rawDetails.order_ids.filter((x: unknown): x is string => typeof x === 'string').slice(0, 15)
+        : [];
+    const sequenceId =
+        typeof rawDetails.sequence_id === 'number' || (typeof rawDetails.sequence_id === 'string' && /^\d+$/.test(rawDetails.sequence_id))
+            ? Number(rawDetails.sequence_id)
+            : null;
+
+    let relatedOrders: any[] = [];
+    const sqlChecks: Array<[string, { error?: { message?: string } | null } | null | undefined]> = [];
+    if (singleOrderId) {
+        const res = await supabaseAdmin
+            .from('orders')
+            .select('id, created_at, sequence_id, profile_id, status, delivery_date, total, invoice_id, billing_cut_id, profiles(company_name, contact_name)')
+            .eq('id', singleOrderId)
+            .limit(1);
+        sqlChecks.push(['orders', res]);
+        relatedOrders = res.data || [];
+    } else if (arrayOrderIds.length > 0) {
+        const res = await supabaseAdmin
+            .from('orders')
+            .select('id, created_at, sequence_id, profile_id, status, delivery_date, total, invoice_id, billing_cut_id, profiles(company_name, contact_name)')
+            .in('id', arrayOrderIds)
+            .limit(15);
+        sqlChecks.push(['orders', res]);
+        relatedOrders = res.data || [];
+    } else if (sequenceId) {
+        const res = await supabaseAdmin
+            .from('orders')
+            .select('id, created_at, sequence_id, profile_id, status, delivery_date, total, invoice_id, billing_cut_id, profiles(company_name, contact_name)')
+            .eq('sequence_id', sequenceId)
+            .order('created_at', { ascending: false })
+            .limit(3);
+        sqlChecks.push(['orders', res]);
+        relatedOrders = res.data || [];
+    }
+
+    const erroresConsulta = collectSqlErrors(sqlChecks);
+
+    const mappedOrders = relatedOrders.map((o: any) => ({
+        friendlyId: getFriendlyOrderId({ created_at: o.created_at, sequence_id: o.sequence_id }),
+        cliente: resolveProfileName(o),
+        estado: o.status,
+        fechaEntrega: o.delivery_date,
+        total: o.total,
+        facturado: Boolean(o.invoice_id || o.billing_cut_id),
+    }));
+
+    return {
+        found: true,
+        lookupType: 'audit_code',
+        summaryLabel: `Movimiento ${translated.shortCode}`,
+        blackboxNote: erroresConsulta.length > 0 ? `Error al cruzar pedidos: ${erroresConsulta.join(' | ')}` : null,
+        dossier: {
+            movimiento: {
+                codigo: translated.shortCode,
+                fecha: translated.createdAt,
+                prioridad: translated.priorityLabel,
+                responsable: translated.actorName,
+                area: translated.moduleLabel,
+                accion: translated.actionLabel,
+                resumen: translated.narrative,
+                impacto: translated.impactSummary,
+                cambios: translated.changesList,
+                detalles: sanitizedDetails,
+            },
+            pedidosRelacionados: mappedOrders,
+            ...(erroresConsulta.length > 0 ? { erroresConsulta } : {}),
+        },
+    };
 }
 
 function parseOrderSearchRef(rawRef: string): { uuid: string | null; sequenceId: number | null } {
@@ -33,20 +185,193 @@ function parseOrderSearchRef(rawRef: string): { uuid: string | null; sequenceId:
  */
 export async function buildCaseDossier(
     supabaseAdmin: SupabaseClient,
-    params: { orderRef?: string; traceCode?: string }
+    params: { orderRef?: string; traceCode?: string; auditCode?: string; invoiceRef?: string; cutRef?: string }
 ): Promise<CaseDossierResult> {
     const orderRef = String(params.orderRef || '').trim();
     const traceCode = String(params.traceCode || '').trim().toUpperCase();
+    const auditCode = String(params.auditCode || '').trim().toUpperCase();
+    const invoiceRef = String(params.invoiceRef || '').trim().toUpperCase();
+    const cutRef = String(params.cutRef || '').trim();
+
+    // 0. Lookup by AUD-XXXXXXXX (explicit auditCode or passed inside orderRef)
+    const effectiveAuditCode = extractAuditHexPrefix(auditCode)
+        ? auditCode
+        : extractAuditHexPrefix(orderRef)
+        ? orderRef
+        : '';
+    if (effectiveAuditCode) {
+        return resolveAuditCodeDossier(supabaseAdmin, effectiveAuditCode);
+    }
+
+    // 0b. Lookup by invoiceRef (FV-... or DMC-...)
+    const effectiveInvoiceRef =
+        invoiceRef || (/^(FV|DMC)[-_]?\d+/i.test(orderRef) ? orderRef.toUpperCase() : '');
+    if (effectiveInvoiceRef) {
+        const invRes = await supabaseAdmin
+            .from('billing_invoices')
+            .select(
+                'id, invoice_number, invoice_prefix, invoice_number_raw, cut_id, order_id, total_base, payment_status, worldoffice_sync_status, created_at, orders:orders!billing_invoices_order_id_fkey(sequence_id, created_at, profiles(company_name, contact_name))'
+            )
+            .ilike('invoice_number', `%${effectiveInvoiceRef}%`)
+            .order('created_at', { ascending: false })
+            .limit(5);
+
+        if (invRes.error) {
+            return {
+                found: false,
+                lookupType: 'invoice',
+                summaryLabel: effectiveInvoiceRef,
+                blackboxNote: `Error SQL al consultar facturación (${effectiveInvoiceRef}): ${invRes.error.message}`,
+                dossier: { erroresConsulta: [`billing_invoices: ${invRes.error.message}`] },
+            };
+        }
+
+        const inv = Array.isArray(invRes.data) ? invRes.data[0] : null;
+        if (!inv) {
+            return {
+                found: false,
+                lookupType: 'invoice',
+                summaryLabel: effectiveInvoiceRef,
+                blackboxNote: `No se encontró ninguna factura o nota crédito con referencia "${effectiveInvoiceRef}".`,
+                dossier: {},
+            };
+        }
+
+        const [cutRes, returnsRes, orderRes] = await Promise.all([
+            inv.cut_id
+                ? supabaseAdmin
+                      .from('billing_cuts')
+                      .select('id, cut_number, status, created_at')
+                      .eq('id', inv.cut_id)
+                      .maybeSingle()
+                : Promise.resolve({ data: null, error: null }),
+            inv.order_id
+                ? supabaseAdmin
+                      .from('billing_returns')
+                      .select('id, created_at, status, source, calculated_amount, quantity_returned, credit_note_number, reason, notes')
+                      .eq('order_id', inv.order_id)
+                : Promise.resolve({ data: [], error: null }),
+            inv.order_id
+                ? supabaseAdmin
+                      .from('orders')
+                      .select('id, created_at, sequence_id, profile_id, status, delivery_date, total, profiles(company_name, contact_name)')
+                      .eq('id', inv.order_id)
+                      .maybeSingle()
+                : Promise.resolve({ data: null, error: null }),
+        ]);
+
+        const erroresConsulta = collectSqlErrors([
+            ['billing_cuts', cutRes],
+            ['billing_returns', returnsRes],
+            ['orders', orderRes],
+        ]);
+
+        return {
+            found: true,
+            lookupType: 'invoice',
+            summaryLabel: `Documento ${inv.invoice_number}`,
+            blackboxNote: erroresConsulta.length > 0 ? `Errores parciales de consulta: ${erroresConsulta.join(' | ')}` : null,
+            dossier: sanitizeAuditDetails({
+                documentoFacturacion: inv,
+                corteAsociado: cutRes.data || null,
+                pedidoAsociado: orderRes.data
+                    ? {
+                          ...orderRes.data,
+                          friendlyId: getFriendlyOrderId({
+                              created_at: orderRes.data.created_at,
+                              sequence_id: orderRes.data.sequence_id,
+                          }),
+                      }
+                    : null,
+                devoluciones: returnsRes.data || [],
+                ...(erroresConsulta.length > 0 ? { erroresConsulta } : {}),
+            }),
+        };
+    }
+
+    // 0c. Lookup by billing cut reference
+    if (cutRef) {
+        const numMatch = cutRef.match(/^(?:#|corte\s*#?\s*)?(\d+)$/i);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cutRef);
+        if (!numMatch && !isUuid) {
+            return {
+                found: false,
+                lookupType: 'cut',
+                summaryLabel: `Corte ${cutRef}`,
+                blackboxNote: `La referencia "${cutRef}" no corresponde a un número de corte válido.`,
+                dossier: {},
+            };
+        }
+
+        const cutQ = supabaseAdmin
+            .from('billing_cuts')
+            .select('id, cut_number, status, created_at')
+            .order('created_at', { ascending: false })
+            .limit(1);
+        const cutRes = numMatch ? await cutQ.eq('cut_number', Number(numMatch[1])) : await cutQ.eq('id', cutRef);
+        if (cutRes.error) {
+            return {
+                found: false,
+                lookupType: 'cut',
+                summaryLabel: `Corte ${cutRef}`,
+                blackboxNote: `Error SQL al consultar corte "${cutRef}": ${cutRes.error.message}`,
+                dossier: { erroresConsulta: [`billing_cuts: ${cutRes.error.message}`] },
+            };
+        }
+
+        const cut = Array.isArray(cutRes.data) ? cutRes.data[0] : null;
+        if (!cut) {
+            return {
+                found: false,
+                lookupType: 'cut',
+                summaryLabel: `Corte ${cutRef}`,
+                blackboxNote: `No se encontró el corte de facturación "${cutRef}".`,
+                dossier: {},
+            };
+        }
+        const cutInvRes = await supabaseAdmin
+            .from('billing_invoices')
+            .select(
+                'id, invoice_number, total_base, payment_status, worldoffice_sync_status, orders:orders!billing_invoices_order_id_fkey(sequence_id, created_at, profiles(company_name, contact_name))'
+            )
+            .eq('cut_id', cut.id)
+            .limit(30);
+
+        const erroresConsulta = collectSqlErrors([['billing_invoices', cutInvRes]]);
+
+        return {
+            found: true,
+            lookupType: 'cut',
+            summaryLabel: `Corte #${cut.cut_number}`,
+            blackboxNote: erroresConsulta.length > 0 ? `Errores parciales de consulta: ${erroresConsulta.join(' | ')}` : null,
+            dossier: sanitizeAuditDetails({
+                corte: cut,
+                cantidadDocumentos: (cutInvRes.data || []).length,
+                documentosMuestra: cutInvRes.data || [],
+                ...(erroresConsulta.length > 0 ? { erroresConsulta } : {}),
+            }),
+        };
+    }
 
     // 1. Lookup by traceCode (GF-XXXX) if provided without orderRef
     if (!orderRef && traceCode) {
-        const { data: telemetryRows } = await supabaseAdmin
+        const telRes = await supabaseAdmin
             .from('system_telemetry_errors')
             .select('id, created_at, source, severity, module, route, error_message, status, metadata')
             .order('created_at', { ascending: false })
             .limit(200);
 
-        const matched = (telemetryRows || []).filter((r) => {
+        if (telRes.error) {
+            return {
+                found: false,
+                lookupType: 'trace_code',
+                summaryLabel: traceCode,
+                blackboxNote: `Error SQL al consultar alertas (${traceCode}): ${telRes.error.message}`,
+                dossier: { erroresConsulta: [`system_telemetry_errors: ${telRes.error.message}`] },
+            };
+        }
+
+        const matched = (telRes.data || []).filter((r) => {
             const tc = String(r?.metadata?.traceCode || '').toUpperCase();
             const fallbackTc = `GF-${String(r.id || '').replace(/-/g, '').slice(0, 4).toUpperCase()}`;
             return tc === traceCode || fallbackTc === traceCode;
@@ -91,21 +416,56 @@ export async function buildCaseDossier(
 
     // 2. Locate order across all history (no 90-day limit)
     const parsedRef = parseOrderSearchRef(orderRef);
-    let orderQuery = supabaseAdmin
-        .from('orders')
-        .select(
-            'id, created_at, sequence_id, client_id, client_name, status, delivery_date, subtotal, total, total_weight_kg, billing_cut_id, invoice_id, logistics_data, admin_notes, cancellation_reason'
-        );
+    let orderRes: { data: any[] | null; error: { message?: string } | null };
+    const orderSelect =
+        'id, created_at, sequence_id, profile_id, status, delivery_date, subtotal, total, total_weight_kg, billing_cut_id, invoice_id, logistics_data, admin_notes, profiles(company_name, contact_name)';
 
     if (parsedRef.uuid) {
-        orderQuery = orderQuery.eq('id', parsedRef.uuid);
+        orderRes = await supabaseAdmin.from('orders').select(orderSelect).eq('id', parsedRef.uuid);
     } else if (parsedRef.sequenceId) {
-        orderQuery = orderQuery.eq('sequence_id', parsedRef.sequenceId).order('created_at', { ascending: false }).limit(3);
+        orderRes = await supabaseAdmin
+            .from('orders')
+            .select(orderSelect)
+            .eq('sequence_id', parsedRef.sequenceId)
+            .order('created_at', { ascending: false })
+            .limit(3);
     } else {
-        orderQuery = orderQuery.ilike('client_name', `%${orderRef}%`).order('created_at', { ascending: false }).limit(1);
+        const cleanTerm = orderRef.replace(/[,()*%]/g, '').trim();
+        if (!cleanTerm) {
+            orderRes = { data: [], error: null };
+        } else {
+            const profRes = await supabaseAdmin
+                .from('profiles')
+                .select('id')
+                .or(`company_name.ilike.%${cleanTerm}%,contact_name.ilike.%${cleanTerm}%`)
+                .limit(10);
+            if (profRes.error) {
+                orderRes = { data: null, error: profRes.error };
+            } else {
+                const matchedIds = (profRes.data || []).map((p: any) => p.id).filter(Boolean);
+                orderRes =
+                    matchedIds.length > 0
+                        ? await supabaseAdmin
+                              .from('orders')
+                              .select(orderSelect)
+                              .in('profile_id', matchedIds)
+                              .order('created_at', { ascending: false })
+                              .limit(1)
+                        : { data: [], error: null };
+            }
+        }
+    }
+    if (orderRes.error) {
+        return {
+            found: false,
+            lookupType: 'order',
+            summaryLabel: orderRef,
+            blackboxNote: `Error SQL al consultar pedidos ("${orderRef}"): ${orderRes.error.message}`,
+            dossier: { erroresConsulta: [`orders: ${orderRes.error.message}`] },
+        };
     }
 
-    const { data: orderRows } = await orderQuery;
+    const orderRows = orderRes.data;
     const order = Array.isArray(orderRows) ? orderRows[0] : null;
 
     if (!order) {
@@ -119,7 +479,11 @@ export async function buildCaseDossier(
     }
 
     const friendlyId = getFriendlyOrderId({ created_at: order.created_at, sequence_id: order.sequence_id });
-    const orderCreatedDate = String(order.created_at || '').slice(0, 10);
+    const orderCreatedDate = order.created_at ? getBogotaDateString(order.created_at) : '';
+    const auditWindowStartUtc = orderCreatedDate
+        ? getBogotaDayRangeUtcIso(addBogotaDays(orderCreatedDate, -7)).startUtcIso
+        : getBogotaDayRangeUtcIso(addBogotaDays(getBogotaDateString(), -30)).startUtcIso;
+    const blackboxStartUtc = getBogotaDayRangeUtcIso(BLACKBOX_ACTIVATION_DATE).startUtcIso;
     const blackboxNote =
         orderCreatedDate && orderCreatedDate < BLACKBOX_ACTIVATION_DATE
             ? `Nota honesta: este pedido es del ${orderCreatedDate}, anterior a la activación de la Caja Negra de errores (${BLACKBOX_ACTIVATION_DATE}), por lo que podrían no existir registros de fallos técnicos de esa fecha.`
@@ -142,93 +506,106 @@ export async function buildCaseDossier(
     ] = await Promise.all([
         supabaseAdmin
             .from('order_items')
-            .select('id, product_id, product_name, quantity, unit_price, total_price, unit, weight_kg')
+            .select('id, product_id, quantity, unit_price, unit, variant_label, nickname, products(name, accounting_id, weight_kg)')
             .eq('order_id', order.id),
-        supabaseAdmin
-            .from('order_drafts')
-            .select('id, created_at, status, source, delivery_date, processed_order_id')
-            .eq('processed_order_id', order.id),
+        order.profile_id
+            ? supabaseAdmin
+                  .from('order_drafts')
+                  .select('id, profile_id, client_detected_name, source_email, email_subject, status, created_at')
+                  .eq('profile_id', order.profile_id)
+                  .order('created_at', { ascending: false })
+                  .limit(5)
+            : Promise.resolve({ data: [], error: null }),
         supabaseAdmin
             .from('audit_logs')
             .select('id, created_at, action, module, collaborator_name, details')
+            .gte('created_at', auditWindowStartUtc)
             .or(`details->>order_id.eq.${order.id},details->>sequence_id.eq.${order.sequence_id || 0}`)
-            .order('created_at', { ascending: true })
+            .order('created_at', { ascending: false })
             .limit(40),
         supabaseAdmin
             .from('order_audit_logs')
-            .select('id, created_at, action, actor_name, details')
+            .select('id, order_id, action, old_data, new_data, created_at')
             .eq('order_id', order.id)
             .order('created_at', { ascending: true })
             .limit(40),
         supabaseAdmin
             .from('route_stops')
-            .select('id, route_id, stop_order, status, arrival_time, departure_time')
+            .select('id, route_id, sequence_number, status, completion_time')
             .eq('order_id', order.id),
         supabaseAdmin
             .from('delivery_events')
-            .select('id, created_at, event_type, notes, reason')
+            .select('id, stop_id, order_id, created_at, event_type, description, evidence_url, metadata')
             .eq('order_id', order.id)
             .order('created_at', { ascending: true }),
         supabaseAdmin
             .from('customer_service_pqrs')
-            .select('id, created_at, status, category, resolution_type, reason, resolved_at')
+            .select('id, created_at, type, category, subject, description, status, priority, resolved_at, resolution_notes')
             .eq('order_id', order.id),
         supabaseAdmin
             .from('billing_returns')
-            .select('id, created_at, status, return_type, total_amount, reason')
+            .select('id, created_at, status, source, calculated_amount, quantity_returned, credit_note_number, reason, notes')
             .eq('order_id', order.id),
         supabaseAdmin
             .from('red_box_items')
-            .select('id, created_at, status, reason, resolution_notes')
+            .select('id, created_at, status, reason, notes')
             .eq('order_id', order.id),
-        order.client_id
+        order.profile_id
             ? supabaseAdmin
                   .from('quotes')
                   .select('id, quote_number, status, start_date, valid_until, model_snapshot_name, created_at')
-                  .eq('client_id', order.client_id)
+                  .eq('client_id', order.profile_id)
                   .order('created_at', { ascending: false })
                   .limit(5)
-            : Promise.resolve({ data: [] }),
-        order.client_id
+            : Promise.resolve({ data: [], error: null }),
+        order.profile_id
             ? supabaseAdmin
                   .from('special_agreement_model_clients')
                   .select('model_id, special_agreement_models(id, name)')
-                  .eq('client_id', order.client_id)
-            : Promise.resolve({ data: [] }),
+                  .eq('client_id', order.profile_id)
+            : Promise.resolve({ data: [], error: null }),
         supabaseAdmin
             .from('system_telemetry_errors')
             .select('id, created_at, severity, module, error_message, status, metadata')
-            .gte('created_at', BLACKBOX_ACTIVATION_DATE)
+            .gte('created_at', blackboxStartUtc)
             .order('created_at', { ascending: false })
             .limit(20),
     ]);
 
     const routeIds = Array.from(new Set((routeStopsRes.data || []).map((s: any) => s.route_id).filter(Boolean)));
     const redBoxIds = Array.from(new Set((redBoxRes.data || []).map((r: any) => r.id).filter(Boolean)));
-    const quoteIds = Array.from(new Set((quotesRes.data || []).map((q: any) => q.id).filter(Boolean)));
 
-    const [routesRes, redBoxTransRes, agreementAuditRes] = await Promise.all([
+    const [routesRes, redBoxTransRes] = await Promise.all([
         routeIds.length > 0
             ? supabaseAdmin
                   .from('routes')
-                  .select('id, route_date, status, driver_name, vehicle_plate')
+                  .select('id, created_at, start_time, status, vehicle_plate, total_orders')
                   .in('id', routeIds)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
         redBoxIds.length > 0
             ? supabaseAdmin
                   .from('red_box_transitions')
-                  .select('id, created_at, from_status, to_status, notes')
-                  .in('red_box_item_id', redBoxIds)
+                  .select('id, created_at, red_box_id, from_stage, to_stage, action, notes')
+                  .in('red_box_id', redBoxIds)
                   .order('created_at', { ascending: true })
-            : Promise.resolve({ data: [] }),
-        quoteIds.length > 0
-            ? supabaseAdmin
-                  .from('agreement_audit_logs')
-                  .select('id, created_at, agreement_id, action, details')
-                  .in('agreement_id', quoteIds)
-                  .order('created_at', { ascending: false })
-                  .limit(15)
-            : Promise.resolve({ data: [] }),
+            : Promise.resolve({ data: [], error: null }),
+    ]);
+
+    const erroresConsulta = collectSqlErrors([
+        ['order_items', itemsRes],
+        ['order_drafts', draftsRes],
+        ['audit_logs', auditLogsRes],
+        ['order_audit_logs', orderAuditRes],
+        ['route_stops', routeStopsRes],
+        ['delivery_events', deliveryEventsRes],
+        ['customer_service_pqrs', pqrsRes],
+        ['billing_returns', returnsRes],
+        ['red_box_items', redBoxRes],
+        ['quotes', quotesRes],
+        ['special_agreement_model_clients', specialClientsRes],
+        ['system_telemetry_errors', telemetryRes],
+        ['routes', routesRes],
+        ['red_box_transitions', redBoxTransRes],
     ]);
 
     const postLaunchAdjustments = order?.logistics_data?.post_launch_adjustments || null;
@@ -240,12 +617,11 @@ export async function buildCaseDossier(
             createdAt: order.created_at,
             deliveryDate: order.delivery_date,
             status: order.status,
-            clientName: order.client_name,
+            customerName: resolveProfileName(order),
             subtotal: order.subtotal,
             total: order.total,
             totalWeightKg: order.total_weight_kg,
             invoiced: Boolean(order.invoice_id || order.billing_cut_id),
-            cancellationReason: order.cancellation_reason || null,
             adminNotes: order.admin_notes || null,
             postLaunchAdjustments,
         },
@@ -276,7 +652,6 @@ export async function buildCaseDossier(
         acuerdosCliente: {
             acuerdos: quotesRes.data || [],
             modelosEspeciales: specialClientsRes.data || [],
-            auditoriaAcuerdos: agreementAuditRes.data || [],
         },
         incidentesCajaNegra: (telemetryRes.data || [])
             .filter((t: any) => !traceCode || String(t?.metadata?.traceCode || '').toUpperCase() === traceCode)
@@ -286,13 +661,21 @@ export async function buildCaseDossier(
                 codigo: t?.metadata?.traceCode || `GF-${String(t.id).replace(/-/g, '').slice(0, 4).toUpperCase()}`,
                 clasificacion: classifyTelemetryIncident(t),
             })),
+        ...(erroresConsulta.length > 0 ? { erroresConsulta } : {}),
     });
+
+    const combinedNote = [
+        blackboxNote,
+        erroresConsulta.length > 0 ? `Errores parciales de consulta: ${erroresConsulta.join(' | ')}` : null,
+    ]
+        .filter(Boolean)
+        .join(' ');
 
     return {
         found: true,
         lookupType: 'order',
         summaryLabel: `Pedido #${friendlyId}`,
-        blackboxNote,
+        blackboxNote: combinedNote || null,
         dossier,
     };
 }

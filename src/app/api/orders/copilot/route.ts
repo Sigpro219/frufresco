@@ -2,6 +2,15 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { GoogleGenerativeAI, type Content, type FunctionResponsePart } from '@google/generative-ai';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import { executeWithObsolescenceGuard } from '@/lib/ai/aiModelConfig';
+import { resolveGovernanceActor } from '@/lib/audit/governanceAuth';
+import {
+  buildGovernanceLivePulse,
+  executeGovernanceTool,
+  GOVERNANCE_SYSTEM_PROMPT,
+  GOVERNANCE_TOOL_DECLARATIONS,
+  isGovernanceTool,
+} from '@/lib/audit/governanceCopilotTools';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildOrdersCopilotContext } from '@/lib/orders/ordersCopilotContextBuilder';
 import { COPILOT_TOOL_DECLARATIONS, executeCopilotTool } from '@/lib/orders/ordersCopilotTools';
@@ -80,12 +89,31 @@ function getSupabaseAdmin() {
 export async function POST(req: Request) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
-    const auth = await verifyStaffBearer(req, supabaseAdmin);
-    if (auth.ok === false) {
-      return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
+    const body = (await req.json()) as {
+      mode?: unknown;
+      messages?: unknown;
+      targetDate?: unknown;
+    };
+    const mode: 'orders' | 'governance' = body?.mode === 'governance' ? 'governance' : 'orders';
+
+    if (mode === 'governance') {
+      const actor = await resolveGovernanceActor(req, supabaseAdmin);
+      if (!actor.ok) {
+        return NextResponse.json({ success: false, error: actor.error }, { status: actor.status });
+      }
+      if (!actor.canManageGovernance) {
+        return NextResponse.json(
+          { success: false, error: 'El Asistente de Investigación está reservado para el perfil de Gobernanza.' },
+          { status: 403 }
+        );
+      }
+    } else {
+      const auth = await verifyStaffBearer(req, supabaseAdmin);
+      if (auth.ok === false) {
+        return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
+      }
     }
 
-    const body = (await req.json()) as { messages?: unknown; targetDate?: unknown };
     const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
     const messages: CopilotInputMessage[] = rawMessages
       .filter(
@@ -103,18 +131,24 @@ export async function POST(req: Request) {
       return NextResponse.json({ success: false, error: 'Mensaje requerido' }, { status: 400 });
     }
 
-    const apiKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json({ success: false, error: 'Gemini API Key no configurada' }, { status: 500 });
-    }
+    const todayBogota = getBogotaDateString();
+    const [ctx, governancePulse] = await Promise.all([
+      mode === 'governance'
+        ? Promise.resolve(null)
+        : buildOrdersCopilotContext({
+            supabaseAdmin,
+            targetDate,
+            focusQuery: lastUserMsg,
+          }),
+      mode === 'governance'
+        ? buildGovernanceLivePulse(supabaseAdmin, todayBogota)
+        : Promise.resolve(''),
+    ]);
 
-    const ctx = await buildOrdersCopilotContext({
-      supabaseAdmin,
-      targetDate,
-      focusQuery: lastUserMsg,
-    });
-
-    const systemPrompt = `Eres el Copiloto Operativo de Pedidos, Correos, Inventario y Acuerdos de FruFresco (Ciclo Cerrado, Solo Lectura).
+    const systemPrompt =
+      mode === 'governance'
+        ? `${GOVERNANCE_SYSTEM_PROMPT}\nFecha actual en Colombia (COT): ${todayBogota}.\n\n${governancePulse}`
+        : `Eres el Copiloto Operativo de Pedidos, Correos, Inventario y Acuerdos de FruFresco (Ciclo Cerrado, Solo Lectura).
 REGLAS ESTRICTAS:
 1. Tu ÚNICA fuente de verdad es el SNAPSHOT OPERATIVO DE SUPABASE y tus 10 HERRAMIENTAS DE CONSULTA EN VIVO (Function Calling). Jamás inventes números de pedido, fechas, stocks, precios, correos ni clientes.
 2. USO OBLIGATORIO DE HERRAMIENTAS: NUNCA digas "el snapshot no detalla los productos / pedidos / stock / precios / agregaciones". Invoca la herramienta correspondiente (puedes llamar varias en paralelo y resolver referencias del turno anterior):
@@ -129,85 +163,118 @@ REGLAS ESTRICTAS:
 5. Cita siempre identificadores exactos (#sequence_id, #accounting_id para productos, fecha YYYY-MM-DD, estado, OC, asunto de correo). NUNCA uses la sigla "SKU", ni menciones "base_price" ni "inventory_stocks", ni uses emojis.
 6. Responde en español conciso, directo y ejecutivo (viñetas cortas, sin relleno).
 
-${ctx.promptText}`;
+${ctx!.promptText}`;
 
-    const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({
-      model: 'gemini-2.5-flash',
-      systemInstruction: systemPrompt,
-      tools: [{ functionDeclarations: COPILOT_TOOL_DECLARATIONS }],
-      generationConfig: {
-        temperature: 0.1,
-        maxOutputTokens: 2048,
-      },
-    });
+    const activeToolDeclarations =
+      mode === 'governance'
+        ? [...GOVERNANCE_TOOL_DECLARATIONS, ...COPILOT_TOOL_DECLARATIONS]
+        : COPILOT_TOOL_DECLARATIONS;
 
-    const todayBogota = getBogotaDateString();
-    const contents: Content[] = [
-      ...history,
-      { role: 'user', parts: [{ text: lastUserMsg }] },
-    ];
-    let result = await model.generateContent({ contents });
-    const toolsUsed: string[] = [];
+    const defaultTargetDateForTools = ctx?.targetDate || todayBogota;
 
-    for (let round = 0; round < 5; round++) {
-      const calls = result.response.functionCalls();
-      if (!calls || calls.length === 0) break;
+    const aiOutput = await executeWithObsolescenceGuard(
+      async (modelName, guardApiKey) => {
+        const apiKey =
+          guardApiKey || process.env.GOOGLE_GENERATIVE_AI_API_KEY || process.env.GEMINI_API_KEY;
+        if (!apiKey) {
+          throw new Error('Gemini API Key no configurada');
+        }
 
-      const modelParts = result.response.candidates?.[0]?.content?.parts;
-      contents.push({
-        role: 'model',
-        parts:
-          modelParts && modelParts.length > 0
-            ? modelParts
-            : calls.map(call => ({ functionCall: call })),
-      });
+        const genAI = new GoogleGenerativeAI(apiKey);
+        const model = genAI.getGenerativeModel({
+          model: modelName,
+          systemInstruction: systemPrompt,
+          tools: [{ functionDeclarations: activeToolDeclarations }],
+          generationConfig: {
+            temperature: 0.1,
+            maxOutputTokens: 2048,
+          },
+        });
 
-      const responses: FunctionResponsePart[] = await Promise.all(
-        calls.map(async call => {
-          toolsUsed.push(call.name);
-          let output: unknown;
-          try {
-            output = await executeCopilotTool(
-              call.name,
-              (call.args || {}) as Record<string, unknown>,
-              {
-                supabaseAdmin,
-                defaultTargetDate: ctx.targetDate,
-                todayBogota,
+        const contents: Content[] = [
+          ...history,
+          { role: 'user', parts: [{ text: lastUserMsg }] },
+        ];
+        let result = await model.generateContent({ contents });
+        const toolsUsed: string[] = [];
+
+        for (let round = 0; round < 5; round++) {
+          const calls = result.response.functionCalls();
+          if (!calls || calls.length === 0) break;
+
+          const modelParts = result.response.candidates?.[0]?.content?.parts;
+          contents.push({
+            role: 'model',
+            parts:
+              modelParts && modelParts.length > 0
+                ? modelParts
+                : calls.map(call => ({ functionCall: call })),
+          });
+
+          const responses: FunctionResponsePart[] = await Promise.all(
+            calls.map(async call => {
+              toolsUsed.push(call.name);
+              let output: unknown;
+              try {
+                const args = (call.args || {}) as Record<string, unknown>;
+                if (mode === 'governance' && isGovernanceTool(call.name)) {
+                  output = await executeGovernanceTool(call.name, args, supabaseAdmin);
+                } else {
+                  output = await executeCopilotTool(call.name, args, {
+                    supabaseAdmin,
+                    defaultTargetDate: defaultTargetDateForTools,
+                    todayBogota,
+                  });
+                }
+              } catch (toolErr: unknown) {
+                const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
+                console.error(`[Copilot Tool Error] ${call.name}:`, toolErr);
+                output = { error: `Error ejecutando ${call.name}: ${errMsg}` };
               }
-            );
-          } catch (toolErr: unknown) {
-            const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
-            console.error(`[Copilot Tool Error] ${call.name}:`, toolErr);
-            output = { error: `Error ejecutando ${call.name}: ${errMsg}` };
-          }
-          return {
-            functionResponse: {
-              name: call.name,
-              response: { result: output },
-            },
-          };
-        })
-      );
+              return {
+                functionResponse: {
+                  name: call.name,
+                  response: { result: output },
+                },
+              };
+            })
+          );
 
-      contents.push({ role: 'user', parts: responses });
-      result = await model.generateContent({ contents });
+          contents.push({ role: 'user', parts: responses });
+          result = await model.generateContent({ contents });
+        }
+
+        const reply =
+          result.response.text().trim() ||
+          'No pude completar la síntesis tras múltiples consultas; por favor especifica el cliente, pedido o código de caso.';
+
+        return { reply, toolsUsed };
+      },
+      {
+        timeoutMs: 25000,
+        cascadeOnTimeout: true,
+        operationName: mode === 'governance' ? 'governance_copilot' : 'orders_copilot',
+        moduleName: mode === 'governance' ? 'GOVERNANCE' : 'ORDERS',
+      }
+    );
+
+    if (mode === 'governance') {
+      return NextResponse.json({
+        success: true,
+        reply: aiOutput.reply,
+        toolsUsed: aiOutput.toolsUsed,
+      });
     }
-
-    const reply =
-      result.response.text().trim() ||
-      'No pude completar la síntesis tras múltiples consultas; por favor especifica el cliente, producto o fecha.';
 
     return NextResponse.json({
       success: true,
-      reply,
-      toolsUsed,
-      stats: ctx.stats,
-      targetDate: ctx.targetDate,
-      generatedAtBogota: ctx.generatedAtBogota,
-      lastDraftReceivedAt: ctx.lastDraftReceivedAt,
-      lastDraftReceivedAtBogota: ctx.lastDraftReceivedAtBogota,
+      reply: aiOutput.reply,
+      toolsUsed: aiOutput.toolsUsed,
+      stats: ctx!.stats,
+      targetDate: ctx!.targetDate,
+      generatedAtBogota: ctx!.generatedAtBogota,
+      lastDraftReceivedAt: ctx!.lastDraftReceivedAt,
+      lastDraftReceivedAtBogota: ctx!.lastDraftReceivedAtBogota,
     });
   } catch (err: unknown) {
     const msg =

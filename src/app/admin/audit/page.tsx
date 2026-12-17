@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldCheck, Activity, KeyRound, Bot, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, Activity, KeyRound, ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
@@ -17,9 +17,9 @@ import { GovernanceTooltip } from '@/components/admin/audit/GovernanceTooltip';
 import { ActivityTab } from '@/components/admin/audit/ActivityTab';
 import { HealthAndAlertsTab } from '@/components/admin/audit/HealthAndAlertsTab';
 import { ExceptionsTab } from '@/components/admin/audit/ExceptionsTab';
-import { AssistantTab } from '@/components/admin/audit/AssistantTab';
+import { GovernanceAiCopilot, type GovernanceCopilotPrefill } from '@/components/admin/audit/GovernanceAiCopilot';
 
-type GovernanceTabId = 'activity' | 'exceptions' | 'health' | 'assistant';
+type GovernanceTabId = 'activity' | 'exceptions' | 'health';
 
 export default function GovernanceControlCenterPage() {
     const { profile, loading: authLoading } = useAuth();
@@ -28,6 +28,11 @@ export default function GovernanceControlCenterPage() {
     const [activeTab, setActiveTab] = useState<GovernanceTabId>('activity');
     const [systemRoles, setSystemRoles] = useState<SystemRoleConfig[]>([]);
     const [rolesLoaded, setRolesLoaded] = useState(false);
+    const [copilotRequest, setCopilotRequest] = useState<GovernanceCopilotPrefill | null>(null);
+
+    const handleInvestigateCase = (prompt: string) => {
+        setCopilotRequest({ prompt, nonce: Date.now() });
+    };
 
     useEffect(() => {
         let mounted = true;
@@ -65,7 +70,7 @@ export default function GovernanceControlCenterPage() {
     }, [authLoading, rolesLoaded, profile, canView, router]);
 
     useEffect(() => {
-        if (!canManage && (activeTab === 'exceptions' || activeTab === 'assistant')) {
+        if (!canManage && activeTab === 'exceptions') {
             setActiveTab('activity');
         }
     }, [canManage, activeTab]);
@@ -112,17 +117,6 @@ export default function GovernanceControlCenterPage() {
             icon: <ShieldCheck size={16} />,
             tooltip: 'Revisa el semáforo de los 5 servicios clave del sistema y las alertas detectadas en operación.',
         },
-        ...(canManage
-            ? [
-                  {
-                      id: 'assistant' as GovernanceTabId,
-                      label: 'Asistente de Investigación',
-                      icon: <Bot size={16} />,
-                      tooltip: 'Te ayuda a investigar qué pasó con un pedido o caso puntual comparando la operación real contra las reglas del negocio.',
-                      restricted: true,
-                  },
-              ]
-            : []),
     ];
 
     return (
@@ -243,11 +237,22 @@ export default function GovernanceControlCenterPage() {
                 </div>
 
                 {/* Contenido Activo */}
-                {activeTab === 'activity' && <ActivityTab canManageGovernance={canManage} />}
-                {activeTab === 'health' && <HealthAndAlertsTab canManageGovernance={canManage} />}
+                {activeTab === 'activity' && (
+                    <ActivityTab
+                        canManageGovernance={canManage}
+                        onInvestigate={canManage ? handleInvestigateCase : undefined}
+                    />
+                )}
+                {activeTab === 'health' && (
+                    <HealthAndAlertsTab
+                        canManageGovernance={canManage}
+                        onInvestigate={canManage ? handleInvestigateCase : undefined}
+                    />
+                )}
                 {activeTab === 'exceptions' && canManage && <ExceptionsTab />}
-                {activeTab === 'assistant' && canManage && <AssistantTab />}
             </div>
+
+            {canManage && <GovernanceAiCopilot prefillCase={copilotRequest} />}
         </div>
     );
 }

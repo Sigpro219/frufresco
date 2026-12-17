@@ -15,6 +15,7 @@ import {
     ShieldAlert,
     HelpCircle,
     ArrowRight,
+    Bot,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
@@ -24,6 +25,7 @@ import { GovernanceTooltip } from './GovernanceTooltip';
 
 interface ActivityTabProps {
     canManageGovernance: boolean;
+    onInvestigate?: (prompt: string) => void;
 }
 
 const MODULE_OPTIONS = [
@@ -33,12 +35,22 @@ const MODULE_OPTIONS = [
     { value: 'CLIENTS', label: 'Clientes' },
     { value: 'PRODUCTS', label: 'Catálogo de Productos' },
     { value: 'PQRS', label: 'Devoluciones y PQR' },
+    { value: 'BILLING', label: 'Facturación' },
     { value: 'HR', label: 'Talento Humano' },
     { value: 'GOVERNANCE', label: 'Gobernanza y Permisos' },
     { value: 'SETTINGS', label: 'Configuración General' },
 ];
 
-export function ActivityTab({ canManageGovernance }: ActivityTabProps) {
+export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabProps) {
+    const buildInvestigatePrompt = (ev: TranslatedAuditEvent): string => {
+        const orderMatch = `${ev.narrative} ${ev.entityLabel}`.match(
+            /(?:#|pedido\s+#?|orden\s+#?)(\d{4}[_-]\d{3,6}|REM[-_]\d{3,6}|\d{3,6})|\b(REM[-_]\d{3,6}|\d{4}[_-]\d{3,6})\b/i
+        );
+        const extractedOrder = orderMatch?.[1] || orderMatch?.[2] || '';
+        const orderPart = extractedOrder ? ` y el pedido #${extractedOrder}` : '';
+        const impactPart = ev.impactSummary ? ` (${ev.impactSummary})` : '';
+        return `Investiga el movimiento ${ev.shortCode}${orderPart} realizado por ${ev.actorName} en ${ev.moduleLabel}: "${ev.narrative}"${impactPart}.`;
+    };
     const [events, setEvents] = useState<TranslatedAuditEvent[]>([]);
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
@@ -605,27 +617,52 @@ export function ActivityTab({ canManageGovernance }: ActivityTabProps) {
                                                 {ev.impactSummary}
                                             </div>
                                         </td>
-                                        <td style={{ padding: '12px 14px', textAlign: 'right' }}>
-                                            <button
-                                                type="button"
-                                                onClick={() => setSelectedEvent(ev)}
-                                                style={{
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '5px',
-                                                    padding: '6px 10px',
-                                                    borderRadius: THEME.radius.sm,
-                                                    border: `1px solid ${THEME.colors.borderActive}`,
-                                                    backgroundColor: '#FFFFFF',
-                                                    color: THEME.colors.textMain,
-                                                    fontSize: '0.78rem',
-                                                    fontWeight: 700,
-                                                    cursor: 'pointer',
-                                                }}
-                                            >
-                                                <Eye size={14} />
-                                                Ver ficha
-                                            </button>
+                                        <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                {canManageGovernance && onInvestigate && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => onInvestigate(buildInvestigatePrompt(ev))}
+                                                        title="Abrir el Asistente de Investigación para analizar este movimiento"
+                                                        style={{
+                                                            display: 'inline-flex',
+                                                            alignItems: 'center',
+                                                            gap: '5px',
+                                                            padding: '6px 10px',
+                                                            borderRadius: THEME.radius.sm,
+                                                            border: `1px solid ${THEME.colors.primary}`,
+                                                            backgroundColor: THEME.colors.primaryLight,
+                                                            color: THEME.colors.primary,
+                                                            fontSize: '0.78rem',
+                                                            fontWeight: 700,
+                                                            cursor: 'pointer',
+                                                        }}
+                                                    >
+                                                        <Bot size={14} />
+                                                        Investigar
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setSelectedEvent(ev)}
+                                                    style={{
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '5px',
+                                                        padding: '6px 10px',
+                                                        borderRadius: THEME.radius.sm,
+                                                        border: `1px solid ${THEME.colors.borderActive}`,
+                                                        backgroundColor: '#FFFFFF',
+                                                        color: THEME.colors.textMain,
+                                                        fontSize: '0.78rem',
+                                                        fontWeight: 700,
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    <Eye size={14} />
+                                                    Ver ficha
+                                                </button>
+                                            </div>
                                         </td>
                                     </tr>
                                 ))
@@ -798,7 +835,33 @@ export function ActivityTab({ canManageGovernance }: ActivityTabProps) {
                             </div>
                         )}
 
-                        <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end' }}>
+                        <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
+                            {canManageGovernance && onInvestigate && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        const prompt = buildInvestigatePrompt(selectedEvent);
+                                        setSelectedEvent(null);
+                                        onInvestigate(prompt);
+                                    }}
+                                    style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                        padding: '8px 14px',
+                                        borderRadius: THEME.radius.md,
+                                        border: `1px solid ${THEME.colors.primary}`,
+                                        backgroundColor: THEME.colors.primaryLight,
+                                        color: THEME.colors.primary,
+                                        fontWeight: 700,
+                                        fontSize: '0.85rem',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <Bot size={15} />
+                                    Investigar con Asistente
+                                </button>
+                            )}
                             <button
                                 type="button"
                                 onClick={() => setSelectedEvent(null)}
