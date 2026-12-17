@@ -147,7 +147,7 @@ function isPointInPolygon(point: Point, vs: Point[]) {
 export default function GeofencingManager({ settings, onSave, saving, canEdit }: GeofencingManagerProps) {
     const [editMode, setEditMode] = useState<'b2c' | 'b2b' | null>(null);
     const [tempPoly, setTempPoly] = useState<Point[]>([]);
-    const [confirmClear, setConfirmClear] = useState(false);
+    const [showClearConfirmModal, setShowClearConfirmModal] = useState(false);
     const [noticeMsg, setNoticeMsg] = useState<string | null>(null);
     const [visibleB2C, setVisibleB2C] = useState(true);
     const [visibleB2B, setVisibleB2B] = useState(true);
@@ -255,6 +255,7 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
     const startEditing = (mode: 'b2c' | 'b2b') => {
         const initialPoints = mode === 'b2c' ? b2cPoly : b2bPoly;
         setTempPoly([...initialPoints]);
+        setShowClearConfirmModal(false);
         setEditMode(mode);
         if (mode === 'b2c') setVisibleB2C(true);
         if (mode === 'b2b') setVisibleB2B(true);
@@ -269,16 +270,11 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
         setTempPoly(newPath);
     }, []);
 
-    const clearVertices = () => {
-        if (confirmClear) {
-            setTempPoly([]);
-            setConfirmClear(false);
-            setNoticeMsg('Vértices eliminados del trazado.');
-            setTimeout(() => setNoticeMsg(null), 3000);
-        } else {
-            setConfirmClear(true);
-            setTimeout(() => setConfirmClear(false), 4000);
-        }
+    const handleConfirmClearVertices = () => {
+        setTempPoly([]);
+        setShowClearConfirmModal(false);
+        setNoticeMsg('Trazado limpiado. Haz clic en el mapa para trazar mínimo 3 puntos.');
+        setTimeout(() => setNoticeMsg(null), 4000);
     };
 
     return (
@@ -403,13 +399,26 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
                             Modo Edición: <span style={{ color: editMode === 'b2c' ? '#EF4444' : THEME.colors.primary }}>{editMode === 'b2c' ? 'Hogares (B2C)' : 'HORECA (B2B)'}</span>
                         </p>
                         <p style={{ margin: '0 0 15px 0', fontSize: '0.75rem', color: THEME.colors.textSecondary, lineHeight: '1.4' }}>Arrastra los puntos o haz clic en las líneas para ajustar la zona de cobertura.</p>
+                        {tempPoly.length < 3 && (
+                            <p style={{ margin: '0 0 10px 0', fontSize: '0.74rem', fontWeight: 700, color: '#B45309', backgroundColor: '#FEF3C7', border: '1px solid #FDE68A', borderRadius: THEME.radius.sm, padding: '6px 8px' }}>
+                                Faltan {3 - tempPoly.length} punto(s) para completar el polígono.
+                            </p>
+                        )}
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                             <button 
                                 onClick={async () => { 
+                                    if (tempPoly.length < 3) {
+                                        setNoticeMsg('Traza al menos 3 puntos en el mapa para guardar una geocerca válida.');
+                                        setTimeout(() => setNoticeMsg(null), 4000);
+                                        return;
+                                    }
                                     const success = await onSave(editMode === 'b2c' ? 'geofence_b2c_poly' : 'geofence_b2b_poly', JSON.stringify(tempPoly)); 
-                                    if (success) setEditMode(null); 
+                                    if (success) {
+                                        setShowClearConfirmModal(false);
+                                        setEditMode(null); 
+                                    }
                                 }} 
-                                disabled={saving} 
+                                disabled={saving || tempPoly.length < 3} 
                                 style={{ 
                                     padding: '0.65rem', 
                                     borderRadius: THEME.radius.sm, 
@@ -417,8 +426,8 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
                                     color: 'white', 
                                     border: 'none', 
                                     fontWeight: '700', 
-                                    cursor: 'pointer', 
-                                    opacity: saving ? 0.7 : 1,
+                                    cursor: saving || tempPoly.length < 3 ? 'not-allowed' : 'pointer', 
+                                    opacity: saving || tempPoly.length < 3 ? 0.55 : 1,
                                     fontSize: '0.85rem',
                                     display: 'flex',
                                     alignItems: 'center',
@@ -427,22 +436,24 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
                                     transition: 'background-color 0.2s',
                                     boxShadow: '0 2px 6px rgba(13, 122, 87, 0.2)'
                                 }}
-                                onMouseOver={e => { if (!saving) e.currentTarget.style.backgroundColor = THEME.colors.primaryHover; }}
-                                onMouseOut={e => { if (!saving) e.currentTarget.style.backgroundColor = THEME.colors.primary; }}
+                                onMouseOver={e => { if (!saving && tempPoly.length >= 3) e.currentTarget.style.backgroundColor = THEME.colors.primaryHover; }}
+                                onMouseOut={e => { if (!saving && tempPoly.length >= 3) e.currentTarget.style.backgroundColor = THEME.colors.primary; }}
                             >
                                 <Save size={14} strokeWidth={1.5} />
                                 <span>{saving ? 'Guardando...' : 'Guardar Zona'}</span>
                             </button>
                             <button 
-                                onClick={clearVertices} 
+                                onClick={() => setShowClearConfirmModal(true)} 
+                                disabled={tempPoly.length === 0}
                                 style={{ 
                                     padding: '0.65rem', 
                                     borderRadius: THEME.radius.sm, 
-                                    backgroundColor: confirmClear ? '#FEE2E2' : THEME.colors.primaryLight, 
-                                    color: confirmClear ? '#DC2626' : THEME.colors.primary, 
-                                    border: confirmClear ? '1px solid #FCA5A5' : 'none', 
+                                    backgroundColor: '#FEF2F2', 
+                                    color: '#DC2626', 
+                                    border: '1px solid #FECACA', 
                                     fontWeight: '700', 
-                                    cursor: 'pointer',
+                                    cursor: tempPoly.length === 0 ? 'not-allowed' : 'pointer',
+                                    opacity: tempPoly.length === 0 ? 0.5 : 1,
                                     fontSize: '0.85rem',
                                     display: 'flex',
                                     alignItems: 'center',
@@ -452,10 +463,10 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
                                 }}
                             >
                                 <Trash2 size={14} strokeWidth={1.5} />
-                                <span>{confirmClear ? '¿Confirmar Limpieza?' : 'Limpiar Puntos'}</span>
+                                <span>Redibujar desde cero</span>
                             </button>
                             <button 
-                                onClick={() => setEditMode(null)} 
+                                onClick={() => { setShowClearConfirmModal(false); setEditMode(null); }} 
                                 style={{ 
                                     padding: '0.65rem', 
                                     borderRadius: THEME.radius.sm, 
@@ -916,6 +927,44 @@ export default function GeofencingManager({ settings, onSave, saving, canEdit }:
                                         })}
                                 </tbody>
                             </table>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {showClearConfirmModal && editMode && (
+                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', zIndex: 1300, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                    <div style={{ backgroundColor: 'white', borderRadius: '16px', padding: '1.35rem', width: '100%', maxWidth: '420px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)', border: '1px solid #FECACA' }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '10px', marginBottom: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#B91C1C', fontWeight: 800, fontSize: '0.98rem' }}>
+                                <AlertCircle size={18} />
+                                <span>¿Borrar el trazado actual?</span>
+                            </div>
+                            <button type="button" onClick={() => setShowClearConfirmModal(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
+                                <X size={18} />
+                            </button>
+                        </div>
+                        <p style={{ margin: '0 0 1.15rem', fontSize: '0.84rem', color: '#475569', lineHeight: 1.5 }}>
+                            Esto borrará los <strong>{tempPoly.length}</strong> vértices trazados en pantalla para{' '}
+                            <strong>{editMode === 'b2c' ? 'Hogares (B2C)' : 'HORECA (B2B)'}</strong>.
+                            La zona en Producción no cambiará hasta que pulses <strong>Guardar Zona</strong>.
+                        </p>
+                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem' }}>
+                            <button
+                                type="button"
+                                onClick={() => setShowClearConfirmModal(false)}
+                                style={{ padding: '0.5rem 0.95rem', borderRadius: '8px', border: `1px solid ${THEME.colors.borderActive}`, backgroundColor: 'white', color: THEME.colors.textMain, fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                            >
+                                Cancelar
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleConfirmClearVertices}
+                                style={{ padding: '0.5rem 0.95rem', borderRadius: '8px', border: 'none', backgroundColor: '#DC2626', color: 'white', fontWeight: 800, fontSize: '0.82rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            >
+                                <Trash2 size={14} />
+                                <span>Sí, borrar trazado</span>
+                            </button>
                         </div>
                     </div>
                 </div>

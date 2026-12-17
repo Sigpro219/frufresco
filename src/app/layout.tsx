@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { Inter, Outfit } from 'next/font/google';
 import "./globals.css";
 import ClientLayout from '@/components/ClientLayout';
-import { getAppSettings, getSeoSettings, getVisibleProducts } from '@/lib/data';
+import { getAppSettings, getVisibleProducts } from '@/lib/data';
 import { buildStorefrontRuntimeConfig, DEFAULT_STOREFRONT_CONFIG } from '@/lib/storefront/storefrontEngine';
 
 const inter = Inter({ 
@@ -17,67 +17,32 @@ const outfit = Outfit({
   display: 'swap',
 });
 
-export async function generateMetadata(): Promise<Metadata> {
-  const defaultTitle = 'FruFresco | Tu despensa gourmet del campo a la ciudad';
-  const defaultDescription = 'Abastecimiento de alimentos frescos para tu negocio y hogar.';
+const CANONICAL_SITE_TITLE = 'Frutas y Verduras Frescas en Bogotá y Sabana | FruFresco B2B y Hogar';
+const CANONICAL_SITE_DESCRIPTION =
+  'Abastecimiento de frutas, verduras y alimentos frescos directo del campo para restaurantes, hoteles, casinos y hogares en Bogotá y Sabana.';
 
-  try {
-    const primary = await getSeoSettings();
-
-    if (primary) {
-      const title = primary.meta_title || defaultTitle;
-      const description = primary.meta_description || defaultDescription;
-      return {
-        metadataBase: new URL('https://frufresco.co'),
-        manifest: '/manifest.json',
-        alternates: { canonical: '/' },
-        title,
-        description,
-        keywords: primary.keywords?.join(', '),
-        openGraph: {
-          title,
-          description,
-          url: 'https://frufresco.co',
-          siteName: 'FruFresco',
-          locale: 'es_CO',
-          type: 'website',
-          images: [{ url: '/og-whatsapp.jpg?v=2', width: 1200, height: 630, type: 'image/jpeg', alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
-        },
-        twitter: {
-          card: 'summary_large_image',
-          title,
-          description,
-          images: ['/og-whatsapp.jpg?v=2'],
-        },
-      };
-    }
-  } catch (e) {
-    console.error('Metadata generation error:', e);
-  }
-
-  return {
-    metadataBase: new URL('https://frufresco.co'),
-    manifest: '/manifest.json',
-    alternates: { canonical: '/' },
-    title: defaultTitle,
-    description: defaultDescription,
-    openGraph: {
-      title: defaultTitle,
-      description: defaultDescription,
-      url: 'https://frufresco.co',
-      siteName: 'FruFresco',
-      locale: 'es_CO',
-      type: 'website',
-      images: [{ url: '/og-whatsapp.jpg?v=2', width: 1200, height: 630, type: 'image/jpeg', alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
-    },
-    twitter: {
-      card: 'summary_large_image',
-      title: defaultTitle,
-      description: defaultDescription,
-      images: ['/og-whatsapp.jpg?v=2'],
-    },
-  };
-}
+export const metadata: Metadata = {
+  metadataBase: new URL('https://frufresco.co'),
+  manifest: '/manifest.json',
+  alternates: { canonical: '/' },
+  title: CANONICAL_SITE_TITLE,
+  description: CANONICAL_SITE_DESCRIPTION,
+  openGraph: {
+    title: CANONICAL_SITE_TITLE,
+    description: CANONICAL_SITE_DESCRIPTION,
+    url: 'https://frufresco.co',
+    siteName: 'FruFresco',
+    locale: 'es_CO',
+    type: 'website',
+    images: [{ url: '/og-whatsapp.jpg?v=2', width: 1200, height: 630, type: 'image/jpeg', alt: 'FruFresco — Frutas y verduras frescas del campo a la ciudad' }],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: CANONICAL_SITE_TITLE,
+    description: CANONICAL_SITE_DESCRIPTION,
+    images: ['/og-whatsapp.jpg?v=2'],
+  },
+};
 
 export default async function RootLayout({
   children,
