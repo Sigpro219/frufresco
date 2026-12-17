@@ -17,7 +17,10 @@ import { GovernanceTooltip } from '@/components/admin/audit/GovernanceTooltip';
 import { ActivityTab } from '@/components/admin/audit/ActivityTab';
 import { HealthAndAlertsTab } from '@/components/admin/audit/HealthAndAlertsTab';
 import { ExceptionsTab } from '@/components/admin/audit/ExceptionsTab';
-import { dispatchGovernanceCopilotPrefill } from '@/components/admin/audit/GovernanceAiCopilot';
+import {
+    GovernanceAiCopilot,
+    dispatchGovernanceCopilotPrefill,
+} from '@/components/admin/audit/GovernanceAiCopilot';
 
 type GovernanceTabId = 'activity' | 'exceptions' | 'health';
 
@@ -250,6 +253,8 @@ export default function GovernanceControlCenterPage() {
                 )}
                 {activeTab === 'exceptions' && canManage && <ExceptionsTab />}
             </div>
+
+            {canManage && <GovernanceAiCopilot />}
         </div>
     );
 }

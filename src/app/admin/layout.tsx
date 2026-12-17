@@ -5,46 +5,16 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { THEME } from '@/lib/adminTheme';
 import { ShieldAlert } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
-import {
-    canManageSystemGovernance,
-    parseSystemRolesSetting,
-    type SystemRoleConfig,
-} from '@/lib/audit/governanceAuth';
-import { GovernanceAiCopilot } from '@/components/admin/audit/GovernanceAiCopilot';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
     const { user, profile, loading } = useAuth();
     const router = useRouter();
     const pathname = usePathname();
     const [isMounted, setIsMounted] = useState(false);
-    const [systemRoles, setSystemRoles] = useState<SystemRoleConfig[]>([]);
 
     useEffect(() => {
         setIsMounted(true);
     }, []);
-
-    useEffect(() => {
-        if (!profile) return;
-        let active = true;
-        (async () => {
-            try {
-                const { data } = await supabase
-                    .from('app_settings')
-                    .select('value')
-                    .eq('key', 'system_roles')
-                    .maybeSingle();
-                if (active) {
-                    setSystemRoles(parseSystemRolesSetting(data?.value));
-                }
-            } catch {
-                if (active) setSystemRoles([]);
-            }
-        })();
-        return () => {
-            active = false;
-        };
-    }, [profile?.id]);
 
     useEffect(() => {
         if (!loading && isMounted) {
@@ -145,12 +115,5 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         );
     }
 
-    const canManageGovernance = canManageSystemGovernance(profile, systemRoles);
-
-    return (
-        <>
-            {children}
-            {canManageGovernance && <GovernanceAiCopilot />}
-        </>
-    );
+    return <>{children}</>;
 }
