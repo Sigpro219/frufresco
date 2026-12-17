@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
@@ -60,10 +60,24 @@ export default function B2BAccessManagerTab() {
     // Create / Link modal
     const [showCreateModal, setShowCreateModal] = useState(false);
     const [formProfileId, setFormProfileId] = useState('');
+    const [clientQuery, setClientQuery] = useState('');
+    const [clientPickerOpen, setClientPickerOpen] = useState(false);
+    const clientPickerRef = useRef<HTMLDivElement>(null);
     const [formEmail, setFormEmail] = useState('');
     const [formPassword, setFormPassword] = useState('');
     const [formRole, setFormRole] = useState<'corporate_admin' | 'branch_buyer'>('branch_buyer');
+    const [modalError, setModalError] = useState<string | null>(null);
     const [submitting, setSubmitting] = useState(false);
+
+    const resetCreateModalState = () => {
+        setFormRole('branch_buyer');
+        setFormProfileId('');
+        setClientQuery('');
+        setClientPickerOpen(false);
+        setFormEmail('');
+        setFormPassword('');
+        setModalError(null);
+    };
 
     // Reset password modal
     const [resetTarget, setResetTarget] = useState<B2BMembershipRow | null>(null);
@@ -102,6 +116,24 @@ export default function B2BAccessManagerTab() {
         loadData();
     }, []);
 
+    useEffect(() => {
+        if (!clientPickerOpen) return;
+        const onMouseDown = (ev: MouseEvent) => {
+            if (clientPickerRef.current && !clientPickerRef.current.contains(ev.target as Node)) {
+                setClientPickerOpen(false);
+            }
+        };
+        const onKeyDown = (ev: KeyboardEvent) => {
+            if (ev.key === 'Escape') setClientPickerOpen(false);
+        };
+        document.addEventListener('mousedown', onMouseDown);
+        document.addEventListener('keydown', onKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', onMouseDown);
+            document.removeEventListener('keydown', onKeyDown);
+        };
+    }, [clientPickerOpen]);
+
     const filteredMemberships = useMemo(() => {
         const q = searchTerm.trim().toLowerCase();
         return memberships.filter(m => {
@@ -114,6 +146,32 @@ export default function B2BAccessManagerTab() {
             );
         });
     }, [memberships, searchTerm, roleFilter]);
+
+    const selectedModalClient = useMemo(
+        () => clients.find(c => c.id === formProfileId) || null,
+        [clients, formProfileId]
+    );
+
+    const modalClientResults = useMemo(() => {
+        const norm = (v: string) =>
+            v.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        const q = norm(clientQuery.trim());
+        const activeClients = clients.filter(c => c.is_active !== false);
+        const roleFiltered = formRole === 'corporate_admin'
+            ? activeClients.filter(c => c.is_corporate_parent === true)
+            : activeClients;
+        const list = q
+            ? roleFiltered.filter(c =>
+                norm(c.company_name).includes(q) ||
+                norm(String(c.nit || '')).includes(q) ||
+                norm(String(c.email || '')).includes(q)
+            )
+            : roleFiltered;
+        return {
+            items: list.slice(0, 40),
+            totalMatches: list.length,
+        };
+    }, [clients, clientQuery, formRole]);
 
     const filteredClientsForInspector = useMemo(() => {
         const q = searchTerm.trim().toLowerCase();
@@ -129,6 +187,7 @@ export default function B2BAccessManagerTab() {
         e.preventDefault();
         setSubmitting(true);
         setErrorMsg(null);
+        setModalError(null);
         setSuccessMsg(null);
         try {
             const headers = await getAuthHeaders();
@@ -144,16 +203,15 @@ export default function B2BAccessManagerTab() {
             });
             const json = await res.json();
             if (!res.ok) {
-                setErrorMsg(json.error || 'Error al crear acceso');
+                setModalError(json.error || 'Error al crear acceso');
             } else {
                 setSuccessMsg(json.linkedExistingUser ? 'Usuario existente vinculado al cliente B2B.' : 'Acceso B2B creado con éxito.');
                 setShowCreateModal(false);
-                setFormEmail('');
-                setFormPassword('');
+                resetCreateModalState();
                 await loadData();
             }
         } catch (err: any) {
-            setErrorMsg(err.message || 'Error de red');
+            setModalError(err.message || 'Error de red');
         } finally {
             setSubmitting(false);
         }
@@ -204,6 +262,7 @@ export default function B2BAccessManagerTab() {
         if (!resetTarget) return;
         setSubmitting(true);
         setErrorMsg(null);
+        setModalError(null);
         try {
             const headers = await getAuthHeaders();
             const res = await fetch('/api/b2b/memberships', {
@@ -217,12 +276,15 @@ export default function B2BAccessManagerTab() {
             });
             const json = await res.json();
             if (!res.ok) {
-                setErrorMsg(json.error || 'Error al actualizar contraseña');
+                setModalError(json.error || 'Error al actualizar contraseña');
             } else {
                 setSuccessMsg(`Contraseña actualizada para ${resetTarget.email}`);
                 setResetTarget(null);
                 setNewPassword('');
+                setModalError(null);
             }
+        } catch (err: any) {
+            setModalError(err.message || 'Error de red');
         } finally {
             setSubmitting(false);
         }
@@ -251,7 +313,7 @@ export default function B2BAccessManagerTab() {
                     <button
                         type="button"
                         onClick={() => {
-                            setFormProfileId(clients[0]?.id || '');
+                            resetCreateModalState();
                             setShowCreateModal(true);
                         }}
                         style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '0.6rem 1.1rem', borderRadius: '10px', border: 'none', background: THEME.colors.primary, color: 'white', fontWeight: 800, fontSize: '0.84rem', cursor: 'pointer' }}
@@ -394,7 +456,9 @@ export default function B2BAccessManagerTab() {
                                                     fontSize: '0.76rem',
                                                 }}
                                             >
-                                                <option value="corporate_admin">Superadmin Corporativo (Solo Lectura)</option>
+                                                <option value="corporate_admin" disabled={!m.is_corporate_parent}>
+                                                    Superadmin Corporativo (Solo Lectura){!m.is_corporate_parent ? ' — Solo Matriz' : ''}
+                                                </option>
                                                 <option value="branch_buyer">Admin de Sucursal (Con Compra)</option>
                                             </select>
                                         </td>
@@ -424,7 +488,7 @@ export default function B2BAccessManagerTab() {
                                                 </Link>
                                                 <button
                                                     type="button"
-                                                    onClick={() => setResetTarget(m)}
+                                                    onClick={() => { setModalError(null); setNewPassword(''); setResetTarget(m); }}
                                                     style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '0.35rem 0.6rem', borderRadius: '8px', border: `1px solid ${THEME.colors.border}`, background: 'white', color: '#334155', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer' }}
                                                 >
                                                     <Lock size={13} /> Clave
@@ -452,34 +516,29 @@ export default function B2BAccessManagerTab() {
                     <form onSubmit={handleCreateMembership} style={{ background: 'white', borderRadius: '18px', padding: '1.5rem', width: '100%', maxWidth: '480px', boxShadow: '0 25px 50px -12px rgba(0,0,0,0.25)' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                             <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 900, color: '#0F172A' }}>Otorgar Acceso al Portal B2B</h3>
-                            <button type="button" onClick={() => setShowCreateModal(false)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
+                            <button type="button" onClick={() => { resetCreateModalState(); setShowCreateModal(false); }} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B' }}>
                                 <X size={18} />
                             </button>
                         </div>
 
+                        {modalError && (
+                            <div style={{ marginBottom: '0.85rem', padding: '0.65rem 0.8rem', borderRadius: '10px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '0.8rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <AlertTriangle size={15} style={{ flexShrink: 0 }} /> {modalError}
+                            </div>
+                        )}
+
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>Cliente / Sede B2B</label>
-                                <select
-                                    value={formProfileId}
-                                    onChange={(e) => setFormProfileId(e.target.value)}
-                                    required
-                                    style={{ width: '100%', padding: '0.55rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, fontSize: '0.85rem' }}
-                                >
-                                    {clients.map(c => (
-                                        <option key={c.id} value={c.id}>
-                                            {c.company_name} {c.nit ? `(NIT ${c.nit})` : ''} {c.is_corporate_parent ? '[MATRIZ]' : ''}
-                                        </option>
-                                    ))}
-                                </select>
-                            </div>
-
-                            <div>
-                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>Rol en Portal B2B</label>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>1. Rol en Portal B2B</label>
                                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
                                     <button
                                         type="button"
-                                        onClick={() => setFormRole('corporate_admin')}
+                                        onClick={() => {
+                                            setFormRole('corporate_admin');
+                                            if (selectedModalClient && !selectedModalClient.is_corporate_parent) {
+                                                setFormProfileId('');
+                                            }
+                                        }}
                                         style={{
                                             padding: '0.65rem',
                                             borderRadius: '10px',
@@ -514,8 +573,101 @@ export default function B2BAccessManagerTab() {
                                 </div>
                             </div>
 
+                            <div ref={clientPickerRef} style={{ position: 'relative' }}>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>
+                                    2. {formRole === 'corporate_admin' ? 'Casa Matriz B2B' : 'Cliente / Sede B2B'}
+                                </label>
+                                {selectedModalClient && !clientPickerOpen ? (
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', padding: '0.55rem 0.75rem', borderRadius: '10px', border: `1.5px solid ${THEME.colors.primary}`, background: '#F0FDF4' }}>
+                                        <div style={{ minWidth: 0 }}>
+                                            <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#065F46', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                                {selectedModalClient.company_name}
+                                            </div>
+                                            <div style={{ fontSize: '0.72rem', color: '#475569' }}>
+                                                {selectedModalClient.nit ? `NIT ${selectedModalClient.nit} · ` : ''}
+                                                {selectedModalClient.is_corporate_parent ? 'MATRIZ' : 'SEDE'}
+                                            </div>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => { setFormProfileId(''); setClientQuery(''); setClientPickerOpen(true); }}
+                                            title="Cambiar cliente"
+                                            style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#047857', padding: '2px', flexShrink: 0 }}
+                                        >
+                                            <X size={16} />
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <>
+                                        <div style={{ position: 'relative' }}>
+                                            <Search size={15} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }} />
+                                            <input
+                                                type="text"
+                                                value={clientQuery}
+                                                onFocus={() => setClientPickerOpen(true)}
+                                                onChange={(e) => { setClientQuery(e.target.value); setClientPickerOpen(true); }}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        if (clientPickerOpen && modalClientResults.items.length > 0) {
+                                                            setFormProfileId(modalClientResults.items[0].id);
+                                                            setClientPickerOpen(false);
+                                                            setClientQuery('');
+                                                        }
+                                                    } else if (e.key === 'Escape') {
+                                                        setClientPickerOpen(false);
+                                                    }
+                                                }}
+                                                placeholder={formRole === 'corporate_admin' ? 'Buscar Casa Matriz por razón social, NIT o correo...' : 'Buscar cliente por razón social, NIT o correo...'}
+                                                style={{ width: '100%', padding: '0.55rem 0.75rem 0.55rem 2rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, fontSize: '0.85rem' }}
+                                            />
+                                        </div>
+                                        {clientPickerOpen && (
+                                            <div style={{ position: 'absolute', left: 0, right: 0, top: '100%', marginTop: '4px', maxHeight: '210px', overflowY: 'auto', background: 'white', border: `1px solid ${THEME.colors.border}`, borderRadius: '10px', boxShadow: '0 12px 24px rgba(15,23,42,0.14)', zIndex: 30 }}>
+                                                {modalClientResults.items.length === 0 ? (
+                                                    <div style={{ padding: '0.75rem', fontSize: '0.8rem', color: '#64748B', textAlign: 'center' }}>
+                                                        {clients.length === 0
+                                                            ? 'No hay clientes B2B cargados.'
+                                                            : formRole === 'corporate_admin'
+                                                                ? 'No hay Casas Matrices activas que coincidan.'
+                                                                : 'Sin coincidencias para esa búsqueda.'}
+                                                    </div>
+                                                ) : (
+                                                    <>
+                                                        {modalClientResults.items.map(c => (
+                                                            <button
+                                                                key={c.id}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    setFormProfileId(c.id);
+                                                                    setClientPickerOpen(false);
+                                                                    setClientQuery('');
+                                                                }}
+                                                                style={{ width: '100%', textAlign: 'left', padding: '0.5rem 0.75rem', border: 'none', borderBottom: '1px solid #F1F5F9', background: 'white', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}
+                                                            >
+                                                                <span style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                                    {c.company_name} {c.nit ? `(NIT ${c.nit})` : ''}
+                                                                </span>
+                                                                <span style={{ fontSize: '0.68rem', fontWeight: 800, padding: '2px 6px', borderRadius: '9999px', background: c.is_corporate_parent ? '#DBEAFE' : '#ECFDF5', color: c.is_corporate_parent ? '#1E40AF' : '#065F46', flexShrink: 0 }}>
+                                                                    {c.is_corporate_parent ? 'MATRIZ' : 'SEDE'}
+                                                                </span>
+                                                            </button>
+                                                        ))}
+                                                        {modalClientResults.totalMatches > 40 && (
+                                                            <div style={{ padding: '0.45rem 0.75rem', fontSize: '0.72rem', color: '#64748B', background: '#F8FAFC', textAlign: 'center', fontWeight: 600 }}>
+                                                                Mostrando 40 de {modalClientResults.totalMatches} coincidencias — refina tu búsqueda
+                                                            </div>
+                                                        )}
+                                                    </>
+                                                )}
+                                            </div>
+                                        )}
+                                    </>
+                                )}
+                            </div>
+
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>Correo de Acceso</label>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>3. Correo de Acceso</label>
                                 <input
                                     type="email"
                                     required
@@ -527,7 +679,7 @@ export default function B2BAccessManagerTab() {
                             </div>
 
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>Contraseña Temporal (mín. 6 caracteres si es usuario nuevo)</label>
+                                <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 800, color: '#334155', marginBottom: '4px' }}>4. Contraseña Temporal (mín. 6 caracteres si es usuario nuevo)</label>
                                 <input
                                     type="text"
                                     value={formPassword}
@@ -539,10 +691,10 @@ export default function B2BAccessManagerTab() {
                         </div>
 
                         <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end', marginTop: '1.25rem' }}>
-                            <button type="button" onClick={() => setShowCreateModal(false)} style={{ padding: '0.55rem 1rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
+                            <button type="button" onClick={() => { resetCreateModalState(); setShowCreateModal(false); }} style={{ padding: '0.55rem 1rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
                                 Cancelar
                             </button>
-                            <button type="submit" disabled={submitting} style={{ padding: '0.55rem 1.1rem', borderRadius: '10px', border: 'none', background: THEME.colors.primary, color: 'white', fontWeight: 800, cursor: 'pointer' }}>
+                            <button type="submit" disabled={submitting || !formProfileId} style={{ padding: '0.55rem 1.1rem', borderRadius: '10px', border: 'none', background: THEME.colors.primary, color: 'white', fontWeight: 800, cursor: submitting || !formProfileId ? 'not-allowed' : 'pointer', opacity: submitting || !formProfileId ? 0.6 : 1 }}>
                                 {submitting ? 'Guardando...' : 'Guardar Acceso'}
                             </button>
                         </div>
@@ -556,6 +708,11 @@ export default function B2BAccessManagerTab() {
                     <form onSubmit={handleResetPassword} style={{ background: 'white', borderRadius: '18px', padding: '1.5rem', width: '100%', maxWidth: '420px' }}>
                         <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.05rem', fontWeight: 900 }}>Cambiar Contraseña B2B</h3>
                         <p style={{ margin: '0 0 1rem', fontSize: '0.82rem', color: '#475569' }}>Usuario: <strong>{resetTarget.email}</strong></p>
+                        {modalError && (
+                            <div style={{ marginBottom: '0.85rem', padding: '0.65rem 0.8rem', borderRadius: '10px', background: '#FEF2F2', border: '1px solid #FECACA', color: '#991B1B', fontSize: '0.8rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                <AlertTriangle size={15} style={{ flexShrink: 0 }} /> {modalError}
+                            </div>
+                        )}
                         <input
                             type="text"
                             required
@@ -566,7 +723,7 @@ export default function B2BAccessManagerTab() {
                             style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, fontSize: '0.86rem', marginBottom: '1rem' }}
                         />
                         <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
-                            <button type="button" onClick={() => setResetTarget(null)} style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
+                            <button type="button" onClick={() => { setResetTarget(null); setModalError(null); }} style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
                                 Cancelar
                             </button>
                             <button type="submit" disabled={submitting} style={{ padding: '0.5rem 1rem', borderRadius: '10px', border: 'none', background: THEME.colors.primary, color: 'white', fontWeight: 800, cursor: 'pointer' }}>

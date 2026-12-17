@@ -9,6 +9,18 @@ import {
 
 export const dynamic = 'force-dynamic';
 
+async function listAllAuthUsers(supabaseAdmin: ReturnType<typeof getB2BSupabaseAdmin>) {
+    const users: any[] = [];
+    for (let page = 1; page <= 20; page++) {
+        const { data, error } = await supabaseAdmin.auth.admin.listUsers({ page, perPage: 1000 });
+        if (error) return { users: [], error };
+        const batch = data?.users || [];
+        users.push(...batch);
+        if (batch.length < 1000) break;
+    }
+    return { users, error: null };
+}
+
 export async function GET(request: Request) {
     try {
         const supabaseAdmin = getB2BSupabaseAdmin();
@@ -43,18 +55,31 @@ export async function GET(request: Request) {
         const [clientsRes, membershipsRes, usersListRes] = await Promise.all([
             supabaseAdmin
                 .from('profiles')
-                .select('id, company_name, contact_name, nit, email, parent_id, is_corporate_parent, is_active, address_main')
+                .select('id, company_name, contact_name, nit, email, parent_id, is_corporate_parent, is_active, address')
                 .eq('role', 'b2b_client')
                 .order('company_name'),
             supabaseAdmin
                 .from('b2b_client_memberships')
                 .select('id, user_id, profile_id, b2b_role, can_order, scope, is_active, created_at, updated_at')
                 .order('created_at', { ascending: false }),
-            supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+            listAllAuthUsers(supabaseAdmin),
         ]);
 
+        if (clientsRes.error) {
+            console.error('Error cargando clientes B2B en /api/b2b/memberships:', clientsRes.error);
+            return NextResponse.json({ error: clientsRes.error.message || 'Error consultando clientes B2B' }, { status: 500 });
+        }
+        if (membershipsRes.error) {
+            console.error('Error cargando membresías B2B en /api/b2b/memberships:', membershipsRes.error);
+            return NextResponse.json({ error: membershipsRes.error.message || 'Error consultando membresías B2B' }, { status: 500 });
+        }
+        if (usersListRes.error) {
+            console.error('Error listando usuarios Auth en /api/b2b/memberships:', usersListRes.error);
+            return NextResponse.json({ error: usersListRes.error.message || 'Error consultando usuarios Auth' }, { status: 500 });
+        }
+
         const authUsersMap = new Map<string, { email: string; last_sign_in_at: string | null }>();
-        (usersListRes.data?.users || []).forEach((u: any) => {
+        usersListRes.users.forEach((u: any) => {
             authUsersMap.set(u.id, {
                 email: u.email || '',
                 last_sign_in_at: u.last_sign_in_at || null,
@@ -121,20 +146,35 @@ export async function POST(request: Request) {
         if (!profileId || !email || !['corporate_admin', 'branch_buyer'].includes(b2bRole)) {
             return NextResponse.json({ error: 'Faltan campos obligatorios (profileId, email, b2bRole)' }, { status: 400 });
         }
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            return NextResponse.json({ error: 'Formato de correo electrónico inválido' }, { status: 400 });
+        }
 
-        const { data: targetProfile } = await supabaseAdmin
+        const { data: targetProfile, error: profileErr } = await supabaseAdmin
             .from('profiles')
-            .select('id, role, company_name, is_corporate_parent')
+            .select('id, role, company_name, is_corporate_parent, is_active')
             .eq('id', profileId)
             .maybeSingle();
 
+        if (profileErr) {
+            return NextResponse.json({ error: `Error consultando perfil B2B: ${profileErr.message}` }, { status: 500 });
+        }
         if (!targetProfile || targetProfile.role !== 'b2b_client') {
             return NextResponse.json({ error: 'El perfil destino no es un cliente B2B válido' }, { status: 404 });
         }
+        if (targetProfile.is_active === false) {
+            return NextResponse.json({ error: 'No se puede otorgar acceso a un cliente B2B inactivo' }, { status: 400 });
+        }
+        if (b2bRole === 'corporate_admin' && !targetProfile.is_corporate_parent) {
+            return NextResponse.json({ error: 'Superadmin Matriz solo puede asignarse a una Casa Matriz (is_corporate_parent = true)' }, { status: 400 });
+        }
 
-        // Buscar si el email ya existe en Supabase Auth
-        const { data: usersList } = await supabaseAdmin.auth.admin.listUsers({ page: 1, perPage: 1000 });
-        const existingAuthUser = (usersList?.users || []).find(
+        // Buscar si el email ya existe en Supabase Auth (paginado)
+        const { users: authUsers, error: listUsersErr } = await listAllAuthUsers(supabaseAdmin);
+        if (listUsersErr) {
+            return NextResponse.json({ error: `Error consultando usuarios Auth: ${listUsersErr.message}` }, { status: 500 });
+        }
+        const existingAuthUser = authUsers.find(
             (u: any) => String(u.email || '').trim().toLowerCase() === email
         );
 
@@ -154,8 +194,14 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: `Falla en Supabase Auth: ${createErr?.message || 'Error al crear usuario'}` }, { status: 500 });
             }
             targetUserId = created.user.id;
-        } else if (password && password.length >= 6) {
-            await supabaseAdmin.auth.admin.updateUserById(targetUserId, { password });
+        } else if (password.length > 0) {
+            if (password.length < 6) {
+                return NextResponse.json({ error: 'La contraseña temporal debe tener al menos 6 caracteres' }, { status: 400 });
+            }
+            const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, { password });
+            if (pwdErr) {
+                return NextResponse.json({ error: `Error actualizando contraseña: ${pwdErr.message}` }, { status: 500 });
+            }
         }
 
         const isCorporateAdmin = b2bRole === 'corporate_admin';
@@ -181,13 +227,12 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: `Error guardando membresía: ${upsertErr.message}` }, { status: 500 });
         }
 
-        // Si el perfil aún no tenía email registrado, sincronizarlo y exigir cambio de contraseña en primer ingreso si es cuenta nueva
-        await supabaseAdmin
-            .from('profiles')
-            .update({
-                ...(existingAuthUser ? {} : { needs_password_change: true }),
-            })
-            .eq('id', profileId);
+        if (!existingAuthUser) {
+            await supabaseAdmin
+                .from('profiles')
+                .update({ needs_password_change: true })
+                .eq('id', profileId);
+        }
 
         return NextResponse.json({
             success: true,
@@ -252,6 +297,16 @@ export async function PATCH(request: Request) {
                 return NextResponse.json({ error: 'b2bRole inválido' }, { status: 400 });
             }
             const isCorporateAdmin = b2bRole === 'corporate_admin';
+            if (isCorporateAdmin) {
+                const { data: prof } = await supabaseAdmin
+                    .from('profiles')
+                    .select('is_corporate_parent')
+                    .eq('id', membership.profile_id)
+                    .maybeSingle();
+                if (!prof?.is_corporate_parent) {
+                    return NextResponse.json({ error: 'Superadmin Matriz solo aplica para perfiles marcados como Casa Matriz' }, { status: 400 });
+                }
+            }
             const { error } = await supabaseAdmin
                 .from('b2b_client_memberships')
                 .update({
