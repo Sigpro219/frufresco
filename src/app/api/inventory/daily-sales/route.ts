@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient, fetchAllRows } from '@/lib/supabase';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
-import { OPERATIONAL_STATUSES } from '@/lib/constants';
+import { LAUNCHED_OPERATIONAL_STATUSES } from '@/lib/constants';
 import { aggregateDailyOrderSales } from '@/lib/inventory/dailySalesAggregator';
 import { getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
 
@@ -67,7 +67,7 @@ export async function GET(req: Request) {
                     .from('orders')
                     .select('id, sequence_id, created_at, logistics_data, profiles(company_name, contact_name)')
                     .eq('delivery_date', date)
-                    .in('status', [...OPERATIONAL_STATUSES])
+                    .in('status', [...LAUNCHED_OPERATIONAL_STATUSES])
                     .neq('payment_method', 'payroll_deduction')
                     .order('id', { ascending: true })
                     .range(from, to),

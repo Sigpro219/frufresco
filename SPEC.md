@@ -23837,6 +23837,28 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 
 ---
 
+### Escenario 652 — Sales Funnel Real del CRM (4 Niveles), Erradicación de Mocks y Saneamiento `Prospectos` (`CommercialUnifiedDashboard.tsx` + `ClientsModule.tsx`)
+- **Estado:** 🟡 EN IMPLEMENTACIÓN
+- **Contexto / Origen (Gemba):** El Cockpit Comercial (`/admin/commercial`) presentaba datos de prueba y cifras maquilladas (`50 Leads` de prueba en BD, `100%` recortado con `Math.min`, `674` clientes incluyendo staff e inactivos, `4C/3A` mock, `SKUs` en UI y `T23:59:59` fuera de Bogotá). Tras purgar los 50 leads y 49 cotizaciones de prueba en BD y corregir el segmentador por defecto de `Prospectos` en `ClientsModule.tsx`, el Cockpit debe mostrar un **Sales Funnel Real del CRM de 4 niveles** fiel a la realidad operativa (incluyendo `0 Leads` si no hubo captura en el período) y penetración real sobre clientes **activos**.
+- **Reglas de Negocio y Contratos:**
+  1. **Base de Clientes Activos Real (`activeRegisteredClientIds`):** Añadir `is_active` al `select` de `profiles` (`CommercialUnifiedDashboard.tsx`) y filtrar por roles cliente (`b2b_client`, `b2c_client`, `client`) con `is_active !== false` para `kpis.totalClientsCount` (`clientes activos`), fallback geográfico y denominador de penetración.
+  2. **Sales Funnel Real del CRM de 4 Niveles (sin fallbacks al histórico ni `Math.min(100, ...)`):**
+     - `getDateRanges` usa `getBogotaDayRangeUtcIso` para `'today'` y `'all'`; el filtrado de `leads` y `quotes` por período compara timestamps numéricos (`new Date(row.created_at).getTime() >= startMs`).
+     - **Nivel 1 — Prospectos Capturados (`leads` del período):** muestra `0 Leads` honestamente cuando no hay leads nuevos y desglosa los 4 estados reales (`nuevos · contactados · convertidos · descartados`); si `leadsCount === 0`, el conector muestra `— Sin leads en el período`.
+     - **Nivel 2 — Cotizaciones Presentadas (`quotes` del período con allowlist `['sent', 'agreement', 'rejected', 'expired']`, excluyendo `draft`/`superseded`/`template`/`cancelled`):** muestra total + monto cotizado y desglose `en negociación · aprobadas · rechazadas/vencidas`.
+     - **Nivel 3 — Acuerdos Aprobados (`quotes.status === 'agreement'`):** acuerdos cerrados en el período + `% Cierre` honesto (`periodAgreementsCount / quotesPresentedCount`) y subtítulo vivo de stock (`activeAgreementsCount acuerdos vigentes · specialModelsCount modelos especiales`).
+     - **Nivel 4 — Compradores Activos & Recurrencia (`orders` excluyendo `cancelled`):** conteo de compradores (`B2B · Hogar`) + monto facturado + `recurringBuyersCount` (`>= 2` pedidos no cancelados) + `Penetración Cartera Activa` calculada por intersección con `activeRegisteredClientIds`.
+  3. **Saneamiento `ClientsModule.tsx` (`Prospectos`):** `filterStatusHeader` inicia en `'all'` cuando `initialTab === 'leads'` y se sincroniza automáticamente a `'all'` al entrar a la pestaña `leads`.
+  4. **Cero Mocks, Cero `SKU` en UI, Cero LaTeX Crudo y `America/Bogota`:** Eliminar `4C/3A` mock, `fulfillmentRate: 98.4`, `$\le 60$d` (`≤ 60d`), alertas de leads basura, los 2 `SKUs` en UI (`Productos`) y migrar vencimientos de `quotes` a `getBogotaDateString()` + `diffBogotaDays(...)`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `/admin/commercial` muestra `0 Leads` reales (con los 4 sub-estados) cuando no hay leads en el período, sin fallback al histórico ni `100%` maquillado.
+  - **GC-2:** `profiles` selecciona `is_active` y `CLIENTES ACTIVOS` mide penetración sobre clientes activos reales (`activeRegisteredClientIds`) intersectando compradores no cancelados.
+  - **GC-3:** `ClientsModule.tsx` abre `Prospectos` sin filtro `ESTADO` preseleccionado (`filterStatusHeader === 'all'`).
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde) y `/goldfish` Post-Vuelo aprobado.
+
+
+---
+
 ### Escenario 652 — Blindaje OCR Multipágina en Planillas Físicas (`extract-physical-sheet` + Partición Determinista PDF por Página)
 - **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
 - **Contexto / Origen (Gemba):** Un PDF manuscrito de 4 páginas (`CONTROL DE LLEGADA DE PRODUCTOS EN KG`, `Col D — Entradas`) devolvió `116 renglones (72 nuevos) · 35.3s` en dos tomas consecutivas, omitiendo silenciosamente la última hoja completa (~35–40 filas). Causa raíz doble: (1) el cambio de cascada a `gemini-3.1-flash-lite` (`d2c3eaa6`) sin `maxOutputTokens`, y (2) `sliceHeavyPdfIntoPageJpegs` en `PhysicalSheetIngestModal.tsx` solo dividía PDFs `> 3.2 MB`, enviando PDFs multipágina livianos en una sola llamada monolítica.
@@ -23849,3 +23871,18 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** `extract-physical-sheet/route.ts` pasa `INVENTORY_OCR_OPTIONS` (`gemini-3.5-flash` primero + `maxOutputTokens: 16384`) en sus 4 llamadas a `fetchGeminiExtraction`.
   - **GC-3:** En `PhysicalSheetIngestModal.tsx`, un PDF de 4 páginas con tamaño `<= 3.2 MB` entra al ciclo de renderizado de `pdf.js` y genera 4 archivos JPEG (`1 página = 1 JPEG`) sin exigir que supere `3.2 MB`.
   - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores) + certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 653 — Blindaje de Conservación de Masa en Balance Diario: Exclusión de `pending_approval` en `/api/inventory/daily-sales` (Enmienda a Escenario 571)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** El `2026-12-14`, 4 pedidos duplicados de CESAP (`#3219`, `#3229`, `#3242`, `#3247`) y `#3197` quedaron en estado `pending_approval` (nunca aprobados ni despachados), pero fueron sumados en Venta Adicional Post-Corte (`+1.920 kg` Papa pastusa lavada `#150` y `+1.042,50 kg` Papa pastusa cero `#149`) porque `/api/inventory/daily-sales` filtraba con `OPERATIONAL_STATUSES`.
+- **Enmienda Contractual Explícita:**
+  1. Se deroga la asignación de `/api/inventory/daily-sales` a `OPERATIONAL_STATUSES` registrada en Escenario 571 (`SPEC.md:21091`) y referencias previas (`SPEC.md:14092-14096, 14684`).
+  2. `GET /api/inventory/daily-sales` (`src/app/api/inventory/daily-sales/route.ts`) filtra `orders.status` exclusivamente con **`LAUNCHED_OPERATIONAL_STATUSES`** (`['para_compra', 'picking', 'in_preparation', 'shipped', 'delivered']`), garantizando que solo pedidos efectivamente aprobados y lanzados descuenten masa en `Col H` / `Col M`.
+  3. `OPERATIONAL_STATUSES` (con `pending_approval`) queda estrictamente reservado para proyecciones comerciales del Monitor Diario (`CommercialDailyMonitorModule.tsx`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `src/app/api/inventory/daily-sales/route.ts` importa y usa `LAUNCHED_OPERATIONAL_STATUSES` en la consulta a `orders` (nunca `OPERATIONAL_STATUSES`).
+  - **GC-2:** Pedidos en `pending_approval` (ej. `#3219`, `#3229`, `#3242`, `#3247`, `#3197` del `2026-12-14`) NO aparecen en `committedSales` ni en `postCutoffSales`, mientras los pedidos en `para_compra` (`42` el `2026-12-14`) se conservan intactos.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`0` errores), `npx.cmd tsx --test tests/inventory/dailySalesAggregator.test.ts` (`8/8` en verde) y certificación `/goldfish` Modo 2 Post-Vuelo.
