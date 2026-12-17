@@ -440,18 +440,25 @@ interface FunnelMetrics {
     leadsContactedCount: number;
     leadsConvertedCount: number;
     leadsRejectedCount: number;
+    leadQuotesCount: number;
     quotesPresentedCount: number;
     quotesNegotiatingCount: number;
     quotesApprovedCount: number;
     quotesLostCount: number;
     quotesAmount: number;
+    quotesOpenNegotiatingCount: number;
     periodAgreementsCount: number;
     activeAgreementsCount: number;
+    expiredAgreementsCount: number;
     specialModelsCount: number;
     activeBuyersCount: number;
     b2bBuyersCount: number;
     b2cBuyersCount: number;
     recurringBuyersCount: number;
+    totalActivePortfolioCount: number;
+    recurringPortfolioCount: number;
+    oneTimePortfolioCount: number;
+    dormantPortfolioCount: number;
     buyersAmount: number;
     leadToQuotePct: number | null;
     quoteToAgreementPct: number | null;
@@ -480,6 +487,7 @@ export default function CommercialUnifiedDashboard({
     // Unpriced ($0) Orders Modal State
     const [unpricedOrders, setUnpricedOrders] = useState<any[]>([]);
     const [isUnpricedModalOpen, setIsUnpricedModalOpen] = useState(false);
+    const [reviewModalTab, setReviewModalTab] = useState<'unpriced' | 'precut'>('unpriced');
     const [unpricedPriceDrafts, setUnpricedPriceDrafts] = useState<Record<string, string>>({});
     const [savingUnpricedOrderId, setSavingUnpricedOrderId] = useState<string | null>(null);
     const [unpricedFeedback, setUnpricedFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -522,25 +530,32 @@ export default function CommercialUnifiedDashboard({
     // Mix de Canales (Venta vs Utilidad - SDD v1.9.290)
     const [channelMixData, setChannelMixData] = useState<ChannelPerformanceItem[]>([]);
 
-    // Sales Funnel Real state (4-Stage CRM)
+    // Tablero Andon Comercial (2 Bloques: Adquisición vs. Salud de Cartera Activa)
     const [funnelData, setFunnelData] = useState<FunnelMetrics>({
         leadsCount: 0,
         leadsNewCount: 0,
         leadsContactedCount: 0,
         leadsConvertedCount: 0,
         leadsRejectedCount: 0,
+        leadQuotesCount: 0,
         quotesPresentedCount: 0,
         quotesNegotiatingCount: 0,
         quotesApprovedCount: 0,
         quotesLostCount: 0,
         quotesAmount: 0,
+        quotesOpenNegotiatingCount: 0,
         periodAgreementsCount: 0,
         activeAgreementsCount: 0,
+        expiredAgreementsCount: 0,
         specialModelsCount: 0,
         activeBuyersCount: 0,
         b2bBuyersCount: 0,
         b2cBuyersCount: 0,
         recurringBuyersCount: 0,
+        totalActivePortfolioCount: 0,
+        recurringPortfolioCount: 0,
+        oneTimePortfolioCount: 0,
+        dormantPortfolioCount: 0,
         buyersAmount: 0,
         leadToQuotePct: null,
         quoteToAgreementPct: null,
@@ -571,7 +586,7 @@ export default function CommercialUnifiedDashboard({
     const [focusTarget, setFocusTarget] = useState<{ lat: number; lng: number } | null>(null);
 
     // Tactical Sentinels Hover State (Floating Popovers)
-    const [hoveredSentinel, setHoveredSentinel] = useState<'bulletin' | 'sla' | null>(null);
+    const [hoveredSentinel, setHoveredSentinel] = useState<'bulletin' | 'sla' | 'unpriced' | 'precut' | null>(null);
 
     // Weekly Market Bulletin HITL state
     const [isBulletinModalOpen, setIsBulletinModalOpen] = useState(false);
@@ -1073,10 +1088,17 @@ export default function CommercialUnifiedDashboard({
             const quotesApprovedCount = periodQuotesPresented.filter((q: any) => q.status === 'agreement').length;
             const quotesLostCount = periodQuotesPresented.filter((q: any) => q.status === 'rejected' || q.status === 'expired').length;
             const quotesAmount = periodQuotesPresented.reduce((sum: number, q: any) => sum + Number(q.total_amount || q.subtotal_amount || 0), 0);
+            const leadQuotesCount = periodQuotesPresented.filter((q: any) => Boolean(q.lead_id)).length;
+            const quotesOpenNegotiatingCount = quotesRaw.filter(
+                (q: any) => q.status === 'sent' && (!q.valid_until || String(q.valid_until).slice(0, 10) >= todayBogota)
+            ).length;
 
             const periodAgreementsCount = quotesApprovedCount;
             const activeAgreementsCount = quotesRaw.filter(
                 (q: any) => q.status === 'agreement' && (!q.valid_until || String(q.valid_until).slice(0, 10) >= todayBogota)
+            ).length;
+            const expiredAgreementsCount = quotesRaw.filter(
+                (q: any) => q.status === 'agreement' && Boolean(q.valid_until) && String(q.valid_until).slice(0, 10) < todayBogota
             ).length;
 
             const nonCancelledOrderCountByClient = new Map<string, number>();
@@ -1088,19 +1110,27 @@ export default function CommercialUnifiedDashboard({
             let b2cBuyersCount = 0;
             let recurringBuyersCount = 0;
             let activeBuyersInActivePortfolio = 0;
+            let recurringPortfolioCount = 0;
+            let oneTimePortfolioCount = 0;
             nonCancelledOrderCountByClient.forEach((cnt, pid) => {
                 const prof = profileMap.get(pid);
                 if (prof?.role === 'b2b_client') b2bBuyersCount++;
                 else if (prof?.role === 'b2c_client' || prof?.role === 'client') b2cBuyersCount++;
                 if (cnt >= 2) recurringBuyersCount++;
-                if (activeRegisteredClientIds.has(pid)) activeBuyersInActivePortfolio++;
+                if (activeRegisteredClientIds.has(pid)) {
+                    activeBuyersInActivePortfolio++;
+                    if (cnt >= 2) recurringPortfolioCount++;
+                    else if (cnt === 1) oneTimePortfolioCount++;
+                }
             });
 
+            const totalActivePortfolioCount = activeRegisteredClientIds.size;
+            const dormantPortfolioCount = Math.max(0, totalActivePortfolioCount - recurringPortfolioCount - oneTimePortfolioCount);
             const activeBuyersCount = nonCancelledOrderCountByClient.size;
-            const leadToQuotePct = periodLeads.length > 0 ? Math.round((periodQuotesPresented.length / periodLeads.length) * 100) : null;
+            const leadToQuotePct = periodLeads.length > 0 ? Math.round((leadQuotesCount / periodLeads.length) * 100) : null;
             const quoteToAgreementPct = periodQuotesPresented.length > 0 ? Math.round((periodAgreementsCount / periodQuotesPresented.length) * 100) : null;
-            const activePortfolioPenetrationPct = activeRegisteredClientIds.size > 0
-                ? Math.round((activeBuyersInActivePortfolio / activeRegisteredClientIds.size) * 100)
+            const activePortfolioPenetrationPct = totalActivePortfolioCount > 0
+                ? Math.round((activeBuyersInActivePortfolio / totalActivePortfolioCount) * 100)
                 : 0;
 
             setKpis({
@@ -1280,18 +1310,25 @@ export default function CommercialUnifiedDashboard({
                 leadsContactedCount,
                 leadsConvertedCount,
                 leadsRejectedCount,
+                leadQuotesCount,
                 quotesPresentedCount: periodQuotesPresented.length,
                 quotesNegotiatingCount,
                 quotesApprovedCount,
                 quotesLostCount,
                 quotesAmount,
+                quotesOpenNegotiatingCount,
                 periodAgreementsCount,
                 activeAgreementsCount,
+                expiredAgreementsCount,
                 specialModelsCount: (samRes?.data || []).length,
                 activeBuyersCount,
                 b2bBuyersCount,
                 b2cBuyersCount,
                 recurringBuyersCount,
+                totalActivePortfolioCount,
+                recurringPortfolioCount,
+                oneTimePortfolioCount,
+                dormantPortfolioCount,
                 buyersAmount: totalSales,
                 leadToQuotePct,
                 quoteToAgreementPct,
@@ -2043,50 +2080,170 @@ export default function CommercialUnifiedDashboard({
                         )}
 
                         {/* 3. CENTINELA PREPONDERANTE: REMISIONES DESPACHADAS EN $0 (SIN PRECIO) */}
-                        <button
-                            type="button"
-                            disabled={loading}
-                            onClick={() => {
-                                const initialDrafts: Record<string, string> = {};
-                                unpricedOrders.forEach((uo: any) => {
-                                    (uo.order_items || []).forEach((it: any) => {
-                                        initialDrafts[it.id] = Number(it.unit_price || 0) > 0 ? String(it.unit_price) : '';
-                                    });
-                                });
-                                setUnpricedPriceDrafts(initialDrafts);
-                                setUnpricedFeedback(null);
-                                setIsUnpricedModalOpen(true);
-                            }}
-                            title="Pedidos / remisiones despachados en $0 COP pendientes de fijar tarifa comercial"
-                            style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                padding: '0.34rem 0.6rem',
-                                borderRadius: '9px',
-                                border: loading ? '1px solid #CBD5E1' : (unpricedOrders.length > 0 ? '1px solid #F59E0B' : '1px solid #A7F3D0'),
-                                backgroundColor: loading ? '#F8FAFC' : (unpricedOrders.length > 0 ? '#FEF3C7' : '#ECFDF5'),
-                                color: loading ? '#475569' : (unpricedOrders.length > 0 ? '#92400E' : '#065F46'),
-                                fontSize: '0.72rem',
-                                fontWeight: '800',
-                                whiteSpace: 'nowrap',
-                                cursor: loading ? 'wait' : 'pointer',
-                                transition: 'all 0.15s ease',
-                                boxShadow: (!loading && unpricedOrders.length > 0) ? '0 2px 6px rgba(245, 158, 11, 0.22)' : 'none'
-                            }}
+                        <div
+                            style={{ position: 'relative' }}
+                            onMouseEnter={() => { if (!loading) setHoveredSentinel('unpriced'); }}
+                            onMouseLeave={() => setHoveredSentinel(null)}
                         >
-                            {loading ? (
-                                <>
-                                    <AntigravityDotsSpinner size="xs" color="amber" label="Consultando remisiones en $0" />
-                                    <span>en $0</span>
-                                </>
-                            ) : (
-                                <>
-                                    <DollarSign size={13} color={unpricedOrders.length > 0 ? '#D97706' : '#059669'} />
-                                    <span>{unpricedOrders.length} en $0</span>
-                                </>
+                            <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => {
+                                    const initialDrafts: Record<string, string> = {};
+                                    unpricedOrders.forEach((uo: any) => {
+                                        (uo.order_items || []).forEach((it: any) => {
+                                            initialDrafts[it.id] = Number(it.unit_price || 0) > 0 ? String(it.unit_price) : '';
+                                        });
+                                    });
+                                    setUnpricedPriceDrafts(initialDrafts);
+                                    setUnpricedFeedback(null);
+                                    setReviewModalTab('unpriced');
+                                    setIsUnpricedModalOpen(true);
+                                }}
+                                title="Remisiones despachadas sin precio ($0 COP, ej. obsequios o productos fuera de acuerdo)"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '0.34rem 0.6rem',
+                                    borderRadius: '9px',
+                                    border: loading ? '1px solid #CBD5E1' : (unpricedOrders.length > 0 ? '1px solid #F59E0B' : '1px solid #A7F3D0'),
+                                    backgroundColor: loading ? '#F8FAFC' : (unpricedOrders.length > 0 ? '#FEF3C7' : '#ECFDF5'),
+                                    color: loading ? '#475569' : (unpricedOrders.length > 0 ? '#92400E' : '#065F46'),
+                                    fontSize: '0.72rem',
+                                    fontWeight: '800',
+                                    whiteSpace: 'nowrap',
+                                    cursor: loading ? 'wait' : 'pointer',
+                                    transition: 'all 0.15s ease',
+                                    boxShadow: (!loading && unpricedOrders.length > 0) ? '0 2px 6px rgba(245, 158, 11, 0.22)' : 'none'
+                                }}
+                            >
+                                {loading ? (
+                                    <>
+                                        <AntigravityDotsSpinner size="xs" color="amber" label="Consultando remisiones en $0" />
+                                        <span>en $0</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <DollarSign size={13} color={unpricedOrders.length > 0 ? '#D97706' : '#059669'} />
+                                        <span>{unpricedOrders.length} en $0</span>
+                                    </>
+                                )}
+                            </button>
+
+                            {!loading && hoveredSentinel === 'unpriced' && (
+                                <div
+                                    style={{
+                                        position: 'absolute',
+                                        top: 'calc(100% + 8px)',
+                                        right: 0,
+                                        zIndex: 1000,
+                                        width: '360px',
+                                        backgroundColor: '#FFFFFF',
+                                        border: '1px solid #FDE68A',
+                                        borderLeft: '4px solid #D97706',
+                                        borderRadius: '14px',
+                                        padding: '1rem',
+                                        boxShadow: '0 20px 40px -5px rgba(0, 0, 0, 0.22)',
+                                        color: '#1E293B',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.4rem' }}>
+                                        <DollarSign size={16} color="#D97706" />
+                                        <h4 style={{ margin: 0, fontSize: '0.84rem', fontWeight: '900', color: '#92400E' }}>
+                                            Remisiones en $0 COP (Sin Tarifa)
+                                        </h4>
+                                    </div>
+                                    <p style={{ margin: 0, fontSize: '0.74rem', color: '#475569', lineHeight: 1.45 }}>
+                                        Muestra <strong>solo pedidos con ítems en $0</strong> (obsequios o productos fuera de acuerdo) retenidos para asignar precio antes de facturar. Si buscas diferencias de tarifa enviadas por Facturación, usa la pestaña o píldora <strong>Rev. Tarifas</strong>.
+                                    </p>
+                                </div>
                             )}
-                        </button>
+                        </div>
+
+                        {/* 4. CENTINELA POKA-YOKE: REVISIÓN DE TARIFAS PRE-CORTE (ENVIADAS POR FACTURACIÓN) */}
+                        <div
+                            style={{ position: 'relative' }}
+                            onMouseEnter={() => { if (!loading) setHoveredSentinel('precut'); }}
+                            onMouseLeave={() => setHoveredSentinel(null)}
+                        >
+                            <button
+                                type="button"
+                                disabled={loading}
+                                onClick={() => {
+                                    setUnpricedFeedback(null);
+                                    setReviewModalTab('precut');
+                                    setIsUnpricedModalOpen(true);
+                                }}
+                                title="Pedidos con diferencia de precio frente al acuerdo enviados por Facturación para revisión comercial"
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                    padding: '0.34rem 0.6rem',
+                                    borderRadius: '9px',
+                                    border: loading ? '1px solid #CBD5E1' : (preCutPendingOrders.length > 0 ? '1px solid #F87171' : '1px solid #A7F3D0'),
+                                    backgroundColor: loading ? '#F8FAFC' : (preCutPendingOrders.length > 0 ? '#FEF2F2' : '#ECFDF5'),
+                                    color: loading ? '#475569' : (preCutPendingOrders.length > 0 ? '#991B1B' : '#065F46'),
+                                    fontSize: '0.72rem',
+                                    fontWeight: '800',
+                                    whiteSpace: 'nowrap',
+                                    cursor: loading ? 'wait' : 'pointer',
+                                    transition: 'all 0.15s ease',
+                                    boxShadow: (!loading && preCutPendingOrders.length > 0) ? '0 2px 6px rgba(220, 38, 38, 0.18)' : 'none'
+                                }}
+                            >
+                                {loading ? (
+                                    <>
+                                        <AntigravityDotsSpinner size="xs" color="danger" label="Consultando revisión de tarifas" />
+                                        <span>Rev. Tarifas</span>
+                                    </>
+                                ) : (
+                                    <>
+                                        <ShieldAlert size={13} color={preCutPendingOrders.length > 0 ? '#DC2626' : '#059669'} />
+                                        <span>{preCutPendingOrders.length} Rev. Tarifas</span>
+                                    </>
+                                )}
+                            </button>
+
+                            {!loading && hoveredSentinel === 'precut' && (
+                                <div
+                                    style={{
+                                        position: 'absolute',
+                                        top: 'calc(100% + 8px)',
+                                        right: 0,
+                                        zIndex: 1000,
+                                        width: '380px',
+                                        backgroundColor: '#FFFFFF',
+                                        border: '1px solid #FECACA',
+                                        borderLeft: '4px solid #DC2626',
+                                        borderRadius: '14px',
+                                        padding: '1rem',
+                                        boxShadow: '0 20px 40px -5px rgba(0, 0, 0, 0.22)',
+                                        color: '#1E293B',
+                                    }}
+                                >
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '0.4rem' }}>
+                                        <ShieldAlert size={16} color="#DC2626" />
+                                        <h4 style={{ margin: 0, fontSize: '0.84rem', fontWeight: '900', color: '#991B1B' }}>
+                                            Revisión Comercial Pre-Corte (Facturación)
+                                        </h4>
+                                    </div>
+                                    <p style={{ margin: '0 0 0.5rem 0', fontSize: '0.74rem', color: '#475569', lineHeight: 1.45 }}>
+                                        Pedidos bloqueados antes de facturar porque su precio unitario difiere del acuerdo vigente (enviados por Facturación para que Comercial ajuste al acuerdo o ratifique tarifa especial).
+                                    </p>
+                                    {preCutPendingOrders.length > 0 && (
+                                        <div style={{ fontSize: '0.71rem', color: '#991B1B', backgroundColor: '#FEF2F2', borderRadius: '8px', padding: '6px 8px', fontWeight: '700' }}>
+                                            {preCutPendingOrders.slice(0, 2).map((po: any) => {
+                                                const pr = Array.isArray(po.profiles) ? po.profiles[0] : po.profiles;
+                                                return `#${po.sequence_id || po.id.slice(0, 6)} ${pr?.company_name || pr?.contact_name || ''}`;
+                                            }).join(' · ')}
+                                            {preCutPendingOrders.length > 2 ? ` (+${preCutPendingOrders.length - 2} más)` : ''}
+                                        </div>
+                                    )}
+                                </div>
+                            )}
+                        </div>
                     </div>
                 </div>
             </div>
@@ -2464,176 +2621,223 @@ export default function CommercialUnifiedDashboard({
                 </div>
             </div>
 
-            {/* 2.5 EMBUDO COMERCIAL REAL (SALES FUNNEL 4 NIVELES) & CENTRO DE ALERTAS ACTIVAS */}
+            {/* 2.5 TABLERO ANDON COMERCIAL (ADQUISICIÓN VS. CARTERA ACTIVA) & CENTRO DE ALERTAS ACTIVAS */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(520px, 1fr))', gap: '1.25rem', alignItems: 'stretch' }}>
                 
-                {/* CARD 1: EMBUDO COMERCIAL REAL (4 NIVELES DEL CRM) */}
-                <div style={{ backgroundColor: 'white', borderRadius: THEME.radius.lg, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm, padding: '1.4rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                    <div>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.15rem' }}>
-                            <div>
-                                <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <Compass size={20} color={THEME.colors.primary} /> Embudo Comercial Real (Sales Funnel)
-                                </h2>
-                                <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: THEME.colors.textSecondary }}>
-                                    Prospectos -&gt; Cotizaciones Presentadas -&gt; Acuerdos Aprobados -&gt; Compradores Activos.
-                                </p>
-                            </div>
-                            <span style={{ fontSize: '0.72rem', fontWeight: '800', backgroundColor: '#ECFDF5', color: '#059669', padding: '4px 10px', borderRadius: '12px', border: '1px solid #A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                                <ShieldCheck size={13} /> Penetración Cartera Activa: {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Calculando penetración" /> : `${funnelData.activePortfolioPenetrationPct}%`}
-                            </span>
+                {/* CARD 1: TABLERO ANDON COMERCIAL EN 2 BLOQUES */}
+                <div style={{ backgroundColor: 'white', borderRadius: THEME.radius.lg, border: `1px solid ${THEME.colors.border}`, boxShadow: THEME.shadow.sm, padding: '1.4rem', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '1rem' }}>
+                    {/* Header del Tablero Andon */}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem' }}>
+                        <div>
+                            <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                <Compass size={20} color={THEME.colors.primary} /> Tablero Andon Comercial
+                            </h2>
+                            <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: THEME.colors.textSecondary }}>
+                                Adquisición de clientes nuevos vs. salud y retención de cartera activa.
+                            </p>
                         </div>
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
-                            {/* NIVEL 1: PROSPECTOS CAPTURADOS */}
-                            <div
-                                onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'leads') : (window.location.href = '/admin/commercial?tab=clients&clientTab=leads')}
-                                title="Ver Prospectos (Leads) en CRM"
-                                style={{ width: '100%', backgroundColor: '#F8FAFC', borderRadius: '10px', borderTop: '3px solid #2563EB', borderRight: '1px solid #BFDBFE', borderBottom: '1px solid #BFDBFE', borderLeft: '1px solid #BFDBFE', padding: '0.75rem 1rem', boxShadow: '0 2px 5px rgba(37, 99, 235, 0.05)', cursor: 'pointer' }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                        <div style={{ width: '30px', height: '30px', borderRadius: '8px', backgroundColor: '#EFF6FF', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #DBEAFE' }}>
-                                            <Users size={15} color="#2563EB" />
-                                        </div>
-                                        <div>
-                                            <div style={{ fontWeight: '800', fontSize: '0.83rem', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                1. Prospectos Capturados (Leads) <ChevronRight size={12} color="#2563EB" />
-                                            </div>
-                                            <div style={{ fontSize: '0.68rem', color: THEME.colors.textSecondary }}>
-                                                {loading ? 'Consultando CRM...' : `${funnelData.leadsNewCount} nuevos · ${funnelData.leadsContactedCount} contactados · ${funnelData.leadsConvertedCount} convertidos · ${funnelData.leadsRejectedCount} descartados`}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontWeight: '900', fontSize: '1.02rem', color: funnelData.leadsCount === 0 ? '#64748B' : '#1E40AF', whiteSpace: 'nowrap' }}>
-                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando leads" /> : `${funnelData.leadsCount} Leads`}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* CONECTOR 1 -> 2 */}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', margin: '-2px 0' }}>
-                                <div style={{ width: '36px', height: '1.5px', background: 'linear-gradient(to right, transparent, #CBD5E1)' }} />
-                                <span style={{ fontSize: '0.67rem', fontWeight: '800', color: funnelData.leadToQuotePct === null ? '#64748B' : '#1E40AF', backgroundColor: funnelData.leadToQuotePct === null ? '#F1F5F9' : '#EFF6FF', padding: '2px 9px', borderRadius: '10px', border: `1px solid ${funnelData.leadToQuotePct === null ? '#CBD5E1' : '#DBEAFE'}`, display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                    <ChevronRight size={11} /> {funnelData.leadToQuotePct === null ? '— Sin leads en el período' : `Avance a Cotiz: ${funnelData.leadToQuotePct}%`}
+                        {(() => {
+                            const pen = funnelData.activePortfolioPenetrationPct;
+                            const badgeStyle = pen >= 60
+                                ? { bg: '#ECFDF5', color: '#059669', border: '#A7F3D0' }
+                                : pen >= 40
+                                    ? { bg: '#FFFBEB', color: '#B45309', border: '#FDE68A' }
+                                    : { bg: '#FEF2F2', color: '#DC2626', border: '#FECACA' };
+                            return (
+                                <span style={{ fontSize: '0.72rem', fontWeight: '800', backgroundColor: badgeStyle.bg, color: badgeStyle.color, padding: '4px 10px', borderRadius: '12px', border: `1px solid ${badgeStyle.border}`, display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
+                                    <ShieldCheck size={13} /> Cartera Activa: {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Calculando activación" /> : `${pen}%`}
                                 </span>
-                                <div style={{ width: '36px', height: '1.5px', background: 'linear-gradient(to left, transparent, #CBD5E1)' }} />
-                            </div>
-
-                            {/* NIVEL 2: COTIZACIONES PRESENTADAS */}
-                            <div
-                                onClick={() => onNavigateToTab ? onNavigateToTab('operations', 'quotes') : (window.location.href = '/admin/commercial?tab=operations&subtab=quotes')}
-                                title="Ver Cotizaciones Presentadas"
-                                style={{ width: '88%', margin: '0 auto', backgroundColor: '#FAF5FF', borderRadius: '10px', borderTop: '3px solid #7E22CE', borderRight: '1px solid #E9D5FF', borderBottom: '1px solid #E9D5FF', borderLeft: '1px solid #E9D5FF', padding: '0.72rem 0.95rem', boxShadow: '0 2px 6px rgba(126, 34, 206, 0.05)', cursor: 'pointer' }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                        <div style={{ width: '28px', height: '28px', borderRadius: '8px', backgroundColor: '#F3E8FF', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #D8B4FE' }}>
-                                            <FileText size={14} color="#7E22CE" />
-                                        </div>
-                                        <div>
-                                            <div style={{ fontWeight: '800', fontSize: '0.82rem', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                2. Cotizaciones Presentadas <ChevronRight size={12} color="#7E22CE" />
-                                            </div>
-                                            <div style={{ fontSize: '0.67rem', color: THEME.colors.textSecondary }}>
-                                                {loading ? 'Calculando propuestas...' : `${funnelData.quotesNegotiatingCount} en negociación · ${funnelData.quotesApprovedCount} aprobadas · ${funnelData.quotesLostCount} rechazadas/vencidas`}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontWeight: '900', fontSize: '0.98rem', color: '#6B21A8', whiteSpace: 'nowrap' }}>
-                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando cotizaciones" /> : `${funnelData.quotesPresentedCount} Cotiz.`}
-                                        </div>
-                                        <div title={formatMoney(funnelData.quotesAmount)} style={{ fontSize: '0.7rem', fontWeight: '700', color: '#7E22CE', marginTop: '1px', whiteSpace: 'nowrap' }}>
-                                            {formatCompactMoney(funnelData.quotesAmount)}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* CONECTOR 2 -> 3 */}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', margin: '-2px 0' }}>
-                                <div style={{ width: '32px', height: '1.5px', background: 'linear-gradient(to right, transparent, #CBD5E1)' }} />
-                                <span style={{ fontSize: '0.67rem', fontWeight: '800', color: '#6B21A8', backgroundColor: '#F3E8FF', padding: '2px 9px', borderRadius: '10px', border: '1px solid #E9D5FF', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                    <ChevronRight size={11} /> Cierre a Acuerdos: {funnelData.quoteToAgreementPct === null ? '—' : `${funnelData.quoteToAgreementPct}%`}
-                                </span>
-                                <div style={{ width: '32px', height: '1.5px', background: 'linear-gradient(to left, transparent, #CBD5E1)' }} />
-                            </div>
-
-                            {/* NIVEL 3: ACUERDOS APROBADOS */}
-                            <div
-                                onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'agreements') : (window.location.href = '/admin/commercial?tab=clients&clientTab=agreements')}
-                                title="Ver Acuerdos Institucionales Vigentes"
-                                style={{ width: '76%', margin: '0 auto', backgroundColor: '#FFFBEB', borderRadius: '10px', borderTop: '3px solid #D97706', borderRight: '1px solid #FDE68A', borderBottom: '1px solid #FDE68A', borderLeft: '1px solid #FDE68A', padding: '0.72rem 0.9rem', boxShadow: '0 2px 6px rgba(217, 119, 6, 0.05)', cursor: 'pointer' }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                        <div style={{ width: '28px', height: '28px', borderRadius: '8px', backgroundColor: '#FEF3C7', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #FCD34D' }}>
-                                            <Award size={14} color="#B45309" />
-                                        </div>
-                                        <div>
-                                            <div style={{ fontWeight: '800', fontSize: '0.81rem', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                3. Acuerdos Aprobados <ChevronRight size={12} color="#B45309" />
-                                            </div>
-                                            <div style={{ fontSize: '0.67rem', color: THEME.colors.textSecondary }}>
-                                                {loading ? 'Consultando vigencia...' : `${funnelData.activeAgreementsCount} acuerdos vigentes · ${funnelData.specialModelsCount} modelos especiales`}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontWeight: '900', fontSize: '0.96rem', color: '#92400E', whiteSpace: 'nowrap' }}>
-                                            {loading ? <AntigravityDotsSpinner size="xs" color="amber" label="Cargando acuerdos" /> : `${funnelData.periodAgreementsCount} Acuerdos`}
-                                        </div>
-                                        <div style={{ fontSize: '0.66rem', fontWeight: '700', color: '#B45309', whiteSpace: 'nowrap' }}>
-                                            en el período
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-
-                            {/* CONECTOR 3 -> 4 */}
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px', margin: '-2px 0' }}>
-                                <div style={{ width: '26px', height: '1.5px', background: 'linear-gradient(to right, transparent, #CBD5E1)' }} />
-                                <span style={{ fontSize: '0.67rem', fontWeight: '800', color: '#065F46', backgroundColor: '#ECFDF5', padding: '2px 9px', borderRadius: '10px', border: '1px solid #A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                    <ChevronRight size={11} /> Cartera Facturada &amp; Recurrencia
-                                </span>
-                                <div style={{ width: '26px', height: '1.5px', background: 'linear-gradient(to left, transparent, #CBD5E1)' }} />
-                            </div>
-
-                            {/* NIVEL 4: COMPRADORES ACTIVOS & RECURRENCIA */}
-                            <div
-                                onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'b2b') : (window.location.href = '/admin/commercial?tab=clients&clientTab=b2b')}
-                                title="Ver Clientes Institucionales B2B"
-                                style={{ width: '64%', margin: '0 auto', backgroundColor: '#F0FDF4', borderRadius: '10px', borderTop: '3.5px solid #15803D', borderRight: '1.5px solid #86EFAC', borderBottom: '1.5px solid #86EFAC', borderLeft: '1.5px solid #86EFAC', padding: '0.72rem 0.9rem', boxShadow: '0 4px 12px rgba(21, 128, 61, 0.12)', cursor: 'pointer' }}
-                            >
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                        <div style={{ width: '28px', height: '28px', borderRadius: '8px', backgroundColor: '#DCFCE7', display: 'flex', alignItems: 'center', justifyContent: 'center', border: '1px solid #86EFAC' }}>
-                                            <CheckCircle2 size={14} color="#15803D" />
-                                        </div>
-                                        <div>
-                                            <div style={{ fontWeight: '900', fontSize: '0.8rem', color: '#14532D', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                                                4. Compradores Activos <ChevronRight size={12} color="#15803D" />
-                                            </div>
-                                            <div style={{ fontSize: '0.66rem', color: '#166534', whiteSpace: 'nowrap' }}>
-                                                {loading ? 'Analizando recompra...' : `${funnelData.b2bBuyersCount} B2B · ${funnelData.b2cBuyersCount} Hogar · ${funnelData.recurringBuyersCount} recurrentes (≥ 2 pedidos)`}
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div style={{ textAlign: 'right' }}>
-                                        <div style={{ fontWeight: '900', fontSize: '0.96rem', color: '#15803D', whiteSpace: 'nowrap' }}>
-                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando compradores" /> : `${funnelData.activeBuyersCount} Clientes`}
-                                        </div>
-                                        <div title={formatMoney(funnelData.buyersAmount)} style={{ fontSize: '0.7rem', fontWeight: '800', color: THEME.colors.primary, marginTop: '1px', whiteSpace: 'nowrap' }}>
-                                            {formatCompactMoney(funnelData.buyersAmount)}
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
+                            );
+                        })()}
                     </div>
+
+                    {/* BLOQUE 1: ADQUISICIÓN DE CLIENTES NUEVOS */}
+                    {(() => {
+                        const isStopped = !loading && funnelData.leadsCount === 0;
+                        const hasLeadsNoQuote = !loading && funnelData.leadsCount > 0 && funnelData.leadQuotesCount === 0;
+                        const statusCfg = isStopped
+                            ? { topBorder: '#DC2626', bg: '#FEF2F2', badgeBg: '#FEE2E2', badgeColor: '#B91C1C', badgeBorder: '#FECACA', label: 'Prospección detenida', Icon: AlertTriangle }
+                            : hasLeadsNoQuote
+                                ? { topBorder: '#D97706', bg: '#FFFBEB', badgeBg: '#FEF3C7', badgeColor: '#B45309', badgeBorder: '#FDE68A', label: 'Leads sin cotizar', Icon: Clock }
+                                : { topBorder: '#059669', bg: '#F8FAFC', badgeBg: '#DCFCE7', badgeColor: '#15803D', badgeBorder: '#BBF7D0', label: 'Pipeline activo', Icon: CheckCircle2 };
+                        const StatusIcon = statusCfg.Icon;
+
+                        return (
+                            <div style={{ backgroundColor: statusCfg.bg, borderRadius: '12px', borderTop: `3px solid ${statusCfg.topBorder}`, borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #E2E8F0', borderLeft: '1px solid #E2E8F0', padding: '0.85rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                    <span style={{ fontSize: '0.73rem', fontWeight: '800', color: THEME.colors.textMain, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                        <Users size={14} color={statusCfg.topBorder} /> Bloque 1 · Adquisición (Clientes Nuevos)
+                                    </span>
+                                    <span style={{ fontSize: '0.69rem', fontWeight: '800', backgroundColor: statusCfg.badgeBg, color: statusCfg.badgeColor, border: `1px solid ${statusCfg.badgeBorder}`, padding: '2px 8px', borderRadius: '999px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                        <StatusIcon size={12} /> {loading ? 'Verificando...' : statusCfg.label}
+                                    </span>
+                                </div>
+
+                                <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr auto 1fr', alignItems: 'center', gap: '6px' }}>
+                                    {/* Paso 1: Leads */}
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'leads') : (window.location.href = '/admin/commercial?tab=clients&clientTab=leads')}
+                                        title="Abrir Prospectos (Leads) en CRM"
+                                        style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #E2E8F0', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary }}>1. Leads</div>
+                                        <div style={{ fontSize: '1.15rem', fontWeight: '900', color: isStopped ? '#DC2626' : '#1E40AF', lineHeight: 1.2, marginTop: '2px' }}>
+                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando leads" /> : funnelData.leadsCount}
+                                        </div>
+                                        <div style={{ fontSize: '0.63rem', color: THEME.colors.textSecondary, marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            {funnelData.leadsNewCount} nuevos · {funnelData.leadsContactedCount} cont.
+                                        </div>
+                                    </div>
+
+                                    <ChevronRight size={15} color="#94A3B8" />
+
+                                    {/* Paso 2: Cotizaciones a Leads */}
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('operations', 'quotes') : (window.location.href = '/admin/commercial?tab=operations&subtab=quotes')}
+                                        title="Ver Cotizaciones en Operaciones"
+                                        style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #E2E8F0', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary }}>2. Cotiz. a Leads</div>
+                                        <div style={{ fontSize: '1.15rem', fontWeight: '900', color: '#6B21A8', lineHeight: 1.2, marginTop: '2px' }}>
+                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando cotizaciones a leads" /> : funnelData.leadQuotesCount}
+                                        </div>
+                                        <div style={{ fontSize: '0.63rem', color: THEME.colors.textSecondary, marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            {funnelData.leadToQuotePct === null ? 'Sin base de leads' : `${funnelData.leadToQuotePct}% de leads`}
+                                        </div>
+                                    </div>
+
+                                    <ChevronRight size={15} color="#94A3B8" />
+
+                                    {/* Paso 3: Nuevos Convertidos */}
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'leads') : (window.location.href = '/admin/commercial?tab=clients&clientTab=leads')}
+                                        title="Ver Leads Convertidos en CRM"
+                                        style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #E2E8F0', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.68rem', fontWeight: '700', color: THEME.colors.textSecondary }}>3. Convertidos</div>
+                                        <div style={{ fontSize: '1.15rem', fontWeight: '900', color: funnelData.leadsConvertedCount > 0 ? '#15803D' : '#64748B', lineHeight: 1.2, marginTop: '2px' }}>
+                                            {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando convertidos" /> : funnelData.leadsConvertedCount}
+                                        </div>
+                                        <div style={{ fontSize: '0.63rem', color: THEME.colors.textSecondary, marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                            {funnelData.leadsRejectedCount} descartados
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })()}
+
+                    {/* BLOQUE 2: SALUD DE CARTERA ACTIVA (RETENCIÓN & RENOVACIÓN) */}
+                    {(() => {
+                        const totalPort = funnelData.totalActivePortfolioCount;
+                        const recPct = totalPort > 0 ? Math.round((funnelData.recurringPortfolioCount / totalPort) * 100) : 0;
+                        const onePct = totalPort > 0 ? Math.round((funnelData.oneTimePortfolioCount / totalPort) * 100) : 0;
+                        const dorPct = totalPort > 0 ? Math.max(0, 100 - recPct - onePct) : 0;
+
+                        return (
+                            <div style={{ backgroundColor: '#F8FAFC', borderRadius: '12px', borderTop: '3px solid #15803D', borderRight: '1px solid #E2E8F0', borderBottom: '1px solid #E2E8F0', borderLeft: '1px solid #E2E8F0', padding: '0.9rem 1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
+                                    <div>
+                                        <div style={{ fontSize: '0.73rem', fontWeight: '800', color: THEME.colors.textMain, textTransform: 'uppercase', letterSpacing: '0.04em', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                            <CheckCircle2 size={14} color="#15803D" /> Bloque 2 · Salud de Cartera Activa ({loading ? '...' : totalPort} clientes)
+                                        </div>
+                                        <div style={{ fontSize: '0.67rem', color: THEME.colors.textSecondary, marginTop: '2px' }}>
+                                            {loading ? 'Analizando compras del período...' : `${funnelData.b2bBuyersCount} B2B · ${funnelData.b2cBuyersCount} Hogar comprando · ${formatCompactMoney(funnelData.buyersAmount)} facturados`}
+                                        </div>
+                                    </div>
+                                    <span style={{ fontSize: '0.69rem', fontWeight: '800', color: '#15803D', backgroundColor: '#DCFCE7', padding: '2px 8px', borderRadius: '999px', border: '1px solid #BBF7D0' }}>
+                                        {loading ? '...' : `${funnelData.activeBuyersCount} compradores`}
+                                    </span>
+                                </div>
+
+                                {/* Barra Horizontal Apilada Proporcional (100% Cartera Activa) */}
+                                <div style={{ height: '10px', width: '100%', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden', display: 'flex' }} title={`Recurrentes: ${recPct}% · Compra única: ${onePct}% · Sin pedido: ${dorPct}%`}>
+                                    {recPct > 0 && <div style={{ width: `${recPct}%`, backgroundColor: '#15803D', height: '100%' }} />}
+                                    {onePct > 0 && <div style={{ width: `${onePct}%`, backgroundColor: '#F59E0B', height: '100%' }} />}
+                                    {dorPct > 0 && <div style={{ width: `${dorPct}%`, backgroundColor: '#EF4444', height: '100%' }} />}
+                                </div>
+
+                                {/* 3 Celdas Métricas de Retención */}
+                                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px' }}>
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'b2b') : (window.location.href = '/admin/commercial?tab=clients&clientTab=b2b')}
+                                        title="Ver clientes recurrentes en CRM"
+                                        style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #BBF7D0', borderLeft: '3px solid #15803D', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.67rem', fontWeight: '700', color: '#166534' }}>Recurrentes (&ge;2)</div>
+                                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: '2px' }}>
+                                            <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#15803D' }}>
+                                                {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando recurrentes" /> : funnelData.recurringPortfolioCount}
+                                            </span>
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#15803D' }}>{recPct}%</span>
+                                        </div>
+                                    </div>
+
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'b2b') : (window.location.href = '/admin/commercial?tab=clients&clientTab=b2b')}
+                                        title="Ver clientes de compra única en CRM"
+                                        style={{ backgroundColor: 'white', borderRadius: '8px', border: '1px solid #FDE68A', borderLeft: '3px solid #D97706', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.67rem', fontWeight: '700', color: '#92400E' }}>Compra Única (1)</div>
+                                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: '2px' }}>
+                                            <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#B45309' }}>
+                                                {loading ? <AntigravityDotsSpinner size="xs" color="amber" label="Cargando compra única" /> : funnelData.oneTimePortfolioCount}
+                                            </span>
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#B45309' }}>{onePct}%</span>
+                                        </div>
+                                    </div>
+
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'b2b') : (window.location.href = '/admin/commercial?tab=clients&clientTab=b2b')}
+                                        title="Cartera activa sin pedido en el período"
+                                        style={{ backgroundColor: funnelData.dormantPortfolioCount > 0 ? '#FEF2F2' : 'white', borderRadius: '8px', border: '1px solid #FECACA', borderLeft: '3px solid #DC2626', padding: '0.55rem 0.65rem', cursor: 'pointer' }}
+                                    >
+                                        <div style={{ fontSize: '0.67rem', fontWeight: '700', color: '#991B1B' }}>Dormidos (0 ped.)</div>
+                                        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', marginTop: '2px' }}>
+                                            <span style={{ fontSize: '1.1rem', fontWeight: '900', color: '#DC2626' }}>
+                                                {loading ? <AntigravityDotsSpinner size="xs" color="primary" label="Cargando dormidos" /> : funnelData.dormantPortfolioCount}
+                                            </span>
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#DC2626' }}>{dorPct}%</span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Franja Andon de Acuerdos & Negociaciones */}
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', paddingTop: '0.55rem', borderTop: '1px solid #E2E8F0' }}>
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('clients', 'agreements') : (window.location.href = '/admin/commercial?tab=clients&clientTab=agreements')}
+                                        title="Gestionar Acuerdos Comerciales y Vencimientos"
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: 'white', border: '1px solid #E2E8F0', borderRadius: '8px', padding: '5px 9px', cursor: 'pointer', fontSize: '0.7rem' }}
+                                    >
+                                        <Award size={13} color="#B45309" />
+                                        <span style={{ fontWeight: '800', color: THEME.colors.textMain }}>
+                                            {loading ? '...' : `${funnelData.activeAgreementsCount} acuerdos vigentes`}
+                                        </span>
+                                        <span style={{ color: THEME.colors.textSecondary }}>· {funnelData.specialModelsCount} modelos</span>
+                                        {funnelData.expiredAgreementsCount > 0 ? (
+                                            <span style={{ backgroundColor: '#FEE2E2', color: '#B91C1C', fontWeight: '800', padding: '1px 6px', borderRadius: '999px', fontSize: '0.65rem', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                <ShieldAlert size={11} /> {funnelData.expiredAgreementsCount} vencidos
+                                            </span>
+                                        ) : (
+                                            <span style={{ backgroundColor: '#DCFCE7', color: '#15803D', fontWeight: '800', padding: '1px 6px', borderRadius: '999px', fontSize: '0.65rem' }}>
+                                                Al día
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div
+                                        onClick={() => onNavigateToTab ? onNavigateToTab('operations', 'quotes') : (window.location.href = '/admin/commercial?tab=operations&subtab=quotes')}
+                                        title="Ver Cotizaciones en Negociación"
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#FAF5FF', border: '1px solid #E9D5FF', borderRadius: '8px', padding: '5px 9px', cursor: 'pointer', fontSize: '0.7rem', fontWeight: '800', color: '#6B21A8' }}
+                                    >
+                                        <FileText size={13} color="#7E22CE" />
+                                        {loading ? '...' : `${funnelData.quotesOpenNegotiatingCount} cotiz. en negociación`}
+                                        <ChevronRight size={12} />
+                                    </div>
+                                </div>
+                            </div>
+                        );
+                    })()}
                 </div>
 
                 {/* CARD 2: CENTRO DE ALERTAS & VENCIMIENTOS EN TIEMPO REAL */}
@@ -3743,41 +3947,79 @@ export default function CommercialUnifiedDashboard({
                         overflow: 'hidden'
                     }}>
                         <div style={{
-                            padding: '16px 24px',
-                            borderBottom: '1px solid #F1F5F9',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            backgroundColor: '#FFFBEB'
+                            padding: '16px 24px 0',
+                            borderBottom: '1px solid #E2E8F0',
+                            backgroundColor: reviewModalTab === 'precut' ? '#FEF2F2' : '#FFFBEB'
                         }}>
-                            <div>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                    <DollarSign size={18} color="#D97706" />
-                                    <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
-                                        Remisiones / Pedidos Despachados en $0 COP
-                                    </h3>
-                                    <span style={{
-                                        backgroundColor: unpricedOrders.length > 0 ? '#FEF3C7' : '#D1FAE5',
-                                        color: unpricedOrders.length > 0 ? '#92400E' : '#065F46',
-                                        border: `1px solid ${unpricedOrders.length > 0 ? '#FCD34D' : '#A7F3D0'}`,
-                                        fontSize: '0.75rem',
-                                        fontWeight: 800,
-                                        padding: '2px 8px',
-                                        borderRadius: '12px'
-                                    }}>
-                                        {unpricedOrders.length} pendientes
-                                    </span>
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                                <div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                        {reviewModalTab === 'precut'
+                                            ? <ShieldAlert size={18} color="#DC2626" />
+                                            : <DollarSign size={18} color="#D97706" />}
+                                        <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>
+                                            {reviewModalTab === 'precut'
+                                                ? 'Revisión Comercial Pre-Corte (Facturación)'
+                                                : 'Remisiones / Pedidos Despachados en $0 COP'}
+                                        </h3>
+                                    </div>
+                                    <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
+                                        {reviewModalTab === 'precut'
+                                            ? 'Pedidos bloqueados antes de facturar por diferencia de precio frente al acuerdo vigente.'
+                                            : 'Asigna la tarifa unitaria real para recalcular el total, limpiar el bloqueo $0 y liberar el pedido a facturación.'}
+                                    </p>
                                 </div>
-                                <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: '#64748B' }}>
-                                    Asigna la tarifa unitaria real para recalcular el total, limpiar el bloqueo $0 y liberar el pedido a facturación.
-                                </p>
+                                <button
+                                    onClick={() => setIsUnpricedModalOpen(false)}
+                                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '4px' }}
+                                >
+                                    <X size={20} />
+                                </button>
                             </div>
-                            <button
-                                onClick={() => setIsUnpricedModalOpen(false)}
-                                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '4px' }}
-                            >
-                                <X size={20} />
-                            </button>
+                            <div style={{ display: 'flex', gap: '8px' }}>
+                                <button
+                                    type="button"
+                                    onClick={() => setReviewModalTab('unpriced')}
+                                    style={{
+                                        padding: '8px 14px',
+                                        borderRadius: '10px 10px 0 0',
+                                        border: '1px solid',
+                                        borderColor: reviewModalTab === 'unpriced' ? '#E2E8F0' : 'transparent',
+                                        borderBottom: reviewModalTab === 'unpriced' ? '2px solid #D97706' : 'none',
+                                        backgroundColor: reviewModalTab === 'unpriced' ? '#FFFFFF' : 'transparent',
+                                        color: reviewModalTab === 'unpriced' ? '#92400E' : '#64748B',
+                                        fontWeight: 800,
+                                        fontSize: '0.8rem',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px'
+                                    }}
+                                >
+                                    <DollarSign size={14} /> Remisiones en $0 ({unpricedOrders.length})
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setReviewModalTab('precut')}
+                                    style={{
+                                        padding: '8px 14px',
+                                        borderRadius: '10px 10px 0 0',
+                                        border: '1px solid',
+                                        borderColor: reviewModalTab === 'precut' ? '#E2E8F0' : 'transparent',
+                                        borderBottom: reviewModalTab === 'precut' ? '2px solid #DC2626' : 'none',
+                                        backgroundColor: reviewModalTab === 'precut' ? '#FFFFFF' : 'transparent',
+                                        color: reviewModalTab === 'precut' ? '#991B1B' : '#64748B',
+                                        fontWeight: 800,
+                                        fontSize: '0.8rem',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px'
+                                    }}
+                                >
+                                    <ShieldAlert size={14} /> Revisión Pre-Corte ({preCutPendingOrders.length})
+                                </button>
+                            </div>
                         </div>
 
                         {unpricedFeedback && (
@@ -3796,7 +4038,73 @@ export default function CommercialUnifiedDashboard({
                         )}
 
                         <div style={{ flex: 1, overflowY: 'auto', padding: '16px 24px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
-                            {unpricedOrders.length === 0 ? (
+                            {reviewModalTab === 'precut' ? (
+                                preCutPendingOrders.length === 0 ? (
+                                    <div style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B' }}>
+                                        <CheckCircle2 size={36} color="#059669" style={{ margin: '0 auto 10px' }} />
+                                        <p style={{ margin: 0, fontWeight: 700, color: '#0F172A' }}>
+                                            ¡Al día! No hay pedidos bloqueados por diferencia de tarifa Pre-Corte.
+                                        </p>
+                                    </div>
+                                ) : (
+                                    preCutPendingOrders.map((po: any) => {
+                                        const prof = Array.isArray(po.profiles) ? po.profiles[0] : po.profiles;
+                                        const clientName = prof?.company_name || prof?.contact_name || 'Cliente B2B';
+                                        const audit = po.logistics_data?.pre_cut_price_audit as PreCutPriceAuditState | undefined;
+                                        const discList = Array.isArray(audit?.discrepancies) ? audit.discrepancies : [];
+                                        return (
+                                            <div key={po.id} style={{ border: '1px solid #FECACA', borderRadius: '12px', padding: '14px 16px', backgroundColor: '#FFFBFB' }}>
+                                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: '10px' }}>
+                                                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                                        <span style={{ backgroundColor: '#991B1B', color: '#FFFFFF', fontSize: '0.75rem', fontWeight: 800, padding: '2px 8px', borderRadius: '6px' }}>
+                                                            #{po.sequence_id || po.id.slice(0, 6)}
+                                                        </span>
+                                                        <strong style={{ fontSize: '0.9rem', color: '#0F172A' }}>{clientName}</strong>
+                                                        <span style={{ fontSize: '0.75rem', color: '#64748B' }}>
+                                                            Entrega: {po.delivery_date || 'N/D'} · Solicitado por: {audit?.requested_by || 'Facturación'}
+                                                        </span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setIsUnpricedModalOpen(false);
+                                                            setSelectedPreCutOrder(po);
+                                                            setPreCutJustification('');
+                                                            setPreCutModalFeedback(null);
+                                                        }}
+                                                        style={{
+                                                            backgroundColor: '#DC2626',
+                                                            color: '#FFFFFF',
+                                                            border: 'none',
+                                                            borderRadius: '8px',
+                                                            padding: '7px 14px',
+                                                            fontSize: '0.78rem',
+                                                            fontWeight: 800,
+                                                            cursor: 'pointer'
+                                                        }}
+                                                    >
+                                                        Revisar Tarifas
+                                                    </button>
+                                                </div>
+                                                {discList.length > 0 && (
+                                                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                                                        {discList.map((d, idx) => (
+                                                            <div key={`${po.id}-${idx}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.78rem', backgroundColor: '#FFFFFF', border: '1px solid #F1F5F9', borderRadius: '8px', padding: '6px 10px' }}>
+                                                                <span style={{ fontWeight: 700, color: '#1E293B' }}>
+                                                                    #{d.accountingId ?? 'S/N'} · {d.productName}
+                                                                </span>
+                                                                <span style={{ color: '#475569' }}>
+                                                                    Pedido: <strong style={{ color: '#DC2626' }}>{formatMoney(d.orderUnitPrice)}</strong> vs. Acuerdo: <strong style={{ color: '#059669' }}>{formatMoney(d.agreementUnitPrice)}</strong>
+                                                                </span>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        );
+                                    })
+                                )
+                            ) : unpricedOrders.length === 0 ? (
                                 <div style={{ textAlign: 'center', padding: '40px 20px', color: '#64748B' }}>
                                     <CheckCircle2 size={36} color="#059669" style={{ margin: '0 auto 10px' }} />
                                     <p style={{ margin: 0, fontWeight: 700, color: '#0F172A' }}>

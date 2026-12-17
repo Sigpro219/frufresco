@@ -23953,3 +23953,43 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** `officialExcelExport.ts` genera `AB: AA{r}+MAX(0, U{r}-V{r})`, `AC: IF(AB{r}<Z{r}, Z{r}-AB{r}, 0)`, `AD: IF(AB{r}>Z{r}, AB{r}-Z{r}, 0)` con valores cacheados idénticos.
   - **GC-4:** `resolveInitialInventoryFromData` suma `netReturns` tanto en `unclosed_counts` como en same-day overlay (`movementDate === closingDate`), sin sobrescribir `bodegaPost10am` con `T` puro.
   - **GC-5:** `npx.cmd tsx --test tests/inventory/massBalanceEngine.test.ts tests/inventory/officialExcelExport.test.ts tests/inventory/resolveInitialInventory.test.ts` (100% pass) + `npx.cmd tsc --noEmit` (`0` errores) + certificación `/goldfish` Modo 2.
+
+
+---
+
+### Escenario 655 — Poka-Yoke UX Banda Centinela del Cockpit Comercial (`/admin/commercial`): Píldora `Rev. Tarifas`, Modal Unificado 2-Tabs y Tooltips Explicativos
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Comercial abrió el modal `Remisiones / Pedidos Despachados en $0 COP` buscando discrepancias de tarifa Pre-Corte enviadas por Facturación (`#3102 WOK FAMILIA`, `#3318 EL CARNAL`), porque la banda superior solo tenía píldora para `$0` y no para `Revisión Pre-Corte`, ni tooltips explicando para qué sirve cada píldora.
+- **Contratos:**
+  1. `src/components/CommercialUnifiedDashboard.tsx` agrega píldora dedicada **`{N} Rev. Tarifas`** (`preCutPendingOrders.length`) en la banda superior junto a `{N} en $0` (con `<AntigravityDotsSpinner size="xs" />` durante `loading`, 0 emojis, solo iconos `lucide-react`).
+  2. Todos los centinelas de la banda superior (`Boletín`, `Vencidos`, `en $0`, `Rev. Tarifas`) cuentan con popover explicativo en hover (`hoveredSentinel: 'bulletin' | 'sla' | 'unpriced' | 'precut' | null`) redactado en lenguaje claro de negocio indicando exactamente para qué sirve cada uno y cuándo usarlo.
+  3. El modal de revisión (`isUnpricedModalOpen`) incorpora **2 pestañas sincronizadas** (`Remisiones en $0` | `Revisión Pre-Corte`), de modo que si el usuario entra por `en $0` buscando una revisión de tarifas de Facturación ve inmediatamente la pestaña `Revisión Pre-Corte ({N})` a 1 clic, y desde cada tarjeta puede abrir el modal de arbitraje (`setSelectedPreCutOrder(po)`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Hacer clic en `{N} Rev. Tarifas` abre el modal directamente en la pestaña `precut` listando `preCutPendingOrders` con sus discrepancias (`#ID producto`, precio pedido vs acuerdo) y botón `Revisar Tarifas`.
+  - **GC-2:** Hacer clic en `{N} en $0` abre el modal en la pestaña `unpriced` mostrando ambas pestañas arriba para cambiar en 1 clic.
+  - **GC-3:** Hover sobre `en $0` y sobre `Rev. Tarifas` despliega su popover explicativo en español claro sin bloquear clics.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores), `'use client';` en línea 1, 0 emojis.
+
+
+---
+
+### Escenario 655 — Erradicación Integral de Datos Mock, Fallbacks Inventados y Truncamientos de 1.000 Filas (Ola 1 + Ola 2)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Auditoría profunda `/calidad` sobre `src/` y en vivo (`localhost:3001`) detectó 6 focos de KPIs/datos inventados, 1 archivo muerto con 3.200 líneas de precios estáticos, truncamientos silenciosos a `1.000` filas (y `.limit(400)`) en Comercial/Facturación/RADIAN, y 2 emojis `📖` en `CadenaRadianReconciliationSubmodule.tsx`.
+- **Reglas de Negocio y Contratos (Ola 1 — Cero Mocks / Cero Fallbacks Inventados):**
+  1. **`StrategyControlTower.tsx`:** Sin `|| 48`, `|| 89`, `|| 18` en CRM; sin `: 75 / : 40 / : 85` en `funnelStages` (usar `0`); sin `rawCost / 0.78`, `listPrice` sobre pedidos `$0`, `* 0.78`, `* 0.70`, ni `: 22`. Separar `totalSales` de `costedSales` (solo ítems con costo real `> 0`) para `grossProfit` y `marginPct`/`spreadPct` (`number | null`, renderizado como `'—'` si no hay base de costo).
+  2. **`CommercialUnifiedDashboard.tsx`:** `kpis.weightedMargin: number | null` (`null` si `totalItemRevenue === 0`, render `'—'`, eliminando `: 24.5`). En `channelAgg`, separar `totalSales` de `costedSales` (solo ítems con `matrixCostMap` o `latestPurchaseMap > 0`, eliminando `* 0.70`), calculando `grossProfit` y `marginPct` solo sobre `costedSales`.
+  3. **`WeeklyMarketBulletinModal.tsx`:** Semana calculada dinámicamente en `America/Bogota` (`getBogotaDateString` + `parseBogotaDate`, eliminando `'Semana 40 (01 al 07 de Octubre, 2026)'`); `harvestItems` inicial en `initialHarvestItems ?? []` (sin 4 productos quemados); `scarcityItems` inicial en `initialScarcityItems ?? []` (cargando reales desde `app_settings:scarcity_locked_skus` si `initialScarcityItems` no se pasa, sin 3 ítems quemados); `previewClientName` inicial en `''` (sin `'Restaurante Fogón & Cava S.A.S.'`); eliminar el arreglo fallback `c-1..c-4` si `eligible.length === 0` (mostrar estado vacío honesto); corregir bug de columnas en query: `orders.profile_id` (en lugar de `customer_id`) y `order_items.selected_options` (en lugar de `nickname`).
+  4. **`InventoryUnifiedDashboard.tsx`:** `iraAccuracy: number | null` (`null` si `totalItems === 0`, eliminando `96.8`) y `daysOnHand: number | null` (`null` si `dailyBurnRate <= 0`, eliminando `2.4`); actualizar todos los comparadores y badges para mostrar `'—'` / `'Sin auditorías'` / `'Sin salidas'` cuando sea `null`.
+  5. **`PqrLeanDashboard.tsx`:** Eliminar inyección automática de `capa-sample-1` (`Carlos Rodríguez`, `$480.000`) en `localStorage` y purgar `capa-sample-1` si existiera en `localStorage` al cargar; eliminar `deliveredOrdersCount || Math.max(totalPqrs * 10, 100)`, `totalCoQ * 0.72`, `|| 45000` (4 sitios: `macroCategoryStats` y las 3 granularidades del histograma) y `cri = 100` si `totalCoQ === 0`. Tipar `ftr`, `cri`, `vqr`, `par` como `number | null` (`vqr = deliveredOrdersCount > 0 ? Math.max(0, ((deliveredOrdersCount - vendorIssues) / deliveredOrdersCount) * 100) : null`, `par = deliveredOrdersCount > 0 ? Math.max(0, ((deliveredOrdersCount - pickingIssues) / deliveredOrdersCount) * 100) : null`), renderizando `'—'` cuando `null`.
+  6. **`src/app/admin/customer-service/rca/page.tsx`:** Eliminar `ordCount || 100` (usar `ordCount || 0`), `unitPrice = 3500`, `+ totalPqrsCount * 25000`, `avgLeadTimeHours = 1.4` (`null` si `resolved.length === 0`, render `'—'`), `ftrRate = 100` si `totalDelivered === 0` (`null`, render `'—'`), y `counts[resp].cost += 45000` (sumar solo `deductionAmount` real de `p.rca.imputedEntities`, `0` si no hay). En `costOfQuality`, sumar `Number(r.calculated_amount || 0)` real de `billing_returns`.
+  7. **Eliminación de archivo muerto:** Eliminar `src/lib/agreementsData.ts` (0 imports en todo el repo).
+- **Reglas de Negocio y Contratos (Ola 2 — Paginación >1.000 filas + Cero Emojis):**
+  8. **`CommercialUnifiedDashboard.tsx`:** Usar `fetchAllRows` (con `.order('id', { ascending: true })`) para `profiles`, `products`, `commercial_cost_matrix`, `quotes`, `currentOrders` y `prevOrders` para eliminar truncamientos silenciosos a 1.000 filas.
+  9. **`billing/page.tsx` y `CadenaRadianReconciliationSubmodule.tsx`:** Usar `fetchAllRows` (con `.order(...)`) en `CadenaRadianReconciliationSubmodule.tsx` (`orders` quitando `.limit(400)` y `billing_invoices` quitando `.limit(1000)`) y en `billing/page.tsx` (`billing_invoices`, `billing_cuts`, `billing_returns`, `allUnbilledOrders`, `profiles` de Dossiers B2B). Eliminar los 2 emojis `📖` en `CadenaRadianReconciliationSubmodule.tsx`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Ningún fallback inventado (`48/89/18/75/40/85/22/24.5/96.8/2.4/1.4/0.70/0.78/0.72/3500/25000/45000/capa-sample-1/Fogón & Cava`) permanece en los 7 archivos.
+  - **GC-2:** `src/lib/agreementsData.ts` eliminado del disco.
+  - **GC-3:** `0` emojis `📖` en `CadenaRadianReconciliationSubmodule.tsx`.
+  - **GC-4:** `fetchAllRows` aplicado en todas las consultas >1.000 filas especificadas en `CommercialUnifiedDashboard.tsx`, `CadenaRadianReconciliationSubmodule.tsx` y `billing/page.tsx`.
+  - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/audit-bogota-dates.mjs` (`0`), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde), verificación en vivo y certificación `/goldfish` Modo 2 Post-Vuelo.
