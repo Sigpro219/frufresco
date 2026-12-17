@@ -101,57 +101,26 @@ export function isJulissaAllowlisted(profile: GovernanceProfileLike | null | und
 }
 
 /**
- * Exact governance authority evaluation:
- * - NO checkUserPermission() (avoids prefix inheritance and role === 'admin' bypass)
- * - Returns true ONLY for sys_admin, exact 'admin.dashboard.governance', or Julissa allowlist.
+ * Exact governance authority evaluation (Escenario 650):
+ * - Restricted strictly to role === 'admin' || role === 'sys_admin'.
  */
 export function canManageSystemGovernance(
     profile: GovernanceProfileLike | null | undefined,
-    systemRoles?: SystemRoleConfig[]
+    _systemRoles?: SystemRoleConfig[]
 ): boolean {
     if (!profile) return false;
-
     const normalizedRole = String(profile.role || '').trim().toLowerCase();
-    if (normalizedRole === 'sys_admin') {
-        return true;
-    }
-
-    if (isJulissaAllowlisted(profile)) {
-        return true;
-    }
-
-    const customPerms = Array.isArray(profile.custom_permissions) ? profile.custom_permissions : [];
-    const hasCustomDeny = customPerms.some((rule) => {
-        if (!rule || !rule.startsWith('-') || isPermRuleExpired(rule)) return false;
-        return cleanPermRule(rule).replace(/^[-+]/, '') === GOVERNANCE_PERMISSION_KEY;
-    });
-    if (hasCustomDeny) return false;
-
-    if (hasExactGovernancePermission(customPerms)) {
-        return true;
-    }
-
-    const roles = Array.isArray(systemRoles) ? systemRoles : [];
-    const roleMatch = roles.find(
-        (r) => String(r?.value || '').trim().toLowerCase() === normalizedRole
-    );
-    if (roleMatch && hasExactGovernancePermission(roleMatch.permissions)) {
-        return true;
-    }
-
-    return false;
+    return normalizedRole === 'admin' || normalizedRole === 'sys_admin';
 }
 
 /**
- * Read-only access to Centro de Control (Tabs 1 and 3).
+ * Access to Centro de Control y Gobernanza (/admin/audit) — strict admin / sys_admin only.
  */
 export function canViewAuditCenter(
     profile: GovernanceProfileLike | null | undefined,
-    systemRoles?: SystemRoleConfig[]
+    _systemRoles?: SystemRoleConfig[]
 ): boolean {
-    if (!profile) return false;
-    if (canManageSystemGovernance(profile, systemRoles)) return true;
-    return checkUserPermission(profile as any, AUDIT_VIEW_PERMISSION_KEY, systemRoles);
+    return canManageSystemGovernance(profile);
 }
 
 /**

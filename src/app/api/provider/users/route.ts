@@ -1,17 +1,35 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
-import { verifySessionAndPermission } from '@/lib/auth';
+import { parseSystemRolesSetting, resolveGovernanceActor } from '@/lib/audit/governanceAuth';
+import { insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
+const NON_STAFF_ROLES = new Set(['b2b_client', 'b2c_client', 'client']);
+const ADMIN_ROLES = new Set(['admin', 'sys_admin']);
+
+function isAdminRole(role: string | null | undefined): boolean {
+    return ADMIN_ROLES.has(String(role || '').trim().toLowerCase());
+}
+
+async function countActiveAdmins(adminSupabase: ReturnType<typeof createAdminClient>): Promise<number> {
+    const { data } = await adminSupabase
+        .from('profiles')
+        .select('id, role, is_active')
+        .in('role', ['admin', 'sys_admin']);
+    return (data || []).filter((p: any) => p.is_active !== false).length;
+}
+
 export async function GET(request: Request) {
     try {
-        const auth = await verifySessionAndPermission(request, 'admin.dashboard');
-        if (!auth.authorized) {
-            return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
-        }
-
         const adminSupabase = createAdminClient();
+        const actor = await resolveGovernanceActor(request, adminSupabase);
+        if (!actor.ok) {
+            return NextResponse.json({ error: actor.error }, { status: actor.status });
+        }
+        if (!actor.canManageGovernance) {
+            return NextResponse.json({ error: 'Acceso restringido a Administradores del Sistema (sys_admin / admin).' }, { status: 403 });
+        }
 
         // 1. Fetch all collaborators
         const { data: collaborators, error: cError } = await adminSupabase
@@ -26,7 +44,7 @@ export async function GET(request: Request) {
         // 2. Fetch all profiles
         const { data: profiles, error: pError } = await adminSupabase
             .from('profiles')
-            .select('id, collaborator_id, email, role, is_active, custom_permissions, created_at');
+            .select('id, collaborator_id, contact_name, company_name, phone, email, role, is_active, custom_permissions, created_at');
 
         if (pError) {
             console.error('Error fetching profiles:', pError.message);
@@ -35,9 +53,11 @@ export async function GET(request: Request) {
 
         // Map profiles by collaborator_id for quick lookups
         const profileMap = new Map<string, any>();
+        const linkedProfileIds = new Set<string>();
         profiles?.forEach(p => {
             if (p.collaborator_id) {
                 profileMap.set(p.collaborator_id, p);
+                linkedProfileIds.add(p.id);
             }
         });
 
@@ -64,10 +84,10 @@ export async function GET(request: Request) {
                 active.push({
                     profile_id: hasProfile.id,
                     collaborator_id: col.id,
-                    contact_name: col.contact_name,
+                    contact_name: col.contact_name || hasProfile.contact_name,
                     role: col.role,
                     specialty: col.specialty,
-                    phone: col.phone,
+                    phone: col.phone || hasProfile.phone,
                     email: hasProfile.email || col.email,
                     document_id: col.document_id,
                     is_active: hasProfile.is_active,
@@ -79,6 +99,35 @@ export async function GET(request: Request) {
             }
         });
 
+        // Include internal/admin profiles without linked collaborator_id
+        profiles?.forEach(p => {
+            if (linkedProfileIds.has(p.id)) return;
+            const roleNorm = String(p.role || '').trim().toLowerCase();
+            if (!roleNorm || NON_STAFF_ROLES.has(roleNorm)) return;
+            active.push({
+                profile_id: p.id,
+                collaborator_id: null,
+                contact_name: p.contact_name || p.company_name || p.email || 'Usuario Interno',
+                role: p.role,
+                specialty: '',
+                phone: p.phone || '',
+                email: p.email || '',
+                document_id: '',
+                is_active: p.is_active !== false,
+                profile_role: p.role,
+                qr_token: '',
+                created_at: p.created_at,
+                custom_permissions: p.custom_permissions || []
+            });
+        });
+
+        active.sort((a, b) => {
+            const aAdm = isAdminRole(a.profile_role) ? 0 : 1;
+            const bAdm = isAdminRole(b.profile_role) ? 0 : 1;
+            if (aAdm !== bAdm) return aAdm - bAdm;
+            return String(a.contact_name || '').localeCompare(String(b.contact_name || ''), 'es');
+        });
+
         // 4. Fetch system roles setting
         const { data: settingData } = await adminSupabase
             .from('app_settings')
@@ -86,14 +135,7 @@ export async function GET(request: Request) {
             .eq('key', 'system_roles')
             .maybeSingle();
 
-        let systemRoles: any[] = [];
-        if (settingData?.value) {
-            try {
-                systemRoles = JSON.parse(settingData.value);
-            } catch (e) {
-                console.error('Error parsing system_roles in GET users route:', e);
-            }
-        }
+        const systemRoles = parseSystemRolesSetting(settingData?.value);
 
         return NextResponse.json({ pending, active, systemRoles }, { status: 200 });
     } catch (err: any) {
@@ -104,15 +146,17 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
     try {
-        const auth = await verifySessionAndPermission(request, 'admin.dashboard');
-        if (!auth.authorized) {
-            return NextResponse.json({ error: auth.error || 'Unauthorized' }, { status: 401 });
+        const adminSupabase = createAdminClient();
+        const actor = await resolveGovernanceActor(request, adminSupabase);
+        if (!actor.ok) {
+            return NextResponse.json({ error: actor.error }, { status: actor.status });
+        }
+        if (!actor.canManageGovernance) {
+            return NextResponse.json({ error: 'Acceso restringido a Administradores del Sistema (sys_admin / admin).' }, { status: 403 });
         }
 
         const body = await request.json();
         const { action } = body;
-
-        const adminSupabase = createAdminClient();
 
         if (action === 'approve') {
             const { collaboratorId, email, password } = body;
@@ -307,6 +351,13 @@ export async function POST(request: Request) {
             const origin = `${protocol}://${host}`;
             const messageText = `Hola ${collaborator.contact_name}! Tu acceso digital a FruFresco ha sido creado.\n\nUsuario: ${email}\nContraseña: ${finalPassword}\n\nIngresa aquí: ${origin}/login`;
 
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'APPROVE_USER_ACCESS',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: authData.user.id, collaboratorId, email, role: collaborator.role },
+            });
+
             return NextResponse.json({
                 success: true,
                 email,
@@ -317,20 +368,37 @@ export async function POST(request: Request) {
 
         } else if (action === 'toggle-status') {
             const { collaboratorId, profileId, is_active } = body;
-            if (!collaboratorId || !profileId) {
-                return NextResponse.json({ error: 'Faltan campos obligatorios (collaboratorId, profileId)' }, { status: 400 });
+            if (!profileId) {
+                return NextResponse.json({ error: 'Falta el campo obligatorio (profileId)' }, { status: 400 });
             }
 
-            // Update both collaborator and profile to keep them in sync
-            // The sync trigger also syncs collaborators -> profiles, but manual sync guarantees consistency
-            const { error: cError } = await adminSupabase
-                .from('collaborators')
-                .update({ is_active })
-                .eq('id', collaboratorId);
+            if (profileId === actor.userId && is_active === false) {
+                return NextResponse.json({ error: 'Poka-Yoke: No puedes desactivar tu propia cuenta.' }, { status: 400 });
+            }
 
-            if (cError) {
-                console.error('Error updating collaborator status:', cError.message);
-                return NextResponse.json({ error: cError.message }, { status: 500 });
+            const { data: targetProfile } = await adminSupabase
+                .from('profiles')
+                .select('id, role, is_active, contact_name')
+                .eq('id', profileId)
+                .maybeSingle();
+
+            if (is_active === false && isAdminRole(targetProfile?.role) && targetProfile?.is_active !== false) {
+                const adminCount = await countActiveAdmins(adminSupabase);
+                if (adminCount <= 1) {
+                    return NextResponse.json({ error: 'Poka-Yoke: No se puede desactivar el último administrador activo del sistema.' }, { status: 409 });
+                }
+            }
+
+            if (collaboratorId) {
+                const { error: cError } = await adminSupabase
+                    .from('collaborators')
+                    .update({ is_active })
+                    .eq('id', collaboratorId);
+
+                if (cError) {
+                    console.error('Error updating collaborator status:', cError.message);
+                    return NextResponse.json({ error: cError.message }, { status: 500 });
+                }
             }
 
             const { error: pError } = await adminSupabase
@@ -343,6 +411,13 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: pError.message }, { status: 500 });
             }
 
+            await insertAuditLogSafe(adminSupabase, {
+                action: is_active ? 'ACTIVATE_USER' : 'DEACTIVATE_USER',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: profileId, targetName: targetProfile?.contact_name, is_active },
+            });
+
             return NextResponse.json({ success: true, is_active }, { status: 200 });
         } else if (action === 'reset-password') {
             const { collaboratorId, profileId, password } = body;
@@ -350,11 +425,12 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: 'Falta el profileId' }, { status: 400 });
             }
 
-            const { data: collaborator } = await adminSupabase
-                .from('collaborators')
-                .select('*')
-                .eq('id', collaboratorId)
-                .single();
+            const [collabRes, profRes] = await Promise.all([
+                collaboratorId
+                    ? adminSupabase.from('collaborators').select('contact_name, phone').eq('id', collaboratorId).maybeSingle()
+                    : Promise.resolve({ data: null }),
+                adminSupabase.from('profiles').select('contact_name, phone, email').eq('id', profileId).maybeSingle(),
+            ]);
 
             const finalPassword = password || Math.random().toString(36).substring(2, 12) + 'aA1!';
 
@@ -368,20 +444,26 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: authError?.message || 'Error al restablecer contraseña' }, { status: 500 });
             }
 
-            // Also mark profile as needing password change
             await adminSupabase
                 .from('profiles')
                 .update({ needs_password_change: true })
                 .eq('id', profileId);
 
-            const name = collaborator?.contact_name || 'Colaborador';
-            const phone = collaborator?.phone || '';
-            const email = authData.user.email || '';
+            const name = collabRes.data?.contact_name || profRes.data?.contact_name || 'Colaborador';
+            const phone = collabRes.data?.phone || profRes.data?.phone || '';
+            const email = authData.user.email || profRes.data?.email || '';
 
-            const host = request.headers.get('host') || 'localhost:3001';
+            const host = request.headers.get('host') || '';
             const protocol = host.includes('localhost') ? 'http' : 'https';
-            const origin = `${protocol}://${host}`;
+            const origin = host ? `${protocol}://${host}` : '';
             const messageText = `Hola ${name}! Tu contraseña de acceso digital a FruFresco ha sido restablecida.\n\nUsuario: ${email}\nNueva Contraseña: ${finalPassword}\n\nIngresa aquí: ${origin}/login`;
+
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'RESET_USER_PASSWORD',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: profileId, targetName: name, email },
+            });
 
             return NextResponse.json({
                 success: true,
@@ -393,22 +475,32 @@ export async function POST(request: Request) {
 
         } else if (action === 'delete') {
             const { collaboratorId, profileId } = body;
-            if (!collaboratorId || !profileId) {
-                return NextResponse.json({ error: 'Faltan campos obligatorios (collaboratorId, profileId)' }, { status: 400 });
+            if (!profileId) {
+                return NextResponse.json({ error: 'Falta el campo obligatorio (profileId)' }, { status: 400 });
+            }
+            if (!collaboratorId) {
+                return NextResponse.json({ error: 'Las cuentas administrativas sin ficha de colaborador no pueden revocarse desde aquí.' }, { status: 400 });
+            }
+            if (profileId === actor.userId) {
+                return NextResponse.json({ error: 'Poka-Yoke: No puedes revocar tu propia cuenta.' }, { status: 400 });
             }
 
-            // Fetch the profile first to see if they have client details (like nit)
             const { data: profileToUnlink } = await adminSupabase
                 .from('profiles')
-                .select('id, nit, company_name')
+                .select('id, nit, company_name, role, is_active, contact_name')
                 .eq('id', profileId)
                 .maybeSingle();
+
+            if (isAdminRole(profileToUnlink?.role) && profileToUnlink?.is_active !== false) {
+                const adminCount = await countActiveAdmins(adminSupabase);
+                if (adminCount <= 1) {
+                    return NextResponse.json({ error: 'Poka-Yoke: No se puede revocar al último administrador activo del sistema.' }, { status: 409 });
+                }
+            }
 
             const isB2B = !!(profileToUnlink?.nit && profileToUnlink.nit !== 'Sin NIT' && profileToUnlink.nit.trim() !== '');
             const targetClientRole = isB2B ? 'b2b_client' : 'b2c_client';
 
-            // 1. Downgrade profile back to client role instead of deleting the auth user
-            // We unlink collaborator_id, remove role_id, and set role to targetClientRole
             const { error: updateProfileError } = await adminSupabase
                 .from('profiles')
                 .update({
@@ -424,7 +516,6 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: `Error al degradar perfil a cliente: ${updateProfileError.message}` }, { status: 500 });
             }
 
-            // 2. Update auth user metadata to remove the collaborator_id
             const { error: updateAuthError } = await adminSupabase.auth.admin.updateUserById(
                 profileId,
                 { user_metadata: { collaborator_id: null } }
@@ -432,10 +523,8 @@ export async function POST(request: Request) {
 
             if (updateAuthError) {
                 console.warn('Warning: Failed to update auth metadata for unlinked user:', updateAuthError.message);
-                // We don't fail here since the database profile is already unlinked
             }
 
-            // 3. Reset collaborator login_requested to false
             const { error: cError } = await adminSupabase
                 .from('collaborators')
                 .update({ login_requested: false })
@@ -445,6 +534,13 @@ export async function POST(request: Request) {
                 console.error('Error resetting collaborator login_requested:', cError.message);
                 return NextResponse.json({ error: cError.message }, { status: 500 });
             }
+
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'REVOKE_USER_ACCESS',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: profileId, collaboratorId, targetName: profileToUnlink?.contact_name },
+            });
 
             return NextResponse.json({ success: true }, { status: 200 });
         } else if (action === 'update-permissions') {
@@ -463,7 +559,120 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: pError.message }, { status: 500 });
             }
 
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'UPDATE_USER_PERMISSIONS',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: profileId, permissionsCount: Array.isArray(permissions) ? permissions.length : 0 },
+            });
+
             return NextResponse.json({ success: true, permissions }, { status: 200 });
+        } else if (action === 'update-role') {
+            const { profileId, collaboratorId, newRole } = body;
+            const cleanRole = String(newRole || '').trim();
+            if (!profileId || !cleanRole) {
+                return NextResponse.json({ error: 'Faltan campos obligatorios (profileId, newRole)' }, { status: 400 });
+            }
+
+            const { data: targetProfile } = await adminSupabase
+                .from('profiles')
+                .select('id, role, is_active, contact_name')
+                .eq('id', profileId)
+                .maybeSingle();
+
+            if (profileId === actor.userId && isAdminRole(targetProfile?.role) && !isAdminRole(cleanRole)) {
+                return NextResponse.json({ error: 'Poka-Yoke: No puedes quitarte tu propio rol de administrador.' }, { status: 400 });
+            }
+
+            if (isAdminRole(targetProfile?.role) && !isAdminRole(cleanRole) && targetProfile?.is_active !== false) {
+                const adminCount = await countActiveAdmins(adminSupabase);
+                if (adminCount <= 1) {
+                    return NextResponse.json({ error: 'Poka-Yoke: No se puede degradar al último administrador activo del sistema.' }, { status: 409 });
+                }
+            }
+
+            const { data: roleRow } = await adminSupabase
+                .from('roles')
+                .select('id')
+                .ilike('name', cleanRole)
+                .maybeSingle();
+
+            const { error: pError } = await adminSupabase
+                .from('profiles')
+                .update({ role: cleanRole, ...(roleRow?.id ? { role_id: roleRow.id } : {}) })
+                .eq('id', profileId);
+
+            if (pError) {
+                return NextResponse.json({ error: pError.message }, { status: 500 });
+            }
+
+            if (collaboratorId) {
+                await adminSupabase
+                    .from('collaborators')
+                    .update({ role: cleanRole })
+                    .eq('id', collaboratorId);
+            }
+
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'UPDATE_USER_ROLE',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { targetProfileId: profileId, targetName: targetProfile?.contact_name, fromRole: targetProfile?.role, toRole: cleanRole },
+            });
+
+            return NextResponse.json({ success: true, role: cleanRole }, { status: 200 });
+        } else if (action === 'update-system-roles') {
+            const incomingRoles = Array.isArray(body.roles) ? body.roles : null;
+            if (!incomingRoles) {
+                return NextResponse.json({ error: 'Formato inválido de system_roles.' }, { status: 400 });
+            }
+
+            const hasAdmin = incomingRoles.some((r: any) => String(r?.value || '').trim().toLowerCase() === 'admin');
+            const hasSysAdmin = incomingRoles.some((r: any) => String(r?.value || '').trim().toLowerCase() === 'sys_admin');
+            if (!hasAdmin || !hasSysAdmin) {
+                return NextResponse.json({ error: 'Poka-Yoke: Los roles núcleo admin y sys_admin no pueden eliminarse.' }, { status: 409 });
+            }
+
+            const { data: currentSetting } = await adminSupabase
+                .from('app_settings')
+                .select('value')
+                .eq('key', 'system_roles')
+                .maybeSingle();
+
+            const existingRoles = parseSystemRolesSetting(currentSetting?.value) as any[];
+            const existingByValue = new Map<string, any>();
+            for (const ex of existingRoles) {
+                if (ex?.value) existingByValue.set(String(ex.value).trim().toLowerCase(), ex);
+            }
+
+            const mergedRoles = incomingRoles.map((inc: any) => {
+                const rawVal = String(inc?.value || '').trim();
+                const prev = existingByValue.get(rawVal.toLowerCase());
+                return {
+                    ...(prev || {}),
+                    value: prev?.value || rawVal,
+                    label: String(inc?.label || prev?.label || rawVal).trim(),
+                    color: String(inc?.color || prev?.color || '#64748B').trim(),
+                    permissions: Array.isArray(inc?.permissions) ? inc.permissions : [],
+                };
+            });
+
+            const { error: upsertErr } = await adminSupabase
+                .from('app_settings')
+                .upsert({ key: 'system_roles', value: JSON.stringify(mergedRoles), updated_at: new Date().toISOString() });
+
+            if (upsertErr) {
+                return NextResponse.json({ error: upsertErr.message }, { status: 500 });
+            }
+
+            await insertAuditLogSafe(adminSupabase, {
+                action: 'UPDATE_SYSTEM_ROLES',
+                module: 'GOVERNANCE_USERS',
+                collaboratorName: actor.actorName,
+                details: { rolesCount: mergedRoles.length },
+            });
+
+            return NextResponse.json({ success: true, systemRoles: mergedRoles }, { status: 200 });
         }
 
         return NextResponse.json({ error: 'Acción no válida' }, { status: 400 });

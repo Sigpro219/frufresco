@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldCheck, Activity, KeyRound, ArrowLeft, HelpCircle } from 'lucide-react';
+import { ShieldCheck, Activity, KeyRound, ArrowLeft, HelpCircle, Users } from 'lucide-react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
@@ -17,12 +17,13 @@ import { GovernanceTooltip } from '@/components/admin/audit/GovernanceTooltip';
 import { ActivityTab } from '@/components/admin/audit/ActivityTab';
 import { HealthAndAlertsTab } from '@/components/admin/audit/HealthAndAlertsTab';
 import { ExceptionsTab } from '@/components/admin/audit/ExceptionsTab';
+import { UsersAndPermissionsTab } from '@/components/admin/audit/UsersAndPermissionsTab';
 import {
     GovernanceAiCopilot,
     dispatchGovernanceCopilotPrefill,
 } from '@/components/admin/audit/GovernanceAiCopilot';
 
-type GovernanceTabId = 'activity' | 'exceptions' | 'health';
+type GovernanceTabId = 'activity' | 'exceptions' | 'users' | 'health';
 
 export default function GovernanceControlCenterPage() {
     const { profile, loading: authLoading } = useAuth();
@@ -102,7 +103,7 @@ export default function GovernanceControlCenterPage() {
     }, [authLoading, rolesLoaded, profile, canView, router]);
 
     useEffect(() => {
-        if (!canManage && activeTab === 'exceptions') {
+        if (!canManage && (activeTab === 'exceptions' || activeTab === 'users')) {
             setActiveTab('activity');
         }
     }, [canManage, activeTab]);
@@ -139,6 +140,13 @@ export default function GovernanceControlCenterPage() {
                       label: 'Permisos Especiales',
                       icon: <KeyRound size={16} />,
                       tooltip: 'Aquí apruebas o rechazas solicitudes del equipo cuando necesitan hacer una operación por fuera de la regla normal.',
+                      restricted: true,
+                  },
+                  {
+                      id: 'users' as GovernanceTabId,
+                      label: 'Usuarios y Permisos',
+                      icon: <Users size={16} />,
+                      tooltip: 'Administra colaboradores, roles plantilla, permisos de lectura/escritura por módulo y restablecimiento de contraseñas.',
                       restricted: true,
                   },
               ]
@@ -321,6 +329,7 @@ export default function GovernanceControlCenterPage() {
                     />
                 )}
                 {activeTab === 'exceptions' && canManage && <ExceptionsTab />}
+                {activeTab === 'users' && canManage && <UsersAndPermissionsTab currentUserId={profile.id} />}
             </div>
 
             {canManage && <GovernanceAiCopilot />}

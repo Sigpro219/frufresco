@@ -4,7 +4,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { 
     UserCheck, UserX, ShieldAlert, Key, Share2, Check, Copy, Printer, QrCode, 
     Trash2, Lock, Unlock, RefreshCw, AlertTriangle, ExternalLink, HelpCircle, ShieldCheck,
-    Search, Eye, EyeOff
+    Search, Eye, EyeOff, X
 } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 import { THEME } from '@/lib/adminTheme';
@@ -582,7 +582,8 @@ export default function TechUserGovernance() {
                                                 padding: '2px'
                                             }}
                                         >
-                                            </button>
+                                            <X size={14} />
+                                        </button>
                                     )}
                                 </div>
                             </div>
@@ -978,7 +979,8 @@ export default function TechUserGovernance() {
 
                         {/* Onboarding Dispatch template */}
                         {(() => {
-                            const shareText = `Hola ${viewingUser.contact_name}! Recuerda tus credenciales de acceso digital a FruFresco:\n\nUsuario: ${viewingUser.email}\n\nIngresa aquí: http://localhost:3001/login`;
+                            const loginOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+                            const shareText = `Hola ${viewingUser.contact_name}! Recuerda tus credenciales de acceso digital a FruFresco:\n\nUsuario: ${viewingUser.email}\n\nIngresa aquí: ${loginOrigin}/login`;
                             return (
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
                                     <a 

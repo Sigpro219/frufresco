@@ -23777,3 +23777,32 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** En `purchases-print/page.tsx`, ninguna familia se parte en dos sublistas distintas ni duplica el `stock_bodega` del Padre.
   - **GC-3:** Ninguna página de `purchases-print/page.tsx` supera `MAX_ROW_UNITS = 37` (`~290 mm` < `314 mm` Oficio) ni deja fila `family` huérfana ni `page-break` final.
   - **GC-4:** En `EditProductModal.tsx` y `CreateProductModal.tsx`, `purchase_sublist` queda bloqueado en hijos y se propaga en cascada al guardar un Padre.
+
+
+---
+
+### Escenario 650 — Gobernanza Autónoma en `/admin/audit` (Candado `admin`/`sys_admin`, Matriz RBAC estilo Odoo/NetSuite de 2 Capas, Reseteo de Contraseñas y Blindaje P0 de Evaluador RBAC)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Para entregar la gobernanza operativa del sistema sin contrato de mantenimiento a largo plazo, `/admin/audit` debe quedar restringido estrictamente a `admin` y `sys_admin`, centralizando en una 4ª pestaña **`Usuarios y Permisos`** la gestión de colaboradores, reseteo de contraseñas, roles plantilla (`app_settings.system_roles`) y una Matriz RBAC estilo Odoo/NetSuite de 2 capas (Rol Base + Excepciones por Colaborador). La auditoría `/goldfish` en frío detectó además brechas activas en `/api/provider/users` (`admin.dashboard`), bugs P0 en `permissionUtils.ts` (`hasAllow` sin filtrar `-`, alias `.view`→`canEdit` en Clientes y Proveedores) y omisión del prefijo `+` en `ops/compras`, `ops/recepcion` y `ops/recogida`.
+- **Reglas de Negocio y Contratos:**
+  1. **Candado Estricto `admin` / `sys_admin` & Poka-Yokes (`governanceAuth.ts`, `/admin/dashboard`, `/api/provider/users`):**
+     - `canViewAuditCenter` y `canManageSystemGovernance` restringidos exclusivamente a `role === 'admin' || role === 'sys_admin'` (retirando comodines/allowlists redundantes tras confirmar `sys_admin` en BD). `src/app/admin/dashboard/page.tsx` condiciona la tarjeta de Gobernanza a `canViewAuditCenter(profile)`.
+     - `GET` y `POST /api/provider/users` reemplazan `verifySessionAndPermission(request, 'admin.dashboard')` por `resolveGovernanceActor` exigiendo `actor.canManageGovernance`.
+     - Poka-Yoke `400` anti-auto-bloqueo (`profileId === actor.userId` en `toggle-status` false, `delete`, `update-role`) y Poka-Yoke `409` anti-último-admin (impide desactivar, degradar o revocar al último `admin`/`sys_admin` activo).
+     - Listado `GET` incluye administradores sin `collaborator_id`; `toggle-status`, `reset-password`, `delete` y nueva acción `update-role` operan con null-safety sobre `collaboratorId` y registran trazabilidad en `audit_logs` (`insertAuditLogSafe`).
+     - Nueva acción `update-system-roles` persiste `app_settings.system_roles` como JSON string preservando `color` y metadatos existentes, bloqueando eliminación de roles núcleo (`admin`, `sys_admin`).
+  2. **Matriz RBAC Estilo Odoo/NetSuite de 2 Capas (`PermissionMatrixEditor.tsx` + 4ª pestaña `Usuarios y Permisos` en `/admin/audit`):**
+     - **Sub-vista Colaboradores:** listado de usuarios/solicitudes pendientes, creación/aprobación con QR y WhatsApp usando `window.location.origin` (sin `localhost:3001` hardcodeado), reseteo de contraseña, selector de rol (`update-role`) y botón de Matriz de Permisos por colaborador.
+     - **Sub-vista Roles Plantilla:** edición de roles base (`system_roles`) con la misma Matriz visual.
+     - **Honestidad de granularidad:** 3 niveles (`Sin acceso | Ver | Editar`) únicamente en los 6 módulos con `.view/.edit` reales (`admin.products.catalog`, `admin.products.master`, `admin.clients`, `admin.procurement.providers`, `admin.dashboard.settings`, `admin.transport`); 2 niveles (`Sin acceso | Acceso`) + chips de sub-alcance en el resto (incluyendo `ops.compras.category:PEDIDOS GINGER/JULIO/NELSON`, `ops.gastos`, `admin.commercial.reports`); y fila informativa bloqueada *"Exclusivo SysAdmin"* para Gobernanza/Auditoría.
+     - **Evaluación y Materialización:** usa `checkUserPermission()` como fuente única. Si el usuario tiene comodines `*` / `+*` / `admin` y se edita cualquier fila, muestra aviso y materializa a permisos explícitos por módulo preservando tokens legacy/temporales en passthrough. `PermissionTreeEditor.tsx` permanece intacto para compatibilidad con `/admin/command-center`.
+  3. **Correcciones P0 en Evaluador RBAC y Módulos OPS:**
+     - `src/lib/auth/permissionUtils.ts:60`: agregar `if (p.startsWith('-')) return false;` en `hasAllow`.
+     - Separar estrictamente `.view` vs `.edit` en `src/app/admin/clients/page.tsx`, `src/app/admin/procurement/providers/page.tsx` y alias de `permissionUtils.ts:49-50` (que `.view` no active `canEdit`).
+     - Normalizar prefijo `+` en `src/app/ops/compras/page.tsx`, `src/app/ops/recepcion/page.tsx` y `src/app/ops/recogida/page.tsx`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Usuario no-`admin`/`sys_admin` (incluso con `admin.dashboard` o `*` en `custom_permissions`) recibe `403` en `/api/provider/users` y es redirigido fuera de `/admin/audit`.
+  - **GC-2:** `checkUserPermission({ role: 'LIDER DE CARTERA', custom_permissions: ['-admin.clients.edit', '+admin.clients.view'] }, 'admin.clients')` y `canEdit` en Clientes/Proveedores respetan estrictamente solo lectura (`canView: true`, `canEdit: false`).
+  - **GC-3:** Un `sys_admin` no puede auto-desactivarse (`400`) ni dejar el sistema con 0 `admin`/`sys_admin` activos (`409`).
+  - **GC-4:** Al asignar `+ops.compras.category:PEDIDOS NELSON` desde la Matriz, `/ops/compras` habilita esa categoría para el comprador.
+  - **GC-5:** Editar un usuario con `["*"]` en la Matriz materializa los permisos explícitos sin mezclar `*` con `-perm` y conserva tokens legacy passthrough.

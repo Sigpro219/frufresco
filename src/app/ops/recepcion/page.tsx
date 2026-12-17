@@ -155,7 +155,9 @@ export default function ReceptionPage() {
     const { profile } = useAuth();
     const isSupervisorAllowed = canAccessRecepcionSupervisor(profile);
 
-    const customPermsNormalized = (profile?.custom_permissions || []).map((p: string) => p.toLowerCase());
+    const customPermsNormalized = (profile?.custom_permissions || [])
+        .filter((p: string) => p && !p.startsWith('-'))
+        .map((p: string) => p.replace(/^\+/, '').toLowerCase());
     const hasCategoryRestrictions = customPermsNormalized.some(p => p.startsWith('ops.recepcion.category:'));
 
     const isCategoryAllowed = (catName: string) => {

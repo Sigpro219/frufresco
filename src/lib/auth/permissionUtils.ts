@@ -46,8 +46,14 @@ export function checkUserPermission(
         if (cleanRule === '*' || cleanRule === target) return true;
         if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
         if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) return true;
-        if ((cleanRule === 'admin.commercial.clients' || cleanRule.startsWith('admin.commercial.clients.')) && target.startsWith('admin.clients')) return true;
-        if ((cleanRule === 'admin.clients' || cleanRule.startsWith('admin.clients.')) && target.startsWith('admin.commercial.clients')) return true;
+        if ((cleanRule === 'admin.commercial.clients' || cleanRule.startsWith('admin.commercial.clients.')) && target.startsWith('admin.clients')) {
+            if (cleanRule.endsWith('.view') && !target.endsWith('.view')) return false;
+            return true;
+        }
+        if ((cleanRule === 'admin.clients' || cleanRule.startsWith('admin.clients.')) && target.startsWith('admin.commercial.clients')) {
+            if (cleanRule.endsWith('.view') && !target.endsWith('.view')) return false;
+            return true;
+        }
         return false;
     };
 
@@ -57,7 +63,7 @@ export function checkUserPermission(
 
     // 2. Check custom profile-level explicit allows (prefix '+' or no prefix)
     const hasAllow = userPerms.some((p) => {
-        if (isRuleExpired(p)) return false;
+        if (!p || p.startsWith('-') || isRuleExpired(p)) return false;
         const cleanP = cleanRuleString(p);
         if (matches(p, requiredPerm)) return true;
         if (cleanP.startsWith(requiredPerm + '.') || cleanP.startsWith(requiredPerm + ':')) return true;

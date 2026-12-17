@@ -400,7 +400,7 @@ export default function ProcurementPage() {
     const controller = new AbortController();
     const signal = controller.signal;
 
-    const customPerms = profile?.custom_permissions || [];
+    const customPerms = (profile?.custom_permissions || []).filter((p: string) => p && !p.startsWith('-')).map((p: string) => p.replace(/^\+/, ''));
     const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
     let initialCategory = profile?.specialty || "";
     
@@ -2248,7 +2248,7 @@ export default function ProcurementPage() {
     return Array.from(set).sort((a, b) => a.localeCompare(b, "es"));
   }, [sublistAssignments, tasks]);
 
-  const customPerms = profile?.custom_permissions || [];
+  const customPerms = (profile?.custom_permissions || []).filter((p: string) => p && !p.startsWith('-')).map((p: string) => p.replace(/^\+/, ''));
   const hasCategoryRestrictions = customPerms.some(p => p.startsWith('ops.compras.category:'));
   const customPermsAllowedCategories = useMemo(() => {
     if (!hasCategoryRestrictions) return dynamicCategories;

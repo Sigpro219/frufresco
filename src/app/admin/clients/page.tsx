@@ -131,7 +131,7 @@ export default function AdminClientsPage() {
     };
 
     const canView = hasPermission('admin.clients.view') || hasPermission('admin.commercial.clients') || hasPermission('admin.clients');
-    const canEdit = hasPermission('admin.clients.edit') || hasPermission('admin.commercial.clients') || hasPermission('admin.commercial.clients.edit');
+    const canEdit = hasPermission('admin.clients.edit') || hasPermission('admin.commercial.clients.edit');
 
     useEffect(() => {
         fetchData();

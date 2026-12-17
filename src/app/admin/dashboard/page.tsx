@@ -314,7 +314,7 @@ export default function AdminDashboard() {
                         {hasPermission('admin.procurement.providers') && (
                             <AdminCard title="Proveedores" href="/admin/procurement/providers" icon={<Store size={22} strokeWidth={1.5} />} desc="Maestro Compras" />
                         )}
-                        {hasPermission('admin.dashboard.audit') && (
+                        {(profile?.role === 'admin' || profile?.role === 'sys_admin') && (
                             <AdminCard title="Gobernanza" href="/admin/audit" icon={<ShieldCheck size={22} strokeWidth={1.5} />} desc="Auditoría" />
                         )}
                         {hasPermission('admin.dashboard.settings') && (
