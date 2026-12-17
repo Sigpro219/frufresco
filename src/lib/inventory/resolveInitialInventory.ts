@@ -23,6 +23,46 @@ export const BLIND_COUNT_REF_TYPES = [
     'blind_count_shift_close',
 ] as const;
 
+export const RETURN_INVENTORY_REF_TYPES = [
+    'route_return',
+    'return',
+    'devolucion',
+    'return_shortage',
+] as const;
+
+export interface ReturnMovementRow {
+    product_id: string | null;
+    reference_type: string | null;
+    quantity: number | null;
+}
+
+/**
+ * Aggregates net returns per product (`max(0, O - O2)`) matching Col U mass balance.
+ */
+export function reduceNetReturnsByProduct(movements: ReturnMovementRow[]): Record<string, number> {
+    const rawByProduct: Record<string, number> = {};
+    for (const m of movements) {
+        if (!m.product_id || !m.reference_type) continue;
+        const qty = Math.abs(Number(m.quantity) || 0);
+        if (qty <= 0) continue;
+        if (m.reference_type === 'return_shortage') {
+            rawByProduct[m.product_id] = (rawByProduct[m.product_id] || 0) - qty;
+        } else if (
+            m.reference_type === 'route_return' ||
+            m.reference_type === 'return' ||
+            m.reference_type === 'devolucion'
+        ) {
+            rawByProduct[m.product_id] = (rawByProduct[m.product_id] || 0) + qty;
+        }
+    }
+    const netByProduct: Record<string, number> = {};
+    for (const [productId, val] of Object.entries(rawByProduct)) {
+        const rounded = Math.round(Math.max(0, val) * 100) / 100;
+        if (rounded > 0) netByProduct[productId] = rounded;
+    }
+    return netByProduct;
+}
+
 export type InventorySourceKind =
     | 'official_closing'
     | 'partial_closing'
@@ -164,9 +204,10 @@ export function resolveInitialInventoryFromData(params: {
     } | null;
     movementDate: string | null;
     movements: BlindCountMovementRow[];
+    returnMovements?: ReturnMovementRow[];
     lastOperatedDate?: string | null;
 }): InitialInventoryResolution {
-    const { closing, movementDate, movements, lastOperatedDate = null } = params;
+    const { closing, movementDate, movements, returnMovements = [], lastOperatedDate = null } = params;
     const stockMap: Record<string, number> = {};
 
     const closingDate = closing?.closing_date || null;
@@ -180,11 +221,18 @@ export function resolveInitialInventoryFromData(params: {
         ? reduceBlindCountMovements(movements)
         : { valuesByProduct: {}, conflictProductIds: [] };
     const hasMovValues = Object.keys(reduced.valuesByProduct).length > 0;
+    const netReturnsByProduct =
+        returnMovements.length > 0 ? reduceNetReturnsByProduct(returnMovements) : {};
 
     // Case 1: Movements are strictly more recent than closing (or no closing exists)
     if (hasValidMovDate && hasMovValues && (!closingDate || movementDate! > closingDate)) {
         for (const [productId, qty] of Object.entries(reduced.valuesByProduct)) {
-            stockMap[productId] = qty;
+            stockMap[productId] = Math.round((qty + (netReturnsByProduct[productId] || 0)) * 100) / 100;
+        }
+        for (const [productId, retQty] of Object.entries(netReturnsByProduct)) {
+            if (stockMap[productId] === undefined && retQty > 0) {
+                stockMap[productId] = retQty;
+            }
         }
         return {
             stockMap,
@@ -212,10 +260,10 @@ export function resolveInitialInventoryFromData(params: {
             }
         }
 
-        // Same-day Col T movements overlay onto closing baseline (§8.6.2)
+        // Same-day Col T + net returns overlay onto closing baseline (Escenario 654: preserve Col U = T + max(0, O - O2))
         if (hasValidMovDate && hasMovValues && movementDate === closingDate) {
             for (const [productId, qty] of Object.entries(reduced.valuesByProduct)) {
-                stockMap[productId] = qty;
+                stockMap[productId] = Math.round((qty + (netReturnsByProduct[productId] || 0)) * 100) / 100;
             }
         }
 
@@ -377,6 +425,7 @@ export async function resolveInitialInventory(params: {
     // Two-step Col T query: 1) max Bogotá date < targetDate, 2) paginated fetch ONLY for that date
     let maxMovDate: string | null = null;
     let dayMovements: BlindCountMovementRow[] = [];
+    let dayReturnMovements: ReturnMovementRow[] = [];
 
     if (!isSandbox) {
         const { data: latestMov } = await supabase
@@ -414,6 +463,17 @@ export async function resolveInitialInventory(params: {
                         else from += step;
                     }
                 }
+
+                const { data: retBatch } = await supabase
+                    .from('inventory_movements')
+                    .select('product_id, reference_type, quantity')
+                    .in('reference_type', [...RETURN_INVENTORY_REF_TYPES])
+                    .gte('created_at', startUtcIso)
+                    .lte('created_at', endUtcIso)
+                    .limit(2000);
+                if (retBatch) {
+                    dayReturnMovements = retBatch as ReturnMovementRow[];
+                }
             }
         }
     }
@@ -422,6 +482,7 @@ export async function resolveInitialInventory(params: {
         closing: closingRecord,
         movementDate: maxMovDate,
         movements: dayMovements,
+        returnMovements: dayReturnMovements,
     });
 }
 

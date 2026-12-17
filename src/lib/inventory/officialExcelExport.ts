@@ -139,20 +139,22 @@ function buildBaseRowPayload(
         : round2(metricSource.colS_calculated);
     const hasCount = metricSource.colT_physicalCount !== null;
     const effectiveV = hasCount ? round2(metricSource.colT_physicalCount as number) : 0;
+    const netReturns = round2(Math.max(0, (metricSource.colO_returns || 0) - (metricSource.colO2_returnShortage || 0)));
+    const effectiveW = round2(effectiveV + netReturns);
 
     let colV: number | '' = effectiveV;
-    let colW: number | '' = effectiveV;
+    let colW: number | '' = effectiveW;
     let colX: number | '' = '';
     let colY: number | '' = '';
 
     if (isPresentation) {
         if (!hasCount) {
             colV = '';
-            colW = '';
+            colW = netReturns > 0 ? netReturns : '';
         }
     } else {
-        colX = effectiveV < calcU ? round2(calcU - effectiveV) : 0;
-        colY = effectiveV > calcU ? round2(effectiveV - calcU) : 0;
+        colX = effectiveW < calcU ? round2(calcU - effectiveW) : 0;
+        colY = effectiveW > calcU ? round2(effectiveW - calcU) : 0;
     }
 
     return {
@@ -244,18 +246,26 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
         const isPresentationRow = row['Tipo Registro'] === '↳ Presentación';
         const aaVal = row['Inventario agregado bodega'];
 
+        const abVal = row['Inventario en bodega'];
+
         if (isPresentationRow) {
             const cellAB: ExcelFormulaCell =
                 aaVal === ''
-                    ? {
-                          t: 's',
-                          f: `IF(OR(ISBLANK(AA${rNum}), AA${rNum}=""), "", AA${rNum})`,
-                          v: '',
-                      }
+                    ? typeof abVal === 'number'
+                        ? {
+                              t: 'n',
+                              f: `N(AA${rNum})+MAX(0,U${rNum}-V${rNum})`,
+                              v: abVal,
+                          }
+                        : {
+                              t: 's',
+                              f: `IF(AND(OR(ISBLANK(AA${rNum}), AA${rNum}=""), MAX(0,U${rNum}-V${rNum})=0), "", N(AA${rNum})+MAX(0,U${rNum}-V${rNum}))`,
+                              v: '',
+                          }
                     : {
                           t: 'n',
-                          f: `AA${rNum}`,
-                          v: aaVal,
+                          f: `AA${rNum}+MAX(0,U${rNum}-V${rNum})`,
+                          v: typeof abVal === 'number' ? abVal : aaVal,
                       };
             return {
                 J: cellJ,
@@ -267,7 +277,7 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
             };
         }
 
-        const effectiveAA = typeof aaVal === 'number' ? aaVal : 0;
+        const effectiveAB = typeof abVal === 'number' ? abVal : (typeof aaVal === 'number' ? aaVal : 0);
         const cachedMissing = typeof row['Faltantes'] === 'number' ? row['Faltantes'] : 0;
         const cachedSurplus = typeof row['Sobrantes'] === 'number' ? row['Sobrantes'] : 0;
 
@@ -277,17 +287,17 @@ export function buildOfficialExcelExportData(families: ExcelExportFamilySource[]
             Z: cellZ,
             AB: {
                 t: 'n',
-                f: `AA${rNum}`,
-                v: effectiveAA,
+                f: `AA${rNum}+MAX(0,U${rNum}-V${rNum})`,
+                v: effectiveAB,
             },
             AC: {
                 t: 'n',
-                f: `IF(AA${rNum}<Z${rNum}, Z${rNum}-AA${rNum}, 0)`,
+                f: `IF(AB${rNum}<Z${rNum}, Z${rNum}-AB${rNum}, 0)`,
                 v: cachedMissing,
             },
             AD: {
                 t: 'n',
-                f: `IF(AA${rNum}>Z${rNum}, AA${rNum}-Z${rNum}, 0)`,
+                f: `IF(AB${rNum}>Z${rNum}, AB${rNum}-Z${rNum}, 0)`,
                 v: cachedSurplus,
             },
         };

@@ -23904,3 +23904,52 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** `src/app/api/inventory/daily-sales/route.ts` importa y usa `LAUNCHED_OPERATIONAL_STATUSES` en la consulta a `orders` (nunca `OPERATIONAL_STATUSES`).
   - **GC-2:** Pedidos en `pending_approval` (ej. `#3219`, `#3229`, `#3242`, `#3247`, `#3197` del `2026-12-14`) NO aparecen en `committedSales` ni en `postCutoffSales`, mientras los pedidos en `para_compra` (`42` el `2026-12-14`) se conservan intactos.
   - **GC-3:** `npx.cmd tsc --noEmit` (`0` errores), `npx.cmd tsx --test tests/inventory/dailySalesAggregator.test.ts` (`8/8` en verde) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 654 — Tablero Andon Comercial en 2 Bloques: Adquisición vs. Salud de Cartera Activa (Enmienda a Escenario 652)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** La pirámide invertida de 4 niveles en `CommercialUnifiedDashboard.tsx` (`0 Leads` arriba -> `175 Compradores` abajo) mezclaba adquisición de clientes nuevos con renovación/retención de cartera existente, impidiendo lectura Andon accionable.
+- **Reglas de Negocio y Contratos:**
+  1. **Separación Estructural en 2 Bloques Andon** dentro de la tarjeta izquierda de la sección 2.5 de `src/components/CommercialUnifiedDashboard.tsx`:
+     - **Bloque 1 — Adquisición (Clientes Nuevos en el período):** muestra 3 etapas horizontales estrictamente vinculadas a prospección: (a) `Leads Capturados` (`periodLeads.length`), (b) `Cotizaciones a Leads` (`periodQuotesPresented` con `Boolean(q.lead_id)`), (c) `Nuevos Convertidos` (`leadsConvertedCount`). Semáforo Andon: rojo (`Prospección detenida`) si `leadsCount === 0`; ámbar (`Leads sin cotizar`) si `leadsCount > 0 && leadQuotesCount === 0`; verde (`Pipeline activo`) si `leadsCount > 0 && leadQuotesCount > 0`.
+     - **Bloque 2 — Salud de Cartera Activa (Retención & Renovación):** partición exhaustiva y exacta de `totalActivePortfolioCount` (`activeRegisteredClientIds.size`, clientes con rol `b2b_client | b2c_client | client` y `is_active !== false`) cuya suma siempre iguala el 100% de la cartera activa:
+       - `Recurrentes (≥2 pedidos)`: intersección `activeRegisteredClientIds` con `count >= 2` pedidos no cancelados en el período (Verde `#15803D`).
+       - `Compra Única (1 pedido)`: intersección `activeRegisteredClientIds` con `count === 1` pedido no cancelado en el período (Ámbar `#D97706`).
+       - `Sin Pedido / Dormidos (0 pedidos)`: `totalActivePortfolioCount - recurringPortfolioCount - oneTimePortfolioCount` (Rojo `#DC2626`).
+       - Renderizado en barra apilada horizontal proporcional + 3 celdas métricas clickables hacia `/admin/commercial?tab=clients&clientTab=b2b` y subtítulo con `B2B · Hogar · facturación total`.
+     - **Franja Andon de Acuerdos & Negociaciones (base del Bloque 2):** muestra `activeAgreementsCount` vigentes, `expiredAgreementsCount` vencidos (píldora roja Andon si `> 0`, verde `Al día` si `0`, clickable a `clients/agreements`), `specialModelsCount` modelos especiales y `quotesOpenNegotiatingCount` cotizaciones abiertas en estado `'sent'` vigentes a hoy (clickable a `operations/quotes`).
+  2. **Invariantes FruFresco:** 100% estilos inline (cero Tailwind), cero emojis (solo `lucide-react`), cero `SKU` en UI, cero `products.base_price`, fechas en `America/Bogota` (`getBogotaDateString()`), y `<AntigravityDotsSpinner size="xs" />` en estados `loading` (cero falsos ceros).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `recurringPortfolioCount + oneTimePortfolioCount + dormantPortfolioCount === totalActivePortfolioCount` en cualquier período.
+  - **GC-2:** Con `0 Leads`, Bloque 1 muestra semáforo rojo `Prospección detenida` y `0` en las 3 etapas de adquisición sin mezclar cotizaciones de clientes existentes (`lead_id == null`).
+  - **GC-3:** Bloque 2 muestra barra apilada de cartera activa + alerta roja con conteo real de acuerdos vencidos (`expiredAgreementsCount`).
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde), verificación visual en `http://localhost:3001/admin/commercial` y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 654 — Restauración de Columna U (`Inventario en Bodega = Conteo Físico + Devoluciones Netas`) y Cascada a Compras (Enmienda a DT-19)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba — Solicitud 20):** El `06/11/2026` (`9bbf049f` / `DT-19`) se ocultó `Col U` (`Inventario en Bodega`) y se simplificó `U = T` bajo el supuesto de que las devoluciones se procesaban en $D+1$. En la operación actual, las devoluciones (`Col O`) ingresan después del conteo físico (`Col T`) y deben sumarse al saldo disponible en bodega para Compras (`/ops/compras`, `purchases-print`) y como Inventario Inicial (`Col E`) de $D+1$.
+- **Enmienda Contractual (`DT-19`, `SPEC.md:14915-14927`):**
+  1. **Columna U Visible:** Se restaura `'U'` (`Inv. Bodega`) en `DEFAULT_COLUMN_ORDER` inmediatamente después de `'T'`, con migración automática en `localStorage` para reinyectar `'U'` después de `'T'` si fue filtrada previamente. `'U'` se registra en `IMMUTABLE_OR_COMPUTED_COLUMNS` (solo lectura).
+  2. **Fórmula Canónica (`massBalanceEngine.ts`):**
+     - `netReturns = Math.max(0, O - O2)` (`Devoluciones - Faltante de devoluciones`).
+     - `U (bodegaPost10) = (T ?? 0) + netReturns`. Si `T === null` y `netReturns > 0`, `U = netReturns` para reflejar las devoluciones disponibles para Compras; si ambos son nulos/0, `U = 0`.
+     - `Col V (Faltantes)` y `Col W (Sobrantes)` concilian **`U` vs `S`** únicamente cuando existe conteo físico (`T !== null`), con tolerancia `0.001`.
+     - `computeFamilyBoundedMassBalance` recibe `returns` y `returnShortage`, calcula `bodegaPost10` consolidado de la familia y concilia `missing`/`surplus` contra `bodegaPost10`.
+  3. **Paridad 1:1 Excel (`officialExcelExport.ts`, rango `A1:AE`):**
+     - `AB` (`Inventario en bodega`) = `AA + MAX(0, U - V)` (en `↳ Presentación` sin conteo ni devoluciones queda `""`; si tiene devoluciones sin conteo usa `N(AA) + MAX(0, U - V)`).
+     - `AC` (`Faltantes`) = `IF(AB<Z, Z-AB, 0)` y `AD` (`Sobrantes`) = `IF(AB>Z, AB-Z, 0)`.
+  4. **Cascada a Compras (`resolveInitialInventory.ts`):**
+     - Desde cierre oficial (`daily_inventory_closings`): prioriza `bodegaPost10am` (`Col U`).
+     - En `unclosed_counts` y en el **overlay same-day (`movementDate === closingDate`)**: compone `T + reduceNetReturnsByProduct(returnMovements)` (`route_return`, `return`, `devolucion` menos `return_shortage`) para evitar sobrescribir `bodegaPost10am` con `T` puro.
+  5. **Regla Operativa (Anti-Doble Conteo & No Retroactividad):** `Col T` (Conteo Físico) se realiza antes del ingreso de devoluciones de ruta (`Col O`) o excluyendo físicamente esas canastillas. Aplica hacia adelante sin reescribir cierres históricos ya congelados.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `computeSkuMassBalance` con `physicalCount: 70, returns: 3, returnShortage: 1, calculatedStock: 77` → `bodegaPost10 === 72`, `missing === 5`, `surplus === 0`; `resolveCanonicalMovementWrite('U', 5)` lanza error.
+  - **GC-2:** `computeFamilyBoundedMassBalance` consolida `bodegaPost10 = T_fam + max(0, O_fam - O2_fam)` y concilia `missing`/`surplus` vs `bodegaPost10`.
+  - **GC-3:** `officialExcelExport.ts` genera `AB: AA{r}+MAX(0, U{r}-V{r})`, `AC: IF(AB{r}<Z{r}, Z{r}-AB{r}, 0)`, `AD: IF(AB{r}>Z{r}, AB{r}-Z{r}, 0)` con valores cacheados idénticos.
+  - **GC-4:** `resolveInitialInventoryFromData` suma `netReturns` tanto en `unclosed_counts` como en same-day overlay (`movementDate === closingDate`), sin sobrescribir `bodegaPost10am` con `T` puro.
+  - **GC-5:** `npx.cmd tsx --test tests/inventory/massBalanceEngine.test.ts tests/inventory/officialExcelExport.test.ts tests/inventory/resolveInitialInventory.test.ts` (100% pass) + `npx.cmd tsc --noEmit` (`0` errores) + certificación `/goldfish` Modo 2.

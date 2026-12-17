@@ -37,9 +37,10 @@ test('Escenario 633 GC-1: computeSkuMassBalance conserva masa con M (Vta. Adicio
     assert.equal(res.vt_totalSales, 220);
     // S = 100 + 5 + 190 - 220 + 4 + 6 + 3 - 1 - 2 - 3 - 4 - 1 = 77
     assert.equal(res.calculatedStock, 77);
-    assert.equal(res.bodegaPost10, 70);
-    // diff = 70 - 77 = -7 -> missing = 7, surplus = 0
-    assert.equal(res.missing, 7);
+    // Escenario 654: U = T + max(0, O - O2) = 70 + (3 - 1) = 72
+    assert.equal(res.bodegaPost10, 72);
+    // diff = 72 - 77 = -5 -> missing = 5, surplus = 0
+    assert.equal(res.missing, 5);
     assert.equal(res.surplus, 0);
 });
 
@@ -93,25 +94,28 @@ test('Escenario 633 GC-2: computeSkuMassBalance calcula sobrante y respeta toler
     assert.equal(surplusCase.surplus, 4.5);
 });
 
-test('Escenario 633 GC-3: computeFamilyBoundedMassBalance acota effectiveKL cuando K + L > VT', () => {
+test('Escenario 633 GC-3 & 654 GC-2: computeFamilyBoundedMassBalance acota effectiveKL y concilia Col U (T + Dev. netas)', () => {
     const res = computeFamilyBoundedMassBalance({
         linearCalculatedStock: 80,
         shortage: 30,
         unshipped: 20, // rawKL = 50
         totalSales: 35, // effectiveKL = min(50, 35) = 35
         physicalCount: 60,
+        returns: 4,
+        returnShortage: 1,
     });
 
     assert.equal(res.rawKL, 50);
     assert.equal(res.effectiveKL, 35);
-    // boundedCalcStock = 80 - 50 + 35 = 65
+    // boundedCalcStock = 80 - 50 + 35 = 65; bodegaPost10 = 60 + (4 - 1) = 63
     assert.equal(res.boundedCalcStock, 65);
-    assert.equal(res.missing, 5);
+    assert.equal(res.bodegaPost10, 63);
+    assert.equal(res.missing, 2);
     assert.equal(res.surplus, 0);
 });
 
-test('Escenario 633 GC-4: resolveCanonicalMovementWrite bloquea escritura en Vta. Adicional (M) y columnas calculadas, y valida SP', () => {
-    for (const forbidden of ['M', 'H', 'I', 'J', 'GR', 'VT', 'S', 'V', 'W']) {
+test('Escenario 633 GC-4 & 654 GC-1: resolveCanonicalMovementWrite bloquea escritura en Vta. Adicional (M), Col U y columnas calculadas', () => {
+    for (const forbidden of ['M', 'H', 'I', 'J', 'GR', 'VT', 'S', 'U', 'V', 'W']) {
         assert.throws(
             () => resolveCanonicalMovementWrite(forbidden, 10),
             /inmutable\/calculada/

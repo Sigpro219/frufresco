@@ -129,6 +129,39 @@ describe('resolveInitialInventory (Escenario 457)', () => {
         assert.equal(res.stockMap['prod-2'], 19);
     });
 
+    it('Escenario 654 GC-4: suma devoluciones netas (Col O - O2) sobre Col T en unclosed_counts y en same-day overlay', () => {
+        const unclosed = resolveInitialInventoryFromData({
+            closing: null,
+            movementDate: '2026-12-17',
+            movements: [makeMov('m-t1', 'prod-409', 'blind_count', 102, '2026-12-17T23:00:00+00:00')],
+            returnMovements: [
+                { product_id: 'prod-409', reference_type: 'route_return', quantity: 0.76 },
+                { product_id: 'prod-extra', reference_type: 'route_return', quantity: 5 },
+                { product_id: 'prod-extra', reference_type: 'return_shortage', quantity: 1.5 },
+            ],
+        });
+        assert.equal(unclosed.sourceKind, 'unclosed_counts');
+        assert.equal(unclosed.stockMap['prod-409'], 102.76);
+        assert.equal(unclosed.stockMap['prod-extra'], 3.5);
+
+        const overlay = resolveInitialInventoryFromData({
+            closing: {
+                closing_date: '2026-12-17',
+                is_locked: true,
+                closed_by_name: 'Supervisor',
+                snapshot_items: [
+                    { productId: 'prod-409', bodegaPost10am: 102.76, physicalCount: 102 },
+                ],
+            },
+            movementDate: '2026-12-17',
+            movements: [makeMov('m-t2', 'prod-409', 'blind_count', 102, '2026-12-17T23:00:00+00:00')],
+            returnMovements: [
+                { product_id: 'prod-409', reference_type: 'route_return', quantity: 0.76 },
+            ],
+        });
+        assert.equal(overlay.stockMap['prod-409'], 102.76);
+    });
+
     it('retorna undefined (0 en consumidores) para SKUs no conteados sin fallback a calculatedStock ni inventory_stocks', () => {
         const res = resolveInitialInventoryFromData({
             closing: {

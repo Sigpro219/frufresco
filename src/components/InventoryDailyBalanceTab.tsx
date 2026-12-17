@@ -260,7 +260,7 @@ interface InventoryDailyBalanceTabProps {
 }
 
 export const DEFAULT_COLUMN_ORDER = [
-    'E', 'F', 'G', 'G2', 'GR', 'H', 'I', 'K', 'L', 'M', 'SP', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'V', 'W', 'X'
+    'E', 'F', 'G', 'G2', 'GR', 'H', 'I', 'K', 'L', 'M', 'SP', 'M2', 'N', 'VT', 'O', 'O2', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X'
 ];
 
 export const OVERSCROLL_BUFFER_COLS = ['_B1', '_B2', '_B3', '_B4', '_B5', '_B6', '_B7', '_B8'] as const;
@@ -303,9 +303,9 @@ export const COLUMN_METADATA: Record<string, {
     R: { letter: 'R', title: 'Basura / Descapote', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte orgánico no aprovechable (hojas externas, cáscaras, tallos).', useCases: 'Ej. 6 kg de hojas externas de repollo o descapote de piña descartados en alistamiento.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#FBBF24', borderRight: '2px solid #334155' },
     S: { letter: 'S', title: 'Inventario Calculado', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'Calculado = Inicial + Corrección + Compra Real - Venta Total + Escasos + Sin Enviar + Devoluciones - Falt. Dev. - Pesada - Desperdicio - Basura - Donaciones', effect: 'Existencia teórica exacta que debería haber físicamente en bodega al cerrar el día.', useCases: 'Ej. Se compara directamente contra el Conteo Físico para detectar Faltantes o Sobrantes.', massBalanceEffect: 'RESULTADO (=) teórico del balance de masas del día.', color: '#5EEAD4' },
     T: { letter: 'T', title: 'Conteo Físico Bodega', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Cantidad real pesada y contada físicamente en bodega al finalizar la jornada.', useCases: 'Ej. Al cerrar turno, bodega pesa 18,5 kg reales en canastillas y lo registra aquí.', massBalanceEffect: 'REFERENCIA REAL contra la cual se compara el Calculado para generar Faltantes o Sobrantes (y será el Inicial de mañana).', color: '#34D399', borderRight: '2px solid #334155' },
-    U: { letter: 'U', title: 'Inventario en Bodega', shortName: 'Inv. Bodega', sign: '(= Físico)', block: 'CIERRE & BODEGA', formula: 'Inv. Bodega = Conteo Físico', effect: 'Saldo físico oficial que pasa como Inventario Inicial de la siguiente jornada.', useCases: 'Ej. Refleja 1:1 el Conteo Físico certificado al cierre del día.', massBalanceEffect: 'RESULTADO (=) de cierre heredado al día siguiente.', color: '#F8FAFC', borderRight: '2px solid #334155' },
-    V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'Faltantes = Max(0, Calculado - Conteo Físico)', effect: 'Diferencia negativa: hay MENOS producto físico en bodega del que debería haber según el sistema.', useCases: 'Ej. El sistema calcula 20 kg pero físicamente solo hay 17 kg → Faltante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (-): alerta de pérdida o salida sin registrar (solo en fila Consolidada/Estándar).', color: '#F87171' },
-    W: { letter: 'W', title: 'Sobrantes', shortName: 'Sobrantes', sign: '(+)', block: 'CONCILIACIÓN (+)', formula: 'Sobrantes = Max(0, Conteo Físico - Calculado)', effect: 'Diferencia positiva: hay MÁS producto físico en bodega del que calcula el sistema.', useCases: 'Ej. El sistema calcula 15 kg pero físicamente hay 18 kg → Sobrante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (+): alerta de entrada no registrada o pesaje a favor (solo en fila Consolidada/Estándar).', color: '#34D399' },
+    U: { letter: 'U', title: 'Inventario en Bodega', shortName: 'Inv. Bodega', sign: '(T + Dev.)', block: 'CIERRE & BODEGA', formula: 'Inv. Bodega = Conteo Físico + Max(0, Devoluciones - Falt. Dev.)', effect: 'Saldo físico total disponible en bodega (Conteo Físico + Devoluciones netas) que alimenta Compras y el Inventario Inicial de mañana. Nota: Col T debe excluir físicamente las devoluciones de Col O.', useCases: 'Ej. Conteo físico de 102 kg + 0,76 kg devueltos de ruta = 102,76 kg disponibles en bodega para Compras.', massBalanceEffect: 'RESULTADO (=) físico real de cierre heredado a Compras y al día siguiente.', color: '#F8FAFC', borderRight: '2px solid #334155' },
+    V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'Faltantes = Max(0, Calculado - Inv. Bodega)', effect: 'Diferencia negativa: hay MENOS producto físico en bodega del que debería haber según el sistema.', useCases: 'Ej. El sistema calcula 20 kg pero Inv. Bodega es 17 kg → Faltante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (-): alerta de pérdida o salida sin registrar (solo en fila Consolidada/Estándar).', color: '#F87171' },
+    W: { letter: 'W', title: 'Sobrantes', shortName: 'Sobrantes', sign: '(+)', block: 'CONCILIACIÓN (+)', formula: 'Sobrantes = Max(0, Inv. Bodega - Calculado)', effect: 'Diferencia positiva: hay MÁS producto físico en bodega del que calcula el sistema.', useCases: 'Ej. El sistema calcula 15 kg pero Inv. Bodega es 18 kg → Sobrante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (+): alerta de entrada no registrada o pesaje a favor (solo en fila Consolidada/Estándar).', color: '#34D399' },
     X: { letter: 'X', title: 'Donaciones / Banco Alimentos', shortName: 'Donaciones', sign: '(-)', block: 'CONCILIACIÓN', effect: 'Mercancía retirada de bodega para donación autorizada o Banco de Alimentos.', useCases: 'Ej. 12 kg de fruta madura entregados al Banco de Alimentos con soporte.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#F472B6' }
 };
 
@@ -431,7 +431,7 @@ export default function InventoryDailyBalanceTab({
                 if (saved) {
                     const parsed = JSON.parse(saved);
                     if (Array.isArray(parsed) && parsed.length > 0) {
-                        const filtered = parsed.filter(k => k !== 'J' && k !== 'U');
+                        const filtered = parsed.filter(k => k !== 'J');
                         if (!filtered.includes('SP')) {
                             const mIdx = filtered.indexOf('M');
                             if (mIdx !== -1) filtered.splice(mIdx + 1, 0, 'SP');
@@ -465,6 +465,11 @@ export default function InventoryDailyBalanceTab({
                             const oIdx = filtered.indexOf('O');
                             if (oIdx !== -1) filtered.splice(oIdx + 1, 0, 'O2');
                             else filtered.push('O2');
+                        }
+                        if (!filtered.includes('U')) {
+                            const tIdx = filtered.indexOf('T');
+                            if (tIdx !== -1) filtered.splice(tIdx + 1, 0, 'U');
+                            else filtered.push('U');
                         }
                         return filtered;
                     }
@@ -2097,6 +2102,7 @@ interface CommittedSaleData {
             const consolidatedPhysical = baseConsolidated.hasPhysicalCount ? (baseConsolidated.colT_physicalCount || 0) : null;
             const {
                 boundedCalcStock,
+                bodegaPost10: consolidatedBodegaPost10,
                 missing: consolidatedMissing,
                 surplus: consolidatedSurplus,
             } = computeFamilyBoundedMassBalance({
@@ -2105,11 +2111,14 @@ interface CommittedSaleData {
                 unshipped: baseConsolidated.colL_unshipped,
                 totalSales: baseConsolidated.colVT_totalSales,
                 physicalCount: consolidatedPhysical,
+                returns: baseConsolidated.colO_returns,
+                returnShortage: baseConsolidated.colO2_returnShortage,
             });
 
             const consolidated: InventoryDailyRow = {
                 ...baseConsolidated,
                 colS_calculated: boundedCalcStock,
+                colU_bodegaPost10am: consolidatedBodegaPost10,
                 colV_missing: consolidatedMissing,
                 colW_surplus: consolidatedSurplus
             };

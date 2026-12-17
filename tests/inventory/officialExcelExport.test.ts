@@ -73,9 +73,9 @@ test('GC-1: Standard product without physical count exports Col V=0 and active W
     assert.equal(rowsForExcel[0]['Faltantes'], 0.2);
     assert.equal(rowsForExcel[0]['Sobrantes'], 0);
 
-    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'AA2', v: 0 });
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0.2 });
-    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'AA2+MAX(0,U2-V2)', v: 0 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AB2<Z2, Z2-AB2, 0)', v: 0.2 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AB2>Z2, AB2-Z2, 0)', v: 0 });
 });
 
 test('GC-1b: Standard product with negative U and null count produces surplus in Col Y with synced .v', () => {
@@ -91,8 +91,8 @@ test('GC-1b: Standard product with negative U and null count produces surplus in
     assert.equal(rowsForExcel[0]['Inventario agregado bodega'], 0);
     assert.equal(rowsForExcel[0]['Faltantes'], 0);
     assert.equal(rowsForExcel[0]['Sobrantes'], 10);
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0 });
-    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 10 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AB2<Z2, Z2-AB2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AB2>Z2, AB2-Z2, 0)', v: 10 });
 });
 
 test('GC-2: Parent consolidated uses V=0 and calculates X/Y while presentation children keep X/Y empty and clean W type', () => {
@@ -139,25 +139,25 @@ test('GC-2: Parent consolidated uses V=0 and calculates X/Y while presentation c
     // Row 2: Consolidado
     assert.equal(rowsForExcel[0]['Producto'], 'Zanahoria (Consolidado)');
     assert.equal(rowsForExcel[0]['Inventario agregado bodega'], 4);
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 79.5 });
-    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AB2<Z2, Z2-AB2, 0)', v: 79.5 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AB2>Z2, AB2-Z2, 0)', v: 0 });
 
     // Row 3: Base / Estándar (sin conteo -> AA='' y AB tipo 's' con v='')
     assert.equal(rowsForExcel[1]['Producto'], '    ↳ Zanahoria (Base / Estándar)');
     assert.equal(rowsForExcel[1]['Inventario agregado bodega'], '');
-    assert.deepEqual(rowCells[1].AB, { t: 's', f: 'IF(OR(ISBLANK(AA3), AA3=""), "", AA3)', v: '' });
+    assert.deepEqual(rowCells[1].AB, { t: 's', f: 'IF(AND(OR(ISBLANK(AA3), AA3=""), MAX(0,U3-V3)=0), "", N(AA3)+MAX(0,U3-V3))', v: '' });
     assert.deepEqual(rowCells[1].AC, { t: 's', v: '' });
     assert.deepEqual(rowCells[1].AD, { t: 's', v: '' });
 
     // Row 4: Zanahoria fina (sin conteo, ordenada antes de Zanahoria picada)
     assert.equal(rowsForExcel[2]['Producto'], '    ↳ Zanahoria fina');
     assert.equal(rowsForExcel[2]['Inventario agregado bodega'], '');
-    assert.deepEqual(rowCells[2].AB, { t: 's', f: 'IF(OR(ISBLANK(AA4), AA4=""), "", AA4)', v: '' });
+    assert.deepEqual(rowCells[2].AB, { t: 's', f: 'IF(AND(OR(ISBLANK(AA4), AA4=""), MAX(0,U4-V4)=0), "", N(AA4)+MAX(0,U4-V4))', v: '' });
 
-    // Row 5: Zanahoria picada (con conteo=4 -> AB tipo 'n' con f='AA5', v=4)
+    // Row 5: Zanahoria picada (con conteo=4 -> AB tipo 'n' con f='AA5+MAX(0,U5-V5)', v=4)
     assert.equal(rowsForExcel[3]['Producto'], '    ↳ Zanahoria picada');
     assert.equal(rowsForExcel[3]['Inventario agregado bodega'], 4);
-    assert.deepEqual(rowCells[3].AB, { t: 'n', f: 'AA5', v: 4 });
+    assert.deepEqual(rowCells[3].AB, { t: 'n', f: 'AA5+MAX(0,U5-V5)', v: 4 });
     assert.deepEqual(rowCells[3].AC, { t: 's', v: '' });
     assert.deepEqual(rowCells[3].AD, { t: 's', v: '' });
 });
@@ -223,8 +223,28 @@ test('Escenario 546 GC-1: #663 Cubeta huevos exports Peso Venta UN = 100, Calcul
     assert.equal(rowsForExcel[0]['Inventario calculado'], -3);
     assert.equal(rowsForExcel[0]['Faltantes'], 0);
     assert.equal(rowsForExcel[0]['Sobrantes'], 9);
-    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AA2<Z2, Z2-AA2, 0)', v: 0 });
-    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AA2>Z2, AA2-Z2, 0)', v: 9 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AB2<Z2, Z2-AB2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AB2>Z2, AB2-Z2, 0)', v: 9 });
+});
+
+test('Escenario 654 GC-3: Col AB suma AA + MAX(0, U - V) y concilia AC/AD contra AB', () => {
+    const aguacate = makeRow({
+        productId: 'prod-409',
+        colB_idProducto: 409,
+        colD_productName: 'Aguacate papelillo',
+        colO_returns: 0.76,
+        colO2_returnShortage: 0,
+        colS_calculated: 102.76,
+        colT_physicalCount: 102,
+    });
+    const { rowsForExcel, rowCells } = buildOfficialExcelExportData([makeStandardFamily(aguacate)]);
+    assert.equal(rowsForExcel[0]['Inventario agregado bodega'], 102);
+    assert.equal(rowsForExcel[0]['Inventario en bodega'], 102.76);
+    assert.equal(rowsForExcel[0]['Faltantes'], 0);
+    assert.equal(rowsForExcel[0]['Sobrantes'], 0);
+    assert.deepEqual(rowCells[0].AB, { t: 'n', f: 'AA2+MAX(0,U2-V2)', v: 102.76 });
+    assert.deepEqual(rowCells[0].AC, { t: 'n', f: 'IF(AB2<Z2, Z2-AB2, 0)', v: 0 });
+    assert.deepEqual(rowCells[0].AD, { t: 'n', f: 'IF(AB2>Z2, AB2-Z2, 0)', v: 0 });
 });
 
 test('Escenario 600 & 629: Peso Adic. Envío (Col Q) y Vta. No Remis. (Col R) se exportan después de Venta Adicional con fórmula A1:AE actualizada', () => {

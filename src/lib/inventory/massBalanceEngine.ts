@@ -43,12 +43,15 @@ export interface FamilyMassBalanceInput {
     unshipped: number;
     totalSales: number;
     physicalCount: number | null;
+    returns?: number;
+    returnShortage?: number;
 }
 
 export interface FamilyMassBalanceOutput {
     rawKL: number;
     effectiveKL: number;
     boundedCalcStock: number;
+    bodegaPost10: number;
     missing: number;
     surplus: number;
 }
@@ -85,6 +88,7 @@ const IMMUTABLE_OR_COMPUTED_COLUMNS = new Set([
     'GR',
     'VT',
     'S',
+    'U',
     'V',
     'W',
 ]);
@@ -141,12 +145,13 @@ export function computeSkuMassBalance(input: SkuMassBalanceInput): SkuMassBalanc
         input.cleaningWaste -
         input.foodBank;
 
-    const bodegaPost10 = input.physicalCount !== null ? input.physicalCount : 0;
+    const netReturns = Math.max(0, input.returns - input.returnShortage);
+    const bodegaPost10 = (input.physicalCount !== null ? input.physicalCount : 0) + netReturns;
 
     let missing = 0;
     let surplus = 0;
     if (input.physicalCount !== null) {
-        const diff = input.physicalCount - calculatedStock;
+        const diff = bodegaPost10 - calculatedStock;
         if (diff < -0.001) missing = Math.abs(diff);
         else if (diff > 0.001) surplus = diff;
     }
@@ -171,15 +176,21 @@ export function computeFamilyBoundedMassBalance(
     const rawKL = input.shortage + input.unshipped;
     const effectiveKL = Math.min(rawKL, Math.max(0, input.totalSales));
     const boundedCalcStock = input.linearCalculatedStock - rawKL + effectiveKL;
-    const missing =
-        input.physicalCount !== null ? Math.max(0, boundedCalcStock - input.physicalCount) : 0;
-    const surplus =
-        input.physicalCount !== null ? Math.max(0, input.physicalCount - boundedCalcStock) : 0;
+    const netReturns = Math.max(0, (input.returns || 0) - (input.returnShortage || 0));
+    const bodegaPost10 = (input.physicalCount !== null ? input.physicalCount : 0) + netReturns;
+    let missing = 0;
+    let surplus = 0;
+    if (input.physicalCount !== null) {
+        const diff = bodegaPost10 - boundedCalcStock;
+        if (diff < -0.001) missing = Math.abs(diff);
+        else if (diff > 0.001) surplus = diff;
+    }
 
     return {
         rawKL,
         effectiveKL,
         boundedCalcStock,
+        bodegaPost10,
         missing,
         surplus,
     };
