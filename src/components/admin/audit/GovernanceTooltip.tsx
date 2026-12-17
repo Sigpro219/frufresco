@@ -7,9 +7,10 @@ import { THEME } from '@/lib/adminTheme';
 interface GovernanceTooltipProps {
     text: string;
     label?: string;
+    placement?: 'top' | 'bottom';
 }
 
-export function GovernanceTooltip({ text, label = 'Más información' }: GovernanceTooltipProps) {
+export function GovernanceTooltip({ text, label = 'Más información', placement = 'top' }: GovernanceTooltipProps) {
     const [open, setOpen] = useState(false);
 
     return (
@@ -50,7 +51,9 @@ export function GovernanceTooltip({ text, label = 'Más información' }: Governa
                     role="tooltip"
                     style={{
                         position: 'absolute',
-                        bottom: 'calc(100% + 8px)',
+                        ...(placement === 'bottom'
+                            ? { top: 'calc(100% + 8px)' }
+                            : { bottom: 'calc(100% + 8px)' }),
                         left: '50%',
                         transform: 'translateX(-50%)',
                         width: '260px',

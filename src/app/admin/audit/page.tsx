@@ -1,8 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { ShieldCheck, Activity, KeyRound, ArrowLeft } from 'lucide-react';
+import { ShieldCheck, Activity, KeyRound, ArrowLeft, HelpCircle } from 'lucide-react';
 import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/lib/authContext';
@@ -31,10 +31,40 @@ export default function GovernanceControlCenterPage() {
     const [activeTab, setActiveTab] = useState<GovernanceTabId>('activity');
     const [systemRoles, setSystemRoles] = useState<SystemRoleConfig[]>([]);
     const [rolesLoaded, setRolesLoaded] = useState(false);
+    const [navHeight, setNavHeight] = useState(86);
+    const [level1Height, setLevel1Height] = useState(56);
+    const [showActivityGuide, setShowActivityGuide] = useState(false);
+    const level1Ref = useRef<HTMLDivElement | null>(null);
 
     const handleInvestigateCase = (prompt: string) => {
         dispatchGovernanceCopilotPrefill(prompt);
     };
+
+    useEffect(() => {
+        const headerEl = document.querySelector('header');
+        if (!headerEl) return;
+        const updateNav = () => {
+            const h = Math.round(headerEl.getBoundingClientRect().height);
+            if (h > 0) setNavHeight(h);
+        };
+        updateNav();
+        const ro = new ResizeObserver(updateNav);
+        ro.observe(headerEl);
+        return () => ro.disconnect();
+    }, [authLoading, rolesLoaded]);
+
+    useEffect(() => {
+        const el = level1Ref.current;
+        if (!el) return;
+        const updateL1 = () => {
+            const h = Math.round(el.getBoundingClientRect().height);
+            if (h > 0) setLevel1Height(h);
+        };
+        updateL1();
+        const ro = new ResizeObserver(updateL1);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, [authLoading, rolesLoaded, activeTab]);
 
     useEffect(() => {
         let mounted = true;
@@ -126,62 +156,63 @@ export default function GovernanceControlCenterPage() {
             style={{
                 minHeight: '100vh',
                 backgroundColor: THEME.colors.background,
-                padding: '24px 20px 48px 20px',
+                padding: '14px 20px 48px 20px',
                 fontFamily: THEME.typography.fontFamilyMain,
             }}
         >
-            <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '18px' }}>
-                {/* Header */}
+            <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                {/* Header compacto */}
                 <div
                     style={{
                         backgroundColor: THEME.colors.surface,
                         border: `1px solid ${THEME.colors.border}`,
                         borderRadius: THEME.radius.xl,
-                        padding: '20px 24px',
+                        padding: '12px 18px',
                         boxShadow: THEME.shadow.sm,
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         flexWrap: 'wrap',
-                        gap: '14px',
+                        gap: '10px',
                     }}
                 >
-                    <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                            <Link
-                                href="/admin"
-                                style={{
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '5px',
-                                    color: THEME.colors.textSecondary,
-                                    textDecoration: 'none',
-                                    fontSize: '0.82rem',
-                                    fontWeight: 700,
-                                }}
-                            >
-                                <ArrowLeft size={15} />
-                                Volver al Panel
-                            </Link>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '6px' }}>
-                            <h1 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 900, color: THEME.colors.textMain }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
+                        <Link
+                            href="/admin"
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '5px',
+                                color: THEME.colors.textSecondary,
+                                textDecoration: 'none',
+                                fontSize: '0.8rem',
+                                fontWeight: 700,
+                            }}
+                        >
+                            <ArrowLeft size={14} />
+                            Volver al Panel
+                        </Link>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                            <h1 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 900, color: THEME.colors.textMain }}>
                                 Centro de Control y Gobernanza
                             </h1>
-                            <GovernanceTooltip text="Espacio de supervisión en lenguaje cotidiano para revisar movimientos de operación, vigilar la salud del sistema, aprobar permisos especiales e investigar casos." />
+                            <GovernanceTooltip
+                                placement="bottom"
+                                text="Espacio de supervisión en lenguaje cotidiano para revisar movimientos de operación, vigilar la salud del sistema, aprobar permisos especiales e investigar casos."
+                            />
                         </div>
-                        <p style={{ margin: '4px 0 0 0', fontSize: '0.86rem', color: THEME.colors.textSecondary }}>
+                        <span style={{ fontSize: '0.8rem', color: THEME.colors.textSecondary }}>
                             Supervisión operativa en lenguaje claro, sin código técnico.
-                        </p>
+                        </span>
                     </div>
 
                     <div
                         style={{
-                            padding: '8px 14px',
+                            padding: '6px 12px',
                             borderRadius: THEME.radius.md,
                             backgroundColor: THEME.colors.primaryLight,
                             color: THEME.colors.primary,
-                            fontSize: '0.8rem',
+                            fontSize: '0.78rem',
                             fontWeight: 800,
                         }}
                     >
@@ -189,53 +220,89 @@ export default function GovernanceControlCenterPage() {
                     </div>
                 </div>
 
-                {/* Navegación de Pestañas */}
+                {/* Nivel 1 Sticky: Navegación de Pestañas */}
                 <div
+                    ref={level1Ref}
                     role="tablist"
                     aria-label="Secciones de Gobernanza"
                     style={{
+                        position: 'sticky',
+                        top: `${navHeight}px`,
+                        zIndex: 35,
+                        backgroundColor: '#FFFFFF',
+                        border: `1px solid ${THEME.colors.border}`,
+                        borderBottom: '1px solid #CBD5E1',
+                        borderRadius: THEME.radius.lg,
+                        padding: '10px 14px',
+                        overflow: 'visible',
                         display: 'flex',
-                        gap: '8px',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
                         flexWrap: 'wrap',
-                        borderBottom: `1px solid ${THEME.colors.border}`,
-                        paddingBottom: '8px',
+                        gap: '8px',
                     }}
                 >
-                    {tabs.map((tab) => {
-                        const isActive = activeTab === tab.id;
-                        return (
-                            <div
-                                key={tab.id}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                            >
-                                <button
-                                    type="button"
-                                    role="tab"
-                                    aria-selected={isActive}
-                                    onClick={() => setActiveTab(tab.id)}
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '8px',
-                                        padding: '10px 16px',
-                                        borderRadius: THEME.radius.md,
-                                        border: isActive
-                                            ? `1px solid ${THEME.colors.primary}`
-                                            : `1px solid ${THEME.colors.border}`,
-                                        backgroundColor: isActive ? THEME.colors.primary : '#FFFFFF',
-                                        color: isActive ? '#FFFFFF' : THEME.colors.textMain,
-                                        fontWeight: 700,
-                                        fontSize: '0.86rem',
-                                        cursor: 'pointer',
-                                    }}
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                        {tabs.map((tab) => {
+                            const isActive = activeTab === tab.id;
+                            return (
+                                <div
+                                    key={tab.id}
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                 >
-                                    {tab.icon}
-                                    {tab.label}
-                                </button>
-                                <GovernanceTooltip text={tab.tooltip} />
-                            </div>
-                        );
-                    })}
+                                    <button
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={isActive}
+                                        onClick={() => setActiveTab(tab.id)}
+                                        style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '8px',
+                                            padding: '8px 14px',
+                                            borderRadius: THEME.radius.md,
+                                            border: isActive
+                                                ? `1px solid ${THEME.colors.primary}`
+                                                : `1px solid ${THEME.colors.border}`,
+                                            backgroundColor: isActive ? THEME.colors.primary : '#FFFFFF',
+                                            color: isActive ? '#FFFFFF' : THEME.colors.textMain,
+                                            fontWeight: 700,
+                                            fontSize: '0.84rem',
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        {tab.icon}
+                                        {tab.label}
+                                    </button>
+                                    <GovernanceTooltip placement="bottom" text={tab.tooltip} />
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {activeTab === 'activity' && (
+                        <button
+                            type="button"
+                            onClick={() => setShowActivityGuide((v) => !v)}
+                            aria-label="¿Para qué sirve esta pestaña?"
+                            aria-expanded={showActivityGuide}
+                            title="¿Para qué sirve esta pestaña?"
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '32px',
+                                height: '32px',
+                                borderRadius: THEME.radius.md,
+                                border: `1px solid ${showActivityGuide ? THEME.colors.primary : THEME.colors.borderActive}`,
+                                backgroundColor: showActivityGuide ? THEME.colors.primaryLight : '#FFFFFF',
+                                color: showActivityGuide ? THEME.colors.primary : THEME.colors.textSecondary,
+                                cursor: 'pointer',
+                            }}
+                        >
+                            <HelpCircle size={16} />
+                        </button>
+                    )}
                 </div>
 
                 {/* Contenido Activo */}
@@ -243,6 +310,8 @@ export default function GovernanceControlCenterPage() {
                     <ActivityTab
                         canManageGovernance={canManage}
                         onInvestigate={canManage ? handleInvestigateCase : undefined}
+                        stickyOffsetTop={navHeight + level1Height}
+                        showGuide={showActivityGuide}
                     />
                 )}
                 {activeTab === 'health' && (

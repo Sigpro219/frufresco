@@ -53,14 +53,22 @@ export async function GET(req: NextRequest) {
             },
         });
 
-        let events = result.logs.map((row) => translateAuditLogToHuman(row));
+        const allEvents = result.logs.map((row) => translateAuditLogToHuman(row));
+        const counts = {
+            total: allEvents.length,
+            action_required: allEvents.filter((ev) => ev.priority === 'action_required').length,
+            control_alert: allEvents.filter((ev) => ev.priority === 'control_alert').length,
+            normal: allEvents.filter((ev) => ev.priority === 'normal').length,
+        };
 
-        if (priorityFilter !== 'all') {
-            events = events.filter((ev) => ev.priority === priorityFilter);
-        }
+        const events =
+            priorityFilter !== 'all'
+                ? allEvents.filter((ev) => ev.priority === priorityFilter)
+                : allEvents;
 
         return NextResponse.json({
             events,
+            counts,
             hasMore: result.hasMore,
             canManageGovernance: actor.canManageGovernance,
         });

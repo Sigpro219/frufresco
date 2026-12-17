@@ -1,32 +1,46 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import * as XLSX from 'xlsx';
 import {
-    Search,
-    RefreshCw,
-    FileSpreadsheet,
-    ChevronDown,
-    ChevronUp,
-    Eye,
-    X,
-    CheckCircle2,
-    AlertTriangle,
-    ShieldAlert,
-    HelpCircle,
-    ArrowRight,
-    Bot,
+    Search, RefreshCw, FileSpreadsheet, Eye, CheckCircle2, AlertTriangle,
+    ShieldAlert, HelpCircle, Bot, ArrowUpDown, ArrowUp, ArrowDown,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import type { TranslatedAuditEvent } from '@/lib/audit/governanceEngine';
 import { GovernanceTooltip } from './GovernanceTooltip';
+import { ActivityDetailModal } from './ActivityDetailModal';
 
 interface ActivityTabProps {
     canManageGovernance: boolean;
     onInvestigate?: (prompt: string) => void;
+    stickyOffsetTop?: number;
+    showGuide?: boolean;
 }
+
+interface PriorityCounts {
+    total: number;
+    action_required: number;
+    control_alert: number;
+    normal: number;
+}
+
+type SortKey = 'createdAt' | 'priority' | 'actorName' | 'moduleLabel';
+type SortDir = 'asc' | 'desc' | null;
+
+const PRIORITY_RANK: Record<TranslatedAuditEvent['priority'], number> = {
+    action_required: 0,
+    control_alert: 1,
+    normal: 2,
+};
+
+const PRIORITY_BADGE_STYLES: Record<TranslatedAuditEvent['priority'], { bg: string; color: string; border: string; Icon: typeof ShieldAlert }> = {
+    action_required: { bg: '#FEF2F2', color: '#B91C1C', border: '#FECACA', Icon: ShieldAlert },
+    control_alert: { bg: '#FFFBEB', color: '#B45309', border: '#FDE68A', Icon: AlertTriangle },
+    normal: { bg: THEME.colors.primaryLight, color: THEME.colors.primary, border: '#BBF7D0', Icon: CheckCircle2 },
+};
 
 const MODULE_OPTIONS = [
     { value: 'all', label: 'Todas las áreas' },
@@ -41,17 +55,39 @@ const MODULE_OPTIONS = [
     { value: 'SETTINGS', label: 'Configuración General' },
 ];
 
-export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabProps) {
-    const buildInvestigatePrompt = (ev: TranslatedAuditEvent): string => {
-        const orderMatch = `${ev.narrative} ${ev.entityLabel}`.match(
-            /(?:#|pedido\s+#?|orden\s+#?)(\d{4}[_-]\d{3,6}|REM[-_]\d{3,6}|\d{3,6})|\b(REM[-_]\d{3,6}|\d{4}[_-]\d{3,6})\b/i
-        );
-        const extractedOrder = orderMatch?.[1] || orderMatch?.[2] || '';
-        const orderPart = extractedOrder ? ` y el pedido #${extractedOrder}` : '';
-        const impactPart = ev.impactSummary ? ` (${ev.impactSummary})` : '';
-        return `Investiga el movimiento ${ev.shortCode}${orderPart} realizado por ${ev.actorName} en ${ev.moduleLabel}: "${ev.narrative}"${impactPart}.`;
-    };
+const SORT_BTN_STYLE: React.CSSProperties = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    background: 'none',
+    border: 'none',
+    padding: 0,
+    cursor: 'pointer',
+    color: 'inherit',
+    font: 'inherit',
+    textTransform: 'inherit',
+    letterSpacing: 'inherit',
+};
+
+function buildInvestigatePrompt(ev: TranslatedAuditEvent): string {
+    const orderMatch = `${ev.narrative} ${ev.entityLabel}`.match(
+        /(?:#|pedido\s+#?|orden\s+#?)(\d{4}[_-]\d{3,6}|REM[-_]\d{3,6}|\d{3,6})|\b(REM[-_]\d{3,6}|\d{4}[_-]\d{3,6})\b/i
+    );
+    const extractedOrder = orderMatch?.[1] || orderMatch?.[2] || '';
+    const orderPart = extractedOrder ? ` y el pedido #${extractedOrder}` : '';
+    const impactPart = ev.impactSummary ? ` (${ev.impactSummary})` : '';
+    return `Investiga el movimiento ${ev.shortCode}${orderPart} realizado por ${ev.actorName} en ${ev.moduleLabel}: "${ev.narrative}"${impactPart}.`;
+}
+
+export function ActivityTab({
+    canManageGovernance,
+    onInvestigate,
+    stickyOffsetTop = 142,
+    showGuide = false,
+}: ActivityTabProps) {
+
     const [events, setEvents] = useState<TranslatedAuditEvent[]>([]);
+    const [counts, setCounts] = useState<PriorityCounts>({ total: 0, action_required: 0, control_alert: 0, normal: 0 });
     const [loading, setLoading] = useState(true);
     const [loadingMore, setLoadingMore] = useState(false);
     const [hasMore, setHasMore] = useState(false);
@@ -60,11 +96,44 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
     const [searchQuery, setSearchQuery] = useState('');
     const [moduleFilter, setModuleFilter] = useState('all');
     const [dateRange, setDateRange] = useState('week');
-    const [priorityFilter, setPriorityFilter] = useState('all');
+    const [priorityFilter, setPriorityFilter] = useState<'all' | TranslatedAuditEvent['priority']>('all');
     const [includeNoise, setIncludeNoise] = useState(false);
-    const [showGuide, setShowGuide] = useState(false);
     const [selectedEvent, setSelectedEvent] = useState<TranslatedAuditEvent | null>(null);
     const [exporting, setExporting] = useState(false);
+
+    const [sortKey, setSortKey] = useState<SortKey | null>(null);
+    const [sortDir, setSortDir] = useState<SortDir>(null);
+    const [level2Height, setLevel2Height] = useState(96);
+
+    const level2Ref = useRef<HTMLDivElement | null>(null);
+    const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+    useEffect(() => {
+        const el = level2Ref.current;
+        if (!el) return;
+        const updateL2 = () => {
+            const h = Math.round(el.getBoundingClientRect().height);
+            if (h > 0) setLevel2Height(h);
+        };
+        updateL2();
+        const ro = new ResizeObserver(updateL2);
+        ro.observe(el);
+        return () => ro.disconnect();
+    }, []);
+
+    useEffect(() => {
+        const handleSlashShortcut = (e: KeyboardEvent) => {
+            if (e.key !== '/' || e.metaKey || e.ctrlKey || e.altKey) return;
+            const target = e.target as HTMLElement | null;
+            const tag = target?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+            e.preventDefault();
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+        };
+        window.addEventListener('keydown', handleSlashShortcut);
+        return () => window.removeEventListener('keydown', handleSlashShortcut);
+    }, []);
 
     const fetchLogs = useCallback(
         async (appendBefore?: string | null) => {
@@ -91,26 +160,42 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                     includeNoise: includeNoise ? 'true' : 'false',
                     limit: '50',
                 });
-                if (appendBefore) {
-                    params.set('before', appendBefore);
-                }
+                if (appendBefore) params.set('before', appendBefore);
 
                 const res = await fetch(`/api/admin/governance/logs?${params.toString()}`, {
                     headers: { Authorization: `Bearer ${token}` },
                 });
                 const json = await res.json();
-                if (!res.ok) {
-                    throw new Error(json?.error || 'No se pudo cargar la actividad.');
-                }
+                if (!res.ok) throw new Error(json?.error || 'No se pudo cargar la actividad.');
 
                 const incoming: TranslatedAuditEvent[] = Array.isArray(json.events) ? json.events : [];
                 if (appendBefore) {
+                    let newlyAdded: TranslatedAuditEvent[] = [];
                     setEvents((prev) => {
                         const seen = new Set(prev.map((e) => e.id));
-                        return [...prev, ...incoming.filter((e) => !seen.has(e.id))];
+                        newlyAdded = incoming.filter((e) => !seen.has(e.id));
+                        return [...prev, ...newlyAdded];
                     });
+                    if (newlyAdded.length > 0) {
+                        setCounts((prev) => ({
+                            total: prev.total + newlyAdded.length,
+                            action_required: prev.action_required + newlyAdded.filter((e) => e.priority === 'action_required').length,
+                            control_alert: prev.control_alert + newlyAdded.filter((e) => e.priority === 'control_alert').length,
+                            normal: prev.normal + newlyAdded.filter((e) => e.priority === 'normal').length,
+                        }));
+                    }
                 } else {
                     setEvents(incoming);
+                    if (json.counts && typeof json.counts.total === 'number') {
+                        setCounts(json.counts as PriorityCounts);
+                    } else {
+                        setCounts({
+                            total: incoming.length,
+                            action_required: incoming.filter((e) => e.priority === 'action_required').length,
+                            control_alert: incoming.filter((e) => e.priority === 'control_alert').length,
+                            normal: incoming.filter((e) => e.priority === 'normal').length,
+                        });
+                    }
                 }
                 setHasMore(Boolean(json.hasMore));
             } catch (err: any) {
@@ -124,28 +209,43 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
     );
 
     useEffect(() => {
-        const timer = setTimeout(() => {
-            fetchLogs(null);
-        }, 220);
+        const timer = setTimeout(() => { fetchLogs(null); }, 220);
         return () => clearTimeout(timer);
     }, [fetchLogs]);
 
-    const actionRequiredCount = events.filter((e) => e.priority === 'action_required').length;
-    const controlAlertCount = events.filter((e) => e.priority === 'control_alert').length;
+    const handleToggleSort = (key: SortKey) => {
+        if (sortKey !== key) {
+            setSortKey(key);
+            setSortDir('asc');
+        } else if (sortDir === 'asc') {
+            setSortDir('desc');
+        } else {
+            setSortKey(null);
+            setSortDir(null);
+        }
+    };
+
+    const sortedEvents = useMemo(() => {
+        if (!sortKey || !sortDir) return events;
+        const factor = sortDir === 'asc' ? 1 : -1;
+        return [...events].sort((a, b) => {
+            if (sortKey === 'createdAt') return a.createdAt.localeCompare(b.createdAt) * factor;
+            if (sortKey === 'priority') return (PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority]) * factor;
+            const aVal = sortKey === 'actorName' ? a.actorName : a.moduleLabel;
+            const bVal = sortKey === 'actorName' ? b.actorName : b.moduleLabel;
+            return aVal.localeCompare(bVal, 'es', { sensitivity: 'base', numeric: true }) * factor;
+        });
+    }, [events, sortKey, sortDir]);
 
     const handleExportXlsx = () => {
-        if (events.length === 0) return;
+        if (sortedEvents.length === 0) return;
         setExporting(true);
         try {
-            const rows = events.map((ev) => ({
+            const rows = sortedEvents.map((ev) => ({
                 'Código': ev.shortCode,
                 'Fecha y Hora (COT)': formatBogotaDate(ev.createdAt, {
-                    day: '2-digit',
-                    month: '2-digit',
-                    year: 'numeric',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
+                    day: '2-digit', month: '2-digit', year: 'numeric',
+                    hour: '2-digit', minute: '2-digit', second: '2-digit',
                 }),
                 'Prioridad': ev.priorityLabel,
                 'Responsable': ev.actorName,
@@ -153,7 +253,6 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                 'Acción': ev.actionLabel,
                 'Resumen de Operación': `${ev.narrative} ${ev.impactSummary}`.trim(),
             }));
-
             const ws = XLSX.utils.json_to_sheet(rows);
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Actividad_Operacion');
@@ -164,218 +263,111 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
     };
 
     const renderPriorityBadge = (ev: TranslatedAuditEvent) => {
-        if (ev.priority === 'action_required') {
-            return (
-                <span
-                    style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        padding: '4px 10px',
-                        borderRadius: '9999px',
-                        backgroundColor: '#FEF2F2',
-                        color: '#B91C1C',
-                        border: '1px solid #FECACA',
-                        fontSize: '0.75rem',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                    }}
-                >
-                    <ShieldAlert size={13} />
-                    {ev.priorityLabel}
-                </span>
-            );
-        }
-        if (ev.priority === 'control_alert') {
-            return (
-                <span
-                    style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '5px',
-                        padding: '4px 10px',
-                        borderRadius: '9999px',
-                        backgroundColor: '#FFFBEB',
-                        color: '#B45309',
-                        border: '1px solid #FDE68A',
-                        fontSize: '0.75rem',
-                        fontWeight: 700,
-                        whiteSpace: 'nowrap',
-                    }}
-                >
-                    <AlertTriangle size={13} />
-                    {ev.priorityLabel}
-                </span>
-            );
-        }
+        const cfg = PRIORITY_BADGE_STYLES[ev.priority];
+        const Icon = cfg.Icon;
         return (
             <span
                 style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    padding: '4px 10px',
-                    borderRadius: '9999px',
-                    backgroundColor: THEME.colors.primaryLight,
-                    color: THEME.colors.primary,
-                    border: '1px solid #BBF7D0',
-                    fontSize: '0.75rem',
-                    fontWeight: 700,
-                    whiteSpace: 'nowrap',
+                    display: 'inline-flex', alignItems: 'center', gap: '5px',
+                    padding: '4px 10px', borderRadius: '9999px',
+                    backgroundColor: cfg.bg, color: cfg.color, border: `1px solid ${cfg.border}`,
+                    fontSize: '0.75rem', fontWeight: 700, whiteSpace: 'nowrap',
                 }}
             >
-                <CheckCircle2 size={13} />
+                <Icon size={13} />
                 {ev.priorityLabel}
             </span>
         );
     };
 
+    const renderSortIcon = (key: SortKey) => {
+        if (sortKey !== key || !sortDir) return <ArrowUpDown size={12} color="#64748B" />;
+        return sortDir === 'asc'
+            ? <ArrowUp size={12} color={THEME.colors.primary} />
+            : <ArrowDown size={12} color={THEME.colors.primary} />;
+    };
+
+    const thStickyStyle = (isLast = false): React.CSSProperties => ({
+        position: 'sticky',
+        top: `${stickyOffsetTop + level2Height}px`,
+        zIndex: 30,
+        backgroundColor: '#F1F5F9',
+        color: '#0F172A',
+        fontWeight: 800,
+        fontSize: '0.72rem',
+        textTransform: 'uppercase',
+        letterSpacing: '0.04em',
+        padding: '10px 14px',
+        borderBottom: '2px solid #CBD5E1',
+        borderRight: isLast ? 'none' : '1px solid #CBD5E1',
+        whiteSpace: 'nowrap',
+    });
+
+    const tdStyle: React.CSSProperties = {
+        padding: '12px 14px',
+        borderBottom: `1px solid ${THEME.colors.border}`,
+    };
+
+    const priorityPills: Array<{
+        id: 'all' | TranslatedAuditEvent['priority'];
+        label: string; count: number; tooltip: string;
+        activeBg: string; activeBorder: string; activeText: string;
+    }> = [
+        { id: 'all', label: 'Todos', count: counts.total, tooltip: 'Cantidad de movimientos operativos cargados según tus filtros actuales.', activeBg: '#0F172A', activeBorder: '#0F172A', activeText: '#FFFFFF' },
+        { id: 'action_required', label: 'Atención', count: counts.action_required, tooltip: 'Movimientos sensibles como eliminaciones, reversiones de facturación, cambios de permisos o solicitudes especiales.', activeBg: '#FEF2F2', activeBorder: '#DC2626', activeText: '#B91C1C' },
+        { id: 'control_alert', label: 'Alertas', count: counts.control_alert, tooltip: 'Cambios en precios, acuerdos comerciales, cancelaciones o ajustes posteriores al lanzamiento.', activeBg: '#FFFBEB', activeBorder: '#D97706', activeText: '#B45309' },
+        { id: 'normal', label: 'Normal', count: counts.normal, tooltip: 'Movimientos operativos regulares sin alerta de control.', activeBg: THEME.colors.primaryLight, activeBorder: THEME.colors.primary, activeText: THEME.colors.primary },
+    ];
+
     return (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-            {/* Micro-guía plegable */}
-            <div
-                style={{
-                    backgroundColor: THEME.colors.surface,
-                    border: `1px solid ${THEME.colors.border}`,
-                    borderRadius: THEME.radius.lg,
-                    padding: '12px 16px',
-                }}
-            >
-                <button
-                    type="button"
-                    onClick={() => setShowGuide((v) => !v)}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            {showGuide && (
+                <div
                     style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        width: '100%',
-                        background: 'none',
-                        border: 'none',
-                        cursor: 'pointer',
-                        padding: 0,
-                        color: THEME.colors.textMain,
-                        fontWeight: 700,
-                        fontSize: '0.88rem',
+                        backgroundColor: THEME.colors.surface,
+                        border: `1px solid ${THEME.colors.border}`,
+                        borderRadius: THEME.radius.lg,
+                        padding: '12px 16px',
+                        display: 'flex', alignItems: 'flex-start', gap: '10px',
                     }}
                 >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
-                        <HelpCircle size={16} color={THEME.colors.primary} />
-                        ¿Para qué sirve esta pestaña?
-                    </span>
-                    {showGuide ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                </button>
-                {showGuide && (
-                    <p
-                        style={{
-                            margin: '10px 0 0 0',
-                            fontSize: '0.84rem',
-                            color: THEME.colors.textSecondary,
-                            lineHeight: 1.55,
-                        }}
-                    >
+                    <HelpCircle size={16} color={THEME.colors.primary} style={{ marginTop: '2px', flexShrink: 0 }} />
+                    <p style={{ margin: 0, fontSize: '0.84rem', color: THEME.colors.textSecondary, lineHeight: 1.55 }}>
                         Aquí ves en lenguaje claro quién hizo cada movimiento importante en FruFresco (pedidos, precios, acuerdos, clientes, facturación). Por defecto ocultamos entradas rutinarias como inicios de sesión o tareas automáticas del correo para que encuentres rápido lo que importa.
                     </p>
-                )}
-            </div>
+                </div>
+            )}
 
-            {/* KPIs */}
+            {/* Nivel 2 Sticky: Omnibox + Filtros + Píldoras Reactivas */}
             <div
+                ref={level2Ref}
                 style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-                    gap: '12px',
-                }}
-            >
-                <div
-                    style={{
-                        backgroundColor: THEME.colors.surface,
-                        border: `1px solid ${THEME.colors.border}`,
-                        borderRadius: THEME.radius.lg,
-                        padding: '14px 18px',
-                    }}
-                >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 700, color: THEME.colors.textSecondary }}>
-                            Movimientos en pantalla
-                        </span>
-                        <GovernanceTooltip text="Cantidad de movimientos operativos cargados según tus filtros actuales." />
-                    </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: 800, color: THEME.colors.textMain, marginTop: '4px' }}>
-                        {events.length}
-                    </div>
-                </div>
-
-                <div
-                    style={{
-                        backgroundColor: THEME.colors.surface,
-                        border: `1px solid ${THEME.colors.border}`,
-                        borderRadius: THEME.radius.lg,
-                        padding: '14px 18px',
-                    }}
-                >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#B91C1C' }}>
-                            Requieren atención
-                        </span>
-                        <GovernanceTooltip text="Movimientos sensibles como eliminaciones, reversiones de facturación, cambios de permisos o solicitudes especiales." />
-                    </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#B91C1C', marginTop: '4px' }}>
-                        {actionRequiredCount}
-                    </div>
-                </div>
-
-                <div
-                    style={{
-                        backgroundColor: THEME.colors.surface,
-                        border: `1px solid ${THEME.colors.border}`,
-                        borderRadius: THEME.radius.lg,
-                        padding: '14px 18px',
-                    }}
-                >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#B45309' }}>
-                            Alertas de control
-                        </span>
-                        <GovernanceTooltip text="Cambios en precios, acuerdos comerciales, cancelaciones o ajustes posteriores al lanzamiento." />
-                    </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: 800, color: '#B45309', marginTop: '4px' }}>
-                        {controlAlertCount}
-                    </div>
-                </div>
-            </div>
-
-            {/* Filtros y Buscador */}
-            <div
-                style={{
-                    backgroundColor: THEME.colors.surface,
+                    position: 'sticky',
+                    top: `${stickyOffsetTop}px`,
+                    zIndex: 34,
+                    backgroundColor: '#FFFFFF',
                     border: `1px solid ${THEME.colors.border}`,
+                    borderBottom: '1px solid #CBD5E1',
                     borderRadius: THEME.radius.lg,
-                    padding: '16px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '12px',
+                    padding: '10px 14px',
+                    overflow: 'visible',
+                    display: 'flex', flexDirection: 'column', gap: '10px',
                 }}
             >
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
                     <div style={{ position: 'relative', flex: '1 1 280px' }}>
-                        <Search
-                            size={16}
-                            color={THEME.colors.textSecondary}
-                            style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }}
-                        />
+                        <Search size={15} color={THEME.colors.textSecondary} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)' }} />
                         <input
+                            ref={searchInputRef}
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Buscar por pedido, cliente, responsable o código AUD-..."
+                            placeholder="Buscar por pedido, cliente, responsable o código AUD-... (atajo /)"
+                            aria-label="Buscador de movimientos operativos"
                             style={{
-                                width: '100%',
-                                padding: '9px 12px 9px 36px',
-                                borderRadius: THEME.radius.md,
-                                border: `1px solid ${THEME.colors.borderActive}`,
-                                fontSize: '0.88rem',
-                                color: THEME.colors.textMain,
-                                backgroundColor: '#FFFFFF',
+                                width: '100%', padding: '8px 12px 8px 34px',
+                                borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.borderActive}`,
+                                fontSize: '0.85rem', color: THEME.colors.textMain, backgroundColor: '#FFFFFF',
                             }}
                         />
                     </div>
@@ -385,38 +377,12 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                         onChange={(e) => setModuleFilter(e.target.value)}
                         aria-label="Filtrar por área"
                         style={{
-                            padding: '9px 12px',
-                            borderRadius: THEME.radius.md,
+                            padding: '8px 10px', borderRadius: THEME.radius.md,
                             border: `1px solid ${THEME.colors.borderActive}`,
-                            fontSize: '0.85rem',
-                            backgroundColor: '#FFFFFF',
-                            color: THEME.colors.textMain,
+                            fontSize: '0.83rem', backgroundColor: '#FFFFFF', color: THEME.colors.textMain,
                         }}
                     >
-                        {MODULE_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                                {opt.label}
-                            </option>
-                        ))}
-                    </select>
-
-                    <select
-                        value={priorityFilter}
-                        onChange={(e) => setPriorityFilter(e.target.value)}
-                        aria-label="Filtrar por prioridad"
-                        style={{
-                            padding: '9px 12px',
-                            borderRadius: THEME.radius.md,
-                            border: `1px solid ${THEME.colors.borderActive}`,
-                            fontSize: '0.85rem',
-                            backgroundColor: '#FFFFFF',
-                            color: THEME.colors.textMain,
-                        }}
-                    >
-                        <option value="all">Todas las prioridades</option>
-                        <option value="action_required">Requiere atención</option>
-                        <option value="control_alert">Alerta de control</option>
-                        <option value="normal">Normal</option>
+                        {MODULE_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                     </select>
 
                     <select
@@ -424,12 +390,9 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                         onChange={(e) => setDateRange(e.target.value)}
                         aria-label="Filtrar por rango de fechas"
                         style={{
-                            padding: '9px 12px',
-                            borderRadius: THEME.radius.md,
+                            padding: '8px 10px', borderRadius: THEME.radius.md,
                             border: `1px solid ${THEME.colors.borderActive}`,
-                            fontSize: '0.85rem',
-                            backgroundColor: '#FFFFFF',
-                            color: THEME.colors.textMain,
+                            fontSize: '0.83rem', backgroundColor: '#FFFFFF', color: THEME.colors.textMain,
                         }}
                     >
                         <option value="today">Hoy</option>
@@ -438,238 +401,156 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                         <option value="90d">Últimos 90 días</option>
                     </select>
 
-                    <button
-                        type="button"
-                        onClick={() => fetchLogs(null)}
-                        disabled={loading}
-                        style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '6px',
-                            padding: '9px 14px',
-                            borderRadius: THEME.radius.md,
-                            border: `1px solid ${THEME.colors.borderActive}`,
-                            backgroundColor: '#FFFFFF',
-                            color: THEME.colors.textMain,
-                            fontSize: '0.85rem',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                        }}
-                    >
-                        <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-                        Actualizar
-                    </button>
-
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                         <button
-                            type="button"
-                            onClick={handleExportXlsx}
-                            disabled={exporting || events.length === 0}
-                            style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '6px',
-                                padding: '9px 14px',
-                                borderRadius: THEME.radius.md,
-                                border: 'none',
-                                backgroundColor: THEME.colors.primary,
-                                color: '#FFFFFF',
-                                fontSize: '0.85rem',
-                                fontWeight: 700,
-                                cursor: events.length === 0 ? 'not-allowed' : 'pointer',
-                                opacity: events.length === 0 ? 0.6 : 1,
-                            }}
+                            type="button" onClick={() => fetchLogs(null)} disabled={loading} aria-label="Actualizar" title="Actualizar"
+                            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px', borderRadius: THEME.radius.md, border: `1px solid ${THEME.colors.borderActive}`, backgroundColor: '#FFFFFF', color: THEME.colors.textMain, cursor: loading ? 'wait' : 'pointer' }}
+                        >
+                            <RefreshCw size={15} />
+                        </button>
+                        <GovernanceTooltip placement="bottom" text="Actualiza la lista de movimientos operativos desde el servidor." />
+                    </div>
+
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        <button
+                            type="button" onClick={handleExportXlsx} disabled={exporting || sortedEvents.length === 0} aria-label="Descargar Excel" title="Descargar Excel"
+                            style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px', borderRadius: THEME.radius.md, border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', cursor: sortedEvents.length === 0 ? 'not-allowed' : 'pointer', opacity: sortedEvents.length === 0 ? 0.55 : 1 }}
                         >
                             <FileSpreadsheet size={15} />
-                            Descargar Excel
                         </button>
-                        <GovernanceTooltip text="Descarga un archivo Excel limpio en lenguaje humano (sin código técnico) con los movimientos visibles en pantalla." />
+                        <GovernanceTooltip placement="bottom" text="Descarga un archivo Excel limpio en lenguaje humano (sin código técnico) con los movimientos visibles en pantalla." />
                     </div>
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-                    <label
-                        style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '8px',
-                            fontSize: '0.82rem',
-                            color: THEME.colors.textSecondary,
-                            cursor: 'pointer',
-                            fontWeight: 600,
-                        }}
-                    >
-                        <input
-                            type="checkbox"
-                            checked={includeNoise}
-                            onChange={(e) => setIncludeNoise(e.target.checked)}
-                        />
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        {priorityPills.map((pill) => {
+                            const active = priorityFilter === pill.id;
+                            return (
+                                <div key={pill.id} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                    <button
+                                        type="button"
+                                        aria-pressed={active}
+                                        onClick={() => setPriorityFilter(pill.id)}
+                                        style={{
+                                            display: 'inline-flex', alignItems: 'center', gap: '6px',
+                                            padding: '5px 11px', borderRadius: '9999px',
+                                            border: `1px solid ${active ? pill.activeBorder : THEME.colors.borderActive}`,
+                                            backgroundColor: active ? pill.activeBg : '#FFFFFF',
+                                            color: active ? pill.activeText : THEME.colors.textMain,
+                                            fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer',
+                                        }}
+                                    >
+                                        <span>{pill.label}</span>
+                                        <span style={{ fontWeight: 800 }}>({pill.count})</span>
+                                    </button>
+                                    <GovernanceTooltip placement="bottom" text={pill.tooltip} />
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', fontSize: '0.8rem', color: THEME.colors.textSecondary, cursor: 'pointer', fontWeight: 600 }}>
+                        <input type="checkbox" checked={includeNoise} onChange={(e) => setIncludeNoise(e.target.checked)} />
                         Incluir inicios de sesión y tareas automáticas
-                        <GovernanceTooltip text="Activa esta casilla solo si necesitas revisar a qué hora entró o salió alguien del sistema, o las revisiones automáticas del correo." />
+                        <GovernanceTooltip placement="bottom" text="Activa esta casilla solo si necesitas revisar a qué hora entró o salió alguien del sistema, o las revisiones automáticas del correo." />
                     </label>
-                    {!canManageGovernance && (
-                        <span style={{ fontSize: '0.78rem', color: THEME.colors.textSecondary }}>
-                            Vista de consulta operativa
-                        </span>
-                    )}
                 </div>
             </div>
 
             {errorMsg && (
-                <div
-                    style={{
-                        padding: '12px 16px',
-                        borderRadius: THEME.radius.md,
-                        backgroundColor: '#FEF2F2',
-                        border: '1px solid #FECACA',
-                        color: '#B91C1C',
-                        fontSize: '0.86rem',
-                        fontWeight: 600,
-                    }}
-                >
+                <div style={{ padding: '12px 16px', borderRadius: THEME.radius.md, backgroundColor: '#FEF2F2', border: '1px solid #FECACA', color: '#B91C1C', fontSize: '0.86rem', fontWeight: 600 }}>
                     {errorMsg}
                 </div>
             )}
 
-            {/* Tabla */}
-            <div
-                style={{
-                    backgroundColor: THEME.colors.surface,
-                    border: `1px solid ${THEME.colors.border}`,
-                    borderRadius: THEME.radius.lg,
-                    overflow: 'hidden',
-                }}
-            >
-                <div style={{ overflowX: 'auto' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-                        <thead>
-                            <tr
-                                style={{
-                                    backgroundColor: THEME.colors.tableHeaderBg,
-                                    borderBottom: `2px solid ${THEME.colors.tableHeaderBorder}`,
-                                }}
-                            >
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader }}>
-                                    Fecha y Hora
-                                </th>
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader }}>
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                        Prioridad
-                                        <GovernanceTooltip text="Rojo: requiere atención. Ámbar: alerta de control comercial/operativo. Verde: movimiento normal." />
-                                    </span>
-                                </th>
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader }}>
-                                    Responsable
-                                </th>
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader }}>
-                                    Área
-                                </th>
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader }}>
-                                    Qué ocurrió
-                                </th>
-                                <th style={{ padding: '12px 14px', ...THEME.typography.tableHeader, textAlign: 'right' }}>
-                                    Detalle
-                                </th>
+            {/* Nivel 3 Sticky: Tabla con Cero-Fuga Chromium */}
+            <div style={{ backgroundColor: THEME.colors.surface, border: `1px solid ${THEME.colors.border}`, borderRadius: THEME.radius.lg, overflow: 'visible' }}>
+                <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left' }}>
+                    <thead>
+                        <tr>
+                            <th style={thStickyStyle()}>
+                                <button type="button" onClick={() => handleToggleSort('createdAt')} style={SORT_BTN_STYLE}>
+                                    Fecha y Hora {renderSortIcon('createdAt')}
+                                </button>
+                            </th>
+                            <th style={thStickyStyle()}>
+                                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                    <button type="button" onClick={() => handleToggleSort('priority')} style={SORT_BTN_STYLE}>
+                                        Prioridad {renderSortIcon('priority')}
+                                    </button>
+                                    <GovernanceTooltip placement="bottom" text="Rojo: requiere atención. Ámbar: alerta de control comercial/operativo. Verde: movimiento normal." />
+                                </span>
+                            </th>
+                            <th style={thStickyStyle()}>
+                                <button type="button" onClick={() => handleToggleSort('actorName')} style={SORT_BTN_STYLE}>
+                                    Responsable {renderSortIcon('actorName')}
+                                </button>
+                            </th>
+                            <th style={thStickyStyle()}>
+                                <button type="button" onClick={() => handleToggleSort('moduleLabel')} style={SORT_BTN_STYLE}>
+                                    Área {renderSortIcon('moduleLabel')}
+                                </button>
+                            </th>
+                            <th style={thStickyStyle()}>Qué ocurrió</th>
+                            <th style={{ ...thStickyStyle(true), textAlign: 'right' }}>Detalle</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {loading && sortedEvents.length === 0 ? (
+                            <tr>
+                                <td colSpan={6} style={{ padding: '32px', textAlign: 'center', color: THEME.colors.textSecondary }}>
+                                    Cargando movimientos de operación...
+                                </td>
                             </tr>
-                        </thead>
-                        <tbody>
-                            {loading && events.length === 0 ? (
-                                <tr>
-                                    <td colSpan={6} style={{ padding: '32px', textAlign: 'center', color: THEME.colors.textSecondary }}>
-                                        Cargando movimientos de operación...
+                        ) : sortedEvents.length === 0 ? (
+                            <tr>
+                                <td colSpan={6} style={{ padding: '36px', textAlign: 'center', color: THEME.colors.textSecondary }}>
+                                    No hay movimientos registrados con estos filtros. Todo luce en orden.
+                                </td>
+                            </tr>
+                        ) : (
+                            sortedEvents.map((ev) => (
+                                <tr key={ev.id}>
+                                    <td style={{ ...tdStyle, fontSize: '0.82rem', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>
+                                        <div style={{ fontWeight: 700, color: THEME.colors.textMain }}>
+                                            {formatBogotaDate(ev.createdAt, { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+                                        </div>
+                                        <div style={{ fontSize: '0.72rem' }}>{ev.shortCode}</div>
                                     </td>
-                                </tr>
-                            ) : events.length === 0 ? (
-                                <tr>
-                                    <td colSpan={6} style={{ padding: '36px', textAlign: 'center', color: THEME.colors.textSecondary }}>
-                                        No hay movimientos registrados con estos filtros. Todo luce en orden.
+                                    <td style={tdStyle}>{renderPriorityBadge(ev)}</td>
+                                    <td style={{ ...tdStyle, fontSize: '0.84rem', fontWeight: 700, color: THEME.colors.textMain }}>{ev.actorName}</td>
+                                    <td style={{ ...tdStyle, fontSize: '0.82rem', color: THEME.colors.textSecondary }}>{ev.moduleLabel}</td>
+                                    <td style={{ ...tdStyle, fontSize: '0.85rem', color: THEME.colors.textMain }}>
+                                        <div style={{ fontWeight: 700 }}>{ev.narrative}</div>
+                                        <div style={{ fontSize: '0.78rem', color: THEME.colors.textSecondary, marginTop: '2px' }}>{ev.impactSummary}</div>
                                     </td>
-                                </tr>
-                            ) : (
-                                events.map((ev) => (
-                                    <tr
-                                        key={ev.id}
-                                        style={{
-                                            borderBottom: `1px solid ${THEME.colors.border}`,
-                                        }}
-                                    >
-                                        <td style={{ padding: '12px 14px', fontSize: '0.82rem', color: THEME.colors.textSecondary, whiteSpace: 'nowrap' }}>
-                                            <div style={{ fontWeight: 700, color: THEME.colors.textMain }}>
-                                                {formatBogotaDate(ev.createdAt, {
-                                                    day: '2-digit',
-                                                    month: 'short',
-                                                    hour: '2-digit',
-                                                    minute: '2-digit',
-                                                })}
-                                            </div>
-                                            <div style={{ fontSize: '0.72rem' }}>{ev.shortCode}</div>
-                                        </td>
-                                        <td style={{ padding: '12px 14px' }}>{renderPriorityBadge(ev)}</td>
-                                        <td style={{ padding: '12px 14px', fontSize: '0.84rem', fontWeight: 700, color: THEME.colors.textMain }}>
-                                            {ev.actorName}
-                                        </td>
-                                        <td style={{ padding: '12px 14px', fontSize: '0.82rem', color: THEME.colors.textSecondary }}>
-                                            {ev.moduleLabel}
-                                        </td>
-                                        <td style={{ padding: '12px 14px', fontSize: '0.85rem', color: THEME.colors.textMain }}>
-                                            <div style={{ fontWeight: 700 }}>{ev.narrative}</div>
-                                            <div style={{ fontSize: '0.78rem', color: THEME.colors.textSecondary, marginTop: '2px' }}>
-                                                {ev.impactSummary}
-                                            </div>
-                                        </td>
-                                        <td style={{ padding: '12px 14px', textAlign: 'right', whiteSpace: 'nowrap' }}>
-                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                                                {canManageGovernance && onInvestigate && (
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => onInvestigate(buildInvestigatePrompt(ev))}
-                                                        title="Abrir el Asistente de Investigación para analizar este movimiento"
-                                                        style={{
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '5px',
-                                                            padding: '6px 10px',
-                                                            borderRadius: THEME.radius.sm,
-                                                            border: `1px solid ${THEME.colors.primary}`,
-                                                            backgroundColor: THEME.colors.primaryLight,
-                                                            color: THEME.colors.primary,
-                                                            fontSize: '0.78rem',
-                                                            fontWeight: 700,
-                                                            cursor: 'pointer',
-                                                        }}
-                                                    >
-                                                        <Bot size={14} />
-                                                        Investigar
-                                                    </button>
-                                                )}
+                                    <td style={{ ...tdStyle, textAlign: 'right', whiteSpace: 'nowrap' }}>
+                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                            {canManageGovernance && onInvestigate && (
                                                 <button
                                                     type="button"
-                                                    onClick={() => setSelectedEvent(ev)}
-                                                    style={{
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '5px',
-                                                        padding: '6px 10px',
-                                                        borderRadius: THEME.radius.sm,
-                                                        border: `1px solid ${THEME.colors.borderActive}`,
-                                                        backgroundColor: '#FFFFFF',
-                                                        color: THEME.colors.textMain,
-                                                        fontSize: '0.78rem',
-                                                        fontWeight: 700,
-                                                        cursor: 'pointer',
-                                                    }}
+                                                    onClick={() => onInvestigate(buildInvestigatePrompt(ev))}
+                                                    title="Abrir el Asistente de Investigación para analizar este movimiento"
+                                                    style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '6px 10px', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.primary}`, backgroundColor: THEME.colors.primaryLight, color: THEME.colors.primary, fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
                                                 >
-                                                    <Eye size={14} />
-                                                    Ver ficha
+                                                    <Bot size={14} /> Investigar
                                                 </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))
-                            )}
-                        </tbody>
-                    </table>
-                </div>
+                                            )}
+                                            <button
+                                                type="button"
+                                                onClick={() => setSelectedEvent(ev)}
+                                                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '6px 10px', borderRadius: THEME.radius.sm, border: `1px solid ${THEME.colors.borderActive}`, backgroundColor: '#FFFFFF', color: THEME.colors.textMain, fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                                            >
+                                                <Eye size={14} /> Ver ficha
+                                            </button>
+                                        </div>
+                                    </td>
+                                </tr>
+                            ))
+                        )}
+                    </tbody>
+                </table>
 
                 {hasMore && (
                     <div style={{ padding: '14px', textAlign: 'center', borderTop: `1px solid ${THEME.colors.border}` }}>
@@ -681,14 +562,9 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                                 if (last?.createdAt) fetchLogs(last.createdAt);
                             }}
                             style={{
-                                padding: '8px 18px',
-                                borderRadius: THEME.radius.md,
-                                border: `1px solid ${THEME.colors.borderActive}`,
-                                backgroundColor: '#FFFFFF',
-                                color: THEME.colors.textMain,
-                                fontSize: '0.84rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
+                                padding: '8px 18px', borderRadius: THEME.radius.md,
+                                border: `1px solid ${THEME.colors.borderActive}`, backgroundColor: '#FFFFFF',
+                                color: THEME.colors.textMain, fontSize: '0.84rem', fontWeight: 700, cursor: 'pointer',
                             }}
                         >
                             {loadingMore ? 'Cargando más...' : 'Cargar movimientos anteriores'}
@@ -697,190 +573,22 @@ export function ActivityTab({ canManageGovernance, onInvestigate }: ActivityTabP
                 )}
             </div>
 
-            {/* Modal Ficha Humana (Cero JSON) */}
             {selectedEvent && (
-                <div
-                    role="dialog"
-                    aria-modal="true"
-                    style={{
-                        position: 'fixed',
-                        inset: 0,
-                        backgroundColor: 'rgba(15, 23, 42, 0.45)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        padding: '20px',
-                        zIndex: 80,
-                    }}
-                    onClick={() => setSelectedEvent(null)}
-                >
-                    <div
-                        style={{
-                            width: '100%',
-                            maxWidth: '620px',
-                            maxHeight: '88vh',
-                            overflowY: 'auto',
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: THEME.radius.xl,
-                            border: `1px solid ${THEME.colors.border}`,
-                            boxShadow: THEME.shadow.lg,
-                            padding: '22px',
-                        }}
-                        onClick={(e) => e.stopPropagation()}
-                    >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
-                            <div>
-                                <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: 800, color: THEME.colors.textMain }}>
-                                    Ficha de Operación
-                                </h3>
-                                <span style={{ fontSize: '0.78rem', color: THEME.colors.textSecondary }}>
-                                    Código de referencia: {selectedEvent.shortCode}
-                                </span>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setSelectedEvent(null)}
-                                aria-label="Cerrar ficha"
-                                style={{
-                                    background: 'none',
-                                    border: 'none',
-                                    cursor: 'pointer',
-                                    color: THEME.colors.textSecondary,
-                                }}
-                            >
-                                <X size={20} />
-                            </button>
-                        </div>
-
-                        <div
-                            style={{
-                                display: 'grid',
-                                gridTemplateColumns: '1fr 1fr',
-                                gap: '12px',
-                                padding: '14px',
-                                backgroundColor: '#F8FAFC',
-                                borderRadius: THEME.radius.md,
-                                border: `1px solid ${THEME.colors.border}`,
-                                fontSize: '0.84rem',
-                            }}
-                        >
-                            <div>
-                                <div style={{ color: THEME.colors.textSecondary, fontSize: '0.74rem', fontWeight: 700 }}>Responsable</div>
-                                <div style={{ fontWeight: 700, color: THEME.colors.textMain }}>{selectedEvent.actorName}</div>
-                            </div>
-                            <div>
-                                <div style={{ color: THEME.colors.textSecondary, fontSize: '0.74rem', fontWeight: 700 }}>Fecha y Hora (COT)</div>
-                                <div style={{ fontWeight: 700, color: THEME.colors.textMain }}>
-                                    {formatBogotaDate(selectedEvent.createdAt, {
-                                        day: '2-digit',
-                                        month: 'long',
-                                        year: 'numeric',
-                                        hour: '2-digit',
-                                        minute: '2-digit',
-                                    })}
-                                </div>
-                            </div>
-                            <div>
-                                <div style={{ color: THEME.colors.textSecondary, fontSize: '0.74rem', fontWeight: 700 }}>Área</div>
-                                <div style={{ fontWeight: 700, color: THEME.colors.textMain }}>{selectedEvent.moduleLabel}</div>
-                            </div>
-                            <div>
-                                <div style={{ color: THEME.colors.textSecondary, fontSize: '0.74rem', fontWeight: 700 }}>Prioridad</div>
-                                <div style={{ marginTop: '2px' }}>{renderPriorityBadge(selectedEvent)}</div>
-                            </div>
-                        </div>
-
-                        <div style={{ marginTop: '14px', fontSize: '0.88rem', color: THEME.colors.textMain }}>
-                            <div style={{ fontWeight: 700, marginBottom: '4px' }}>Resumen de lo ocurrido</div>
-                            <p style={{ margin: 0, lineHeight: 1.5 }}>{selectedEvent.narrative}</p>
-                            <p style={{ margin: '6px 0 0 0', fontSize: '0.82rem', color: THEME.colors.textSecondary }}>
-                                {selectedEvent.impactSummary}
-                            </p>
-                        </div>
-
-                        {selectedEvent.changesList.length > 0 && (
-                            <div style={{ marginTop: '16px' }}>
-                                <div style={{ fontWeight: 700, fontSize: '0.84rem', marginBottom: '8px', color: THEME.colors.textMain }}>
-                                    Cambios realizados (Antes y Después)
-                                </div>
-                                <div
-                                    style={{
-                                        border: `1px solid ${THEME.colors.border}`,
-                                        borderRadius: THEME.radius.md,
-                                        overflow: 'hidden',
-                                    }}
-                                >
-                                    {selectedEvent.changesList.map((ch) => (
-                                        <div
-                                            key={ch.fieldKey}
-                                            style={{
-                                                display: 'flex',
-                                                alignItems: 'center',
-                                                justifyContent: 'space-between',
-                                                gap: '10px',
-                                                padding: '9px 12px',
-                                                borderBottom: `1px solid ${THEME.colors.border}`,
-                                                fontSize: '0.82rem',
-                                            }}
-                                        >
-                                            <span style={{ fontWeight: 700, color: THEME.colors.textMain }}>{ch.fieldLabel}</span>
-                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: THEME.colors.textSecondary }}>
-                                                <span>{ch.before}</span>
-                                                <ArrowRight size={13} />
-                                                <strong style={{ color: THEME.colors.primary }}>{ch.after}</strong>
-                                            </span>
-                                        </div>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-                        <div style={{ marginTop: '18px', display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
-                            {canManageGovernance && onInvestigate && (
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        const prompt = buildInvestigatePrompt(selectedEvent);
-                                        setSelectedEvent(null);
-                                        onInvestigate(prompt);
-                                    }}
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '6px',
-                                        padding: '8px 14px',
-                                        borderRadius: THEME.radius.md,
-                                        border: `1px solid ${THEME.colors.primary}`,
-                                        backgroundColor: THEME.colors.primaryLight,
-                                        color: THEME.colors.primary,
-                                        fontWeight: 700,
-                                        fontSize: '0.85rem',
-                                        cursor: 'pointer',
-                                    }}
-                                >
-                                    <Bot size={15} />
-                                    Investigar con Asistente
-                                </button>
-                            )}
-                            <button
-                                type="button"
-                                onClick={() => setSelectedEvent(null)}
-                                style={{
-                                    padding: '8px 16px',
-                                    borderRadius: THEME.radius.md,
-                                    border: 'none',
-                                    backgroundColor: THEME.colors.primary,
-                                    color: '#FFFFFF',
-                                    fontWeight: 700,
-                                    fontSize: '0.85rem',
-                                    cursor: 'pointer',
-                                }}
-                            >
-                                Entendido
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                <ActivityDetailModal
+                    event={selectedEvent}
+                    canManageGovernance={canManageGovernance}
+                    priorityBadge={renderPriorityBadge(selectedEvent)}
+                    onClose={() => setSelectedEvent(null)}
+                    onInvestigate={
+                        onInvestigate
+                            ? () => {
+                                  const prompt = buildInvestigatePrompt(selectedEvent);
+                                  setSelectedEvent(null);
+                                  onInvestigate(prompt);
+                              }
+                            : undefined
+                    }
+                />
             )}
         </div>
     );
