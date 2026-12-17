@@ -15,9 +15,12 @@ import {
     AlertTriangle,
     ArrowRight,
     CheckCircle2,
+    ChevronDown,
+    ChevronUp,
     Clock,
     ExternalLink,
     FileCheck2,
+    FileText,
     Layers,
     PackageCheck,
     ShieldCheck,
@@ -68,6 +71,26 @@ export default function CommercialCostAndonBanner({
     const [rejectReason, setRejectReason] = useState('');
     const [reviewingAction, setReviewingAction] = useState<'approve' | 'reject' | null>(null);
     const [ncFeedback, setNcFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+    const [isRejectDrawerOpen, setIsRejectDrawerOpen] = useState(false);
+    const [isTechLogExpanded, setIsTechLogExpanded] = useState(false);
+
+    const closeNcModal = useCallback(() => {
+        if (reviewingAction !== null) return;
+        setIsNcModalOpen(false);
+        setIsRejectDrawerOpen(false);
+        setIsTechLogExpanded(false);
+    }, [reviewingAction]);
+
+    useEffect(() => {
+        if (!isNcModalOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                closeNcModal();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isNcModalOpen, closeNcModal]);
 
     const loadPendingCreditNotes = useCallback(async () => {
         const selectWithPqrId = `
@@ -340,6 +363,8 @@ export default function CommercialCostAndonBanner({
                         : 'Nota Crédito rechazada. La PQRS fue reabierta como URGENTE en Calidad.',
             });
             setRejectReason('');
+            setIsRejectDrawerOpen(false);
+            setIsTechLogExpanded(false);
             await loadPendingCreditNotes();
             setSelectedGroupIdx(0);
         } catch (err: any) {
@@ -477,6 +502,8 @@ export default function CommercialCostAndonBanner({
                                     setSelectedGroupIdx(0);
                                     setRejectReason('');
                                     setNcFeedback(null);
+                                    setIsRejectDrawerOpen(false);
+                                    setIsTechLogExpanded(false);
                                     setIsNcModalOpen(true);
                                 }}
                                 style={{
@@ -505,267 +532,472 @@ export default function CommercialCostAndonBanner({
                 </div>
             </div>
 
-            {/* MODAL F15: REVISIÓN Y APROBACIÓN DE NOTAS CRÉDITO DE CALIDAD */}
+            {/* MODAL REVISIÓN Y APROBACIÓN DE NOTAS CRÉDITO DE CALIDAD */}
             {isNcModalOpen && (
                 <div
-                    style={{
-                        position: 'fixed',
-                        inset: 0,
-                        zIndex: 130,
-                        backgroundColor: 'rgba(15, 23, 42, 0.58)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        padding: '1rem',
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="nc-approval-modal-title"
+                    onClick={(e) => {
+                        if (e.target === e.currentTarget) closeNcModal();
                     }}
+                    className="fixed inset-0 z-[130] bg-slate-950/60 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-5"
                 >
-                    <div
-                        style={{
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: '14px',
-                            width: '100%',
-                            maxWidth: '820px',
-                            maxHeight: '90vh',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            overflow: 'hidden',
-                            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.28)',
-                        }}
-                    >
-                        <div
-                            style={{
-                                padding: '0.95rem 1.25rem',
-                                backgroundColor: '#EEF2FF',
-                                borderBottom: '1px solid #C7D2FE',
-                                display: 'flex',
-                                justifyContent: 'space-between',
-                                alignItems: 'center',
-                            }}
-                        >
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#312E81', fontWeight: 900, fontSize: '0.95rem' }}>
-                                <FileCheck2 size={19} style={{ color: '#4F46E5' }} />
-                                <span>Aprobación de Notas Crédito de Calidad (F15)</span>
+                    <div className="bg-white rounded-2xl w-full max-w-[1040px] max-h-[88vh] flex flex-col overflow-hidden border border-slate-200 shadow-2xl">
+                        {/* Header limpio onFRU */}
+                        <div className="px-5 py-3.5 bg-white border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+                            <div className="flex items-center gap-3 min-w-0">
+                                <div className="bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg p-1.5 shrink-0">
+                                    <FileCheck2 size={18} />
+                                </div>
+                                <div className="min-w-0">
+                                    <h2
+                                        id="nc-approval-modal-title"
+                                        className="text-sm sm:text-base font-bold text-slate-900 truncate"
+                                    >
+                                        Aprobación de Notas Crédito de Calidad
+                                    </h2>
+                                    {pendingNcGroups.length > 0 && (
+                                        <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                                            <span className="font-semibold text-slate-700">
+                                                {pendingNcGroups.length}{' '}
+                                                {pendingNcGroups.length === 1 ? 'pendiente' : 'pendientes'}
+                                            </span>
+                                            <span>·</span>
+                                            <span className="tabular-nums font-semibold text-emerald-700">
+                                                Total {formatMoney(totalNcAmount)}
+                                            </span>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                             <button
                                 type="button"
-                                onClick={() => setIsNcModalOpen(false)}
-                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#312E81' }}
+                                onClick={closeNcModal}
+                                disabled={reviewingAction !== null}
+                                aria-label="Cerrar modal"
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors disabled:opacity-40 cursor-pointer"
                             >
                                 <X size={18} />
                             </button>
                         </div>
 
                         {pendingNcGroups.length === 0 ? (
-                            <div style={{ padding: '2.5rem 1.5rem', textAlign: 'center', color: '#475569' }}>
-                                <CheckCircle2 size={36} style={{ color: '#10B981', margin: '0 auto 8px auto', display: 'block' }} />
-                                <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0F172A' }}>
+                            <div className="px-6 py-12 text-center text-slate-600">
+                                <CheckCircle2 size={38} className="text-emerald-600 mx-auto mb-2.5" />
+                                <div className="font-bold text-sm text-slate-900">
                                     No hay Notas Crédito pendientes por aprobar
                                 </div>
                                 {ncFeedback && (
-                                    <div style={{ marginTop: '0.75rem', fontSize: '0.8rem', fontWeight: 700, color: '#065F46' }}>
+                                    <div className="mt-3 inline-block rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-1.5 text-xs font-semibold text-emerald-800">
                                         {ncFeedback.message}
                                     </div>
                                 )}
                             </div>
-                        ) : activeGroup && (
-                            <>
-                                {/* Selector de solicitud cuando hay varias NC pendientes */}
-                                {pendingNcGroups.length > 1 && (
-                                    <div style={{ padding: '0.6rem 1.25rem', backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', display: 'flex', gap: '0.45rem', overflowX: 'auto' }}>
-                                        {pendingNcGroups.map((g, idx) => (
-                                            <button
-                                                key={g.groupKey}
-                                                type="button"
-                                                onClick={() => {
-                                                    setSelectedGroupIdx(idx);
-                                                    setRejectReason('');
-                                                    setNcFeedback(null);
-                                                }}
-                                                style={{
-                                                    padding: '0.32rem 0.7rem',
-                                                    borderRadius: '8px',
-                                                    fontSize: '0.73rem',
-                                                    fontWeight: 800,
-                                                    cursor: 'pointer',
-                                                    whiteSpace: 'nowrap',
-                                                    border: idx === selectedGroupIdx ? '1px solid #4F46E5' : '1px solid #CBD5E1',
-                                                    backgroundColor: idx === selectedGroupIdx ? '#4F46E5' : '#FFFFFF',
-                                                    color: idx === selectedGroupIdx ? '#FFFFFF' : '#334155',
-                                                }}
-                                            >
-                                                #{g.sequenceId || 'S/N'} · {g.clientName} ({formatMoney(g.totalAmount)})
-                                            </button>
-                                        ))}
-                                    </div>
-                                )}
-
-                                <div style={{ padding: '1rem 1.25rem', overflowY: 'auto', flex: 1, display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-                                    {/* Contexto Fiscal */}
-                                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', backgroundColor: '#F8FAFC', padding: '0.75rem 0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0' }}>
-                                        <div>
-                                            <div style={{ fontWeight: 900, fontSize: '0.9rem', color: '#0F172A' }}>
-                                                {activeGroup.clientName}
-                                            </div>
-                                            <div style={{ fontSize: '0.75rem', color: '#475569', marginTop: '2px' }}>
-                                                Pedido #{activeGroup.sequenceId || 'S/N'} · Ref: <strong>{activeGroup.referenceInvoiceNumber || 'Pendiente'}</strong>
-                                                {activeGroup.shortPqrId ? ` · PQR #${activeGroup.shortPqrId.toUpperCase()}` : ''}
-                                                {activeGroup.createdAt ? ` · ${formatBogotaDate(activeGroup.createdAt)}` : ''}
-                                            </div>
-                                        </div>
-                                        <div style={{ textAlign: 'right' }}>
-                                            <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B', textTransform: 'uppercase' }}>
-                                                Valor Nota Crédito
-                                            </div>
-                                            <div style={{ fontSize: '1.05rem', fontWeight: 900, color: '#3730A3', fontVariantNumeric: 'tabular-nums' }}>
-                                                {formatMoney(activeGroup.totalAmount)}
-                                            </div>
-                                        </div>
-                                    </div>
-
-                                    {/* Cable Pelado OPS Devoluciones */}
-                                    {activeOpsEvidence && (
-                                        <div style={{ padding: '0.65rem 0.85rem', borderRadius: '8px', backgroundColor: '#FFFBEB', border: '1px solid #FDE68A', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
-                                            <PackageCheck size={17} style={{ color: '#D97706', flexShrink: 0, marginTop: '2px' }} />
-                                            <div style={{ fontSize: '0.75rem', color: '#78350F' }}>
-                                                <div style={{ fontWeight: 800, color: '#92400E' }}>
-                                                    Verificación Física OPS (Devoluciones): {activeOpsEvidence.badgeLabel}
+                        ) : (
+                            activeGroup && (
+                                <>
+                                    {/* Cuerpo Master-Detail */}
+                                    <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
+                                        {/* Rail izquierdo: Cola vertical de pendientes */}
+                                        {pendingNcGroups.length > 1 && (
+                                            <aside className="w-full md:w-[290px] shrink-0 border-b md:border-b-0 md:border-r border-slate-200 bg-slate-50/80 overflow-y-auto max-h-[180px] md:max-h-none p-2.5 space-y-1.5">
+                                                <div className="flex items-center justify-between px-1.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                                                    <span>Cola de revisión</span>
+                                                    <span className="tabular-nums">
+                                                        {selectedGroupIdx + 1} / {pendingNcGroups.length}
+                                                    </span>
                                                 </div>
-                                                <div style={{ marginTop: '2px' }}>{activeOpsEvidence.detailMessage}</div>
-                                            </div>
-                                        </div>
-                                    )}
-
-                                    {/* Ítems de la Nota Crédito */}
-                                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '8px', overflow: 'hidden' }}>
-                                        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
-                                            <thead>
-                                                <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', color: '#475569' }}>
-                                                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'left' }}>Producto (#ID)</th>
-                                                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Cant.</th>
-                                                    <th style={{ padding: '0.5rem 0.65rem', textAlign: 'right' }}>Valor</th>
-                                                </tr>
-                                            </thead>
-                                            <tbody>
-                                                {activeGroup.rows.map((r) => (
-                                                    <tr key={r.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                                        <td style={{ padding: '0.5rem 0.65rem', fontWeight: 700, color: '#0F172A' }}>
-                                                            {r.products?.accounting_id ? `#${r.products.accounting_id} ` : ''}
-                                                            {r.products?.name || 'Ajuste Financiero Global'}
-                                                            <div style={{ fontSize: '0.7rem', fontWeight: 500, color: '#64748B', marginTop: '2px' }}>
-                                                                {r.reason}
+                                                {pendingNcGroups.map((g, idx) => {
+                                                    const isSelected = idx === selectedGroupIdx;
+                                                    return (
+                                                        <button
+                                                            key={g.groupKey}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setSelectedGroupIdx(idx);
+                                                                setRejectReason('');
+                                                                setNcFeedback(null);
+                                                                setIsRejectDrawerOpen(false);
+                                                                setIsTechLogExpanded(false);
+                                                            }}
+                                                            className={`w-full text-left rounded-xl p-2.5 border transition-colors cursor-pointer relative ${
+                                                                isSelected
+                                                                    ? 'bg-white border-emerald-600 shadow-xs ring-1 ring-emerald-600/15'
+                                                                    : 'bg-transparent border-transparent hover:bg-white hover:border-slate-200'
+                                                            }`}
+                                                        >
+                                                            {isSelected && (
+                                                                <span
+                                                                    aria-hidden="true"
+                                                                    className="absolute left-0 top-2 bottom-2 w-1 rounded-r bg-emerald-600"
+                                                                />
+                                                            )}
+                                                            <div className="flex items-center justify-between gap-2 text-xs">
+                                                                <span className="font-bold text-slate-900 tabular-nums">
+                                                                    #{g.sequenceId || 'S/N'}
+                                                                </span>
+                                                                <span className="font-bold text-emerald-700 tabular-nums shrink-0">
+                                                                    {formatMoney(g.totalAmount)}
+                                                                </span>
                                                             </div>
-                                                        </td>
-                                                        <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
-                                                            {r.quantity_returned} {r.products?.unit_of_measure || 'Ud'}
-                                                        </td>
-                                                        <td style={{ padding: '0.5rem 0.65rem', textAlign: 'right', fontWeight: 800, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
-                                                            {formatMoney(Number(r.calculated_amount || 0))}
-                                                        </td>
-                                                    </tr>
-                                                ))}
-                                            </tbody>
-                                        </table>
-                                    </div>
+                                                            <div
+                                                                title={g.clientName}
+                                                                className="mt-1 text-xs font-medium text-slate-700 truncate"
+                                                            >
+                                                                {g.clientName}
+                                                            </div>
+                                                            <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400 truncate">
+                                                                {g.createdAt && (
+                                                                    <span>{formatBogotaDate(g.createdAt)}</span>
+                                                                )}
+                                                                {g.referenceInvoiceNumber && (
+                                                                    <>
+                                                                        <span>·</span>
+                                                                        <span className="truncate">
+                                                                            {g.referenceInvoiceNumber}
+                                                                        </span>
+                                                                    </>
+                                                                )}
+                                                            </div>
+                                                        </button>
+                                                    );
+                                                })}
+                                            </aside>
+                                        )}
 
-                                    {/* Informe & Evidencias de Calidad (PQR) */}
-                                    <div style={{ border: '1px solid #E2E8F0', borderRadius: '8px', padding: '0.75rem 0.85rem', backgroundColor: '#FFFFFF' }}>
-                                        <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#0F172A', marginBottom: '4px' }}>
-                                            Informe &amp; Justificación de Calidad (PQR)
-                                        </div>
-                                        {activePqr ? (
-                                            <div style={{ fontSize: '0.74rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                                                <div><strong>Asunto:</strong> {activePqr.subject || 'Sin asunto'}</div>
-                                                {activePqr.description && <div><strong>Descripción cliente:</strong> {activePqr.description}</div>}
-                                                {activePqr.resolution_notes && (
-                                                    <pre style={{ margin: '4px 0 0 0', whiteSpace: 'pre-wrap', fontFamily: 'inherit', fontSize: '0.72rem', backgroundColor: '#F8FAFC', padding: '0.5rem', borderRadius: '6px', border: '1px solid #E2E8F0', maxHeight: '140px', overflowY: 'auto' }}>
-                                                        {activePqr.resolution_notes}
-                                                    </pre>
-                                                )}
-                                                {(activePqr.primary_photo_url || (activePqr.additional_photos && activePqr.additional_photos.length > 0) || activeGroup.rows.some((r) => r.photo_url)) && (
-                                                    <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginTop: '4px' }}>
-                                                        {activePqr.primary_photo_url && (
-                                                            <a href={activePqr.primary_photo_url} target="_blank" rel="noreferrer" style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4F46E5', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                Evidencia Principal <ExternalLink size={11} />
-                                                            </a>
+                                        {/* Lienzo derecho: Detalle financiero y evidencia */}
+                                        <div className="flex-1 min-w-0 overflow-y-auto p-5 sm:p-6 space-y-4 bg-white">
+                                            {/* Hero fiscal en 1 fila */}
+                                            <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-200">
+                                                <div className="min-w-0 flex-1">
+                                                    <h3 className="text-base font-bold text-slate-900 leading-snug">
+                                                        {activeGroup.clientName}
+                                                    </h3>
+                                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-600">
+                                                        <span className="font-semibold text-slate-800">
+                                                            Pedido #{activeGroup.sequenceId || 'S/N'}
+                                                        </span>
+                                                        <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                                            Ref: {activeGroup.referenceInvoiceNumber || 'Pendiente'}
+                                                        </span>
+                                                        {activeGroup.shortPqrId && (
+                                                            <span className="inline-flex items-center rounded-md bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-700">
+                                                                PQR #{activeGroup.shortPqrId.toUpperCase()}
+                                                            </span>
                                                         )}
-                                                        {(activePqr.additional_photos || []).map((url, idx) => (
-                                                            <a key={idx} href={url} target="_blank" rel="noreferrer" style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4F46E5', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                Foto Adicional {idx + 1} <ExternalLink size={11} />
-                                                            </a>
+                                                        {activeGroup.createdAt && (
+                                                            <span className="text-slate-400">
+                                                                · {formatBogotaDate(activeGroup.createdAt)}
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <div className="shrink-0 bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-right">
+                                                    <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                                                        Valor Nota Crédito
+                                                    </div>
+                                                    <div className="text-2xl font-extrabold text-slate-900 tabular-nums leading-tight mt-0.5">
+                                                        {formatMoney(activeGroup.totalAmount)}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            {/* Estado OPS Devoluciones (1 sola línea compacta) */}
+                                            {activeOpsEvidence && (
+                                                <div
+                                                    className={`px-3 py-2 rounded-lg border flex items-center gap-2.5 text-xs ${
+                                                        activeOpsEvidence.status === 'verified_returned'
+                                                            ? 'bg-emerald-50/80 border-emerald-200 text-emerald-900'
+                                                            : 'bg-amber-50/80 border-amber-200 text-amber-900'
+                                                    }`}
+                                                >
+                                                    <PackageCheck
+                                                        size={15}
+                                                        className={
+                                                            activeOpsEvidence.status === 'verified_returned'
+                                                                ? 'text-emerald-600 shrink-0'
+                                                                : 'text-amber-600 shrink-0'
+                                                        }
+                                                    />
+                                                    <span className="font-medium truncate">
+                                                        <strong className="font-semibold">OPS Devoluciones:</strong>{' '}
+                                                        {activeOpsEvidence.detailMessage
+                                                            .replace(/\s*\[RETORNO_FISICO:\s*(SI|NO)\]/gi, '')
+                                                            .trim()}
+                                                    </span>
+                                                </div>
+                                            )}
+
+                                            {/* Tabla de ítems */}
+                                            <div className="rounded-xl border border-slate-200 overflow-hidden">
+                                                <table className="w-full border-collapse text-xs">
+                                                    <thead>
+                                                        <tr className="bg-slate-50 border-b border-slate-200 text-[11px] uppercase tracking-wider text-slate-500">
+                                                            <th className="px-3.5 py-2.5 text-left font-semibold">
+                                                                Producto (#ID)
+                                                            </th>
+                                                            <th className="px-3.5 py-2.5 text-right font-semibold">
+                                                                Cant.
+                                                            </th>
+                                                            <th className="px-3.5 py-2.5 text-right font-semibold">
+                                                                Valor
+                                                            </th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody className="divide-y divide-slate-100">
+                                                        {activeGroup.rows.map((r) => (
+                                                            <tr key={r.id}>
+                                                                <td className="px-3.5 py-2.5 text-slate-900">
+                                                                    <div className="font-semibold">
+                                                                        {r.products?.accounting_id
+                                                                            ? `#${r.products.accounting_id} `
+                                                                            : ''}
+                                                                        {r.products?.name || 'Ajuste Financiero Global'}
+                                                                    </div>
+                                                                    {r.reason && (
+                                                                        <div className="text-xs text-slate-500 mt-0.5 leading-snug">
+                                                                            {r.reason}
+                                                                        </div>
+                                                                    )}
+                                                                </td>
+                                                                <td className="px-3.5 py-2.5 text-right text-slate-700 tabular-nums whitespace-nowrap align-top">
+                                                                    {r.quantity_returned}{' '}
+                                                                    {r.products?.unit_of_measure || 'Ud'}
+                                                                </td>
+                                                                <td className="px-3.5 py-2.5 text-right font-bold text-slate-900 tabular-nums whitespace-nowrap align-top">
+                                                                    {formatMoney(Number(r.calculated_amount || 0))}
+                                                                </td>
+                                                            </tr>
                                                         ))}
-                                                        {activeGroup.rows.filter((r) => r.photo_url).map((r, idx) => (
-                                                            <a key={r.id} href={r.photo_url!} target="_blank" rel="noreferrer" style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4F46E5', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                                                                Soporte Devolución {idx + 1} <ExternalLink size={11} />
-                                                            </a>
-                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                            </div>
+
+                                            {/* Informe & Evidencias de Calidad (PQR) */}
+                                            <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2.5">
+                                                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
+                                                    <FileText size={14} className="text-slate-500" />
+                                                    <span>Informe &amp; Evidencias de Calidad (PQR)</span>
+                                                </div>
+
+                                                {activePqr ? (
+                                                    <div className="text-xs text-slate-700 space-y-2">
+                                                        <div>
+                                                            <span className="font-semibold text-slate-900">
+                                                                Asunto:
+                                                            </span>{' '}
+                                                            {activePqr.subject || 'Sin asunto'}
+                                                        </div>
+                                                        {activePqr.description && (
+                                                            <div className="leading-relaxed">
+                                                                <span className="font-semibold text-slate-900">
+                                                                    Descripción:
+                                                                </span>{' '}
+                                                                {activePqr.description}
+                                                            </div>
+                                                        )}
+
+                                                        {(activePqr.primary_photo_url ||
+                                                            (activePqr.additional_photos &&
+                                                                activePqr.additional_photos.length > 0) ||
+                                                            activeGroup.rows.some((r) => r.photo_url)) && (
+                                                            <div className="flex flex-wrap gap-2 pt-0.5">
+                                                                {activePqr.primary_photo_url && (
+                                                                    <a
+                                                                        href={activePqr.primary_photo_url}
+                                                                        target="_blank"
+                                                                        rel="noreferrer"
+                                                                        className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
+                                                                    >
+                                                                        Evidencia Principal <ExternalLink size={11} />
+                                                                    </a>
+                                                                )}
+                                                                {(activePqr.additional_photos || []).map(
+                                                                    (url, idx) => (
+                                                                        <a
+                                                                            key={idx}
+                                                                            href={url}
+                                                                            target="_blank"
+                                                                            rel="noreferrer"
+                                                                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
+                                                                        >
+                                                                            Foto Adicional {idx + 1}{' '}
+                                                                            <ExternalLink size={11} />
+                                                                        </a>
+                                                                    )
+                                                                )}
+                                                                {activeGroup.rows
+                                                                    .filter((r) => r.photo_url)
+                                                                    .map((r, idx) => (
+                                                                        <a
+                                                                            key={r.id}
+                                                                            href={r.photo_url!}
+                                                                            target="_blank"
+                                                                            rel="noreferrer"
+                                                                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 transition-colors"
+                                                                        >
+                                                                            Soporte Devolución {idx + 1}{' '}
+                                                                            <ExternalLink size={11} />
+                                                                        </a>
+                                                                    ))}
+                                                            </div>
+                                                        )}
+
+                                                        {activePqr.resolution_notes && (
+                                                            <div className="pt-1">
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setIsTechLogExpanded((prev) => !prev)
+                                                                    }
+                                                                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                                                                >
+                                                                    {isTechLogExpanded ? (
+                                                                        <>
+                                                                            <ChevronUp size={14} />
+                                                                            <span>Ocultar dictamen técnico</span>
+                                                                        </>
+                                                                    ) : (
+                                                                        <>
+                                                                            <ChevronDown size={14} />
+                                                                            <span>Ver dictamen técnico completo</span>
+                                                                        </>
+                                                                    )}
+                                                                </button>
+                                                                {isTechLogExpanded && (
+                                                                    <div className="mt-2 whitespace-pre-wrap break-words text-xs text-slate-600 bg-white border border-slate-200 rounded-lg p-3 leading-relaxed">
+                                                                        {activePqr.resolution_notes}
+                                                                    </div>
+                                                                )}
+                                                            </div>
+                                                        )}
+                                                    </div>
+                                                ) : (
+                                                    <div className="text-xs text-slate-500">
+                                                        {activeGroup.rows[0]?.notes ||
+                                                            activeGroup.rows[0]?.reason ||
+                                                            'Sin detalle adicional de Calidad.'}
                                                     </div>
                                                 )}
                                             </div>
-                                        ) : (
-                                            <div style={{ fontSize: '0.74rem', color: '#64748B' }}>
-                                                {activeGroup.rows[0]?.notes || activeGroup.rows[0]?.reason || 'Sin detalle adicional de Calidad.'}
-                                            </div>
-                                        )}
-                                    </div>
 
-                                    {/* Motivo de rechazo */}
-                                    <div>
-                                        <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                                            Motivo de rechazo (obligatorio si rechazas — reabrirá la PQRS como URGENTE en Calidad):
-                                        </label>
-                                        <textarea
-                                            value={rejectReason}
-                                            onChange={(e) => setRejectReason(e.target.value)}
-                                            rows={2}
-                                            placeholder="Ej. Falta evidencia física de devolución en bodega o el valor acreditado supera lo facturado..."
-                                            style={{ width: '100%', padding: '0.5rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.77rem', resize: 'vertical' }}
-                                        />
-                                    </div>
+                                            {/* Panel de rechazo progresivo */}
+                                            {isRejectDrawerOpen && (
+                                                <div className="rounded-xl border border-red-200 bg-red-50/60 p-3.5 space-y-2">
+                                                    <div className="flex items-center justify-between gap-2">
+                                                        <label
+                                                            htmlFor="nc-reject-reason"
+                                                            className="text-xs font-bold text-red-900"
+                                                        >
+                                                            Motivo de rechazo (reabrirá la PQRS como URGENTE en Calidad)
+                                                        </label>
+                                                        <span className="text-[11px] font-medium text-red-700 tabular-nums">
+                                                            {rejectReason.trim().length}/5 mín.
+                                                        </span>
+                                                    </div>
+                                                    <textarea
+                                                        id="nc-reject-reason"
+                                                        autoFocus
+                                                        value={rejectReason}
+                                                        onChange={(e) => setRejectReason(e.target.value)}
+                                                        rows={2}
+                                                        placeholder="Ej. Falta evidencia física de devolución en bodega o el valor acreditado supera lo facturado..."
+                                                        className="w-full rounded-lg border border-red-200 bg-white px-3 py-2 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-red-500/30 focus:border-red-400 resize-y"
+                                                    />
+                                                </div>
+                                            )}
 
-                                    {ncFeedback && (
-                                        <div
-                                            style={{
-                                                padding: '0.55rem 0.75rem',
-                                                borderRadius: '8px',
-                                                fontSize: '0.76rem',
-                                                fontWeight: 700,
-                                                backgroundColor: ncFeedback.type === 'success' ? '#ECFDF5' : '#FEF2F2',
-                                                color: ncFeedback.type === 'success' ? '#065F46' : '#991B1B',
-                                                border: `1px solid ${ncFeedback.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
-                                            }}
-                                        >
-                                            {ncFeedback.message}
+                                            {ncFeedback && (
+                                                <div
+                                                    className={`px-3.5 py-2.5 rounded-xl border text-xs font-semibold ${
+                                                        ncFeedback.type === 'success'
+                                                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                                                            : 'bg-red-50 border-red-200 text-red-800'
+                                                    }`}
+                                                >
+                                                    {ncFeedback.message}
+                                                </div>
+                                            )}
                                         </div>
-                                    )}
-                                </div>
+                                    </div>
 
-                                <div style={{ padding: '0.85rem 1.25rem', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap' }}>
-                                    <button
-                                        type="button"
-                                        onClick={() => setIsNcModalOpen(false)}
-                                        disabled={reviewingAction !== null}
-                                        style={{ backgroundColor: '#FFFFFF', color: '#64748B', border: '1px solid #CBD5E1', padding: '0.45rem 0.9rem', borderRadius: '8px', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
-                                    >
-                                        Cerrar
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleReviewDecision('reject')}
-                                        disabled={reviewingAction !== null}
-                                        style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', padding: '0.45rem 0.95rem', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                                    >
-                                        <XCircle size={14} /> {reviewingAction === 'reject' ? 'Rechazando...' : 'Rechazar y Reabrir PQRS'}
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => handleReviewDecision('approve')}
-                                        disabled={reviewingAction !== null}
-                                        style={{ backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', padding: '0.45rem 1rem', borderRadius: '8px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                                    >
-                                        <ShieldCheck size={14} /> {reviewingAction === 'approve' ? 'Aprobando...' : 'Aprobar Nota Crédito'}
-                                    </button>
-                                </div>
-                            </>
+                                    {/* Footer fijo */}
+                                    <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-3 flex-wrap shrink-0">
+                                        <button
+                                            type="button"
+                                            onClick={closeNcModal}
+                                            disabled={reviewingAction !== null}
+                                            className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors disabled:opacity-50 cursor-pointer"
+                                        >
+                                            Cerrar
+                                        </button>
+
+                                        <div className="flex items-center gap-2.5 flex-wrap">
+                                            {!isRejectDrawerOpen ? (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setNcFeedback(null);
+                                                            setIsRejectDrawerOpen(true);
+                                                        }}
+                                                        disabled={reviewingAction !== null}
+                                                        className="px-3.5 py-2 rounded-lg bg-white border border-red-300 text-xs font-bold text-red-700 hover:bg-red-50 transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                                                    >
+                                                        <XCircle size={14} />
+                                                        <span>Rechazar y Reabrir PQRS</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleReviewDecision('approve')}
+                                                        disabled={reviewingAction !== null}
+                                                        className="px-4 py-2 rounded-lg bg-[#0D7A57] hover:bg-[#095E43] text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                                                    >
+                                                        <ShieldCheck size={14} />
+                                                        <span>
+                                                            {reviewingAction === 'approve'
+                                                                ? 'Aprobando...'
+                                                                : 'Aprobar Nota Crédito'}
+                                                        </span>
+                                                    </button>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setIsRejectDrawerOpen(false);
+                                                            setRejectReason('');
+                                                            setNcFeedback(null);
+                                                        }}
+                                                        disabled={reviewingAction !== null}
+                                                        className="px-3.5 py-2 rounded-lg bg-white border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-100 transition-colors disabled:opacity-50 cursor-pointer"
+                                                    >
+                                                        Cancelar rechazo
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => handleReviewDecision('reject')}
+                                                        disabled={
+                                                            reviewingAction !== null ||
+                                                            rejectReason.trim().length < 5
+                                                        }
+                                                        className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                                                    >
+                                                        <XCircle size={14} />
+                                                        <span>
+                                                            {reviewingAction === 'reject'
+                                                                ? 'Rechazando...'
+                                                                : 'Confirmar Rechazo'}
+                                                        </span>
+                                                    </button>
+                                                </>
+                                            )}
+                                        </div>
+                                    </div>
+                                </>
+                            )
                         )}
                     </div>
                 </div>
