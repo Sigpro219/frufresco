@@ -5,7 +5,7 @@ import Image from 'next/image';
 import { supabase, Product } from '@/lib/supabase';
 import { diagnoseStorageError } from '@/lib/errorUtils';
 import { CATEGORY_MAP, REVERSE_CATEGORY_MAP } from '@/lib/constants';
-import { Wand2, Sparkles, Loader2 } from 'lucide-react';
+import { Wand2, Sparkles, Loader2, Lock } from 'lucide-react';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
 import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
@@ -138,7 +138,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                 // Escenario 300: Consultar productos maestros (parent_id IS NULL) ordenados por Nombre alfabético
                 const { data } = await supabase
                     .from('products')
-                    .select('id, name, sku, accounting_id, category, parent_id')
+                    .select('id, name, sku, accounting_id, category, parent_id, purchase_sublist')
                     .is('parent_id', null)
                     .order('name', { ascending: true })
                     .range(0, 4999);
@@ -352,9 +352,21 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
         }
     };
 
+    const selectedParentObj = formData.parent_id
+        ? allProducts.find((p: any) => p.id === formData.parent_id) || null
+        : null;
+    const isChildProduct = Boolean(formData.parent_id);
+    const effectivePurchaseSublist = isChildProduct
+        ? (selectedParentObj?.purchase_sublist || '')
+        : (formData.purchase_sublist || '');
+    const isParentMissingSublist = isChildProduct && !effectivePurchaseSublist.trim();
+
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        const validation = validateProductCatalogRules(formData);
+        const validation = validateProductCatalogRules({
+            ...formData,
+            purchase_sublist: effectivePurchaseSublist,
+        });
         if (validation.blockingErrors.length > 0) {
             alert(validation.blockingErrors.join('\n'));
             return;
@@ -388,6 +400,7 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                 .from('products')
                 .insert([{
                     ...formData,
+                    purchase_sublist: effectivePurchaseSublist,
                     weight_kg: formData.unit_of_measure === 'Kg' ? 1.0 : formData.weight_kg,
                     min_inventory_level: resolveSafeMinInventoryLevel(Boolean(formData.parent_id), formData.min_inventory_level),
                     image_url: uploadedImageUrl,
@@ -667,13 +680,36 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                                     </select>
                                 </div>
                                 <div>
-                                    <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: '#6B7280', marginBottom: '4px' }}>Sublista de Compra</label>
+                                    <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.75rem', fontWeight: '800', color: '#6B7280', marginBottom: '4px', gap: '4px' }}>
+                                        <span>Sublista de Compra</span>
+                                        {isChildProduct && (
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '0.66rem', fontWeight: '700', color: '#1D4ED8', backgroundColor: '#DBEAFE', padding: '1px 6px', borderRadius: '9999px' }}>
+                                                <Lock size={10} /> Heredado del Padre
+                                            </span>
+                                        )}
+                                    </label>
                                     <select
-                                        value={formData.purchase_sublist?.toUpperCase() || ''}
+                                        value={effectivePurchaseSublist.toUpperCase()}
+                                        disabled={isChildProduct}
                                         onChange={(e) => setFormData({ ...formData, purchase_sublist: e.target.value })}
-                                        style={{ width: '100%', padding: '0.5rem', borderRadius: '8px', border: '1px solid #D1D5DB', fontSize: '0.8rem', fontWeight: '700' }}
+                                        style={{
+                                            width: '100%',
+                                            padding: '0.5rem',
+                                            borderRadius: '8px',
+                                            border: isChildProduct ? '1px solid #93C5FD' : '1px solid #D1D5DB',
+                                            fontSize: '0.8rem',
+                                            fontWeight: '700',
+                                            backgroundColor: isChildProduct ? '#EFF6FF' : '#FFFFFF',
+                                            color: isChildProduct ? '#1E3A8A' : 'inherit',
+                                            cursor: isChildProduct ? 'not-allowed' : 'pointer',
+                                            opacity: isChildProduct ? 0.9 : 1
+                                        }}
                                     >
                                         <option value="">SELECCIONAR SUBLISTA...</option>
+                                        {effectivePurchaseSublist.trim() !== '' &&
+                                            !['DESPENSA', 'FRUTA SELECCIONADA', 'HORTALIZA SELECCIONADA', 'PEDIDOS GINGER', 'PEDIDOS JULIO', 'PEDIDOS NELSON', 'PLATANOS', 'TOMATE', 'TUBERCULOS - PAPA', 'VERDURAS'].includes(effectivePurchaseSublist.toUpperCase()) && (
+                                                <option value={effectivePurchaseSublist.toUpperCase()}>{effectivePurchaseSublist.toUpperCase()}</option>
+                                            )}
                                         <option value="DESPENSA">DESPENSA</option>
                                         <option value="FRUTA SELECCIONADA">FRUTA SELECCIONADA</option>
                                         <option value="HORTALIZA SELECCIONADA">HORTALIZA SELECCIONADA</option>
@@ -685,6 +721,11 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                                         <option value="TUBERCULOS - PAPA">TUBERCULOS - PAPA</option>
                                         <option value="VERDURAS">VERDURAS</option>
                                     </select>
+                                    {isParentMissingSublist && (
+                                        <p style={{ margin: '4px 0 0', fontSize: '0.68rem', color: '#B45309', fontWeight: '600' }}>
+                                            El Padre (#{selectedParentObj?.accounting_id || ''}) no tiene Sublista asignada; asígnala primero en el Padre.
+                                        </p>
+                                    )}
                                 </div>
                             </div>
 
@@ -802,7 +843,12 @@ export default function CreateProductModal({ onClose, onSave }: CreateProductMod
                                                     <div 
                                                         key={p.id}
                                                         onClick={() => {
-                                                            setFormData({ ...formData, parent_id: p.id, min_inventory_level: 0 });
+                                                            setFormData({
+                                                                ...formData,
+                                                                parent_id: p.id,
+                                                                min_inventory_level: 0,
+                                                                purchase_sublist: p.purchase_sublist || formData.purchase_sublist
+                                                            });
                                                             setParentSearch('');
                                                             setShowParentResults(false);
                                                         }}

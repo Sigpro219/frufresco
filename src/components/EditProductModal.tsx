@@ -347,6 +347,14 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
 
     const isChild = !!formData.parent_id && formData.parent_id !== product.id;
     const isSelfChild = formData.parent_id === product.id || localChildren.some(c => c.id === product.id);
+    const linkedParentObj = useMemo(
+        () => (isChild ? (allProducts || []).find(i => i.id === formData.parent_id) || null : null),
+        [isChild, allProducts, formData.parent_id]
+    );
+    const effectivePurchaseSublist = isChild
+        ? (linkedParentObj?.purchase_sublist || '')
+        : (formData.purchase_sublist || '');
+    const isParentMissingSublist = isChild && !effectivePurchaseSublist.trim();
     const linkedChildren = useMemo(
         () => localChildren.filter(c => c.id !== product.id),
         [localChildren, product.id]
@@ -376,9 +384,14 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
     const handleLinkChild = async (childToLink: Product) => {
         try {
             setLinkingChild(true);
+            const parentSublist = String(formData.purchase_sublist || '').trim();
+            const childUpdate: Record<string, any> = { parent_id: product.id, min_inventory_level: 0 };
+            if (parentSublist) {
+                childUpdate.purchase_sublist = formData.purchase_sublist;
+            }
             const { error } = await supabase
                 .from('products')
-                .update({ parent_id: product.id, min_inventory_level: 0 })
+                .update(childUpdate)
                 .eq('id', childToLink.id);
 
             if (error) throw error;
@@ -393,7 +406,15 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
 
             setLocalChildren(prev => {
                 if (prev.some(c => c.id === childToLink.id)) return prev;
-                return [...prev, { ...childToLink, parent_id: product.id, min_inventory_level: 0 }];
+                return [
+                    ...prev,
+                    {
+                        ...childToLink,
+                        parent_id: product.id,
+                        min_inventory_level: 0,
+                        ...(parentSublist ? { purchase_sublist: formData.purchase_sublist } : {})
+                    }
+                ];
             });
             setShowAddChildSearch(false);
             setAddChildQuery('');
@@ -1073,7 +1094,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         if (readOnly) return;
-        const validation = validateProductCatalogRules(formData);
+        const validation = validateProductCatalogRules({
+            ...formData,
+            purchase_sublist: effectivePurchaseSublist,
+        });
         if (validation.blockingErrors.length > 0) {
             alert(validation.blockingErrors.join('\n'));
             return;
@@ -1140,7 +1164,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                 buying_team: formData.buying_team,
                 procurement_method: formData.procurement_method,
                 inventory_group: formData.inventory_group,
-                purchase_sublist: formData.purchase_sublist,
+                purchase_sublist: effectivePurchaseSublist,
                 utility_deviation_pct: formData.utility_deviation_pct || 0,
                 options_config: syncedOptions
                     .filter(opt => opt.name && Array.isArray(opt.values) && opt.values.length > 0)
@@ -1197,7 +1221,18 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
             }
 
             if (error) throw error;
-            
+
+            if (isParent && String(formData.purchase_sublist || '').trim() !== '') {
+                const { error: cascadeErr } = await supabase
+                    .from('products')
+                    .update({ purchase_sublist: formData.purchase_sublist })
+                    .eq('parent_id', product.id)
+                    .neq('id', product.id);
+                if (cascadeErr) {
+                    console.warn('Error propagando purchase_sublist a hijos:', cascadeErr);
+                }
+            }
+
             const { error: deleteError } = await supabase
                 .from('product_variants')
                 .delete()
@@ -1588,13 +1623,36 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             </select>
                                         </div>
                                         <div>
-                                            <label style={{ display: 'block', fontSize: '0.8rem', fontWeight: '700', color: '#6B7280', marginBottom: '4px' }}>Sublista de Compra</label>
+                                            <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8rem', fontWeight: '700', color: '#6B7280', marginBottom: '4px', gap: '6px' }}>
+                                                <span>Sublista de Compra</span>
+                                                {isChild && (
+                                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', fontSize: '0.68rem', fontWeight: '700', color: '#1D4ED8', backgroundColor: '#DBEAFE', padding: '1px 6px', borderRadius: '9999px' }}>
+                                                        <Lock size={10} /> Heredado del Padre
+                                                    </span>
+                                                )}
+                                            </label>
                                             <select
-                                                value={formData.purchase_sublist?.toUpperCase() || ''}
+                                                value={effectivePurchaseSublist.toUpperCase()}
+                                                disabled={isChild}
                                                 onChange={(e) => setFormData({ ...formData, purchase_sublist: e.target.value })}
-                                                style={{ width: '100%', padding: '0.8rem', borderRadius: '8px', border: '1px solid #D1D5DB', fontSize: '0.8rem', fontWeight: '700' }}
+                                                style={{
+                                                    width: '100%',
+                                                    padding: '0.8rem',
+                                                    borderRadius: '8px',
+                                                    border: isChild ? '1px solid #93C5FD' : '1px solid #D1D5DB',
+                                                    fontSize: '0.8rem',
+                                                    fontWeight: '700',
+                                                    backgroundColor: isChild ? '#EFF6FF' : '#FFFFFF',
+                                                    color: isChild ? '#1E3A8A' : 'inherit',
+                                                    cursor: isChild ? 'not-allowed' : 'pointer',
+                                                    opacity: isChild ? 0.9 : 1
+                                                }}
                                             >
                                                 <option value="">SELECCIONAR SUBLISTA...</option>
+                                                {effectivePurchaseSublist.trim() !== '' &&
+                                                    !['DESPENSA', 'FRUTA SELECCIONADA', 'HORTALIZA SELECCIONADA', 'PEDIDOS GINGER', 'PEDIDOS JULIO', 'PEDIDOS NELSON', 'PLATANOS', 'TOMATE', 'TUBERCULOS - PAPA', 'VERDURAS'].includes(effectivePurchaseSublist.toUpperCase()) && (
+                                                        <option value={effectivePurchaseSublist.toUpperCase()}>{effectivePurchaseSublist.toUpperCase()}</option>
+                                                    )}
                                                 <option value="DESPENSA">DESPENSA</option>
                                                 <option value="FRUTA SELECCIONADA">FRUTA SELECCIONADA</option>
                                                 <option value="HORTALIZA SELECCIONADA">HORTALIZA SELECCIONADA</option>
@@ -1606,6 +1664,11 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 <option value="TUBERCULOS - PAPA">TUBERCULOS - PAPA</option>
                                                 <option value="VERDURAS">VERDURAS</option>
                                             </select>
+                                            {isParentMissingSublist && (
+                                                <p style={{ margin: '4px 0 0', fontSize: '0.7rem', color: '#B45309', fontWeight: '600' }}>
+                                                    El Padre (#{linkedParentObj?.accounting_id || ''}) no tiene Sublista asignada; asígnala primero en el Padre.
+                                                </p>
+                                            )}
                                         </div>
                                     </div>
 
@@ -2620,7 +2683,12 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             <div 
                                                 key={p.id}
                                                 onClick={() => {
-                                                    setFormData({ ...formData, parent_id: p.id, min_inventory_level: 0 });
+                                                    setFormData({
+                                                        ...formData,
+                                                        parent_id: p.id,
+                                                        min_inventory_level: 0,
+                                                        purchase_sublist: p.purchase_sublist || formData.purchase_sublist
+                                                    });
                                                     setParentSearch(`ID: #${p.accounting_id || p.sku} - ${p.name}`);
                                                     setShowParentResults(false);
                                                 }}

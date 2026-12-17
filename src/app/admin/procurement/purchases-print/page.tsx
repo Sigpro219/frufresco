@@ -218,6 +218,9 @@ export default function PurchasesPrintPage() {
                 const famId = catProd?.parent_id || row.parent_id || row.product_id;
                 const famProd = catalogById[famId];
 
+                const normalizedParentSublist = (famProd?.purchase_sublist || '').trim().toUpperCase();
+                const effectiveSublist = normalizedParentSublist || row.sublist;
+
                 return {
                     id: row.key,
                     product_id: row.product_id,
@@ -226,7 +229,7 @@ export default function PurchasesPrintPage() {
                     variant_label: row.canonical_spec || undefined,
                     parent_id: famId,
                     parent_name: famProd?.name || row.parent_name,
-                    sublist: row.sublist,
+                    sublist: effectiveSublist,
                     unit: row.unit,
                     demanda_neta: row.raw_demand_kg,
                     stock_bodega: productStock,
@@ -469,6 +472,10 @@ export default function PurchasesPrintPage() {
                         page-break-inside: avoid !important;
                         break-inside: avoid !important;
                     }
+                    .letterhead-container {
+                        page-break-inside: auto !important;
+                        break-inside: auto !important;
+                    }
                 }
             ` }} />
 
@@ -581,7 +588,8 @@ export default function PurchasesPrintPage() {
                                     title: `Planilla_Compras_${selectedDate}`,
                                     paperSize: 'oficio',
                                     orientation: 'portrait',
-                                    margin: '0.8cm 1.0cm'
+                                    margin: '0.8cm 1.0cm',
+                                    extraStyles: '.letterhead-container { page-break-inside: auto !important; break-inside: auto !important; }'
                                 });
                             }
                         }}
@@ -618,34 +626,85 @@ export default function PurchasesPrintPage() {
                         <p style={{ fontSize: '0.82rem', color: '#64748B' }}>Selecciona otra fecha de entrega para generar las planillas.</p>
                     </div>
                 ) : (
-                    filteredSublists.map((sublistName) => {
+                    filteredSublists.map((sublistName, sublistIdx) => {
                         const sublistItems = groupedBySublist[sublistName] || [];
+                        const isLastSublist = sublistIdx === filteredSublists.length - 1;
 
-                        // Paginación dinámica ponderada por altura visual:
-                        // - Fila simple (sin variant_label): 1.0 unidad (~6 mm por fila a 8.5pt)
-                        // - Fila con variant_label (tag de calibre, 2 líneas): 1.6 unidades (~9.6 mm)
-                        // Paginación dinámica calibrada para hoja Oficio sin cabecera institucional
-                        // Área útil: ~280 mm → ~45 filas simples por página a ~6.0 mm
-                        const MAX_ROW_UNITS = 45;
-                        const FOOTER_RESERVE = 2.0; // unidades reservadas para tfoot y firmas simplificadas
+                        // Paginación Oficio anti-desbordamiento (314 mm útiles):
+                        // - Fila normal: 1.0 unidad (~7.14 mm)
+                        // - Fila FAMILIA: 1.15 unidades (~7.8 mm)
+                        // - Fila con variant_label (2 líneas): 1.65 unidades (~9.8-11.8 mm)
+                        const MAX_ROW_UNITS = 37;
+                        const FOOTER_RESERVE = 2.0; // unidades reservadas para tfoot y firmas en última página
+                        const getRowWeight = (it: PurchaseItem) => (it.row_type === 'family' ? 1.15 : it.variant_label ? 1.65 : 1.0);
+
+                        // Agrupar en bloques atómicos por familia (family + sus child consecutivos) o standalone
+                        const familyBlocks: PurchaseItem[][] = [];
+                        let i = 0;
+                        while (i < sublistItems.length) {
+                            const cur = sublistItems[i];
+                            if (cur.row_type === 'family') {
+                                const famId = cur.family_id || cur.product_id;
+                                const block: PurchaseItem[] = [cur];
+                                i++;
+                                while (i < sublistItems.length && sublistItems[i].row_type === 'child' && (sublistItems[i].family_id || sublistItems[i].product_id) === famId) {
+                                    block.push(sublistItems[i]);
+                                    i++;
+                                }
+                                familyBlocks.push(block);
+                            } else {
+                                familyBlocks.push([cur]);
+                                i++;
+                            }
+                        }
+
                         const sublistPages: Array<{ items: PurchaseItem[]; usedUnits: number }> = [];
                         let currentPage: PurchaseItem[] = [];
                         let currentUnits = 0;
 
-                        sublistItems.forEach((item, itemGlobalIdx) => {
-                            const rowWeight = item.variant_label ? 1.6 : 1.0;
-                            const isLastItem = itemGlobalIdx === sublistItems.length - 1;
-                            const budgetForPage = isLastItem || currentPage.length === 0
-                                ? MAX_ROW_UNITS - FOOTER_RESERVE
-                                : MAX_ROW_UNITS;
+                        familyBlocks.forEach((block, blockIdx) => {
+                            const isLastBlock = blockIdx === familyBlocks.length - 1;
+                            const blockWeight = block.reduce((s, it) => s + getRowWeight(it), 0);
+                            const blockBudget = isLastBlock ? MAX_ROW_UNITS - FOOTER_RESERVE : MAX_ROW_UNITS;
 
-                            if (currentUnits + rowWeight > budgetForPage && currentPage.length > 0) {
-                                sublistPages.push({ items: currentPage, usedUnits: currentUnits });
-                                currentPage = [];
-                                currentUnits = 0;
+                            if (currentUnits + blockWeight <= blockBudget) {
+                                currentPage.push(...block);
+                                currentUnits += blockWeight;
+                                return;
                             }
-                            currentPage.push(item);
-                            currentUnits += rowWeight;
+
+                            if (blockWeight <= blockBudget && currentPage.length > 0) {
+                                sublistPages.push({ items: currentPage, usedUnits: currentUnits });
+                                currentPage = [...block];
+                                currentUnits = blockWeight;
+                                return;
+                            }
+
+                            // Bloque gigante (> 1 hoja): evitar dejar cabecera family huérfana antes del primer hijo
+                            if (currentPage.length > 0 && block.length >= 2 && block[0].row_type === 'family') {
+                                const pairWeight = getRowWeight(block[0]) + getRowWeight(block[1]);
+                                if (currentUnits + pairWeight > MAX_ROW_UNITS) {
+                                    sublistPages.push({ items: currentPage, usedUnits: currentUnits });
+                                    currentPage = [];
+                                    currentUnits = 0;
+                                }
+                            }
+
+                            block.forEach((item, idxInBlock) => {
+                                const rowWeight = getRowWeight(item);
+                                const isLastItemOfSublist = isLastBlock && idxInBlock === block.length - 1;
+                                const isFamilyBeforeFirstChild = item.row_type === 'family' && idxInBlock + 1 < block.length;
+                                const requiredUnits = isFamilyBeforeFirstChild ? rowWeight + getRowWeight(block[idxInBlock + 1]) : rowWeight;
+                                const budgetForPage = isLastItemOfSublist ? MAX_ROW_UNITS - FOOTER_RESERVE : MAX_ROW_UNITS;
+
+                                if (currentUnits + requiredUnits > budgetForPage && currentPage.length > 0) {
+                                    sublistPages.push({ items: currentPage, usedUnits: currentUnits });
+                                    currentPage = [];
+                                    currentUnits = 0;
+                                }
+                                currentPage.push(item);
+                                currentUnits += rowWeight;
+                            });
                         });
                         if (currentPage.length > 0) sublistPages.push({ items: currentPage, usedUnits: currentUnits });
                         if (sublistPages.length === 0) sublistPages.push({ items: [], usedUnits: 0 });
@@ -683,7 +742,7 @@ export default function PurchasesPrintPage() {
                                     reference={planRef}
                                     badge={sublistName}
                                     badgeVariant="dark"
-                                    className="page-break"
+                                    className={isLastSublist && isLastPage ? '' : 'page-break'}
                                     paperSize="oficio"
                                     showWatermark={false}
                                     showHeader={false}

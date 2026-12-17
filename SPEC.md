@@ -23751,3 +23751,24 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Cobertura Ola B — 20 Tools, 0 Errores SQL):** Smoke test en vivo contra Supabase confirma `error === null` en las 4 nuevas tools (`query_billing_and_cartera`, `query_pricing_and_cost_rationale`, `query_warehouse_kardex_and_quality`, `query_hr_payroll_and_shifts`) y jamás selecciona ni expone `bank_account`, `base_salary` ni `products.base_price`.
   - **GC-5 (Estación Autónoma de Julissa — Ola C):** Panel expandible sin asteriscos `**` crudos, muestra fuentes consultadas (`toolsUsed`), botón 1-clic de copiado para desarrollo, persiste en `sessionStorage` y se monta exclusivamente en `/admin/audit` solo para `canManageSystemGovernance` (pasa `/calidad` Persona Julissa).
   - **GC-6 (Compuertas Técnicas):** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (incluyendo pruebas unitarias nuevas de KB v2 y `sanitizeCopilotOutput`), y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
+
+
+---
+
+### Escenario 649 — Herencia Estricta de `purchase_sublist` (Padre → Hijos), Paridad 1:1 en Compras y Paginación Oficio Anti-Desbordamiento (`purchases-print`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** En `Planilla_Compras_2026-12-17.pdf`, productos hijos cuya `purchase_sublist` divergía de su Padre (ej. `#1565 Aguacate premium` en `FRUTA SELECCIONADA` mientras su Padre `#211 Aguacate` estaba en `PEDIDOS NELSON`) partían la familia en dos planillas y duplicaban el stock del Padre (`230 KG`). Adicionalmente, `purchases-print/page.tsx` paginaba con `MAX_ROW_UNITS = 45` (excediendo los `314 mm` útiles de hoja Oficio) y dejaba `.page-break` en la última hoja, generando páginas casi vacías (Págs. 5 y 14).
+- **Reglas de Negocio y Contratos:**
+  1. **Herencia Exclusiva de `purchase_sublist` (Padre → Hijos):**
+     - Únicamente `purchase_sublist` se hereda obligatoriamente del Padre (`buying_team`, `procurement_method` e `inventory_group` permanecen independientes por SKU para no afectar derivados en `ALISTAMIENTO PROCESADOS`).
+     - En `EditProductModal.tsx` y `CreateProductModal.tsx`: cuando el SKU es hijo (`isChild` / `parent_id` asignado), el `<select>` de `Sublista de Compra` muestra el valor del Padre, queda bloqueado (`disabled`) con indicador visual de herencia (y aviso explícito si el Padre carece de sublista). Al vincular un hijo o guardar cambios en un Padre con sublista no vacía, `purchase_sublist` se propaga en cascada a todos los hijos (`parent_id = product.id`).
+  2. **Soberanía del Padre en Neteo, Impresión y App Móvil:**
+     - `procurementNettingEngine.ts`, `purchases-print/page.tsx` (normalizada `.trim().toUpperCase()`) y `ops/compras/page.tsx` resuelven la sublista efectiva desde el producto Padre de familia (`resolveFamilyRoot` / `famProd`).
+  3. **Paginación Oficio Anti-Desbordamiento (`purchases-print/page.tsx`):**
+     - `MAX_ROW_UNITS = 37`, `FOOTER_RESERVE = 2.0`, pesos `1.15` (`family`), `1.65` (`variant_label`), `1.0` (normal).
+     - Paginación por bloques atómicos de familia sin cabeceras `family` huérfanas, supresión de `className="page-break"` en `isLastSublist && isLastPage`, y `.letterhead-container { break-inside: auto !important; page-break-inside: auto !important; }` únicamente en `<style>` local y `extraStyles` de `printViaNewWindow` (respetando `READ-ONLY LOCK` de `GoldenPrintStyles.tsx` y `Letterhead.tsx`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** En `calculateProcurementNetting`, un hijo activo con `purchase_sublist` divergente hereda obligatoriamente la `purchase_sublist` normalizada del Padre (`#1565` → `PEDIDOS NELSON`).
+  - **GC-2:** En `purchases-print/page.tsx`, ninguna familia se parte en dos sublistas distintas ni duplica el `stock_bodega` del Padre.
+  - **GC-3:** Ninguna página de `purchases-print/page.tsx` supera `MAX_ROW_UNITS = 37` (`~290 mm` < `314 mm` Oficio) ni deja fila `family` huérfana ni `page-break` final.
+  - **GC-4:** En `EditProductModal.tsx` y `CreateProductModal.tsx`, `purchase_sublist` queda bloqueado en hijos y se propaga en cascada al guardar un Padre.

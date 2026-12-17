@@ -404,8 +404,9 @@ export function calculateProcurementNetting(params: {
             accounting_id: baseCatalog?.accounting_id ?? it.products?.accounting_id ?? it.accounting_id ?? null,
         };
         const pName = mergedCatalog.name;
-        const sublist = (mergedCatalog.purchase_sublist || 'GENERAL CORABASTOS').toUpperCase().trim();
         const resolved = resolveFamilyRoot(pId, hierarchyCatalog);
+        const rootCatalog = resolved.isChild ? catalogProducts[resolved.rootId] : null;
+        const sublist = ((rootCatalog?.purchase_sublist || '').trim() || (mergedCatalog.purchase_sublist || '').trim() || 'GENERAL CORABASTOS').toUpperCase();
         const parentId = mergedCatalog.parent_id || null;
         const isChildSku = resolved.isChild;
         const minInv = isChildSku ? 0 : (mergedCatalog.min_inventory_level ? parseFloat(String(mergedCatalog.min_inventory_level)) : 0);

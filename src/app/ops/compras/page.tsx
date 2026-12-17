@@ -830,6 +830,8 @@ export default function ProcurementPage() {
           const hasWarning = taskNovs.some(n => n.novelty_type === 'warning');
           const shortageInfo = shortageByTaskId.get(t.id);
 
+          const parentProd = prod?.parent_id && prod.parent_id !== prod.id ? nextCatalogById[prod.parent_id] : null;
+
           return {
             id: t.id,
             product_id: t.product_id,
@@ -840,7 +842,7 @@ export default function ProcurementPage() {
             total_purchased: t.total_purchased,
             unit: prod?.unit_of_measure || t.unit || "kg",
             status: t.status,
-            category: prod?.purchase_sublist || "S/N",
+            category: ((parentProd?.purchase_sublist || '').trim() || (prod?.purchase_sublist || '').trim() || "S/N"),
             delivery_date: t.delivery_date,
             created_at: t.created_at,
             parent_id: prod?.parent_id || undefined,
