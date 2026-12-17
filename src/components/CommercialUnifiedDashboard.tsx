@@ -511,7 +511,7 @@ export default function CommercialUnifiedDashboard({
         unbilledOrdersCount: 0,
         prevTotalSales: 0,
         salesGrowthPct: 0,
-        weightedMargin: 0,
+        weightedMargin: null as number | null,
         totalVolumeKg: 0,
         prevTotalVolumeKg: 0,
         volumeGrowthPct: 0,
@@ -657,10 +657,14 @@ export default function CommercialUnifiedDashboard({
         try {
             const { startIso, prevStartIso, prevEndIso } = getDateRanges(timeRange);
 
-            // 1. Fetch Profiles (con georreferenciación GPS real y estado activo)
-            const { data: profilesData } = await supabase
-                .from('profiles')
-                .select('id, created_at, parent_id, is_active, logistics_data, role, company_name, contact_name, nit, phone, city, address, municipality, department, latitude, longitude');
+            // 1. Fetch Profiles (con georreferenciación GPS real y estado activo, paginado >1000)
+            const { data: profilesData } = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('profiles')
+                    .select('id, created_at, parent_id, is_active, logistics_data, role, company_name, contact_name, nit, phone, city, address, municipality, department, latitude, longitude')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
 
             const profileMap = new Map<string, any>();
             (profilesData || []).forEach(p => profileMap.set(p.id, p));
@@ -676,14 +680,22 @@ export default function CommercialUnifiedDashboard({
 
             // 2. Fetch Active Products Catalog, Matrix Costs, Purchases, Leads, Quotes, Bulletin Audit & Special Agreements
             const [productsRes, matrixRes, appSettingsRes, purchasesRes, leadsRes, quotesRes, bulletinAuditRes, unpricedOrdersRes, agreementSettingsRes, samRes, samClientsRes, preCutPendingRes] = await Promise.all([
-                supabase
-                    .from('products')
-                    .select('id, name, sku, accounting_id, category, unit_of_measure, is_active')
-                    .eq('is_active', true),
-                supabase
-                    .from('commercial_cost_matrix')
-                    .select('product_id, manual_cost, updated_at, is_active')
-                    .eq('is_active', true),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('products')
+                        .select('id, name, sku, accounting_id, category, unit_of_measure, is_active')
+                        .eq('is_active', true)
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('commercial_cost_matrix')
+                        .select('product_id, manual_cost, updated_at, is_active')
+                        .eq('is_active', true)
+                        .order('product_id', { ascending: true })
+                        .range(from, to)
+                ),
                 supabase
                     .from('app_settings')
                     .select('key, value')
@@ -695,10 +707,14 @@ export default function CommercialUnifiedDashboard({
                 supabase
                     .from('leads')
                     .select('id, status, created_at'),
-                supabase
-                    .from('quotes')
-                    .select('id, quote_number, client_id, lead_id, client_name, total_amount, subtotal_amount, status, valid_until, start_date, created_at')
-                    .order('created_at', { ascending: false }),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('quotes')
+                        .select('id, quote_number, client_id, lead_id, client_name, total_amount, subtotal_amount, status, valid_until, start_date, created_at')
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
                 supabase
                     .from('app_settings')
                     .select('key, value')
@@ -777,19 +793,26 @@ export default function CommercialUnifiedDashboard({
             }
             setScarcityLockedMap(currentScarcityMap);
 
-            // 3. Fetch Orders in current period and previous period (con coordenadas de despacho)
+            // 3. Fetch Orders in current period and previous period (paginado >1000 con coordenadas de despacho)
             const [currentOrdersRes, prevOrdersRes] = await Promise.all([
-                supabase
-                    .from('orders')
-                    .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
-                    .gte('created_at', startIso),
-                supabase
-                    .from('orders')
-                    .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
-                    .gte('created_at', prevStartIso)
-                    .lte('created_at', prevEndIso)
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('orders')
+                        .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
+                        .gte('created_at', startIso)
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('orders')
+                        .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
+                        .gte('created_at', prevStartIso)
+                        .lte('created_at', prevEndIso)
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                )
             ]);
-
             const currentOrders = currentOrdersRes.data || [];
             const prevOrders = prevOrdersRes.data || [];
 
@@ -868,6 +891,7 @@ export default function CommercialUnifiedDashboard({
                     borderColor: '#A7F3D0',
                     ordersCount: 0,
                     totalSales: 0,
+                    costedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
@@ -884,6 +908,7 @@ export default function CommercialUnifiedDashboard({
                     borderColor: '#BFDBFE',
                     ordersCount: 0,
                     totalSales: 0,
+                    costedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
@@ -900,6 +925,7 @@ export default function CommercialUnifiedDashboard({
                     borderColor: '#FDE68A',
                     ordersCount: 0,
                     totalSales: 0,
+                    costedSales: 0,
                     totalCost: 0,
                     grossProfit: 0,
                     salesSharePct: 0,
@@ -940,17 +966,19 @@ export default function CommercialUnifiedDashboard({
 
                 const oItems = currentItemsByOrder.get(o.id) || [];
                 let oCost = 0;
+                let oCostedSales = 0;
                 oItems.forEach(it => {
                     const qty = Number(it.quantity || 0);
                     const price = Number(it.unit_price || 0);
-                    const unitCost = matrixCostMap.get(it.product_id) || latestPurchaseMap.get(it.product_id) || (price > 0 ? price * 0.70 : 0);
-                    oCost += qty * unitCost;
+                    const unitCost = matrixCostMap.get(it.product_id) || latestPurchaseMap.get(it.product_id) || 0;
+                    if (unitCost > 0 && price > 0) {
+                        oCost += qty * unitCost;
+                        oCostedSales += qty * price;
+                    }
                 });
-                if (oCost === 0 && amt > 0) {
-                    oCost = amt * 0.70;
-                }
+                channelAgg[chKey].costedSales += oCostedSales;
                 channelAgg[chKey].totalCost += oCost;
-                channelAgg[chKey].grossProfit += (amt - oCost);
+                channelAgg[chKey].grossProfit += (oCostedSales - oCost);
 
                 const isBilled = Boolean((o as any).billing_cut_id || (o as any).invoice_id);
                 if (isBilled) {
@@ -1040,7 +1068,7 @@ export default function CommercialUnifiedDashboard({
 
             const weightedMargin = totalItemRevenue > 0
                 ? Math.round(((totalItemRevenue - totalItemCost) / totalItemRevenue) * 1000) / 10
-                : 24.5;
+                : null;
 
             // Finalizar cálculo de participación de canales (Mix Venta vs Utilidad)
             const totalChannelSales = Object.values(channelAgg).reduce((sum, c) => sum + c.totalSales, 0);
@@ -1049,7 +1077,7 @@ export default function CommercialUnifiedDashboard({
             const computedChannels: ChannelPerformanceItem[] = Object.values(channelAgg).map(c => {
                 const salesSharePct = totalChannelSales > 0 ? (c.totalSales / totalChannelSales) * 100 : 0;
                 const profitSharePct = totalChannelProfit > 0 ? (c.grossProfit / totalChannelProfit) * 100 : 0;
-                const marginPct = c.totalSales > 0 ? (c.grossProfit / c.totalSales) * 100 : 0;
+                const marginPct = c.costedSales > 0 ? (c.grossProfit / c.costedSales) * 100 : 0;
                 return {
                     ...c,
                     salesSharePct: Math.round(salesSharePct * 10) / 10,
@@ -2321,8 +2349,8 @@ export default function CommercialUnifiedDashboard({
                             <span style={{ fontSize: '0.72rem', fontWeight: '800', color: THEME.colors.textSecondary, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                                 Margen Bruto Ponderado
                             </span>
-                            <div style={{ fontSize: '1.75rem', fontWeight: '900', color: kpis.weightedMargin >= 20 ? THEME.colors.primary : '#D97706', margin: '0.35rem 0 0 0', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
-                                {loading ? '...' : `${kpis.weightedMargin}%`}
+                            <div style={{ fontSize: '1.75rem', fontWeight: '900', color: kpis.weightedMargin === null ? '#64748B' : kpis.weightedMargin >= 20 ? THEME.colors.primary : '#D97706', margin: '0.35rem 0 0 0', letterSpacing: '-0.02em', lineHeight: 1.2 }}>
+                                {loading ? '...' : kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
                             </div>
                         </div>
                         <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#F0FDF4', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -2442,7 +2470,7 @@ export default function CommercialUnifiedDashboard({
                             <Layers size={13} /> 3 Canales Analizados
                         </span>
                         <span style={{ fontSize: '0.72rem', fontWeight: '800', backgroundColor: '#ECFDF5', color: '#059669', padding: '4px 10px', borderRadius: '12px', border: '1px solid #A7F3D0', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            <TrendingUp size={13} /> Margen Promedio: {kpis.weightedMargin}%
+                            <TrendingUp size={13} /> Margen Promedio: {kpis.weightedMargin !== null ? `${kpis.weightedMargin}%` : '—'}
                         </span>
                     </div>
                 </div>

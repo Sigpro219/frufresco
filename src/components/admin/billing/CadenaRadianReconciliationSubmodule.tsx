@@ -27,7 +27,7 @@ import {
     Check,
     AlertCircle
 } from 'lucide-react';
-import { supabase } from '@/lib/supabase';
+import { supabase, fetchAllRows } from '@/lib/supabase';
 
 interface CadenaRadianReconciliationSubmoduleProps {
     onSyncComplete?: () => void;
@@ -126,39 +126,43 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
     const loadUniverse = async () => {
         setLoadingOrders(true);
         try {
-            // Cargar pedidos entregados / completados / en ruta de los últimos 90 días
-            const { data: ordersData, error: ordersErr } = await supabase
-                .from('orders')
-                .select(`
-                    id,
-                    delivery_date,
-                    total,
-                    status,
-                    billing_cut_id,
-                    invoice_id,
-                    logistics_data,
-                    client:profiles!profile_id (
+            // Cargar pedidos entregados / completados / en ruta (paginado >1000)
+            const { data: ordersData, error: ordersErr } = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('orders')
+                    .select(`
                         id,
-                        contact_name,
-                        company_name,
-                        nit,
-                        phone
-                    )
-                `)
-                .in('status', ['delivered', 'completed', 'para_compra', 'received', 'recibido'])
-                .order('delivery_date', { ascending: false })
-                .limit(400);
-
+                        delivery_date,
+                        total,
+                        status,
+                        billing_cut_id,
+                        invoice_id,
+                        logistics_data,
+                        client:profiles!profile_id (
+                            id,
+                            contact_name,
+                            company_name,
+                            nit,
+                            phone
+                        )
+                    `)
+                    .in('status', ['delivered', 'completed', 'para_compra', 'received', 'recibido'])
+                    .order('delivery_date', { ascending: false })
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
             if (ordersErr) throw ordersErr;
 
-            // Cargar facturas registradas en billing_invoices
-            const { data: invData, error: invErr } = await supabase
-                .from('billing_invoices')
-                .select('*')
-                .or('is_credit_note.is.null,is_credit_note.eq.false')
-                .order('created_at', { ascending: false })
-                .limit(1000);
-
+            // Cargar facturas registradas en billing_invoices (paginado >1000)
+            const { data: invData, error: invErr } = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('billing_invoices')
+                    .select('*')
+                    .or('is_credit_note.is.null,is_credit_note.eq.false')
+                    .order('created_at', { ascending: false })
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
             if (invErr) throw invErr;
 
             const map: Record<string, any> = {};
@@ -832,7 +836,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                             transition: 'all 0.15s ease'
                         }}
                     >
-                        <BookOpen size={13} /> 📖 Instructivo Operativo
+                        <BookOpen size={13} /> Instructivo Operativo
                     </button>
 
                     <button
@@ -1227,7 +1231,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                                     {!hasRanReconciliation ? 'Cargue un reporte de Cadena o WorldOffice para iniciar la conciliación en tiempo real' : 'No hay registros que coincidan con el filtro seleccionado'}
                                 </div>
                                 <div style={{ fontSize: '0.74rem', marginTop: '4px' }}>
-                                    {!hasRanReconciliation && 'Arrastre el archivo arriba o haga clic en la pestaña "📖 Instructivo Operativo" para ver el paso a paso.'}
+                                    {!hasRanReconciliation && 'Arrastre el archivo arriba o haga clic en la pestaña "Instructivo Operativo" para ver el paso a paso.'}
                                 </div>
                             </div>
                         ) : (

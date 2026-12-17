@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
-import { supabase } from '@/lib/supabase';
+import { supabase, fetchAllRows } from '@/lib/supabase';
 import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
@@ -1450,12 +1450,15 @@ export default function BillingDashboard() {
 
     const fetchDossiersData = async () => {
         try {
-            const { data: clients, error: clientsErr } = await supabase
-                .from('profiles')
-                .select('id, company_name, razon_social, nit, address, city, department, municipality, phone, contact_name, contact_phone, email, role')
-                .in('role', ['b2b_client', 'b2b_lead', 'client'])
-                .order('company_name', { ascending: true });
-
+            const { data: clients, error: clientsErr } = await fetchAllRows<any>((from, to) =>
+                supabase
+                    .from('profiles')
+                    .select('id, company_name, razon_social, nit, address, city, department, municipality, phone, contact_name, contact_phone, email, role')
+                    .in('role', ['b2b_client', 'b2b_lead', 'client'])
+                    .order('company_name', { ascending: true })
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
             if (clientsErr) throw clientsErr;
             setB2bClients(clients || []);
 
@@ -1642,9 +1645,14 @@ export default function BillingDashboard() {
     const [unifyPreviewOrders, setUnifyPreviewOrders] = useState<any[]>([]);
     const [unifyPreviewLoading, setUnifyPreviewLoading] = useState(false);
     const [unifyNextInvoicePreview, setUnifyNextInvoicePreview] = useState<string>('');
+    const fetchInFlightRef = useRef(false);
+    const [portfolioPage, setPortfolioPage] = useState(1);
+    const [portfolioPageSize, setPortfolioPageSize] = useState<50 | 100>(50);
 
     // Central Data Fetching
     const fetchData = useCallback(async (silentOrEvent?: boolean | React.MouseEvent) => {
+        if (fetchInFlightRef.current) return;
+        fetchInFlightRef.current = true;
         const silent = silentOrEvent === true;
         if (!silent) {
             setLoading(true);
@@ -1652,87 +1660,7 @@ export default function BillingDashboard() {
             setIsRefreshingRealtime(true);
         }
         try {
-            // 1. Fetch cuts
-            const { data: cutsData, error: cutsError } = await supabase
-                .from('billing_cuts')
-                .select('*')
-                .order('created_at', { ascending: false });
-            if (cutsError) throw cutsError;
-            setCuts(cutsData || []);
-
-            // Auto-Sanación (Pilar 3 SDD Escenario 449): Detectar cortes zombies o interrumpidos en 'open'
-            const openOrStuckCut = (cutsData || []).find((c: any) => c.status === 'open');
-            if (openOrStuckCut) {
-                const { count: stuckCount } = await supabase
-                    .from('orders')
-                    .select('id', { count: 'exact', head: true })
-                    .eq('billing_cut_id', openOrStuckCut.id);
-                setZombieCutAlert({ cut: openOrStuckCut, stuckOrdersCount: stuckCount || 0 });
-            } else {
-                setZombieCutAlert(null);
-            }
-
-            // 2. Fetch returns (both pending_review and approved for full credit note reconciliation)
-            const { data: returnsData, error: returnsError } = await supabase
-                .from('billing_returns')
-                .select(`
-                    *,
-                    products (id, name, sku, unit_of_measure),
-                    orders (
-                        id,
-                        sequence_id,
-                        created_at,
-                        delivery_date,
-                        total,
-                        admin_notes,
-                        profiles (
-                            id,
-                            company_name,
-                            razon_social,
-                            nit,
-                            parent_id
-                        ),
-                        customer_service_pqrs (
-                            id,
-                            type,
-                            category,
-                            subject,
-                            description,
-                            status,
-                            resolution_notes,
-                            created_at
-                        )
-                    )
-                `)
-                .in('status', ['approved', 'pending_review'])
-                .order('created_at', { ascending: false });
-            if (returnsError) throw returnsError;
-            setReturns(returnsData || []);
-
-            // 3. Fetch invoices with profile data (solo FV para Cartera/Aging, excluir Notas Crédito)
-            const { data: invoicesData, error: invoicesError } = await supabase
-                .from('billing_invoices')
-                .select(`
-                    *,
-                    orders:orders!billing_invoices_order_id_fkey (
-                        sequence_id,
-                        created_at,
-                        profiles (
-                            company_name,
-                            razon_social,
-                            nit,
-                            payment_days,
-                            parent_id,
-                            role
-                        )
-                    )
-                `)
-                .or('is_credit_note.is.null,is_credit_note.eq.false')
-                .order('created_at', { ascending: false });
-            if (invoicesError) throw invoicesError;
-            setInvoices(invoicesData || []);
-
-            // 4. Fetch pending orders (orders without billing cut)
+            // Construir query de pedidos pendientes diarios
             let pOrdersQuery = supabase
                 .from('orders')
                 .select(`
@@ -1765,108 +1693,199 @@ export default function BillingDashboard() {
                 pOrdersQuery = pOrdersQuery.eq('delivery_date', selectedBillingDate);
             }
 
-            const { data: pOrdersData, error: pOrdersErr } = await pOrdersQuery;
-            if (!pOrdersErr && pOrdersData) {
-                // Si la fecha seleccionada fue 'Hoy' y no hay pedidos pendientes:
-                // 1. Verificar si 'Mañana' (tanda activa D+1) tiene pedidos por facturar
-                // 2. Si no, verificar si 'Ayer' tiene pedidos pendientes rezagados
-                if (pOrdersData.length === 0 && selectedBillingDate === getBogotaDate(0)) {
-                    const { data: tomorrowOrders } = await supabase
+            // 1. Ejecutar consultas independientes en paralelo (cuts, returns, invoices, pendingOrders, allUnbilledOrders, settings)
+            const [cutsRes, returnsRes, invoicesRes, pOrdersRes, allUnbilledRes, settingsRes] = await Promise.all([
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('billing_cuts')
+                        .select('*')
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('billing_returns')
+                        .select(`
+                            *,
+                            products (id, name, sku, unit_of_measure),
+                            orders (
+                                id,
+                                sequence_id,
+                                created_at,
+                                delivery_date,
+                                total,
+                                admin_notes,
+                                profiles (
+                                    id,
+                                    company_name,
+                                    razon_social,
+                                    nit,
+                                    parent_id
+                                ),
+                                customer_service_pqrs (
+                                    id,
+                                    type,
+                                    category,
+                                    subject,
+                                    description,
+                                    status,
+                                    resolution_notes,
+                                    created_at
+                                )
+                            )
+                        `)
+                        .in('status', ['approved', 'pending_review'])
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>((from, to) =>
+                    supabase
+                        .from('billing_invoices')
+                        .select(`
+                            *,
+                            orders:orders!billing_invoices_order_id_fkey (
+                                sequence_id,
+                                created_at,
+                                profiles (
+                                    company_name,
+                                    razon_social,
+                                    nit,
+                                    payment_days,
+                                    parent_id,
+                                    role
+                                )
+                            )
+                        `)
+                        .or('is_credit_note.is.null,is_credit_note.eq.false')
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                pOrdersQuery,
+                fetchAllRows<any>((from, to) =>
+                    supabase
                         .from('orders')
-                        .select('id')
+                        .select(`
+                            id, sequence_id, created_at, delivery_date, delivery_slot, total, subtotal, tax, status, type, special_notes, admin_notes, purchase_order_number, payment_method, payment_status, shipping_address, logistics_data, invoice_id, billing_cut_id, warehouse_spaces,
+                            profiles:profile_id (
+                                id, company_name, razon_social, nit, billing_nit, billing_razon_social, payment_days, iva_responsible, print_invoice, document_type, remission_with_prices, address, phone, role, parent_id, is_corporate_parent, preferred_payment_method, delivery_restrictions, logistics_data
+                            ),
+                            order_items (
+                                id, unit_price
+                            ),
+                            billing_returns (
+                                id, quantity_returned, status, reason, notes, source, calculated_amount, credit_note_number, reference_invoice_number, product_id,
+                                products:product_id ( id, name, accounting_id, iva_rate )
+                            ),
+                            customer_service_pqrs (
+                                id, type, category, status, priority, subject, description, created_at, resolved_at, resolution_notes
+                            )
+                        `)
                         .is('billing_cut_id', null)
-                        .eq('delivery_date', getBogotaDate(1))
-                        .limit(1);
-                    if (tomorrowOrders && tomorrowOrders.length > 0) {
-                        setSelectedBillingDate(getBogotaDate(1));
-                        return;
-                    }
+                        .is('invoice_id', null)
+                        .in('status', ['delivered', 'billing_only', 'shipped', 'picking', 'approved', 'para_compra', 'pending_approval', 'recibido', 'ready_for_dispatch', 'in_transit'])
+                        .order('delivery_date', { ascending: false })
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                supabase
+                    .from('app_settings')
+                    .select('key, value')
+                    .in('key', [
+                        'billing_invoice_prefix',
+                        'billing_invoice_next_number',
+                        'billing_nc_prefix',
+                        'billing_nc_next_number',
+                        'billing_resolution_number',
+                        'billing_resolution_date',
+                        'billing_range_from',
+                        'billing_range_to',
+                        'billing_delivery_grace_minutes',
+                        'billing_cut_close_time',
+                        'billing_wo_classification',
+                        'billing_wo_warehouse'
+                    ])
+            ]);
 
-                    const { data: yesterdayOrders, error: yErr } = await supabase
-                        .from('orders')
-                        .select('id')
-                        .is('billing_cut_id', null)
-                        .eq('delivery_date', getBogotaDate(-1))
-                        .limit(1);
-                    if (!yErr && yesterdayOrders && yesterdayOrders.length > 0) {
-                        setSelectedBillingDate(getBogotaDate(-1));
-                        return;
-                    }
+            if (cutsRes.error) throw cutsRes.error;
+            if (returnsRes.error) throw returnsRes.error;
+            if (invoicesRes.error) throw invoicesRes.error;
+
+            const cutsData = cutsRes.data || [];
+            const returnsData = returnsRes.data || [];
+            const invoicesData = invoicesRes.data || [];
+            const pOrdersData = (!pOrdersRes.error && pOrdersRes.data) ? pOrdersRes.data : [];
+            const allUnbilledOrders = allUnbilledRes.data || [];
+            const settingsData = settingsRes.data || [];
+
+            if (!pOrdersRes.error && pOrdersData.length === 0 && selectedBillingDate === getBogotaDate(0)) {
+                const { data: tomorrowOrders } = await supabase
+                    .from('orders')
+                    .select('id')
+                    .is('billing_cut_id', null)
+                    .eq('delivery_date', getBogotaDate(1))
+                    .limit(1);
+                if (tomorrowOrders && tomorrowOrders.length > 0) {
+                    setSelectedBillingDate(getBogotaDate(1));
+                    return;
                 }
 
-                // Escenario 252 & 451: Separar pedidos por Lote Acumulado vs Pendientes Diarios
-                const { data: allUnbilledOrders } = await supabase
+                const { data: yesterdayOrders, error: yErr } = await supabase
                     .from('orders')
-                    .select(`
-                        id, sequence_id, created_at, delivery_date, delivery_slot, total, subtotal, tax, status, type, special_notes, admin_notes, purchase_order_number, payment_method, payment_status, shipping_address, logistics_data, invoice_id, billing_cut_id, warehouse_spaces,
-                        profiles:profile_id (
-                            id, company_name, razon_social, nit, billing_nit, billing_razon_social, payment_days, iva_responsible, print_invoice, document_type, remission_with_prices, address, phone, role, parent_id, is_corporate_parent, preferred_payment_method, delivery_restrictions, logistics_data
-                        ),
-                        order_items (
-                            id, unit_price
-                        ),
-                        billing_returns (
-                            id, quantity_returned, status, reason, notes, source, calculated_amount, credit_note_number, reference_invoice_number, product_id,
-                            products:product_id ( id, name, accounting_id, iva_rate )
-                        ),
-                        customer_service_pqrs (
-                            id, type, category, status, priority, subject, description, created_at, resolved_at, resolution_notes
-                        )
-                    `)
+                    .select('id')
                     .is('billing_cut_id', null)
-                    .is('invoice_id', null)
-                    .in('status', ['delivered', 'billing_only', 'shipped', 'picking', 'approved', 'para_compra', 'pending_approval', 'recibido', 'ready_for_dispatch', 'in_transit'])
-                    .order('delivery_date', { ascending: false });
-
-                const isOrderBatchAccumulated = (o: any) => {
-                    if (o.logistics_data?.is_batch_accumulated === false) return false;
-                    return o.logistics_data?.is_batch_accumulated === true || o.profiles?.document_type === 'batch_remission';
-                };
-
-                const accumulatedOrders = (allUnbilledOrders || []).filter(isOrderBatchAccumulated);
-                setBatchAccumulatedOrders(accumulatedOrders);
-                setBatchAccumulatedCount(accumulatedOrders.length);
-
-                const dailyOrders = (pOrdersData || []).filter((o: any) => !isOrderBatchAccumulated(o));
-                setPendingOrders(dailyOrders as any[]);
-                setPendingOrdersCount(dailyOrders.length);
-
-                // Fetch parent profiles for branch inheritance (incluyendo Lotes)
-                const parentIds = Array.from(new Set([
-                    ...(pOrdersData as any[]),
-                    ...((allUnbilledOrders || []) as any[])
-                ].map((o: any) => o.profiles?.parent_id).filter(Boolean)));
-                if (parentIds.length > 0) {
-                    const { data: parentsData } = await supabase
-                        .from('profiles')
-                        .select('id, company_name, razon_social, nit, billing_nit, billing_razon_social, iva_responsible, logistics_data, payment_days, print_invoice, document_type, remission_with_prices, preferred_payment_method')
-                        .in('id', parentIds);
-                    if (parentsData) {
-                        const newMap = new Map();
-                        parentsData.forEach((p: any) => newMap.set(p.id, p));
-                        setParentProfilesMap(newMap);
-                    }
+                    .eq('delivery_date', getBogotaDate(-1))
+                    .limit(1);
+                if (!yErr && yesterdayOrders && yesterdayOrders.length > 0) {
+                    setSelectedBillingDate(getBogotaDate(-1));
+                    return;
                 }
             }
 
-            // 5. Fetch billing sequence settings from app_settings (COM-29)
-            const { data: settingsData } = await supabase
-                .from('app_settings')
-                .select('key, value')
-                .in('key', [
-                    'billing_invoice_prefix',
-                    'billing_invoice_next_number',
-                    'billing_nc_prefix',
-                    'billing_nc_next_number',
-                    'billing_resolution_number',
-                    'billing_resolution_date',
-                    'billing_range_from',
-                    'billing_range_to',
-                    'billing_delivery_grace_minutes',
-                    'billing_cut_close_time',
-                    'billing_wo_classification',
-                    'billing_wo_warehouse'
-                ]);
+            const isOrderBatchAccumulated = (o: any) => {
+                if (o.logistics_data?.is_batch_accumulated === false) return false;
+                return o.logistics_data?.is_batch_accumulated === true || o.profiles?.document_type === 'batch_remission';
+            };
+            const accumulatedOrders = allUnbilledOrders.filter(isOrderBatchAccumulated);
+            const dailyOrders = pOrdersData.filter((o: any) => !isOrderBatchAccumulated(o));
+
+            // 2. Consultas dependientes en paralelo (corte zombie + perfiles padre)
+            const openOrStuckCut = cutsData.find((c: any) => c.status === 'open');
+            const parentIds = Array.from(new Set([
+                ...(pOrdersData as any[]),
+                ...(allUnbilledOrders as any[])
+            ].map((o: any) => o.profiles?.parent_id).filter(Boolean)));
+
+            const [stuckRes, parentsRes] = await Promise.all([
+                openOrStuckCut
+                    ? supabase.from('orders').select('id', { count: 'exact', head: true }).eq('billing_cut_id', openOrStuckCut.id)
+                    : Promise.resolve({ count: null }),
+                parentIds.length > 0
+                    ? supabase
+                        .from('profiles')
+                        .select('id, company_name, razon_social, nit, billing_nit, billing_razon_social, iva_responsible, logistics_data, payment_days, print_invoice, document_type, remission_with_prices, preferred_payment_method')
+                        .in('id', parentIds)
+                    : Promise.resolve({ data: null })
+            ]);
+
+            // 3. Commit único de estado al final del ciclo
+            setCuts(cutsData);
+            setZombieCutAlert(openOrStuckCut ? { cut: openOrStuckCut, stuckOrdersCount: (stuckRes as any).count || 0 } : null);
+            setReturns(returnsData);
+            setInvoices(invoicesData);
+            if (!pOrdersRes.error) {
+                setBatchAccumulatedOrders(accumulatedOrders);
+                setBatchAccumulatedCount(accumulatedOrders.length);
+                setPendingOrders(dailyOrders as any[]);
+                setPendingOrdersCount(dailyOrders.length);
+            }
+            if ((parentsRes as any).data) {
+                const newMap = new Map();
+                (parentsRes as any).data.forEach((p: any) => newMap.set(p.id, p));
+                setParentProfilesMap(newMap);
+            }
 
             if (settingsData) {
                 settingsData.forEach(s => {
@@ -1895,6 +1914,7 @@ export default function BillingDashboard() {
         } catch (err: any) {
             console.error('Error in billing fetchData:', err);
         } finally {
+            fetchInFlightRef.current = false;
             setLoading(false);
             setIsRefreshingRealtime(false);
         }
@@ -2174,7 +2194,7 @@ export default function BillingDashboard() {
             if (document.visibilityState === 'visible') {
                 fetchData(true);
             }
-        }, 10000);
+        }, 60000);
 
         return () => {
             if (debounceTimer) clearTimeout(debounceTimer);
@@ -2573,6 +2593,18 @@ export default function BillingDashboard() {
             );
         });
     }, [invoices, portfolioStatusFilter, billingSearchQuery]);
+
+    useEffect(() => {
+        setPortfolioPage(1);
+    }, [portfolioStatusFilter, billingSearchQuery, portfolioPageSize]);
+
+    const portfolioTotalPages = Math.max(1, Math.ceil(filteredInvoices.length / portfolioPageSize));
+    const safePortfolioPage = Math.min(portfolioPage, portfolioTotalPages);
+    const paginatedInvoices = useMemo(() => {
+        const start = (safePortfolioPage - 1) * portfolioPageSize;
+        return filteredInvoices.slice(start, start + portfolioPageSize);
+    }, [filteredInvoices, safePortfolioPage, portfolioPageSize]);
+    const portfolioTodayStr = getBogotaDateString();
 
     // Filter Dossiers (Portfolio)
     const filteredDossiers = useMemo(() => {
@@ -8853,9 +8885,9 @@ export default function BillingDashboard() {
                                                             No se encontraron facturas con los filtros aplicados.
                                                         </td>
                                                     </tr>
-                                                ) : filteredInvoices.map((inv) => {
+                                                ) : paginatedInvoices.map((inv) => {
                                                     const client = inv.orders?.profiles;
-                                                    const isOverdue = inv.payment_status !== 'paid' && Boolean(inv.due_date) && diffBogotaDays(inv.due_date, getBogotaDateString()) > 0;
+                                                    const isOverdue = inv.payment_status !== 'paid' && Boolean(inv.due_date) && diffBogotaDays(inv.due_date, portfolioTodayStr) > 0;
 
                                                     return (
                                                         <tr key={inv.id} style={{ borderBottom: `1px solid ${THEME.colors.border}`, transition: 'all 0.15s ease' }} onMouseEnter={e => e.currentTarget.style.backgroundColor = '#F8FAFC'} onMouseLeave={e => e.currentTarget.style.backgroundColor = 'transparent'}>
@@ -8925,6 +8957,45 @@ export default function BillingDashboard() {
                                             </tbody>
                                         </table>
                                     </div>
+                                    {filteredInvoices.length > 0 && (
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', padding: '0.7rem 1rem', borderTop: `1px solid ${THEME.colors.border}`, backgroundColor: '#F8FAFC', fontSize: '0.76rem', color: THEME.colors.textSecondary }}>
+                                            <div>
+                                                Mostrando <strong>{((safePortfolioPage - 1) * portfolioPageSize) + 1}–{Math.min(safePortfolioPage * portfolioPageSize, filteredInvoices.length)}</strong> de <strong>{filteredInvoices.length}</strong> facturas
+                                            </div>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+                                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontWeight: '700' }}>
+                                                    Filas:
+                                                    <select
+                                                        value={portfolioPageSize}
+                                                        onChange={(e) => setPortfolioPageSize(Number(e.target.value) === 100 ? 100 : 50)}
+                                                        style={{ padding: '0.25rem 0.45rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: 'white', color: THEME.colors.textMain, fontWeight: '700', fontSize: '0.75rem' }}
+                                                    >
+                                                        <option value={50}>50</option>
+                                                        <option value={100}>100</option>
+                                                    </select>
+                                                </label>
+                                                <button
+                                                    type="button"
+                                                    disabled={safePortfolioPage <= 1}
+                                                    onClick={() => setPortfolioPage(p => Math.max(1, p - 1))}
+                                                    style={{ padding: '0.3rem 0.65rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: safePortfolioPage <= 1 ? '#F1F5F9' : 'white', color: safePortfolioPage <= 1 ? '#94A3B8' : THEME.colors.textMain, fontWeight: '700', cursor: safePortfolioPage <= 1 ? 'not-allowed' : 'pointer', fontSize: '0.75rem' }}
+                                                >
+                                                    Anterior
+                                                </button>
+                                                <span style={{ fontWeight: '800', color: THEME.colors.textMain }}>
+                                                    Página {safePortfolioPage} de {portfolioTotalPages}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    disabled={safePortfolioPage >= portfolioTotalPages}
+                                                    onClick={() => setPortfolioPage(p => Math.min(portfolioTotalPages, p + 1))}
+                                                    style={{ padding: '0.3rem 0.65rem', borderRadius: '6px', border: `1px solid ${THEME.colors.border}`, backgroundColor: safePortfolioPage >= portfolioTotalPages ? '#F1F5F9' : 'white', color: safePortfolioPage >= portfolioTotalPages ? '#94A3B8' : THEME.colors.textMain, fontWeight: '700', cursor: safePortfolioPage >= portfolioTotalPages ? 'not-allowed' : 'pointer', fontSize: '0.75rem' }}
+                                                >
+                                                    Siguiente
+                                                </button>
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
                             </>
                         ) : (

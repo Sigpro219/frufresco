@@ -23993,3 +23993,19 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** `0` emojis `📖` en `CadenaRadianReconciliationSubmodule.tsx`.
   - **GC-4:** `fetchAllRows` aplicado en todas las consultas >1.000 filas especificadas en `CommercialUnifiedDashboard.tsx`, `CadenaRadianReconciliationSubmodule.tsx` y `billing/page.tsx`.
   - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/audit-bogota-dates.mjs` (`0`), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde), verificación en vivo y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 656 — Blindaje de Rendimiento en Cartera y Facturación (`billing/page.tsx`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Al habilitar `fetchAllRows` (>1.000 filas) en `billing/page.tsx`, la pestaña **Cartera** se congelaba (`OP_TIMEOUT`) por 3 cuellos de botella acoplados: renderizado sin paginar de >1.000 `<tr>` en DOM (con `getBogotaDateString()` por fila), polling de `10s` sin lock `fetchInFlightRef` causando tormenta de fetches solapados, y waterfall secuencial de 5 `await` con 5 commits de estado separados.
+- **Reglas de Negocio y Contratos (4 Puntos):**
+  1. **Paginación visual en Cartera (`invoices`):** Estado `portfolioPage` (default `1`) y `portfolioPageSize` (`50` | `100`, default `50`), `paginatedInvoices = filteredInvoices.slice((safePage - 1) * portfolioPageSize, safePage * portfolioPageSize)`, controles de paginación (selector `50`/`100`, `Anterior` / `Siguiente` y rango `Mostrando X–Y de Z`), y reset automático `setPortfolioPage(1)` al cambiar `portfolioStatusFilter`, `billingSearchQuery` o `portfolioPageSize`. Los KPIs de `aging` y los contadores de píldoras se mantienen estrictamente sobre el **100%** de `invoices`.
+  2. **Guarda `fetchInFlightRef` + Heartbeat a `60s`:** Usar `fetchInFlightRef = useRef(false)` en `fetchData` para ignorar llamadas concurrentes (`if (fetchInFlightRef.current) return;`, liberando siempre en `finally`), y espaciar el `heartbeatInterval` de `10000ms` a `60000ms`.
+  3. **Paralelización `Promise.all` + único commit de estado en `fetchData`:** Ejecutar en paralelo las consultas independientes (`billing_cuts`, `billing_returns`, `billing_invoices`, `pOrdersQuery`, `allUnbilledOrders`, `app_settings`) mediante `Promise.all`, resolver las 2 consultas dependientes (`stuckCount` de corte abierto y `parentProfiles`) en paralelo si aplican, y consolidar todos los `setState` en un único bloque síncrono al final del `try` (reduciendo de 5+ re-renders a 1 por ciclo).
+  4. **Limpieza en render de fila:** Calcular `const portfolioTodayStr = getBogotaDateString()` una sola vez fuera de `paginatedInvoices.map(...)`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `Cartera` renderiza máximo `50` filas por defecto (`100` opcional) en DOM mientras las tarjetas de Aging (`Al Día`, `Vencido 1–15d`, `16–30d`, `>30d`, `Pagadas`) reflejan el 100% de las facturas (>1.000).
+  - **GC-2:** `fetchData` usa `fetchInFlightRef` + `Promise.all` + único bloque de `setState`, y `heartbeatInterval` está en `60000ms`.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`0`), `node scripts/audit-bogota-dates.mjs` (`0`), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (`354/354`), verificación en vivo en `http://localhost:3001/admin/commercial/billing` (pestaña **Cartera** abre rápido sin `OP_TIMEOUT`, muestra total real `>1000` y valor real de `Vencido > 30 días`), y certificación `/goldfish` Modo 2 Post-Vuelo.

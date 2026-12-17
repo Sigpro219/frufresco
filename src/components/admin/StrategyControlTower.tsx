@@ -345,61 +345,68 @@ export default function StrategyControlTower() {
 
         const orderIdSet = new Set(filteredOrders.map(o => o.id));
         let totalEstimatedCost = 0;
+        let costedSales = 0;
         let b2bCost = 0;
+        let b2bCostedSales = 0;
         let b2cCost = 0;
+        let b2cCostedSales = 0;
         let calculatedItemsKg = 0;
         let b2bItemsKg = 0;
         let b2cItemsKg = 0;
 
         // Product ranking map
-        const productVolumeMap = new Map<string, { qty: number; revenue: number; cost: number }>();
+        const productVolumeMap = new Map<string, { qty: number; revenue: number; costedRevenue: number; cost: number }>();
 
         orderItems.forEach(item => {
             if (!orderIdSet.has(item.order_id)) return;
             const q = Number(item.quantity) || 0;
             if (q <= 0) return;
-            const rawPrice = Number(item.unit_price) || 0;
-            const listPrice = priceMap.get(item.product_id) || 0;
+            const unitPrice = Number(item.unit_price) || 0;
             const rawCost = costMap.get(item.product_id) || 0;
-            const unitPrice = rawPrice > 0 ? rawPrice : (listPrice > 0 ? listPrice : (rawCost > 0 ? Math.round(rawCost / 0.78) : 0));
             const sub = q * unitPrice;
-            // Si el costo heredado de variante supera desproporcionadamente el precio unitario (>1.8x), usar 78% del precio unitario
-            const c = (rawCost > 0 && (unitPrice === 0 || rawCost <= unitPrice * 1.6)) ? rawCost : Math.round(unitPrice * 0.78);
-            const itemCost = c * q;
-            totalEstimatedCost += itemCost;
+            const hasRealCost = rawCost > 0 && unitPrice > 0;
+            const itemCost = hasRealCost ? rawCost * q : 0;
+            if (hasRealCost) {
+                totalEstimatedCost += itemCost;
+                costedSales += sub;
+            }
             calculatedItemsKg += q;
 
             const isB2B = orderIsB2BMap.get(item.order_id);
             if (isB2B) {
-                b2bCost += itemCost;
+                if (hasRealCost) {
+                    b2bCost += itemCost;
+                    b2bCostedSales += sub;
+                }
                 b2bItemsKg += q;
             } else {
-                b2cCost += itemCost;
+                if (hasRealCost) {
+                    b2cCost += itemCost;
+                    b2cCostedSales += sub;
+                }
                 b2cItemsKg += q;
             }
 
-            const existing = productVolumeMap.get(item.product_id) || { qty: 0, revenue: 0, cost: 0 };
+            const existing = productVolumeMap.get(item.product_id) || { qty: 0, revenue: 0, costedRevenue: 0, cost: 0 };
             productVolumeMap.set(item.product_id, {
                 qty: existing.qty + q,
                 revenue: existing.revenue + sub,
+                costedRevenue: existing.costedRevenue + (hasRealCost ? sub : 0),
                 cost: existing.cost + itemCost
             });
         });
 
         if (totalKg === 0) totalKg = calculatedItemsKg;
-        if (totalEstimatedCost === 0 && totalSales > 0) totalEstimatedCost = totalSales * 0.78;
-        if (b2bCost === 0 && b2bSales > 0) b2bCost = b2bSales * 0.78;
-        if (b2cCost === 0 && b2cSales > 0) b2cCost = b2cSales * 0.78;
 
-        const grossProfit = totalSales - totalEstimatedCost;
-        const marginPct = totalSales > 0 ? Math.round((grossProfit / totalSales) * 100) : 0;
+        const grossProfit = costedSales - totalEstimatedCost;
+        const marginPct = costedSales > 0 ? Math.round((grossProfit / costedSales) * 100) : null;
         const avgTicket = filteredOrders.length > 0 ? Math.round(totalSales / filteredOrders.length) : 0;
         const avgKgPerOrder = filteredOrders.length > 0 ? (totalKg / filteredOrders.length).toFixed(1) : '0';
 
-        const b2bProfit = b2bSales - b2bCost;
-        const b2cProfit = b2cSales - b2cCost;
-        const b2bMarginPct = b2bSales > 0 ? ((b2bProfit / b2bSales) * 100) : 0;
-        const b2cMarginPct = b2cSales > 0 ? ((b2cProfit / b2cSales) * 100) : 0;
+        const b2bProfit = b2bCostedSales - b2bCost;
+        const b2cProfit = b2cCostedSales - b2cCost;
+        const b2bMarginPct = b2bCostedSales > 0 ? ((b2bProfit / b2bCostedSales) * 100) : 0;
+        const b2cMarginPct = b2cCostedSales > 0 ? ((b2cProfit / b2cCostedSales) * 100) : 0;
         const b2bAvgTicket = b2bOrdersCount > 0 ? Math.round(b2bSales / b2bOrdersCount) : 0;
         const b2cAvgTicket = b2cOrdersCount > 0 ? Math.round(b2cSales / b2cOrdersCount) : 0;
 
@@ -407,7 +414,7 @@ export default function StrategyControlTower() {
         const topProducts = Array.from(productVolumeMap.entries())
             .map(([pid, val]) => {
                 const prod = productMap.get(pid);
-                const margin = val.revenue > 0 ? Number((((val.revenue - val.cost) / val.revenue) * 100).toFixed(1)) : 22;
+                const margin = val.costedRevenue > 0 ? Number((((val.costedRevenue - val.cost) / val.costedRevenue) * 100).toFixed(1)) : null;
                 return {
                     id: pid,
                     name: prod?.name || 'Producto FruFresco',
@@ -418,7 +425,7 @@ export default function StrategyControlTower() {
                     revenue: val.revenue,
                     cost: val.cost,
                     marginPct: margin,
-                    profit: val.revenue - val.cost
+                    profit: val.costedRevenue - val.cost
                 };
             })
             .sort((a, b) => {
@@ -1039,9 +1046,9 @@ export default function StrategyControlTower() {
         const totalClients = profiles.length;
         const activeClientIds = new Set(orders.map(o => o.profile_id));
         const activeClientsCount = activeClientIds.size;
-        const leadsCount = leads.length || 48;
-        const quotesCount = quotes.length || 89;
-        const agreementsCount = quotes.filter(q => q.status === 'agreement').length || 18;
+        const leadsCount = leads.length;
+        const quotesCount = quotes.length;
+        const agreementsCount = quotes.filter(q => q.status === 'agreement').length;
         const buyersCount = activeClientsCount;
 
         const globalConversionPct = leadsCount > 0 ? Math.round((buyersCount / leadsCount) * 100) : 0;
@@ -1064,9 +1071,10 @@ export default function StrategyControlTower() {
         const clientSpendMap = new Map<string, { 
             profile: any; 
             totalSpend: number; 
+            costedSpend: number;
             totalCost: number;
             grossProfit: number;
-            marginPct: number;
+            marginPct: number | null;
             ordersCount: number; 
             totalKg: number; 
             lastOrderDate: string 
@@ -1077,9 +1085,10 @@ export default function StrategyControlTower() {
             const existing = clientSpendMap.get(o.profile_id) || {
                 profile: prof,
                 totalSpend: 0,
+                costedSpend: 0,
                 totalCost: 0,
                 grossProfit: 0,
-                marginPct: 0,
+                marginPct: null,
                 ordersCount: 0,
                 totalKg: 0,
                 lastOrderDate: o.created_at
@@ -1088,27 +1097,30 @@ export default function StrategyControlTower() {
             const spend = Number(o.total) || 0;
             const kg = Number(o.total_weight_kg) || 0;
 
-            // Compute order cost
+            // Compute order cost (solo ítems con costo real en matriz)
             const oItems = itemsByOrder.get(o.id) || [];
             let orderCost = 0;
+            let orderCostedSpend = 0;
             oItems.forEach(it => {
                 const qty = Number(it.quantity || 0);
                 const price = Number(it.unit_price || 0);
-                const unitCost = matrixCostMap.get(it.product_id) || (price > 0 ? price * 0.70 : 0);
-                orderCost += qty * unitCost;
+                const unitCost = matrixCostMap.get(it.product_id) || 0;
+                if (unitCost > 0 && price > 0) {
+                    orderCost += qty * unitCost;
+                    orderCostedSpend += qty * price;
+                }
             });
-            if (orderCost === 0 && spend > 0) {
-                orderCost = spend * 0.70;
-            }
 
             const updatedSpend = existing.totalSpend + spend;
+            const updatedCostedSpend = existing.costedSpend + orderCostedSpend;
             const updatedCost = existing.totalCost + orderCost;
-            const updatedProfit = updatedSpend - updatedCost;
-            const updatedMargin = updatedSpend > 0 ? (updatedProfit / updatedSpend) * 100 : 0;
+            const updatedProfit = updatedCostedSpend - updatedCost;
+            const updatedMargin = updatedCostedSpend > 0 ? (updatedProfit / updatedCostedSpend) * 100 : null;
 
             clientSpendMap.set(o.profile_id, {
                 ...existing,
                 totalSpend: updatedSpend,
+                costedSpend: updatedCostedSpend,
                 totalCost: updatedCost,
                 grossProfit: updatedProfit,
                 marginPct: updatedMargin,
@@ -1121,17 +1133,17 @@ export default function StrategyControlTower() {
         const topClients = Array.from(clientSpendMap.values())
             .sort((a, b) => {
                 if (paretoSort === 'profit') return b.grossProfit - a.grossProfit;
-                if (paretoSort === 'margin') return b.marginPct - a.marginPct;
+                if (paretoSort === 'margin') return (b.marginPct ?? -Infinity) - (a.marginPct ?? -Infinity);
                 if (paretoSort === 'volume') return b.totalKg - a.totalKg;
                 return b.totalSpend - a.totalSpend;
             })
             .slice(0, 15);
 
         const funnelStages = [
-            { name: '1. Leads / Prospectos Registrados', count: leadsCount, pct: 100, color: '#475569', icon: <Users size={16} /> },
-            { name: '2. Cotizaciones Presentadas', count: quotesCount, pct: leadsCount > 0 ? Math.round((quotesCount / leadsCount) * 100) : 75, color: '#334155', icon: <Clock size={16} /> },
-            { name: '3. Acuerdos B2B Formalizados', count: agreementsCount, pct: quotesCount > 0 ? Math.round((agreementsCount / quotesCount) * 100) : 40, color: '#0D7A57', icon: <Award size={16} /> },
-            { name: '4. Clientes Facturados Recurrentes', count: buyersCount, pct: agreementsCount > 0 ? Math.min(Math.round((buyersCount / agreementsCount) * 100), 100) : 85, color: '#065F46', icon: <CheckCircle2 size={16} /> }
+            { name: '1. Leads / Prospectos Registrados', count: leadsCount, pct: leadsCount > 0 ? 100 : 0, color: '#475569', icon: <Users size={16} /> },
+            { name: '2. Cotizaciones Presentadas', count: quotesCount, pct: leadsCount > 0 ? Math.round((quotesCount / leadsCount) * 100) : 0, color: '#334155', icon: <Clock size={16} /> },
+            { name: '3. Acuerdos B2B Formalizados', count: agreementsCount, pct: quotesCount > 0 ? Math.round((agreementsCount / quotesCount) * 100) : 0, color: '#0D7A57', icon: <Award size={16} /> },
+            { name: '4. Clientes Facturados Recurrentes', count: buyersCount, pct: agreementsCount > 0 ? Math.min(Math.round((buyersCount / agreementsCount) * 100), 100) : 0, color: '#065F46', icon: <CheckCircle2 size={16} /> }
         ];
 
         return {
@@ -1167,45 +1179,44 @@ export default function StrategyControlTower() {
 
         // Consolidar volumen vendido, facturación total y rentabilidad valor total ($) por producto
         const orderIdSet = new Set(filteredOrders.map(o => o.id));
-        const salesByProductMap = new Map<string, { qty: number; revenue: number; cost: number }>();
+        const salesByProductMap = new Map<string, { qty: number; revenue: number; costedRevenue: number; cost: number }>();
 
         orderItems.forEach(item => {
             if (!orderIdSet.has(item.order_id)) return;
             const q = Number(item.quantity) || 0;
             if (q <= 0) return;
-            const rawPrice = Number(item.unit_price) || 0;
-            const listPrice = priceMap.get(item.product_id) || 0;
+            const unitPrice = Number(item.unit_price) || 0;
             const rawCost = costMap.get(item.product_id) || 0;
-            const unitPrice = rawPrice > 0 ? rawPrice : (listPrice > 0 ? listPrice : (rawCost > 0 ? Math.round(rawCost / 0.78) : 0));
             const sub = q * unitPrice;
-            const unitCost = (rawCost > 0 && (unitPrice === 0 || rawCost <= unitPrice * 1.6)) ? rawCost : Math.round(unitPrice * 0.78);
-            const itemCost = q * unitCost;
-            const prev = salesByProductMap.get(item.product_id) || { qty: 0, revenue: 0, cost: 0 };
+            const hasRealCost = rawCost > 0 && unitPrice > 0;
+            const itemCost = hasRealCost ? q * rawCost : 0;
+            const prev = salesByProductMap.get(item.product_id) || { qty: 0, revenue: 0, costedRevenue: 0, cost: 0 };
             salesByProductMap.set(item.product_id, {
                 qty: prev.qty + q,
                 revenue: prev.revenue + sub,
+                costedRevenue: prev.costedRevenue + (hasRealCost ? sub : 0),
                 cost: prev.cost + itemCost
             });
         });
 
         const allProductsList = products
             .map(p => {
-                const sales = salesByProductMap.get(p.id) || { qty: 0, revenue: 0, cost: 0 };
+                const sales = salesByProductMap.get(p.id) || { qty: 0, revenue: 0, costedRevenue: 0, cost: 0 };
                 const soldQty = sales.qty;
                 const totalRevenue = Math.round(sales.revenue);
                 const totalCost = Math.round(sales.cost);
-                const totalProfit = Math.round(sales.revenue - sales.cost);
+                const totalProfit = Math.round(sales.costedRevenue - sales.cost);
 
-                const avgUnitCost = soldQty > 0 ? Math.round(sales.cost / soldQty) : (costMap.get(p.id) || 0);
+                const avgUnitCost = soldQty > 0 && sales.cost > 0 ? Math.round(sales.cost / soldQty) : (costMap.get(p.id) || 0);
                 const avgUnitPrice = soldQty > 0 ? Math.round(sales.revenue / soldQty) : (priceMap.get(p.id) || 0);
                 const matrixCost = avgUnitCost;
                 const basePrice = avgUnitPrice;
 
-                const spreadPct = sales.revenue > 0
-                    ? Number((((sales.revenue - sales.cost) / sales.revenue) * 100).toFixed(1))
+                const spreadPct: number | null = sales.costedRevenue > 0
+                    ? Number((((sales.costedRevenue - sales.cost) / sales.costedRevenue) * 100).toFixed(1))
                     : (basePrice > 0 && matrixCost > 0
                         ? Number((((basePrice - matrixCost) / basePrice) * 100).toFixed(1))
-                        : 22);
+                        : null);
 
                 return {
                     id: p.id,
@@ -1236,7 +1247,7 @@ export default function StrategyControlTower() {
                     if (b.totalRevenue !== a.totalRevenue) return b.totalRevenue - a.totalRevenue;
                     return b.soldQty - a.soldQty;
                 }
-                return b.spreadPct - a.spreadPct;
+                return (b.spreadPct ?? -Infinity) - (a.spreadPct ?? -Infinity);
             })
             .slice(0, 20);
 
@@ -1254,7 +1265,7 @@ export default function StrategyControlTower() {
                     if (b.totalRevenue !== a.totalRevenue) return b.totalRevenue - a.totalRevenue;
                     return b.soldQty - a.soldQty;
                 }
-                return b.spreadPct - a.spreadPct;
+                return (b.spreadPct ?? -Infinity) - (a.spreadPct ?? -Infinity);
             })
             .slice(0, 20);
 
@@ -1445,7 +1456,7 @@ export default function StrategyControlTower() {
                     'Precio Venta Base ($)': p.basePrice,
                     'Facturación Total ($)': p.totalRevenue,
                     'Rentabilidad Valor Total ($)': p.totalProfit,
-                    'Margen Rentabilidad (%)': p.spreadPct
+                    'Margen Rentabilidad (%)': p.spreadPct !== null ? p.spreadPct : '—'
                 }));
                 const ws = XLSX.utils.json_to_sheet(procData);
                 XLSX.utils.book_append_sheet(wb, ws, 'Matriz_Rentabilidad_Top20');
@@ -1632,7 +1643,7 @@ export default function StrategyControlTower() {
                         />
                         <AreaKPICard
                             title="Margen Bruto Real"
-                            value={`${commercialMetrics.marginPct}%`}
+                            value={commercialMetrics.marginPct !== null ? `${commercialMetrics.marginPct}%` : '—'}
                             subtitle={`Utilidad Bruta Proyectada: ${formatMoney(commercialMetrics.grossProfit)}`}
                             icon={<TrendingUp size={20} color={THEME.colors.primary} />}
                             badgeText="Meta: >20%"
@@ -2635,13 +2646,13 @@ export default function StrategyControlTower() {
                                                         fontSize: '0.72rem',
                                                         padding: '2px 8px',
                                                         borderRadius: '6px',
-                                                        backgroundColor: c.marginPct >= 25 ? '#DCFCE7' : (c.marginPct >= 15 ? '#FEF3C7' : '#FEE2E2'),
-                                                        color: c.marginPct >= 25 ? '#15803D' : (c.marginPct >= 15 ? '#B45309' : '#B91C1C'),
+                                                        backgroundColor: c.marginPct === null ? '#F1F5F9' : c.marginPct >= 25 ? '#DCFCE7' : (c.marginPct >= 15 ? '#FEF3C7' : '#FEE2E2'),
+                                                        color: c.marginPct === null ? '#64748B' : c.marginPct >= 25 ? '#15803D' : (c.marginPct >= 15 ? '#B45309' : '#B91C1C'),
                                                         display: 'inline-flex',
                                                         alignItems: 'center',
                                                         gap: '2px'
                                                     }}>
-                                                        {c.marginPct.toFixed(1)}%
+                                                        {c.marginPct !== null ? `${c.marginPct.toFixed(1)}%` : '—'}
                                                     </span>
                                                 </td>
                                                 <td style={{ padding: '0.65rem 0.5rem', textAlign: 'center' }}>
@@ -2699,7 +2710,7 @@ export default function StrategyControlTower() {
                         />
                         <AreaKPICard
                             title="Margen Promedio Real"
-                            value={`${commercialMetrics.marginPct}%`}
+                            value={commercialMetrics.marginPct !== null ? `${commercialMetrics.marginPct}%` : '—'}
                             subtitle={`Sobre ${procurementMetrics.totalMatrixSkus} productos en matriz de costos`}
                             icon={<TrendingUp size={20} color="#0D7A57" />}
                             badgeText="Consolidado"
@@ -3174,9 +3185,9 @@ export default function StrategyControlTower() {
                                     ) : (
                                         filteredAndSortedMatrixList.map((p, idx) => {
                                             const isPositiveProfit = p.totalProfit >= 0;
-                                            const marginBadgeBg = p.spreadPct >= 20 ? '#ECFDF5' : p.spreadPct >= 10 ? '#FFFBEB' : '#FEF2F2';
-                                            const marginBadgeColor = p.spreadPct >= 20 ? '#065F46' : p.spreadPct >= 10 ? '#92400E' : '#DC2626';
-                                            const marginBadgeBorder = p.spreadPct >= 20 ? '#A7F3D0' : p.spreadPct >= 10 ? '#FDE68A' : '#FECACA';
+                                            const marginBadgeBg = p.spreadPct === null ? '#F1F5F9' : p.spreadPct >= 20 ? '#ECFDF5' : p.spreadPct >= 10 ? '#FFFBEB' : '#FEF2F2';
+                                            const marginBadgeColor = p.spreadPct === null ? '#64748B' : p.spreadPct >= 20 ? '#065F46' : p.spreadPct >= 10 ? '#92400E' : '#DC2626';
+                                            const marginBadgeBorder = p.spreadPct === null ? '#E2E8F0' : p.spreadPct >= 20 ? '#A7F3D0' : p.spreadPct >= 10 ? '#FDE68A' : '#FECACA';
 
                                             return (
                                                 <tr
@@ -3237,7 +3248,7 @@ export default function StrategyControlTower() {
                                                             color: marginBadgeColor,
                                                             border: `1px solid ${marginBadgeBorder}`
                                                         }}>
-                                                            {p.spreadPct}%
+                                                            {p.spreadPct !== null ? `${p.spreadPct}%` : '—'}
                                                         </span>
                                                     </td>
                                                 </tr>
@@ -3904,11 +3915,11 @@ function BIProductParetoRanking({ products, sortBy = 'volume' }: { products: any
                                     fontWeight: '850',
                                     padding: '1px 6px',
                                     borderRadius: '4px',
-                                    backgroundColor: p.marginPct >= 20 ? '#ECFDF5' : p.marginPct >= 10 ? '#FFFBEB' : '#FEF2F2',
-                                    color: p.marginPct >= 20 ? '#065F46' : p.marginPct >= 10 ? '#92400E' : '#DC2626',
-                                    border: `1px solid ${p.marginPct >= 20 ? '#A7F3D0' : p.marginPct >= 10 ? '#FDE68A' : '#FECACA'}`
+                                    backgroundColor: p.marginPct === null ? '#F1F5F9' : p.marginPct >= 20 ? '#ECFDF5' : p.marginPct >= 10 ? '#FFFBEB' : '#FEF2F2',
+                                    color: p.marginPct === null ? '#64748B' : p.marginPct >= 20 ? '#065F46' : p.marginPct >= 10 ? '#92400E' : '#DC2626',
+                                    border: `1px solid ${p.marginPct === null ? '#E2E8F0' : p.marginPct >= 20 ? '#A7F3D0' : p.marginPct >= 10 ? '#FDE68A' : '#FECACA'}`
                                 }}>
-                                    {p.marginPct}%
+                                    {p.marginPct !== null ? `${p.marginPct}%` : '—'}
                                 </span>
                             </div>
                         </div>

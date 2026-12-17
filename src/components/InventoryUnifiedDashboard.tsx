@@ -716,7 +716,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
             });
         });
 
-        if (totalItems === 0) return 96.8; // Baseline historical standard
+        if (totalItems === 0) return null;
         return (matchedItems / totalItems) * 100;
     }, [tasks, filteredProductIds]);
 
@@ -725,7 +725,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
         // Average daily exits
         const daysInPeriod = timeRange === 'today' ? 1 : timeRange === '7d' ? 7 : timeRange === '15d' ? 15 : 30;
         const dailyBurnRate = massBalance.exitKg / daysInPeriod;
-        if (dailyBurnRate <= 0) return 2.4; // standard healthy turnover
+        if (dailyBurnRate <= 0) return null;
         return Math.min(30, totalPhysicalStockQty / dailyBurnRate);
     }, [massBalance.exitKg, totalPhysicalStockQty, timeRange]);
 
@@ -1632,8 +1632,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 <div style={{ marginTop: '3px' }}>
                                     <span style={{
                                         fontWeight: '800',
-                                        color: daysOnHand > 4 ? '#92400E' : THEME.colors.primary,
-                                        backgroundColor: daysOnHand > 4 ? '#FEF3C7' : THEME.colors.primaryLight,
+                                        color: daysOnHand === null ? THEME.colors.textSecondary : daysOnHand > 4 ? '#92400E' : THEME.colors.primary,
+                                        backgroundColor: daysOnHand === null ? '#F1F5F9' : daysOnHand > 4 ? '#FEF3C7' : THEME.colors.primaryLight,
                                         padding: '1px 5px',
                                         borderRadius: THEME.radius.sm,
                                         fontSize: '0.62rem',
@@ -1643,18 +1643,18 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                         whiteSpace: 'nowrap',
                                         fontFamily: THEME.typography.fontFamilySecondary
                                     }}>
-                                        {daysOnHand > 4 ? 'Seguimiento' : 'Saludable'}
+                                        {daysOnHand === null ? 'Sin salidas' : daysOnHand > 4 ? 'Seguimiento' : 'Saludable'}
                                     </span>
                                 </div>
                             </div>
-                            <div style={{ width: '24px', height: '24px', borderRadius: THEME.radius.sm, backgroundColor: daysOnHand > 4 ? '#FEF3C7' : THEME.colors.primaryLight, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                                <Clock size={16} color={daysOnHand > 4 ? '#D97706' : THEME.colors.primary} />
+                            <div style={{ width: '24px', height: '24px', borderRadius: THEME.radius.sm, backgroundColor: daysOnHand === null ? '#F1F5F9' : daysOnHand > 4 ? '#FEF3C7' : THEME.colors.primaryLight, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                <Clock size={16} color={daysOnHand === null ? THEME.colors.textSecondary : daysOnHand > 4 ? '#D97706' : THEME.colors.primary} />
                             </div>
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px', margin: '0.3rem 0 0 0', whiteSpace: 'nowrap', lineHeight: 1.15 }}>
                             <span style={{ fontSize: '1.3rem', fontWeight: '900', color: THEME.colors.textMain, letterSpacing: '-0.02em', fontFamily: THEME.typography.fontFamilyMain }}>
-                                {loading ? '...' : formatNumber(daysOnHand, 1)}
+                                {loading ? '...' : daysOnHand === null ? '—' : formatNumber(daysOnHand, 1)}
                             </span>
                             <span style={{ fontSize: '0.8rem', fontWeight: '800', color: THEME.colors.textSecondary, fontFamily: THEME.typography.fontFamilyMain }}>
                                 Días Cobertura
@@ -1665,8 +1665,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                             <span style={{ color: THEME.colors.textSecondary, fontWeight: '600', fontFamily: THEME.typography.fontFamilySecondary, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 Velocidad
                             </span>
-                            <strong style={{ color: daysOnHand > 4 ? '#92400E' : THEME.colors.primary, fontWeight: '800', fontFamily: THEME.typography.fontFamilyMain, flexShrink: 0, marginLeft: '4px' }}>
-                                {daysOnHand > 4 ? 'Seguimiento' : 'Óptima'}
+                            <strong style={{ color: daysOnHand === null ? THEME.colors.textSecondary : daysOnHand > 4 ? '#92400E' : THEME.colors.primary, fontWeight: '800', fontFamily: THEME.typography.fontFamilyMain, flexShrink: 0, marginLeft: '4px' }}>
+                                {daysOnHand === null ? 'Sin salidas' : daysOnHand > 4 ? 'Seguimiento' : 'Óptima'}
                             </strong>
                         </div>
                     </div>
@@ -1681,8 +1681,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 <div style={{ marginTop: '3px' }}>
                                     <span style={{
                                         fontWeight: '800',
-                                        color: iraAccuracy >= 98 ? THEME.colors.primary : '#D97706',
-                                        backgroundColor: iraAccuracy >= 98 ? THEME.colors.primaryLight : '#FEF3C7',
+                                        color: iraAccuracy === null ? THEME.colors.textSecondary : iraAccuracy >= 98 ? THEME.colors.primary : '#D97706',
+                                        backgroundColor: iraAccuracy === null ? '#F1F5F9' : iraAccuracy >= 98 ? THEME.colors.primaryLight : '#FEF3C7',
                                         padding: '1px 5px',
                                         borderRadius: THEME.radius.sm,
                                         fontSize: '0.62rem',
@@ -1692,7 +1692,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                         whiteSpace: 'nowrap',
                                         fontFamily: THEME.typography.fontFamilySecondary
                                     }}>
-                                        Auditoría Cíclica
+                                        {iraAccuracy === null ? 'Sin auditorías' : 'Auditoría Cíclica'}
                                     </span>
                                 </div>
                             </div>
@@ -1702,8 +1702,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                         </div>
 
                         <div style={{ display: 'flex', alignItems: 'baseline', gap: '4px', margin: '0.3rem 0 0 0', whiteSpace: 'nowrap', lineHeight: 1.15 }}>
-                            <span style={{ fontSize: '1.3rem', fontWeight: '900', color: iraAccuracy >= 98 ? THEME.colors.primary : '#D97706', letterSpacing: '-0.02em', fontFamily: THEME.typography.fontFamilyMain }}>
-                                {loading ? '...' : `${formatNumber(iraAccuracy, 1)}%`}
+                            <span style={{ fontSize: '1.3rem', fontWeight: '900', color: iraAccuracy === null ? THEME.colors.textSecondary : iraAccuracy >= 98 ? THEME.colors.primary : '#D97706', letterSpacing: '-0.02em', fontFamily: THEME.typography.fontFamilyMain }}>
+                                {loading ? '...' : iraAccuracy === null ? '—' : `${formatNumber(iraAccuracy, 1)}%`}
                             </span>
                             <span style={{ fontSize: '0.8rem', fontWeight: '800', color: THEME.colors.textSecondary, fontFamily: THEME.typography.fontFamilyMain }}>
                                 Confiabilidad

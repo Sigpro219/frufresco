@@ -58,7 +58,7 @@ export default function RootCauseAnalysisDashboardPage() {
 
             setPqrs(pqrData || []);
             setReturns(retData || []);
-            setOrdersCount(ordCount || 100); // fallback if empty
+            setOrdersCount(ordCount || 0);
         } catch (err) {
             console.error('Error loading RCA metrics:', err);
         } finally {
@@ -105,19 +105,12 @@ export default function RootCauseAnalysisDashboardPage() {
     // 1. FTR / OTIF (% First Time Right)
     const ftrRate = totalDelivered > 0 
         ? ((totalDelivered - totalPqrsCount) / totalDelivered) * 100 
-        : 100;
+        : null;
 
     // 2. Cost of Quality (CoQ)
     const costOfQuality = useMemo(() => {
-        let total = 0;
-        filteredReturns.forEach(r => {
-            const unitPrice = 3500; // estimated average unit price if itemData not loaded
-            total += Number(r.quantity_returned || 0) * unitPrice;
-        });
-        // Add estimated freight cost per complaint ($25.000 COP)
-        total += totalPqrsCount * 25000;
-        return total;
-    }, [filteredReturns, totalPqrsCount]);
+        return filteredReturns.reduce((sum, r) => sum + Number(r.calculated_amount || 0), 0);
+    }, [filteredReturns]);
 
     // 3. Commercial Mounting Error Rate (% Order Entry Errors)
     const commercialMountingErrors = useMemo(() => {
@@ -143,7 +136,7 @@ export default function RootCauseAnalysisDashboardPage() {
     // 5. Average Resolution Lead Time (MTTR in Hours)
     const avgLeadTimeHours = useMemo(() => {
         const resolved = parsedPqrs.filter(p => p.resolved_at && p.created_at);
-        if (resolved.length === 0) return 1.4; // standard benchmark
+        if (resolved.length === 0) return null;
         const sumHours = resolved.reduce((acc, p) => {
             const diffMs = new Date(p.resolved_at).getTime() - new Date(p.created_at).getTime();
             return acc + (diffMs / 3600000);
@@ -202,7 +195,11 @@ export default function RootCauseAnalysisDashboardPage() {
             const resp = p.rca.responsible;
             if (counts[resp]) {
                 counts[resp].count += 1;
-                counts[resp].cost += 45000; // estimated average cost impact per PQR
+                const imputed = (p.rca.imputedEntities || []).reduce(
+                    (s: number, e: any) => s + (Number(e.deductionAmount) || 0),
+                    0
+                );
+                counts[resp].cost += imputed;
             }
         });
 
@@ -254,7 +251,9 @@ export default function RootCauseAnalysisDashboardPage() {
     }, [parsedPqrs]);
 
     // Semáforo FTR Badge Style
-    const ftrBadgeStyle = ftrRate >= 98 
+    const ftrBadgeStyle = ftrRate === null
+        ? { color: '#475569', backgroundColor: '#F1F5F9', border: '1px solid #E2E8F0' }
+        : ftrRate >= 98 
         ? { color: '#065F46', backgroundColor: '#D1FAE5', border: '1px solid #A7F3D0' }
         : ftrRate >= 95 
         ? { color: '#92400E', backgroundColor: '#FEF3C7', border: '1px solid #FDE68A' }
@@ -433,8 +432,8 @@ export default function RootCauseAnalysisDashboardPage() {
                                     />
                                 </div>
                                 <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-                                    <span style={{ fontSize: '2rem', fontWeight: '900', color: '#0F172A', fontFamily: 'monospace', letterSpacing: '-0.03em' }}>
-                                        {ftrRate.toFixed(1)}%
+                                    <span style={{ fontSize: '2rem', fontWeight: '900', color: ftrRate !== null ? '#0F172A' : '#64748B', fontFamily: 'monospace', letterSpacing: '-0.03em' }}>
+                                        {ftrRate !== null ? `${ftrRate.toFixed(1)}%` : '—'}
                                     </span>
                                 </div>
                                 <div style={{ marginTop: '0.5rem' }}>
@@ -445,7 +444,7 @@ export default function RootCauseAnalysisDashboardPage() {
                                         borderRadius: '9999px', 
                                         ...ftrBadgeStyle 
                                     }}>
-                                        {ftrRate >= 98 ? 'Excelente (>98%)' : ftrRate >= 95 ? 'Atención (95-98%)' : 'Crítico (<95%)'}
+                                        {ftrRate === null ? 'Sin entregas en el período' : ftrRate >= 98 ? 'Excelente (>98%)' : ftrRate >= 95 ? 'Atención (95-98%)' : 'Crítico (<95%)'}
                                     </span>
                                 </div>
                             </div>
@@ -583,8 +582,8 @@ export default function RootCauseAnalysisDashboardPage() {
                                     />
                                 </div>
                                 <div style={{ marginTop: '0.5rem', display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-                                    <span style={{ fontSize: '2rem', fontWeight: '900', color: '#0F172A', fontFamily: 'monospace', letterSpacing: '-0.03em' }}>
-                                        {avgLeadTimeHours.toFixed(1)}h
+                                    <span style={{ fontSize: '2rem', fontWeight: '900', color: avgLeadTimeHours !== null ? '#0F172A' : '#64748B', fontFamily: 'monospace', letterSpacing: '-0.03em' }}>
+                                        {avgLeadTimeHours !== null ? `${avgLeadTimeHours.toFixed(1)}h` : '—'}
                                     </span>
                                 </div>
                                 <div style={{ marginTop: '0.5rem', fontSize: '0.72rem', color: '#065F46', fontWeight: '700', display: 'flex', alignItems: 'center', gap: '4px' }}>

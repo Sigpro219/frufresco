@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { supabase } from '@/lib/supabase';
+import { addBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { 
   X, 
   Send, 
@@ -87,126 +88,75 @@ export default function WeeklyMarketBulletinModal({
   const [dispatchError, setDispatchError] = useState<string | null>(null);
   const [dispatchSuccessData, setDispatchSuccessData] = useState<{ clientsCount: number; emailsCount: number; weekLabel: string } | null>(null);
 
-  // Form Header State
-  const [weekLabel, setWeekLabel] = useState('Semana 40 (01 al 07 de Octubre, 2026)');
+  // Form Header State (Semana calculada en America/Bogota)
+  const [weekLabel, setWeekLabel] = useState(() => {
+    const todayStr = getBogotaDateString();
+    const todayDate = parseBogotaDate(todayStr);
+    const dayOfWeek = todayDate.getUTCDay(); // 0=Dom .. 6=Sab
+    const diffToMon = dayOfWeek === 0 ? -6 : 1 - dayOfWeek;
+    const monStr = addBogotaDays(todayStr, diffToMon);
+    const sunStr = addBogotaDays(monStr, 6);
+    return `Ciclo (${formatBogotaDate(parseBogotaDate(monStr), { day: '2-digit', month: 'short' })} al ${formatBogotaDate(parseBogotaDate(sunStr), { day: '2-digit', month: 'short', year: 'numeric' })})`;
+  });
   const [responsibleName, setResponsibleName] = useState(currentUser.name || 'German Higuera');
   const [bulletinNotes, setBulletinNotes] = useState('Precios y alternativas válidas para pedidos programados durante el ciclo corriente. Sujeto a disponibilidad de cosecha en plaza.');
   const [confirmedAuth, setConfirmedAuth] = useState(false);
 
-  // Step 1: Products State
-  const [harvestItems, setHarvestItems] = useState<HarvestItemWithToggle[]>([
-    {
-      id: 'h1',
-      name: 'Mango Tommy Especial',
-      unit: 'Kg',
-      suggested_price: 3200,
-      origin: 'Cundinamarca / Tolima',
-      trend: 'down',
-      culinary_note: 'Excelente dulzor y textura para jugos, ensaladas de frutas y salsas agridulces.',
-      checked: true
-    },
-    {
-      id: 'h2',
-      name: 'Mandarina Arrayana Seleccionada',
-      unit: 'Kg',
-      suggested_price: 2800,
-      origin: 'Santander / Boyacá',
-      trend: 'down',
-      culinary_note: 'Alta rotación y fácil pelado para barras de desayuno y repostería.',
-      checked: true
-    },
-    {
-      id: 'h3',
-      name: 'Calabacín Verde Zucchini',
-      unit: 'Kg',
-      suggested_price: 1900,
-      origin: 'Sabana de Bogotá',
-      trend: 'down',
-      culinary_note: 'Gran rendimiento para salteados wok, cremas y guarniciones institucionales.',
-      checked: true
-    },
-    {
-      id: 'h4',
-      name: 'Limón Tahití Extra',
-      unit: 'Kg',
-      suggested_price: 2400,
-      origin: 'Santander',
-      trend: 'down',
-      culinary_note: 'Excelente contenido de jugo y acidez balanceada para cocina caliente y barra.',
-      checked: true
-    }
-  ]);
+  // Step 1: Products State (cero datos quemados; editable o desde props/BD)
+  const [harvestItems, setHarvestItems] = useState<HarvestItemWithToggle[]>(() =>
+    (initialHarvestItems || []).map(h => ({ ...h, checked: true }))
+  );
 
-  const [scarcityItems, setScarcityItems] = useState<ScarcityItemWithToggle[]>([
-    {
-      id: 's1',
-      name: 'Cebolla Cabezona Roja / Morada',
-      unit: 'Kg',
-      reason: 'Baja oferta temporal por exceso de lluvias en zonas de cultivo de Nariño y Boyacá.',
+  const [scarcityItems, setScarcityItems] = useState<ScarcityItemWithToggle[]>(() =>
+    (initialScarcityItems || []).map(s => ({
+      ...s,
       checked: true,
-      substitutes: [
-        {
-          name: 'Cebolla Puerro / Chalota Nacional',
-          unit: 'Kg',
-          ratio_description: 'Equivalencia 1:1 en bases y sofritos',
-          price_comparison: '$3.400/kg vs $6.200/kg',
-          checked: true
-        },
-        {
-          name: 'Cebolla Cabezona Blanca Limpia',
-          unit: 'Kg',
-          ratio_description: 'Opción económica de cocción',
-          price_comparison: '$2.100/kg vs $6.200/kg',
-          checked: true
-        }
-      ]
-    },
-    {
-      id: 's2',
-      name: 'Papa Pastusa Gruesa Especial',
-      unit: 'Kg',
-      reason: 'Transición de ciclo de cosechas en el Altiplano Cundiboyacense (alza de plaza).',
-      checked: true,
-      substitutes: [
-        {
-          name: 'Papa R-12 / Diacol Capiro Seleccionada',
-          unit: 'Kg',
-          ratio_description: 'Comportamiento superior en fritura y horneado',
-          price_comparison: '$2.300/kg vs $3.800/kg',
-          checked: true
-        },
-        {
-          name: 'Papa Sabanera Lavada',
-          unit: 'Kg',
-          ratio_description: 'Firmeza ideal para cocción y ensaladas frías',
-          price_comparison: '$2.700/kg vs $3.800/kg',
-          checked: true
-        }
-      ]
-    },
-    {
-      id: 's3',
-      name: 'Cilantro de Castilla Especial',
-      unit: 'Atado 500g',
-      reason: 'Afectación foliar temporal por heladas matutinas en la Sabana.',
-      checked: true,
-      substitutes: [
-        {
-          name: 'Perejil Crespo / Liso Fresco',
-          unit: 'Atado 500g',
-          ratio_description: 'Aporte aromático y frescura en marinadas y decoración',
-          price_comparison: '$1.600/atado',
-          checked: true
-        }
-      ]
-    }
-  ]);
+      substitutes: (s.substitutes || []).map(sub => ({ ...sub, checked: true }))
+    }))
+  );
 
   // Step 2: Clients Segmentation State
   const [clientSegmentation, setClientSegmentation] = useState<ClientSegmentationItem[]>([]);
   const [excludedClientsCount, setExcludedClientsCount] = useState(0);
   const [searchFilter, setSearchFilter] = useState('');
-  const [previewClientName, setPreviewClientName] = useState('Restaurante Fogón & Cava S.A.S.');
+  const [previewClientName, setPreviewClientName] = useState('');
+
+  // Load real scarcity locks from app_settings if initialScarcityItems not provided
+  useEffect(() => {
+    if (!isOpen || (initialScarcityItems && initialScarcityItems.length > 0)) return;
+    let cancelled = false;
+    async function loadRealScarcity() {
+      try {
+        const [{ data: setting }, { data: prods }] = await Promise.all([
+          supabase.from('app_settings').select('value').eq('key', 'scarcity_locked_skus').maybeSingle(),
+          supabase.from('products').select('id, name, unit_of_measure').eq('is_active', true)
+        ]);
+        if (cancelled || !setting?.value) return;
+        const parsed = typeof setting.value === 'string' ? JSON.parse(setting.value) : setting.value;
+        if (!parsed || typeof parsed !== 'object') return;
+        const prodDict = new Map<string, any>();
+        (prods || []).forEach((p: any) => prodDict.set(p.id, p));
+        const realItems: ScarcityItemWithToggle[] = Object.entries(parsed)
+          .filter(([, meta]) => Boolean(meta))
+          .map(([pid, meta]: [string, any]) => {
+            const p = prodDict.get(pid);
+            return {
+              id: pid,
+              name: p?.name || meta?.name || 'Producto bloqueado',
+              unit: p?.unit_of_measure || meta?.unit || 'Kg',
+              reason: typeof meta?.reason === 'string' && meta.reason ? meta.reason : 'Bloqueo de escasez activo en matriz.',
+              checked: true,
+              substitutes: []
+            };
+          });
+        if (!cancelled) setScarcityItems(realItems);
+      } catch (e) {
+        console.warn('[WeeklyMarketBulletin] Error loading scarcity_locked_skus:', e);
+      }
+    }
+    loadRealScarcity();
+    return () => { cancelled = true; };
+  }, [isOpen, initialScarcityItems]);
 
   // Load clients and calculate real consumption on opening or step transition
   useEffect(() => {
@@ -239,14 +189,14 @@ export default function WeeklyMarketBulletinModal({
 
         const { data: recentOrders } = await supabase
           .from('orders')
-          .select('id, customer_id, created_at')
+          .select('id, profile_id, created_at')
           .gte('created_at', sixtyDaysAgo.toISOString())
           .neq('status', 'cancelled');
 
         const orderIds = (recentOrders || []).map(o => o.id);
         const orderToCustomerMap = new Map<string, string>();
         (recentOrders || []).forEach(o => {
-          if (o.customer_id) orderToCustomerMap.set(o.id, o.customer_id);
+          if (o.profile_id) orderToCustomerMap.set(o.id, o.profile_id);
         });
 
         // 4. Fetch order items for recent orders
@@ -254,15 +204,16 @@ export default function WeeklyMarketBulletinModal({
         if (orderIds.length > 0) {
           const { data: orderItems } = await supabase
             .from('order_items')
-            .select('order_id, product_id, nickname')
+            .select('order_id, product_id, selected_options')
             .in('order_id', orderIds.slice(0, 200));
 
-          (orderItems || []).forEach(item => {
+          (orderItems || []).forEach((item: any) => {
             const customerId = orderToCustomerMap.get(item.order_id);
             if (!customerId) return;
             if (!consumptionMap.has(customerId)) consumptionMap.set(customerId, new Set());
 
-            const productName = (item.product_id && productMap.get(item.product_id)) || item.nickname || '';
+            const optNickname = typeof item.selected_options?.nickname === 'string' ? item.selected_options.nickname : '';
+            const productName = (item.product_id && productMap.get(item.product_id)) || optNickname || '';
             if (productName) {
               consumptionMap.get(customerId)?.add(productName);
             }
@@ -349,53 +300,9 @@ export default function WeeklyMarketBulletinModal({
           }
         });
 
-        // Fallback default sample clients if DB has few records
-        if (eligible.length === 0) {
-          eligible.push(
-            {
-              id: 'c-1',
-              name: 'Restaurante Fogón & Cava S.A.S. (Matriz)',
-              email: 'compras@fogon-cava.com',
-              is_corporate_parent: true,
-              consumed_products: ['Papa Pastusa Gruesa', 'Cebolla Roja', 'Mango Tommy'],
-              has_active_agreement: true,
-              checked: true
-            },
-            {
-              id: 'c-2',
-              name: 'Cadena Restaurantes Wok Bogotá (Matriz)',
-              email: 'economato@wokcolombia.com',
-              is_corporate_parent: true,
-              consumed_products: ['Calabacín Verde', 'Cebolla Roja', 'Limón Tahití'],
-              has_active_agreement: true,
-              checked: true
-            },
-            {
-              id: 'c-3',
-              name: 'Club El Nogal Corporativo',
-              email: 'compras@clubelnogal.com',
-              is_corporate_parent: false,
-              consumed_products: ['Papa Pastusa', 'Cilantro Castilla', 'Mandarina'],
-              has_active_agreement: true,
-              checked: true
-            },
-            {
-              id: 'c-4',
-              name: 'Hotel Grand Hyatt Bogotá',
-              email: 'chef.ejecutivo@hyatt.com',
-              is_corporate_parent: false,
-              consumed_products: ['Mango Tommy', 'Limón Tahití', 'Calabacín Verde'],
-              has_active_agreement: true,
-              checked: true
-            }
-          );
-        }
-
         setClientSegmentation(eligible);
         setExcludedClientsCount(excluded);
-        if (eligible.length > 0) {
-          setPreviewClientName(eligible[0].name);
-        }
+        setPreviewClientName(eligible.length > 0 ? eligible[0].name : 'Sin clientes elegibles');
 
       } catch (err: any) {
         console.error('[WeeklyMarketBulletin] Error loading segmented clients:', err);

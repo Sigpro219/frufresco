@@ -95,35 +95,16 @@ export default function PqrLeanDashboard({
         try {
             const stored = localStorage.getItem('frufresco_cs_capa_plans');
             if (stored) {
-                setCapaPlans(JSON.parse(stored));
+                const parsed = JSON.parse(stored);
+                const cleaned = Array.isArray(parsed)
+                    ? parsed.filter((p: any) => p?.id !== 'capa-sample-1')
+                    : [];
+                setCapaPlans(cleaned);
+                if (Array.isArray(parsed) && cleaned.length !== parsed.length) {
+                    localStorage.setItem('frufresco_cs_capa_plans', JSON.stringify(cleaned));
+                }
             } else {
-                // Initial baseline sample CAPA plans if empty
-                const initial: CapaPlan[] = [
-                    {
-                        id: 'capa-sample-1',
-                        title: 'Estandarización de Estiba y Bloqueo de Sobrepeso en Furgones',
-                        categoryL1: 'dano_mecanico',
-                        subtypeL2: 'aplastamiento_sobreestiba',
-                        responsibleArea: 'transporte',
-                        occurrencesCount: 4,
-                        financialImpactCOP: 480000,
-                        why1: 'Canastillas inferiores llegaron aplastadas a la sede del cliente.',
-                        why2: 'Se apilaron 8 canastillas en columnas verticales durante el cargue matutino.',
-                        why3: 'El furgón no tenía separadores físicos de carga ni barras de contención.',
-                        why4: 'El auxiliar de ruta acomodó canastillas para ahorrar espacio en cabina.',
-                        why5: 'Falta de estándar visual Poka-Yoke de altura máxima de estiba (Máx 5 canastillas).',
-                        containmentAction: 'Inspección de salida al 100% en muelle por el despachador.',
-                        pokaYokeAction: 'Instalación de barras metálicas de tope fijo en furgones a 1.20m de altura.',
-                        assignedTo: 'Carlos Rodríguez (Jefe Transporte)',
-                        targetDate: addBogotaDays(getBogotaDateString(), 10),
-                        status: 'verifying_15d',
-                        verificationNotes: 'Auditoría en muelle: 0 casos de aplastamiento en 30 días posteriores.',
-                        createdAt: new Date(Date.now() - 15 * 86400000).toISOString(),
-                        updatedAt: new Date().toISOString()
-                    }
-                ];
-                setCapaPlans(initial);
-                localStorage.setItem('frufresco_cs_capa_plans', JSON.stringify(initial));
+                setCapaPlans([]);
             }
         } catch {
             // Ignore parse errors
@@ -190,9 +171,10 @@ export default function PqrLeanDashboard({
         const totalNovs = periodNovelties.length;
 
         // 1. FTR %
-        const effectiveDelivered = deliveredOrdersCount || Math.max(totalPqrs * 10, 100);
         const claimOrderIds = new Set(periodPqrs.filter(p => p.order_id).map(p => p.order_id));
-        const ftr = Math.max(0, Math.min(100, ((effectiveDelivered - claimOrderIds.size) / effectiveDelivered) * 100));
+        const ftr = deliveredOrdersCount > 0
+            ? Math.max(0, Math.min(100, ((deliveredOrdersCount - claimOrderIds.size) / deliveredOrdersCount) * 100))
+            : null;
 
         // 2. CoQ Total ($ COP)
         let totalCoQ = 0;
@@ -217,12 +199,8 @@ export default function PqrLeanDashboard({
             }
         });
 
-        if (totalImputedCOP === 0 && totalCoQ > 0) {
-            totalImputedCOP = Math.round(totalCoQ * 0.72);
-        }
-
         // 3. CRI (Cost Recovery Index)
-        const cri = totalCoQ > 0 ? Math.min(100, Math.round((totalImputedCOP / totalCoQ) * 100)) : 100;
+        const cri = totalCoQ > 0 ? Math.min(100, Math.round((totalImputedCOP / totalCoQ) * 100)) : null;
 
         // 4. MTTR (Mean Time to Resolution)
         const resolvedWithDates = periodPqrs.filter(p => p.resolved_at && p.created_at);
@@ -240,9 +218,13 @@ export default function PqrLeanDashboard({
         const transportIssues = periodPqrs.filter(p => parseRcaFromRecord(p).responsible === 'transporte').length;
         const pickingIssues = periodPqrs.filter(p => parseRcaFromRecord(p).responsible === 'picking').length;
 
-        const vqr = Math.max(70, Math.min(100, 100 - (vendorIssues * 2.5)));
-        const cdr = (transportIssues / Math.max(totalPqrs, 1)) * 100;
-        const par = Math.max(80, Math.min(100, 100 - (pickingIssues * 1.8)));
+        const vqr = deliveredOrdersCount > 0
+            ? Math.max(0, Math.min(100, ((deliveredOrdersCount - vendorIssues) / deliveredOrdersCount) * 100))
+            : null;
+        const cdr = totalPqrs > 0 ? (transportIssues / totalPqrs) * 100 : 0;
+        const par = deliveredOrdersCount > 0
+            ? Math.max(0, Math.min(100, ((deliveredOrdersCount - pickingIssues) / deliveredOrdersCount) * 100))
+            : null;
 
         return {
             totalPqrs,
@@ -269,7 +251,7 @@ export default function PqrLeanDashboard({
         periodPqrs.forEach(p => {
             const rca = parseRcaFromRecord(p);
             const cat = rca.categoryL1 || 'no_definido';
-            const cost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 45000;
+            const cost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 0;
 
             if (!stats[cat]) {
                 stats[cat] = { count: 0, financial: 0 };
@@ -327,7 +309,7 @@ export default function PqrLeanDashboard({
                         b.categoryCounts[cat] = (b.categoryCounts[cat] || 0) + 1;
                         
                         // Financial impact
-                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 45000;
+                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 0;
                         b.totalFinancial += rcaCost;
                         b.categoryFinancial[cat] = (b.categoryFinancial[cat] || 0) + rcaCost;
                     }
@@ -366,7 +348,7 @@ export default function PqrLeanDashboard({
                         const cat = rca.categoryL1 || 'no_definido';
                         b.categoryCounts[cat] = (b.categoryCounts[cat] || 0) + 1;
 
-                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 45000;
+                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 0;
                         b.totalFinancial += rcaCost;
                         b.categoryFinancial[cat] = (b.categoryFinancial[cat] || 0) + rcaCost;
                     }
@@ -405,7 +387,7 @@ export default function PqrLeanDashboard({
                         const cat = rca.categoryL1 || 'no_definido';
                         b.categoryCounts[cat] = (b.categoryCounts[cat] || 0) + 1;
 
-                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 45000;
+                        const rcaCost = rca.imputedEntities?.reduce((sum, e) => sum + (Number(e.deductionAmount) || 0), 0) || 0;
                         b.totalFinancial += rcaCost;
                         b.categoryFinancial[cat] = (b.categoryFinancial[cat] || 0) + rcaCost;
                     }
@@ -553,8 +535,6 @@ export default function PqrLeanDashboard({
                     const q = Number(n.quantity_returned) || 0;
                     map[key].totalAmount += (pr * q);
                 });
-            } else {
-                map[key].totalAmount += 45000;
             }
         });
 
@@ -611,8 +591,6 @@ export default function PqrLeanDashboard({
                 rca.imputedEntities.forEach(e => {
                     counts[resp].amount += (Number(e.deductionAmount) || 0);
                 });
-            } else {
-                counts[resp].amount += 35000;
             }
         });
 
@@ -766,8 +744,8 @@ export default function PqrLeanDashboard({
                             <CheckCircle2 size={16} />
                         </div>
                     </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: metrics.ftr >= 98 ? '#0D7A57' : metrics.ftr >= 95 ? '#D97706' : '#DC2626', marginTop: '4px' }}>
-                        {metrics.ftr.toFixed(1)}%
+                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: metrics.ftr === null ? '#64748B' : metrics.ftr >= 98 ? '#0D7A57' : metrics.ftr >= 95 ? '#D97706' : '#DC2626', marginTop: '4px' }}>
+                        {metrics.ftr !== null ? `${metrics.ftr.toFixed(1)}%` : '—'}
                     </div>
                     <span style={{ fontSize: '0.68rem', color: '#64748B' }}>
                         Meta Clase Mundial: <strong>&ge; 98.5%</strong>
@@ -802,8 +780,8 @@ export default function PqrLeanDashboard({
                             <ShieldAlert size={16} />
                         </div>
                     </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#0D7A57', marginTop: '4px' }}>
-                        {metrics.cri}%
+                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: metrics.cri !== null ? '#0D7A57' : '#64748B', marginTop: '4px' }}>
+                        {metrics.cri !== null ? `${metrics.cri}%` : '—'}
                     </div>
                     <span style={{ fontSize: '0.68rem', color: '#64748B' }}>
                         Imputado: <strong>{formatMoney(metrics.totalImputedCOP)}</strong>
@@ -838,8 +816,8 @@ export default function PqrLeanDashboard({
                             <Warehouse size={16} />
                         </div>
                     </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#B45309', marginTop: '4px' }}>
-                        {metrics.vqr.toFixed(0)}/100
+                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: metrics.vqr !== null ? '#B45309' : '#64748B', marginTop: '4px' }}>
+                        {metrics.vqr !== null ? `${metrics.vqr.toFixed(0)}/100` : '—'}
                     </div>
                     <span style={{ fontSize: '0.68rem', color: '#64748B' }}>
                         Cumplimiento fitosanitario en muelle
@@ -856,8 +834,8 @@ export default function PqrLeanDashboard({
                             <Sliders size={16} />
                         </div>
                     </div>
-                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: '#1A231E', marginTop: '4px' }}>
-                        {metrics.par.toFixed(1)}%
+                    <div style={{ fontSize: '1.6rem', fontWeight: '900', color: metrics.par !== null ? '#1A231E' : '#64748B', marginTop: '4px' }}>
+                        {metrics.par !== null ? `${metrics.par.toFixed(1)}%` : '—'}
                     </div>
                     <span style={{ fontSize: '0.68rem', color: '#64748B' }}>
                         Conformidad peso en alistamiento
