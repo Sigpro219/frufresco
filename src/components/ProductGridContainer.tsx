@@ -276,20 +276,35 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
     let rawProducts: Product[] = [];
     let fallbackCategoryName = '';
     
+    const normalizeStorefrontSearch = (v?: string | null) =>
+        String(v || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .toLowerCase();
+    const sanitizePostgrestTerm = (v: string) =>
+        v.replace(/[(),."\\]/g, ' ').replace(/\s+/g, ' ').trim();
+
     // Split the query by comma to allow multiple independent searches at once
     const searchQueries = q ? q.toLowerCase().split(',').map(s => s.trim()).filter(s => s.length > 0) : [];
+    const normalizedQueries = searchQueries.map(sq => normalizeStorefrontSearch(sq)).filter(Boolean);
     
     const memoryFiltered = productsWithNicknames.filter(p => {
         if (!matchesCategoryFilter(p)) return false;
-        if (searchQueries.length === 0) return true;
+        if (normalizedQueries.length === 0) return true;
         
-        // The product must match at least ONE of the comma-separated terms (OR logic)
-        return searchQueries.some(sq => 
-            p.name.toLowerCase().includes(sq) ||
-            (p.display_name && p.display_name.toLowerCase().includes(sq)) ||
-            (p.description && p.description.toLowerCase().includes(sq)) ||
-            (p.keywords && p.keywords.toLowerCase().includes(sq)) ||
-            (p.tags && p.tags.some(t => t.toLowerCase().includes(sq)))
+        // The product must match at least ONE of the comma-separated terms (OR logic, accent-insensitive)
+        const nameNorm = normalizeStorefrontSearch(p.name);
+        const displayNorm = normalizeStorefrontSearch(p.display_name);
+        const descNorm = normalizeStorefrontSearch(p.description);
+        const kwNorm = normalizeStorefrontSearch(p.keywords);
+        const tagsNorm = (p.tags || []).map(t => normalizeStorefrontSearch(t));
+
+        return normalizedQueries.some(sq => 
+            nameNorm.includes(sq) ||
+            displayNorm.includes(sq) ||
+            descNorm.includes(sq) ||
+            kwNorm.includes(sq) ||
+            tagsNorm.some(t => t.includes(sq))
         );
     });
 
@@ -297,58 +312,66 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
         const aiResult = await Promise.race([
             expandSearchQuery(q),
             new Promise((_, reject) => setTimeout(() => reject(new Error('AI Timeout')), 1800))
-        ]).catch(() => ({ terms: searchQueries, category: 'DE' })) as { terms: string[], category?: string };
+        ]).catch(() => ({ terms: searchQueries, category: undefined })) as { terms: string[], category?: string };
         
         const searchTerms = aiResult.terms.map(t => t.trim()).filter(t => t.length > 0);
         const suggestedCatCode = aiResult.category;
 
-        const orConditions: string[] = [];
+        const orSet = new Set<string>();
         
-        // Add all user-provided comma-separated terms
+        // Add all user-provided comma-separated terms (sanitized + accent-stripped variant)
         searchQueries.forEach(sq => {
-            orConditions.push(`name.ilike.%${sq}%`);
-            orConditions.push(`description.ilike.%${sq}%`);
-            orConditions.push(`display_name.ilike.%${sq}%`);
-            orConditions.push(`keywords.ilike.%${sq}%`);
+            const safeSq = sanitizePostgrestTerm(sq);
+            if (!safeSq) return;
+            orSet.add(`name.ilike.%${safeSq}%`);
+            orSet.add(`description.ilike.%${safeSq}%`);
+            orSet.add(`display_name.ilike.%${safeSq}%`);
+            orSet.add(`keywords.ilike.%${safeSq}%`);
+            const noAccentSq = normalizeStorefrontSearch(safeSq);
+            if (noAccentSq && noAccentSq !== safeSq) {
+                orSet.add(`name.ilike.%${noAccentSq}%`);
+                orSet.add(`display_name.ilike.%${noAccentSq}%`);
+            }
         });
 
-        // Process AI terms to ensure no commas sneak into the .or() query strings
-        // Comma inside an .or() value breaks the PostgREST parser unless wrapped in double quotes
+        // Process AI terms to ensure no PostgREST reserved chars sneak into the .or() query strings
         searchTerms.forEach(term => {
-            // Split any term by comma just in case the AI returned a comma-separated string as a single array item
             term.split(',').forEach(subTerm => {
-                const cleanTerm = subTerm.toLowerCase().trim();
+                const cleanTerm = sanitizePostgrestTerm(subTerm.toLowerCase());
                 if (cleanTerm && !searchQueries.includes(cleanTerm)) {
-                    orConditions.push(`name.ilike.%${cleanTerm}%`);
+                    orSet.add(`name.ilike.%${cleanTerm}%`);
                 }
             });
         });
 
+        const orConditions = Array.from(orSet);
         let dbProducts: any[] = [];
         let dbErr: any = null;
 
-        const resSearch = await serverSupabase
-            .from('products')
-            .select('*, pricing_model_prices(price)')
-            .eq('is_active', true)
-            .eq('show_on_web', true)
-            .eq('pricing_model_prices.model_id', pricingModelId)
-            .or(orConditions.join(','))
-            .limit(100);
-
-        if (resSearch.error) {
-            console.error("Search query failed, running fallback:", resSearch.error.message);
-            const resFallback = await serverSupabase
+        if (orConditions.length > 0) {
+            const resSearch = await serverSupabase
                 .from('products')
-                .select('*')
+                .select('*, pricing_model_prices(price)')
                 .eq('is_active', true)
                 .eq('show_on_web', true)
+                .eq('pricing_model_prices.model_id', pricingModelId)
                 .or(orConditions.join(','))
                 .limit(100);
-            dbProducts = resFallback.data || [];
-            dbErr = resFallback.error;
-        } else {
-            dbProducts = resSearch.data || [];
+
+            if (resSearch.error) {
+                console.error("Search query failed, running fallback:", resSearch.error.message);
+                const resFallback = await serverSupabase
+                    .from('products')
+                    .select('*')
+                    .eq('is_active', true)
+                    .eq('show_on_web', true)
+                    .or(orConditions.join(','))
+                    .limit(100);
+                dbProducts = resFallback.data || [];
+                dbErr = resFallback.error;
+            } else {
+                dbProducts = resSearch.data || [];
+            }
         }
 
         console.log("DEBUG SEARCH:", { q, searchQueries, searchTerms, orConditionsLen: orConditions.length, dbErr: dbErr?.message, dbCount: dbProducts?.length });
@@ -356,7 +379,7 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
         const dbProductsWithPrices = filterEligible(applyCommercialPrices(dbProducts || []));
         const foundProducts = applyNicknames(dbProductsWithPrices).filter(matchesCategoryFilter);
 
-        if (foundProducts.length === 0 && suggestedCatCode && (suggestedCatCode !== 'CP' || frioganMode === 'LIVE')) {
+        if (memoryFiltered.length === 0 && foundProducts.length === 0 && suggestedCatCode && (suggestedCatCode !== 'CP' || frioganMode === 'LIVE')) {
             let catProducts: any[] = [];
             const resCat = await serverSupabase
                 .from('products')

@@ -517,7 +517,7 @@ describe('Tier 1 & Tier 2: Multimodal Engines & Ancillary AI Endpoints', () => {
       assert.deepEqual(res2.terms, ['  x ']);
     });
 
-    it('6.6 AI Search: should return default fallback category "DE" on network failure', async () => {
+    it('6.6 AI Search: should return undefined category (no blind DE fallback) on network failure', async () => {
       const origKey = process.env.GOOGLE_GENERATIVE_AI_API_KEY;
       process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'mock-key';
 
@@ -528,7 +528,7 @@ describe('Tier 1 & Tier 2: Multimodal Engines & Ancillary AI Endpoints', () => {
 
         const res = await expandSearchQuery('ensalada de frutas');
         assert.deepEqual(res.terms, ['ensalada de frutas']);
-        assert.equal(res.category, 'DE', 'Default category must be DE');
+        assert.equal(res.category, undefined, 'Fallback category must be undefined');
       } finally {
         if (origKey !== undefined) process.env.GOOGLE_GENERATIVE_AI_API_KEY = origKey;
         else delete process.env.GOOGLE_GENERATIVE_AI_API_KEY;

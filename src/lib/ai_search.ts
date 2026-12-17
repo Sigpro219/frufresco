@@ -64,11 +64,13 @@ Ejemplo: paella -> arroz, pimenton, mariscos, cebolla, paella|DE
 
             const [termsStr, catCode] = rawText.split('|');
             const terms = (termsStr || query).split(',').map((t: string) => t.trim());
-            const category = (catCode || 'DE').trim().toUpperCase().substring(0, 2);
+            const parsedCat = (catCode || '').trim().toUpperCase().substring(0, 2);
+            const validCats = new Set(['FR', 'VE', 'TU', 'HO', 'LA', 'DE', 'CO', 'PR', 'CP']);
+            const category = validCats.has(parsedCat) ? parsedCat : undefined;
 
             return { terms, category };
         } catch (error) {
-            return { terms: [query], category: 'DE' };
+            return { terms: [query], category: undefined };
         }
     },
     ['search-expansion'],

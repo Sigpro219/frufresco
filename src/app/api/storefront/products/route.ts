@@ -14,7 +14,15 @@ export async function GET(request: Request) {
     const offset = Math.max(0, Number(searchParams.get('offset') || 0) || 0);
     const limit = Math.min(60, Math.max(1, Number(searchParams.get('limit') || 24) || 24));
     const category = (searchParams.get('category') || '').trim();
-    const q = (searchParams.get('q') || '').trim().toLowerCase();
+    const normalizeStorefrontSearch = (v?: string | null) =>
+      String(v || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    const rawQ = (searchParams.get('q') || '').trim();
+    const searchQueries = rawQ
+      ? rawQ.split(',').map((s) => normalizeStorefrontSearch(s).trim()).filter(Boolean)
+      : [];
 
     const serverSupabase = await createServerSideClient();
     const { data: { session } } = await serverSupabase.auth.getSession();
@@ -146,9 +154,11 @@ export async function GET(request: Request) {
           return false;
         }
       }
-      if (q) {
-        const hay = `${p.display_name || ''} ${p.name || ''} ${p.name_en || ''} ${p.keywords || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (searchQueries.length > 0) {
+        const hay = normalizeStorefrontSearch(
+          `${p.display_name || ''} ${p.name || ''} ${p.name_en || ''} ${p.description || ''} ${p.keywords || ''} ${(p.tags || []).join(' ')}`
+        );
+        if (!searchQueries.some((sq) => hay.includes(sq))) return false;
       }
       return true;
     });

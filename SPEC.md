@@ -23666,3 +23666,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** Adjunto sin `filename` con `content_type: application/pdf` recibe extensión `.pdf` (jamás `.bin`).
   - **GC-3:** Borrador histórico con `adjunto_3.bin` y `documentType: 'PDF'` abre automáticamente la pestaña `Adjunto` y renderiza en `PdfCanvasViewer`.
   - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores) y certificación `/goldfish` Modo 2.
+
+---
+
+### Escenario 647 — Blindaje del Buscador Público Storefront (NFD sin Tildes, Paridad Paginación, Sanitización PostgREST y Cero Fallback Ciego a Despensa)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** El buscador público de la tienda (`ProductGridContainer.tsx`) no normalizaba tildes NFD en `memoryFiltered`, interpolaba términos sin sanitizar caracteres reservados de PostgREST (`[(),."\\]`) en `.or()`, y ante fallas/timeouts de `expandSearchQuery` caía en `category: 'DE'` (Despensa), descartando incluso coincidencias válidas en `memoryFiltered` cuando el SQL `ilike` devolvía `0` filas; además `/api/storefront/products` carecía de paridad NFD y soporte de comas al paginar.
+- **Reglas de Negocio y Contratos:**
+  1. **Normalización NFD & Paridad (`ProductGridContainer.tsx` y `src/app/api/storefront/products/route.ts`):**
+     - Normalizar acentos NFD + minúsculas (`normalizeStorefrontSearch`) en `memoryFiltered` y en `/api/storefront/products` (con soporte de comas `OR` sobre `name`, `display_name`, `name_en`, `description`, `keywords`, `tags`).
+  2. **Sanitización PostgREST (`ProductGridContainer.tsx`):**
+     - Limpiar caracteres reservados `[(),."\\]` en términos antes de construir `.or(orConditions.join(','))`, incluir variante sin tildes deduplicada y ejecutar la consulta DB únicamente si `orConditions.length > 0`.
+  3. **Cero Fallback Ciego a Despensa (`src/lib/ai_search.ts` & `ProductGridContainer.tsx`):**
+     - `expandSearchQuery` devuelve `category: undefined` en fallo de red/API o categoría inválida; `.catch` de timeout en `ProductGridContainer.tsx` devuelve `{ terms: searchQueries, category: undefined }`.
+     - El fallback de categoría sugerida solo corre si `memoryFiltered.length === 0 && foundProducts.length === 0`; si no hay categoría sugerida, `ProductGridClient.tsx` muestra el estado vacío limpio (`PackageSearch`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Búsqueda `"limon"` o `"platano"` sin tilde encuentra productos con tilde tanto en carga inicial como al paginar `"Ver más productos"`.
+  - **GC-2:** Términos con paréntesis/comillas (`"limón (tahiti)"`) o `",,,"` no rompen PostgREST.
+  - **GC-3:** Ante fallo de Gemini (`engines_multimodal.test.ts` test `6.6`) o término inexistente, `expandSearchQuery` retorna `category: undefined` y no muestra Despensa por error.
