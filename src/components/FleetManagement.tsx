@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { supabase } from '@/lib/supabase';
 import { normalizeFleetOwnership } from '@/lib/transport/fleetOwnership';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { formatBogotaDate, getBogotaDateString, diffBogotaDays } from '@/lib/dateUtils';
 import { 
     Search, 
@@ -1052,7 +1053,9 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
                                     </h3>
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                                         {loadingDetails ? (
-                                            <div style={{ textAlign: 'center', padding: '2rem' }}><div className="loader" style={{ margin: '0 auto' }}></div></div>
+                                            <div style={{ textAlign: 'center', padding: '2rem' }}>
+                                                <AntigravityDotsSpinner size="md" color="primary" label="Cargando novedades del vehículo" />
+                                            </div>
                                         ) : vehicleIssues.length > 0 ? (
                                             vehicleIssues.map((issue, idx) => (
                                                 <div key={idx} style={{ padding: '1rem', backgroundColor: '#FFF7ED', borderRadius: '16px', border: '1px solid #FFEDD5' }}>

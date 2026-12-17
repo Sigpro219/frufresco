@@ -80,6 +80,7 @@ import {
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { WorkCell } from '@/types/workCells';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { compareChildProducts } from '@/lib/productHierarchyUtils';
 import {
     groupPhysicalSheetDocsByColumn,
@@ -6876,7 +6877,7 @@ interface CommittedSaleData {
                                 <tr>
                                     <td colSpan={(isCompactIdentification ? 21 : 24) + OVERSCROLL_BUFFER_COLS.length} style={{ textAlign: 'center', padding: '3.5rem', color: '#64748B' }}>
                                         <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem' }}>
-                                            <RefreshCw size={24} className="animate-spin text-emerald-600" />
+                                            <AntigravityDotsSpinner size="md" color="primary" label="Consolidando sábanas operativas" />
                                             <span style={{ fontWeight: '700', fontSize: '0.88rem' }}>Consolidando sábanas operativas de turno...</span>
                                         </div>
                                     </td>

@@ -7,6 +7,7 @@ import { useAuth, checkUserPermission } from '@/lib/authContext';
 import Toast from '@/components/Toast';
 import { parseLogisticsText, formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 import {
@@ -336,9 +337,17 @@ export default function ClientsModule({ initialTab }: { initialTab?: string } = 
     const [openHeaderDropdown, setOpenHeaderDropdown] = useState<string | null>(null);
     const [filterStructureHeader, setFilterStructureHeader] = useState<string>('all');
     const [filterLocationHeader, setFilterLocationHeader] = useState<string>('all');
-    const [filterStatusHeader, setFilterStatusHeader] = useState<string>('activo');
+    const [filterStatusHeader, setFilterStatusHeader] = useState<string>(initialTab === 'leads' ? 'all' : 'activo');
     const [filterAgreementGpsHeader, setFilterAgreementGpsHeader] = useState<string>('all');
     const [filterDevHeader, setFilterDevHeader] = useState<string>('all');
+
+    useEffect(() => {
+        if (activeTab === 'leads') {
+            setFilterStatusHeader('all');
+        } else if (['new', 'contacted', 'converted', 'rejected', 'all'].includes(filterStatusHeader)) {
+            setFilterStatusHeader('activo');
+        }
+    }, [activeTab]);
 
     useEffect(() => {
         const handleClickOutside = () => setOpenHeaderDropdown(null);
@@ -7484,8 +7493,8 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                                 }}
                                             />
                                             {loadingBranchId && (
-                                                <div style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)' }}>
-                                                    <Loader2 size={14} className="animate-spin text-slate-400" />
+                                                <div style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', display: 'inline-flex', alignItems: 'center' }}>
+                                                    <AntigravityDotsSpinner size="xs" color="muted" label="Sugiriendo consecutivo" />
                                                 </div>
                                             )}
                                         </div>

@@ -410,7 +410,9 @@ export async function POST(request: Request) {
                         subtotal_amount: subtotal,
                         total_tax_amount: tax,
                         total_amount: total,
-                        status: 'sent'
+                        status: 'sent',
+                        created_by: null,
+                        created_by_name: 'Sistema automático'
                     }])
                     .select('id')
                     .single();

@@ -14,7 +14,8 @@ export async function POST(req: Request) {
       validityEnd,
       acceptedItems = [],
       counterOfferedItems = [],
-      customMessage = ''
+      customMessage = '',
+      authorName
     } = await req.json();
 
     if (!toEmail) {
@@ -216,7 +217,8 @@ export async function POST(req: Request) {
         start_date: validityStart || getBogotaDateString(),
         valid_until: validityEnd || null,
         model_snapshot_name: 'Acuerdo Comercial (Contraoferta)',
-        
+        created_by: null,
+        created_by_name: authorName || 'Equipo Comercial',
       }])
       .select()
       .single();

@@ -10,6 +10,7 @@ import { Providers } from '@/app/providers';
 import { useCart } from '@/lib/cartContext';
 import type { FrioganStorefrontMode, StorefrontRuntimeConfig } from '@/lib/storefront/storefrontContracts';
 import { DEFAULT_STOREFRONT_CONFIG, isPublicStorefrontRoute } from '@/lib/storefront/storefrontEngine';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 
 const GlobalBanner = dynamic(() => import('@/components/GlobalBanner'), { ssr: false });
 const Footer = dynamic(() => import('@/components/Footer'), { ssr: false });
@@ -72,7 +73,7 @@ export default function ClientLayout({ children, initialStorefrontConfig }: Clie
       <Suspense
         fallback={
           <main style={{ minHeight: '80vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FAF9F6' }}>
-            <div style={{ border: '3px solid #0D7A5720', borderTop: '3px solid #0D7A57', borderRadius: '50%', width: '36px', height: '36px', animation: 'spin 1s linear infinite' }} />
+            <AntigravityDotsSpinner size="lg" color="primary" label="Cargando módulo" />
           </main>
         }
       >

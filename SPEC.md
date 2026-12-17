@@ -23838,7 +23838,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 652 — Sales Funnel Real del CRM (4 Niveles), Erradicación de Mocks y Saneamiento `Prospectos` (`CommercialUnifiedDashboard.tsx` + `ClientsModule.tsx`)
-- **Estado:** 🟡 EN IMPLEMENTACIÓN
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
 - **Contexto / Origen (Gemba):** El Cockpit Comercial (`/admin/commercial`) presentaba datos de prueba y cifras maquilladas (`50 Leads` de prueba en BD, `100%` recortado con `Math.min`, `674` clientes incluyendo staff e inactivos, `4C/3A` mock, `SKUs` en UI y `T23:59:59` fuera de Bogotá). Tras purgar los 50 leads y 49 cotizaciones de prueba en BD y corregir el segmentador por defecto de `Prospectos` en `ClientsModule.tsx`, el Cockpit debe mostrar un **Sales Funnel Real del CRM de 4 niveles** fiel a la realidad operativa (incluyendo `0 Leads` si no hubo captura en el período) y penetración real sobre clientes **activos**.
 - **Reglas de Negocio y Contratos:**
   1. **Base de Clientes Activos Real (`activeRegisteredClientIds`):** Añadir `is_active` al `select` de `profiles` (`CommercialUnifiedDashboard.tsx`) y filtrar por roles cliente (`b2b_client`, `b2c_client`, `client`) con `is_active !== false` para `kpis.totalClientsCount` (`clientes activos`), fallback geográfico y denominador de penetración.
@@ -23855,6 +23855,24 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** `profiles` selecciona `is_active` y `CLIENTES ACTIVOS` mide penetración sobre clientes activos reales (`activeRegisteredClientIds`) intersectando compradores no cancelados.
   - **GC-3:** `ClientsModule.tsx` abre `Prospectos` sin filtro `ESTADO` preseleccionado (`filterStatusHeader === 'all'`).
   - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde) y `/goldfish` Post-Vuelo aprobado.
+
+
+---
+
+### Escenario 653 — Purga de 113 Cotizaciones Antiguas (Conservando 10 Últimas) + Trazabilidad de Autoría en `quotes`
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** El Historial de Cotizaciones (`/admin/commercial?tab=operations&subtab=quotes`) acumulaba `123` cotizaciones no-acuerdo (en su mayoría pruebas históricas) y ninguna mostraba quién la generó o si provenía de un proceso automático.
+- **Reglas de Negocio y Contratos:**
+  1. **Purga Segura en BD:** Eliminadas las `113` cotizaciones no-acuerdo/no-plantilla más antiguas (`quote_items` en cascada `ON DELETE CASCADE`), conservando las **10 últimas** (`#245` a `#208`), los `35` acuerdos y la `1` plantilla maestra (`0` referencias rotas en `special_agreement_models` ni hilos `parent_quote_id`).
+  2. **Migración Idempotente (`supabase/migrations/20261217181500_quotes_author_traceability.sql`):** Versiona `ADD COLUMN IF NOT EXISTS` para `created_by` (`uuid`), `created_by_name` (`text`), `updated_by` (`uuid`) y `updated_by_name` (`text`) en `public.quotes`.
+  3. **Trazabilidad Completa en los 7 Puntos de Inserción y Aprobación/Conversión:**
+     - **Flujo automático (`src/app/api/b2b/quote/route.ts`):** `created_by: null`, `created_by_name: 'Sistema automático'`.
+     - **Flujos humanos (`quotes/create/page.tsx`, `activate-agreement/route.ts`, `master-template/route.ts`, `send-counter-offer/route.ts`, `CommercialAgreementsModule.tsx`, `quotes/[id]/page.tsx`, `quotes/page.tsx`):** pueblan `created_by` / `created_by_name` y `updated_by` / `updated_by_name` con el usuario autenticado.
+  4. **Historial de Cotizaciones (`src/app/admin/commercial/quotes/page.tsx`):** Excluye `'template'` y `'template_archived'`, añade `created_by_name` al buscador, reemplaza emoji legado por `<Wrench />` y renderiza chip de **Origen / Autor** (`Sistema automático` con `Bot`, colaborador con `User`, o `Histórico (sin autor)` si es `null`) bajo Fecha y en el stepper `v1 → v2`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** El historial conserva exactamente `10` cotizaciones no-acuerdo recientes y `35` acuerdos intactos.
+  - **GC-2:** `POST /api/b2b/quote` guarda `created_by: null` y `created_by_name: 'Sistema automático'`; los flujos humanos guardan el `user.id` y nombre del colaborador.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde) y verificación en vivo de `/admin/commercial?tab=operations&subtab=quotes`.
 
 
 ---

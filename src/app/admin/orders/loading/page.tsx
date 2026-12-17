@@ -7,6 +7,7 @@ import { getFriendlyOrderId, resolvePhysicalInstruction, formatStructuredSpecifi
 import { computeLineWeightKg, isKgUnitName } from '@/lib/orders/unitConversionEngine';
 import { detectDuplicateOrders, DuplicateCollision } from '@/lib/orderDuplicates';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { ShieldAlert, Loader2, Link2 } from 'lucide-react';
 import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
@@ -256,10 +257,12 @@ function OrderLoadingContent() {
     const [currentUser, setCurrentUser] = useState<any>(null);
     const [pendingEmailCount, setPendingEmailCount] = useState(0);
     const [sentEmailCount, setSentEmailCount] = useState(0);
+    const [emailCountsLoaded, setEmailCountsLoaded] = useState(false);
     const [refreshTrigger, setRefreshTrigger] = useState(0);
     const [activeTab, setActiveTab] = useState<'orders' | 'emails' | 'outbox'>('orders');
     const [kpisCollapsed, setKpisCollapsed] = useState(false);
     const [radarUrgentCount, setRadarUrgentCount] = useState(0);
+    const [radarLoaded, setRadarLoaded] = useState(false);
     const [radarOpenTrigger, setRadarOpenTrigger] = useState(0);
 
     const hasPermission = (permission: string) => {
@@ -321,6 +324,7 @@ function OrderLoadingContent() {
                 .from('mail')
                 .select('*', { count: 'exact', head: true });
             setSentEmailCount(sentCount || 0);
+            setEmailCountsLoaded(true);
         };
         fetchEmailCounts();
     }, [refreshTrigger]);
@@ -4131,31 +4135,31 @@ useEffect(() => {
                     }}>
                         <KPICard
                             title="Total Pedidos"
-                            value={formatNumber(totalOrders)}
+                            value={loading ? <AntigravityDotsSpinner size="sm" color="primary" label="Cargando pedidos" /> : formatNumber(totalOrders)}
                             icon={<Package size={17} strokeWidth={1.6} />}
                             color="#6366F1"
-                            subtitle={pendingProcessCount > 0 ? `${deliveryDateSubtitle} · ${pendingProcessCount} por procesar` : deliveryDateSubtitle}
+                            subtitle={loading ? 'Sincronizando...' : (pendingProcessCount > 0 ? `${deliveryDateSubtitle} · ${pendingProcessCount} por procesar` : deliveryDateSubtitle)}
                         />
                         <KPICard
                             title="Valor Carga"
-                            value={formatMoney(totalSales)}
+                            value={loading ? <AntigravityDotsSpinner size="sm" color="primary" label="Cargando valor" /> : formatMoney(totalSales)}
                             icon={<Coins size={17} strokeWidth={1.6} />}
                             color="#10B981"
-                            subtitle={zeroPriceAlertCount > 0 ? `${zeroPriceAlertCount} pedido(s) en $0` : 'Monto bruto'}
+                            subtitle={loading ? 'Sincronizando...' : (zeroPriceAlertCount > 0 ? `${zeroPriceAlertCount} pedido(s) en $0` : 'Monto bruto')}
                         />
                         <KPICard
                             title="Peso Total"
-                            value={`${formatNumber(totalWeightTons, 2)} TON`}
+                            value={loading ? <AntigravityDotsSpinner size="sm" color="amber" label="Cargando peso" /> : `${formatNumber(totalWeightTons, 2)} TON`}
                             icon={<Truck size={17} strokeWidth={1.6} />}
                             color="#F59E0B"
                             subtitle="Logística"
                         />
                         <KPICard
                             title="Por Gestionar"
-                            value={formatNumber(toManageTotal)}
+                            value={(!emailCountsLoaded || !radarLoaded) ? <AntigravityDotsSpinner size="sm" color="amber" label="Cargando pendientes" /> : formatNumber(toManageTotal)}
                             icon={<Inbox size={17} strokeWidth={1.6} />}
                             color={toManageTotal > 0 ? '#D97706' : '#0891B2'}
-                            subtitle={`${pendingEmailCount} correo(s) · ${radarUrgentCount} radar`}
+                            subtitle={(!emailCountsLoaded || !radarLoaded) ? 'Sincronizando...' : `${pendingEmailCount} correo(s) · ${radarUrgentCount} radar`}
                             active={activeTab === 'emails'}
                             onClick={() => {
                                 if (pendingEmailCount > 0) {
@@ -4169,10 +4173,10 @@ useEffect(() => {
                         />
                         <KPICard
                             title="Alertas Reales"
-                            value={formatNumber(realAlertsCount)}
+                            value={loading ? <AntigravityDotsSpinner size="sm" color="danger" label="Cargando alertas" /> : formatNumber(realAlertsCount)}
                             icon={<AlertTriangle size={17} strokeWidth={1.6} />}
                             color={realAlertsCount > 0 ? '#EF4444' : '#10B981'}
-                            subtitle={realAlertsCount > 0 ? `${duplicateOrdersCount} dup · ${zeroPriceAlertCount} en $0 · ${incompleteCount} inc` : 'Sin bloqueos operativos'}
+                            subtitle={loading ? 'Sincronizando...' : (realAlertsCount > 0 ? `${duplicateOrdersCount} dup · ${zeroPriceAlertCount} en $0 · ${incompleteCount} inc` : 'Sin bloqueos operativos')}
                             active={activeTab === 'orders' && searchTerm === '@alertas_reales'}
                             onClick={() => {
                                 setActiveTab('orders');
@@ -4381,7 +4385,10 @@ useEffect(() => {
 
                         <FrequencyRadarDrawer
                             targetDate={selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : getTomorrowDateStr()}
-                            onCountChange={setRadarUrgentCount}
+                            onCountChange={(count) => {
+                                setRadarUrgentCount(count);
+                                setRadarLoaded(true);
+                            }}
                             openTrigger={radarOpenTrigger}
                         />
 
@@ -10364,7 +10371,7 @@ useEffect(() => {
     );
 }
 
-function KPICard({ title, value, icon, color, subtitle, onClick, active = false }: { title: string, value: number | string, icon: any, color: string, subtitle: string, onClick?: () => void, active?: boolean }) {
+function KPICard({ title, value, icon, color, subtitle, onClick, active = false }: { title: string, value: React.ReactNode, icon: any, color: string, subtitle: string, onClick?: () => void, active?: boolean }) {
     return (
         <div
             role={onClick ? 'button' : undefined}

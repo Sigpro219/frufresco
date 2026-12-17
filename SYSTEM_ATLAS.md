@@ -636,3 +636,17 @@ flowchart LR
 | **RED-CMP-07** | `guard_cash_budget_buyer_update()` permitía mutaciones amplias sin blindar `closed_verified` | ✅ Resuelto (`Escenario 643`) |
 | **RED-CMP-08** | Firma del proveedor colapsada por defecto en `/ops/compras` | ✅ Resuelto (`Escenario 643`) |
 | **RED-CMP-09** | Falta de cable conectado para pagos bancarios de CxP (`ap_payment_status = 'external_wo'`) | 🔌 Cable Pelado Documentado (`Escenario 643`) |
+
+---
+
+## Anexo Cartográfico — Estabilidad UI, Sales Funnel Real CRM & Trazabilidad de Cotizaciones (`Escenarios 651–653`)
+
+1. **Loaders Oficiales Antigravity & Erradicación de Falsos Ceros (`Escenario 651`):**
+   - Componente canónico `src/components/ui/AntigravityDotsSpinner.tsx` (matriz `2×2` con `data-loading="true"` compatible con `src/components/print/savePdfDirect.ts:305`) + `@keyframes agyPulseDot` y `.agy-dot-1..4` en `src/app/globals.css` (con visibilidad `opacity: 0.85` en `prefers-reduced-motion: reduce`).
+   - Erradicación de falsos ceros iniciales en `CommercialUnifiedDashboard.tsx` (`$0`, `Boletín`, `Vencidos`), `admin/dashboard/page.tsx` (`initialLoading`), `admin/orders/loading/page.tsx` (`emailCountsLoaded || radarLoaded`), `admin/commercial/billing/page.tsx` (5 subtabs) y `admin/procurement/page.tsx`, más migración de layouts (`admin/layout.tsx`, `ops/layout.tsx`, `ClientLayout.tsx`, `admin/products/page.tsx`) y 3 spinners rotos.
+2. **Sales Funnel Real del CRM (4 Niveles) & Saneamiento `Prospectos` (`Escenario 652`):**
+   - `CommercialUnifiedDashboard.tsx`: `profiles` selecciona `is_active` para filtrar `activeRegisteredClientIds` (`b2b_client`, `b2c_client`, `client`, `is_active !== false`); `getDateRanges` usa `getBogotaDayRangeUtcIso` para `'today'` y `'all'`; el embudo de 4 niveles (*Prospectos Capturados → Cotizaciones Presentadas → Acuerdos Aprobados → Compradores Activos & Recurrencia*) refleja la realidad del CRM sin fallbacks al histórico ni `Math.min(100, ...)`, eliminando `4C/3A`, `fulfillmentRate: 98.4` y `SKUs` en UI.
+   - `ClientsModule.tsx`: `filterStatusHeader` inicia y sincroniza en `'all'` cuando `activeTab === 'leads'`.
+3. **Trazabilidad de Autoría en Cotizaciones (`Escenario 653`):**
+   - Migración idempotente `supabase/migrations/20261217181500_quotes_author_traceability.sql` (`created_by`, `created_by_name`, `updated_by`, `updated_by_name`).
+   - Los 7 puntos de inserción (`api/b2b/quote` como `'Sistema automático'`, más `quotes/create`, `activate-agreement`, `master-template`, `send-counter-offer` y `CommercialAgreementsModule`) y los flujos de aprobación/conversión registran autoría real, renderizada en `src/app/admin/commercial/quotes/page.tsx`.

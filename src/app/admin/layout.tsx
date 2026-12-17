@@ -5,6 +5,7 @@ import { useRouter, usePathname } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { THEME } from '@/lib/adminTheme';
 import { ShieldAlert } from 'lucide-react';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
     const { user, profile, loading } = useAuth();
@@ -47,14 +48,7 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
         return (
             <main style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#F8FAFC' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
-                    <div style={{ 
-                        border: `3px solid ${THEME.colors.primary}20`, 
-                        borderTop: `3px solid ${THEME.colors.primary}`, 
-                        borderRadius: '50%', 
-                        width: '36px', 
-                        height: '36px', 
-                        animation: 'spin 1s linear infinite' 
-                    }} />
+                    <AntigravityDotsSpinner size="lg" color="primary" label="Verificando credenciales" />
                     <span style={{ color: THEME.colors.textSecondary, fontSize: '0.85rem', fontWeight: '600' }}>Verificando credenciales...</span>
                     
                     <button 
@@ -80,9 +74,6 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
                         ¿Tarda mucho? Iniciar sesión de nuevo
                     </button>
                 </div>
-                <style dangerouslySetInnerHTML={{ __html: `
-                    @keyframes spin { to { transform: rotate(360deg); } }
-                ` }} />
             </main>
         );
     }

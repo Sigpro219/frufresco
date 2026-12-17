@@ -44,6 +44,7 @@ import {
     type OrderItemLike,
 } from '@/lib/commercial/pqrAdjustmentEngine';
 import { THEME, formatMoney, formatNumber } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { canCreateHistoricalBillingOrder } from '@/lib/billing/historicalBillingAuth';
 import { HistoricalBillingOrderModal } from '@/components/admin/billing/HistoricalBillingOrderModal';
@@ -5844,7 +5845,7 @@ export default function BillingDashboard() {
                                             gap: '4px'
                                         }}
                                     >
-                                        <ShoppingCart size={11} style={{ color: subTab === 'pending' ? '#0D7A57' : '#64748B' }} /> Por Facturar ({pendingOrdersCount})
+                                        <ShoppingCart size={11} style={{ color: subTab === 'pending' ? '#0D7A57' : '#64748B' }} /> Por Facturar ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : pendingOrdersCount})
                                     </button>
                                     <button
                                         onClick={() => setSubTab('batch_accumulated')}
@@ -5863,7 +5864,7 @@ export default function BillingDashboard() {
                                             gap: '4px'
                                         }}
                                     >
-                                        <Archive size={11} style={{ color: subTab === 'batch_accumulated' ? '#0D7A57' : '#64748B' }} /> Lotes ({batchAccumulatedCount})
+                                        <Archive size={11} style={{ color: subTab === 'batch_accumulated' ? '#0D7A57' : '#64748B' }} /> Lotes ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : batchAccumulatedCount})
                                     </button>
                                     <button
                                         onClick={() => setSubTab('cuts')}
@@ -5882,7 +5883,7 @@ export default function BillingDashboard() {
                                             gap: '4px'
                                         }}
                                     >
-                                        <Layers size={11} style={{ color: subTab === 'cuts' ? '#0D7A57' : '#64748B' }} /> Historial ({cuts.length})
+                                        <Layers size={11} style={{ color: subTab === 'cuts' ? '#0D7A57' : '#64748B' }} /> Historial ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : cuts.length})
                                     </button>
                                     <button
                                         onClick={() => setSubTab('returns')}
@@ -5901,7 +5902,7 @@ export default function BillingDashboard() {
                                             gap: '4px'
                                         }}
                                     >
-                                        <AlertCircle size={11} style={{ color: subTab === 'returns' ? '#DC2626' : '#64748B' }} /> Devoluciones ({returns.length})
+                                        <AlertCircle size={11} style={{ color: subTab === 'returns' ? '#DC2626' : '#64748B' }} /> Devoluciones ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : returns.length})
                                     </button>
                                 </div>
                             )}
@@ -5925,7 +5926,7 @@ export default function BillingDashboard() {
                                             gap: '4px'
                                         }}
                                     >
-                                        <FileText size={11} style={{ color: portfolioSubTab === 'invoices' ? '#0D7A57' : '#64748B' }} /> Facturas ({invoices.length})
+                                        <FileText size={11} style={{ color: portfolioSubTab === 'invoices' ? '#0D7A57' : '#64748B' }} /> Facturas ({loading ? <AntigravityDotsSpinner size="xs" color="current" label="Cargando" /> : invoices.length})
                                     </button>
                                     <button
                                         onClick={() => setPortfolioSubTab('dossiers')}
@@ -8119,7 +8120,7 @@ export default function BillingDashboard() {
                                                                     return (
                                                                         <div>
                                                                             <div style={{ fontWeight: '800', color: '#DC2626', fontVariantNumeric: 'tabular-nums', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '3px' }}>
-                                                                                <Zap size={11} className="text-red-500 animate-pulse" />
+                                                                                <Zap size={11} style={{ color: '#EF4444' }} />
                                                                                 {formatMoney(order.total || 0)}
                                                                             </div>
                                                                             <div style={{ fontSize: '0.60rem', color: '#991B1B', fontWeight: '800', backgroundColor: '#FEE2E2', border: '1px solid #FCA5A5', padding: '1px 5px', borderRadius: '3px', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '2px' }}>
@@ -8134,7 +8135,7 @@ export default function BillingDashboard() {
                                                                     return (
                                                                         <div>
                                                                             <div style={{ fontWeight: '800', color: '#D97706', fontVariantNumeric: 'tabular-nums', fontSize: '0.82rem', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '3px' }}>
-                                                                                <Zap size={11} className="text-amber-500 animate-pulse" />
+                                                                                <Zap size={11} style={{ color: '#F59E0B' }} />
                                                                                 {formatMoney(order.total || 0)}
                                                                             </div>
                                                                             <div style={{ fontSize: '0.60rem', color: '#B45309', fontWeight: '700', backgroundColor: '#FEF3C7', padding: '1px 4px', borderRadius: '3px', display: 'inline-flex', alignItems: 'center', gap: '3px', marginTop: '2px' }}>

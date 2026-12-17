@@ -889,6 +889,14 @@ function CreateQuotePageContent() {
                 ? `${selectedTemplate.name} (${selectedModel?.name || 'Institucional'})`
                 : (inheritedSnapshotName || selectedModel?.name || 'General Institucional');
 
+            const { data: authData } = await supabase.auth.getUser();
+            const actorId = authData?.user?.id || null;
+            const actorName =
+                (authData?.user?.user_metadata as any)?.contact_name ||
+                (authData?.user?.user_metadata as any)?.full_name ||
+                authData?.user?.email ||
+                'Usuario Admin';
+
             const { data: quote, error: qError } = await supabase
                 .from('quotes')
                 .insert({
@@ -905,6 +913,8 @@ function CreateQuotePageContent() {
                     valid_until: addBogotaDays(getBogotaDateString(), 8),
                     parent_quote_id: parentQuoteId,
                     version: parentQuoteId ? originalQuoteVersion + 1 : 1,
+                    created_by: actorId,
+                    created_by_name: actorName,
                 })
                 .select()
                 .single();
@@ -966,7 +976,11 @@ function CreateQuotePageContent() {
             if (duplicateFrom) {
                 await supabase
                     .from('quotes')
-                    .update({ status: 'superseded' })
+                    .update({
+                        status: 'superseded',
+                        updated_by: actorId,
+                        updated_by_name: actorName,
+                    })
                     .eq('id', duplicateFrom);
             }
 

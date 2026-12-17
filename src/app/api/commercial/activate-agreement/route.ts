@@ -129,6 +129,8 @@ export async function POST(req: Request) {
           start_date: startDateStr,
           valid_until: validityEnd || null,
           model_snapshot_name: canonicalSnapshotName,
+          created_by: actor.userId,
+          created_by_name: actor.actorName,
         }])
         .select()
         .single();
@@ -149,7 +151,9 @@ export async function POST(req: Request) {
           client_id: clientId || null,
           start_date: validityStart || getBogotaDateString(),
           valid_until: validityEnd || null,
-          updated_at: new Date().toISOString()
+          updated_at: new Date().toISOString(),
+          updated_by: actor.userId,
+          updated_by_name: actor.actorName,
         })
         .eq('id', activeQuoteId);
     }

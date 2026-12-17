@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import Link from 'next/link';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { 
     RefreshCw, 
     Coins, 
@@ -66,6 +67,9 @@ export default function AdminDashboard() {
         return checkUserPermission(profile, permission, roles);
     };
 
+    const [initialLoading, setInitialLoading] = useState(true);
+    const [isRefreshing, setIsRefreshing] = useState(false);
+
     const [stats, setStats] = useState({
         todayDispatchTotal: 0,
         todayOrdersCount: 0,
@@ -75,48 +79,54 @@ export default function AdminDashboard() {
         pendingPqrsCount: 0
     });
 
-    const fetchDashboardData = useCallback(async () => {
-        const todayBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
+    const fetchDashboardData = useCallback(async (manualRefresh = false) => {
+        if (manualRefresh) setIsRefreshing(true);
+        try {
+            const todayBogota = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Bogota' });
 
-        // 1. Despacho Hoy (delivery_date = hoy Bogotá, excluyendo cancelados)
-        const { data: ordersToday } = await supabase
-            .from('orders')
-            .select('total, total_weight_kg')
-            .eq('delivery_date', todayBogota)
-            .not('status', 'in', '(cancelled,billing_only,pending_payment)');
+            // 1. Despacho Hoy (delivery_date = hoy Bogotá, excluyendo cancelados)
+            const { data: ordersToday } = await supabase
+                .from('orders')
+                .select('total, total_weight_kg')
+                .eq('delivery_date', todayBogota)
+                .not('status', 'in', '(cancelled,billing_only,pending_payment)');
 
-        const todayDispatchTotal = ordersToday?.reduce((acc: number, curr: { total: number }) => acc + (Number(curr.total) || 0), 0) || 0;
-        const todayWeightKg = ordersToday?.reduce((acc: number, curr: { total_weight_kg?: number }) => acc + (Number(curr.total_weight_kg) || 0), 0) || 0;
-        const todayOrdersCount = ordersToday?.length || 0;
+            const todayDispatchTotal = ordersToday?.reduce((acc: number, curr: { total: number }) => acc + (Number(curr.total) || 0), 0) || 0;
+            const todayWeightKg = ordersToday?.reduce((acc: number, curr: { total_weight_kg?: number }) => acc + (Number(curr.total_weight_kg) || 0), 0) || 0;
+            const todayOrdersCount = ordersToday?.length || 0;
 
-        // 2. Por Aprobar en Turno (delivery_date >= hoy Bogotá)
-        const { count: pendingApprovalCount } = await supabase
-            .from('orders')
-            .select('*', { count: 'exact', head: true })
-            .in('status', ['draft', 'pending_approval'])
-            .gte('delivery_date', todayBogota);
+            // 2. Por Aprobar en Turno (delivery_date >= hoy Bogotá)
+            const { count: pendingApprovalCount } = await supabase
+                .from('orders')
+                .select('*', { count: 'exact', head: true })
+                .in('status', ['draft', 'pending_approval'])
+                .gte('delivery_date', todayBogota);
 
-        // 3. Bloqueos Activos: Pedidos en $0 pendientes de tarifa + PQRS pendientes
-        const { count: unpricedOrdersCount } = await supabase
-            .from('orders')
-            .select('*', { count: 'exact', head: true })
-            .neq('status', 'cancelled')
-            .gte('delivery_date', todayBogota)
-            .eq('logistics_data->>off_agreement_priced', 'false');
+            // 3. Bloqueos Activos: Pedidos en $0 pendientes de tarifa + PQRS pendientes
+            const { count: unpricedOrdersCount } = await supabase
+                .from('orders')
+                .select('*', { count: 'exact', head: true })
+                .neq('status', 'cancelled')
+                .gte('delivery_date', todayBogota)
+                .eq('logistics_data->>off_agreement_priced', 'false');
 
-        const { count: pendingPqrsCount } = await supabase
-            .from('customer_service_pqrs')
-            .select('*', { count: 'exact', head: true })
-            .eq('status', 'pending');
+            const { count: pendingPqrsCount } = await supabase
+                .from('customer_service_pqrs')
+                .select('*', { count: 'exact', head: true })
+                .eq('status', 'pending');
 
-        setStats({
-            todayDispatchTotal,
-            todayOrdersCount,
-            todayWeightKg,
-            pendingApprovalCount: pendingApprovalCount || 0,
-            unpricedOrdersCount: unpricedOrdersCount || 0,
-            pendingPqrsCount: pendingPqrsCount || 0
-        });
+            setStats({
+                todayDispatchTotal,
+                todayOrdersCount,
+                todayWeightKg,
+                pendingApprovalCount: pendingApprovalCount || 0,
+                unpricedOrdersCount: unpricedOrdersCount || 0,
+                pendingPqrsCount: pendingPqrsCount || 0
+            });
+        } finally {
+            setInitialLoading(false);
+            if (manualRefresh) setIsRefreshing(false);
+        }
     }, []);
 
     // 1. Carga Inicial
@@ -191,7 +201,8 @@ export default function AdminDashboard() {
                             </Link>
                         )}
                         <button
-                            onClick={fetchDashboardData}
+                            onClick={() => fetchDashboardData(true)}
+                            disabled={isRefreshing}
                             style={{ 
                                 padding: '0.6rem 1.2rem', 
                                 borderRadius: THEME.radius.md, 
@@ -199,7 +210,7 @@ export default function AdminDashboard() {
                                 border: `1px solid ${THEME.colors.border}`, 
                                 fontWeight: '600', 
                                 color: THEME.colors.textMain,
-                                cursor: 'pointer', 
+                                cursor: isRefreshing ? 'wait' : 'pointer', 
                                 display: 'flex', 
                                 alignItems: 'center', 
                                 gap: '6px',
@@ -216,7 +227,7 @@ export default function AdminDashboard() {
                                 e.currentTarget.style.borderColor = THEME.colors.border;
                             }}
                         >
-                            <RefreshCw size={14} strokeWidth={1.5} /> Sincronizar
+                            <RefreshCw size={14} strokeWidth={1.5} className={isRefreshing ? 'animate-spin' : ''} /> Sincronizar
                         </button>
                     </div>
                 </header>
@@ -224,22 +235,22 @@ export default function AdminDashboard() {
                 {/* KPIs Operativos del Turno (SpaceX Raptor 3: 0 grasa histórica) */}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.25rem', marginBottom: '2rem' }}>
                     <KPICard 
-                        title={`Despacho Hoy (${stats.todayOrdersCount} ped · ${Math.round(stats.todayWeightKg)} kg)`}
-                        value={formatMoney(stats.todayDispatchTotal)} 
+                        title={initialLoading ? 'Despacho Hoy' : `Despacho Hoy (${stats.todayOrdersCount} ped · ${Math.round(stats.todayWeightKg)} kg)`}
+                        value={initialLoading ? <AntigravityDotsSpinner size="sm" color="primary" label="Cargando despacho hoy" /> : formatMoney(stats.todayDispatchTotal)} 
                         icon={<Coins size={20} strokeWidth={1.5} />} 
                         color={THEME.colors.primary} 
                     />
                     <KPICard 
                         title="Por Aprobar (Turno)" 
-                        value={formatNumber(stats.pendingApprovalCount)} 
+                        value={initialLoading ? <AntigravityDotsSpinner size="sm" color="muted" label="Cargando por aprobar" /> : formatNumber(stats.pendingApprovalCount)} 
                         icon={<Clock size={20} strokeWidth={1.5} />} 
                         color={THEME.colors.textSecondary} 
                     />
                     <KPICard 
                         title="Bloqueos Activos ($0 · PQRS)" 
-                        value={`${stats.unpricedOrdersCount} en $0 · ${stats.pendingPqrsCount} PQRS`} 
+                        value={initialLoading ? <AntigravityDotsSpinner size="sm" color="amber" label="Cargando bloqueos" /> : `${stats.unpricedOrdersCount} en $0 · ${stats.pendingPqrsCount} PQRS`} 
                         icon={<Tag size={20} strokeWidth={1.5} />} 
-                        color={(stats.unpricedOrdersCount > 0 || stats.pendingPqrsCount > 0) ? '#DC2626' : THEME.colors.primary} 
+                        color={initialLoading ? THEME.colors.textSecondary : ((stats.unpricedOrdersCount > 0 || stats.pendingPqrsCount > 0) ? '#DC2626' : THEME.colors.primary)} 
                     />
                 </div>
 
@@ -329,7 +340,7 @@ export default function AdminDashboard() {
 
 interface KPICardProps {
     title: string;
-    value: string;
+    value: React.ReactNode;
     icon: React.ReactNode;
     color: string;
 }

@@ -3,7 +3,7 @@
 import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import React, { useState, useEffect, useMemo } from 'react';
-import { Trash2, Inbox, Plus, ChevronRight, ChevronDown, ChevronUp, FileText, Search, X, Filter, Handshake, Calendar, Building2, CheckCircle2, AlertCircle, Loader2, RefreshCw, Copy, ArrowUpDown, ArrowUp, ArrowDown, Clock, GitBranch, Edit3 } from 'lucide-react';
+import { Trash2, Inbox, Plus, ChevronRight, ChevronDown, ChevronUp, FileText, Search, X, Filter, Handshake, Calendar, Building2, CheckCircle2, AlertCircle, Loader2, RefreshCw, Copy, ArrowUpDown, ArrowUp, ArrowDown, Clock, GitBranch, Edit3, User, Bot, Wrench } from 'lucide-react';
 import { THEME, formatMoney } from '@/lib/adminTheme';
 import {
     checkClientAgreementConflicts,
@@ -149,13 +149,23 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                 }
             }
 
+            const { data: authData } = await supabase.auth.getUser();
+            const actorId = authData?.user?.id || null;
+            const actorName =
+                (authData?.user?.user_metadata as any)?.contact_name ||
+                (authData?.user?.user_metadata as any)?.full_name ||
+                authData?.user?.email ||
+                'Usuario Admin';
+
             const { error: updErr } = await supabase
                 .from('quotes')
                 .update({
                     status: 'agreement',
                     model_snapshot_name: snapshotName,
                     start_date: effectiveStartDate,
-                    valid_until: approvalValidUntil
+                    valid_until: approvalValidUntil,
+                    updated_by: actorId,
+                    updated_by_name: actorName
                 })
                 .eq('id', quoteToApprove.id);
 
@@ -192,7 +202,7 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
             const { data, error } = await supabase
                 .from('quotes')
                 .select('*, profiles:client_id(role, company_name, contact_name), leads:lead_id(company_name, contact_name, business_type, business_size)')
-                .neq('status', 'agreement')
+                .not('status', 'in', '("agreement","template","template_archived")')
                 .order('created_at', { ascending: false });
 
             if (data) {
@@ -459,7 +469,8 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
             (q.client_name && q.client_name.toLowerCase().includes(term)) ||
             (q.quote_number && String(q.quote_number).toLowerCase().includes(term)) ||
             (q.quote_number && formatQuoteNumber(q.quote_number, q.status, q.created_at, q).toLowerCase().includes(term)) ||
-            (q.model_snapshot_name && q.model_snapshot_name.toLowerCase().includes(term));
+            (q.model_snapshot_name && q.model_snapshot_name.toLowerCase().includes(term)) ||
+            (q.created_by_name && q.created_by_name.toLowerCase().includes(term));
 
         // Si el usuario filtra explícitamente 'Reemplazadas', mostrar los registros históricos individuales
         if (filterStatus === 'superseded') {
@@ -858,7 +869,22 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                                                     </div>
                                                 </td>
                                                 <td style={{ padding: '0.75rem 1.25rem', color: THEME.colors.textSecondary, fontSize: '0.85rem', borderBottom: isExpanded ? 'none' : `1px solid ${THEME.colors.border}` }}>
-                                                    {formatDate(quote.created_at)}
+                                                    <div>{formatDate(quote.created_at)}</div>
+                                                    <div style={{ marginTop: '4px' }}>
+                                                        {quote.created_by_name === 'Sistema automático' ? (
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.68rem', fontWeight: 700, color: '#4338CA', backgroundColor: '#EEF2FF', border: '1px solid #C7D2FE', padding: '1px 6px', borderRadius: '5px', whiteSpace: 'nowrap' }}>
+                                                                <Bot size={11} /> Sistema automático
+                                                            </span>
+                                                        ) : quote.created_by_name ? (
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.68rem', fontWeight: 700, color: '#065F46', backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', padding: '1px 6px', borderRadius: '5px', whiteSpace: 'nowrap' }}>
+                                                                <User size={11} /> {quote.created_by_name}
+                                                            </span>
+                                                        ) : (
+                                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.68rem', fontWeight: 600, color: '#64748B', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', padding: '1px 6px', borderRadius: '5px', whiteSpace: 'nowrap' }}>
+                                                                <User size={11} /> Histórico (sin autor)
+                                                            </span>
+                                                        )}
+                                                    </div>
                                                 </td>
                                                 <td style={{ padding: '0.75rem 1.25rem', verticalAlign: 'middle', borderBottom: isExpanded ? 'none' : `1px solid ${THEME.colors.border}` }}>
                                                     <div style={{ fontWeight: 'bold', color: THEME.colors.textMain, fontSize: '0.9rem' }}>
@@ -884,7 +910,8 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                                                             padding: '2px 7px',
                                                             borderRadius: '6px'
                                                         }}>
-                                                            <span>🔧 {skuDiffs.length} {skuDiffs.length === 1 ? 'precio ajustado' : 'precios ajustados'} vs. v1 Base</span>
+                                                            <Wrench size={11} />
+                                                            <span>{skuDiffs.length} {skuDiffs.length === 1 ? 'precio ajustado' : 'precios ajustados'} vs. v1 Base</span>
                                                         </div>
                                                     )}
                                                 </td>
@@ -1203,6 +1230,10 @@ export default function QuotesListPage({ embedded = false }: { embedded?: boolea
                                                                                         : isLatest && skuDiffs.length > 0
                                                                                             ? `${skuDiffs.length} ${skuDiffs.length === 1 ? 'producto ajustado' : 'productos ajustados'} sobre la base`
                                                                                             : 'Iteración intermedia reemplazada'}
+                                                                                    {' · '}
+                                                                                    <span style={{ color: '#475569' }}>
+                                                                                        {ver.created_by_name || 'Histórico'}
+                                                                                    </span>
                                                                                 </div>
                                                                             </div>
                                                                             <div style={{ display: 'flex', alignItems: 'center', color: '#94A3B8', fontWeight: 900, fontSize: '0.9rem' }}>→</div>

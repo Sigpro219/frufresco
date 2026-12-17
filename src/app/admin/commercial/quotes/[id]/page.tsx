@@ -701,6 +701,14 @@ export default function QuoteDetailPage() {
                 }
             }
 
+            const { data: authData } = await supabase.auth.getUser();
+            const actorId = authData?.user?.id || null;
+            const actorName =
+                (authData?.user?.user_metadata as any)?.contact_name ||
+                (authData?.user?.user_metadata as any)?.full_name ||
+                authData?.user?.email ||
+                'Usuario Admin';
+
             const { error: quoteErr } = await supabase
                 .from('quotes')
                 .update({
@@ -711,6 +719,8 @@ export default function QuoteDetailPage() {
                     start_date: effectiveStartDate,
                     // payment_terms_days stored in profiles & app_settings
                     model_snapshot_name: canonicalSnapshotName,
+                    updated_by: actorId,
+                    updated_by_name: actorName,
                     // notes tracked in audit_logs
                 })
                 .eq('id', quote.id);
@@ -810,10 +820,23 @@ export default function QuoteDetailPage() {
 
                 void triggerStagingSpaceRebalance([spotDeliveryDate]);
 
+                const { data: authData } = await supabase.auth.getUser();
+                const actorId = authData?.user?.id || null;
+                const actorName =
+                    (authData?.user?.user_metadata as any)?.contact_name ||
+                    (authData?.user?.user_metadata as any)?.full_name ||
+                    authData?.user?.email ||
+                    'Usuario Admin';
+
                 // Marcar cotización como convertida a pedido
                 await supabase
                     .from('quotes')
-                    .update({ status: 'converted', order_id: order.id })
+                    .update({
+                        status: 'converted',
+                        order_id: order.id,
+                        updated_by: actorId,
+                        updated_by_name: actorName,
+                    })
                     .eq('id', quote.id);
 
                 alert('¡Pedido Spot creado exitosamente!');

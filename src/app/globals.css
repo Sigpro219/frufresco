@@ -267,6 +267,23 @@ button {
   display: inline-block;
 }
 
+/* Antigravity 2x2 Pulsing Grid Spinner */
+@keyframes agyPulseDot {
+  0%, 100% {
+    transform: scale(0.75);
+    opacity: 0.35;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 1;
+  }
+}
+
+.agy-dot-1 { animation: agyPulseDot 1.4s ease-in-out infinite 0s; }
+.agy-dot-2 { animation: agyPulseDot 1.4s ease-in-out infinite 0.2s; }
+.agy-dot-3 { animation: agyPulseDot 1.4s ease-in-out infinite 0.4s; }
+.agy-dot-4 { animation: agyPulseDot 1.4s ease-in-out infinite 0.6s; }
+
 /* Chrome/Edge Autofill Override Protection */
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
@@ -378,6 +395,11 @@ input:-webkit-autofill:active {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
+  }
+  .agy-dot-1, .agy-dot-2, .agy-dot-3, .agy-dot-4 {
+    animation: none !important;
+    opacity: 0.85;
+    transform: none;
   }
 }
 

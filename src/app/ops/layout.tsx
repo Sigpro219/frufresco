@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { canAccessRecepcionSupervisor } from '@/lib/ops/recepcionMassHelper';
 import { isOperationalStaffProfile } from '@/lib/ops/operationalShift';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { 
   ShoppingBag, 
   ShoppingCart, 
@@ -188,19 +189,9 @@ export default function OpsLayout({ children }: { children: ReactNode }) {
         return (
             <main style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#0a111c', color: '#F9FAFB' }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
-                    <div style={{ 
-                        border: '3px solid rgba(16, 185, 129, 0.2)', 
-                        borderTop: '3px solid #10B981', 
-                        borderRadius: '50%', 
-                        width: '36px', 
-                        height: '36px', 
-                        animation: 'spin 1s linear infinite' 
-                    }} />
+                    <AntigravityDotsSpinner size="lg" color="emerald" label="Verificando credenciales" />
                     <span style={{ color: '#8295a5', fontSize: '0.85rem', fontWeight: '600' }}>Verificando credenciales...</span>
                 </div>
-                <style dangerouslySetInnerHTML={{ __html: `
-                    @keyframes spin { to { transform: rotate(360deg); } }
-                ` }} />
             </main>
         );
     }

@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME, formatMoney } from '@/lib/adminTheme';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import {
   getBogotaDateString,
   addBogotaDays,
@@ -1288,7 +1289,13 @@ function ComprasBodegaInner() {
                       cursor: 'pointer',
                     }}
                   >
-                    {pill.label} ({pill.count})
+                    {loading ? (
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        {pill.label} <AntigravityDotsSpinner size="xs" color="current" label={`Cargando ${pill.label}`} />
+                      </span>
+                    ) : (
+                      `${pill.label} (${pill.count})`
+                    )}
                   </button>
                 ))}
               </div>

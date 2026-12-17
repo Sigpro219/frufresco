@@ -3283,7 +3283,9 @@ export default function CommercialAgreementsModule() {
                         version: 1,
                         subtotal_amount: subtotal,
                         total_tax_amount: totalTax,
-                        total_amount: total
+                        total_amount: total,
+                        created_by: user?.id || null,
+                        created_by_name: getCurrentCollaboratorName()
                     })
                     .select()
                     .single();
@@ -3380,7 +3382,9 @@ export default function CommercialAgreementsModule() {
                             version: 1,
                             subtotal_amount: subtotal,
                             total_tax_amount: totalTax,
-                            total_amount: total
+                            total_amount: total,
+                            created_by: user?.id || null,
+                            created_by_name: getCurrentCollaboratorName()
                         })
                         .select()
                         .single();
@@ -3784,7 +3788,9 @@ export default function CommercialAgreementsModule() {
                     .update({
                         subtotal_amount: subtotal,
                         total_tax_amount: totalTax,
-                        total_amount: total
+                        total_amount: total,
+                        created_by: user?.id || null,
+                        created_by_name: getCurrentCollaboratorName()
                     })
                     .eq('id', editingAgreement.id);
                     

@@ -7,6 +7,7 @@ import Toast from '@/components/Toast';
 import Link from 'next/link';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
 import { ShieldAlert, Loader2 } from 'lucide-react';
+import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import VariantModal from '@/components/VariantModal';
 import CreateProductModal from '@/components/CreateProductModal';
 import { CATEGORY_MAP } from '@/lib/constants';
@@ -865,7 +866,7 @@ export default function AdminProductsPage() {
         return (
             <main style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: THEME.colors.background }}>
                 <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '1rem' }}>
-                    <Loader2 size={36} className="animate-spin" style={{ color: THEME.colors.primary }} />
+                    <AntigravityDotsSpinner size="lg" color="primary" label="Cargando catálogo" />
                     <span style={{ color: THEME.colors.textSecondary, fontSize: '0.85rem', fontWeight: '600' }}>Cargando catálogo...</span>
                 </div>
             </main>
@@ -914,30 +915,7 @@ export default function AdminProductsPage() {
             <Toast />
 
 
-            {loading && (
-                <div style={{
-                    position: 'fixed',
-                    inset: 0,
-                    backgroundColor: 'rgba(255,255,255,0.7)',
-                    backdropFilter: 'blur(4px)',
-                    zIndex: 2000,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    flexDirection: 'column',
-                    gap: '1rem'
-                }}>
-                    <div style={{ width: '40px', height: '40px', border: '4px solid #f3f3f3', borderTop: `4px solid ${THEME.colors.primary}`, borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div>
-                    <div style={{ fontWeight: '600', color: THEME.colors.primary }}>Cargando catálogo...</div>
-                </div>
-            )}
 
-            <style>{`
-                @keyframes spin {
-                    0% { transform: rotate(0deg); }
-                    100% { transform: rotate(360deg); }
-                }
-            `}</style>
             <Toast />
             <div style={{ maxWidth: '1400px', margin: '0 auto', padding: '1.5rem 2rem' }}>
                 {!canEdit && (

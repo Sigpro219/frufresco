@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
         // 1. Archivar plantillas previas
         await supabaseAdmin
             .from('quotes')
-            .update({ status: 'template_archived' })
+            .update({ status: 'template_archived', updated_by_name: author || 'Administrador' })
             .eq('status', 'template')
             .eq('model_id', GENERAL_INSTITUCIONAL_MODEL_ID);
 
@@ -97,7 +97,9 @@ export async function POST(req: NextRequest) {
                 subtotal_amount: subtotal,
                 total_tax_amount: totalTax,
                 total_amount: total,
-                version: 1
+                version: 1,
+                created_by: null,
+                created_by_name: author || 'Administrador'
             })
             .select()
             .single();
