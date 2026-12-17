@@ -17,12 +17,20 @@ export type MasterProductSortConfig = {
     direction: 'asc' | 'desc';
 } | null;
 
+function stripAccentsLower(value?: string | null): string {
+    return String(value || '')
+        .trim()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+}
+
 function matchesTagToken(
     p: Product,
     allProducts: Product[],
     rawTag: string
 ): boolean {
-    const tag = rawTag.trim().toLowerCase();
+    const tag = stripAccentsLower(rawTag);
     if (!tag) return true;
 
     const hasPhoto = Boolean(p.image_url && p.image_url.trim() !== '' && p.image_url !== '0');
@@ -78,16 +86,16 @@ function matchesTagToken(
     }
 
     const categoryEntry = Object.entries(CATEGORY_MAP).find(([, label]) =>
-        label.toLowerCase().startsWith(tag)
+        stripAccentsLower(label).startsWith(tag)
     );
     if (categoryEntry && p.category === categoryEntry[0]) return true;
 
-    if (p.inventory_group?.toLowerCase().includes(tag)) return true;
-    if (p.purchase_sublist?.toLowerCase().includes(tag)) return true;
-    if (p.buying_team?.toLowerCase().includes(tag)) return true;
-    if (p.procurement_method?.toLowerCase().includes(tag)) return true;
-    if (p.keywords?.toLowerCase().includes(tag)) return true;
-    if (Array.isArray(p.tags) && p.tags.some((t) => t?.toLowerCase().includes(tag))) return true;
+    if (stripAccentsLower(p.inventory_group).includes(tag)) return true;
+    if (stripAccentsLower(p.purchase_sublist).includes(tag)) return true;
+    if (stripAccentsLower(p.buying_team).includes(tag)) return true;
+    if (stripAccentsLower(p.procurement_method).includes(tag)) return true;
+    if (stripAccentsLower(p.keywords).includes(tag)) return true;
+    if (Array.isArray(p.tags) && p.tags.some((t) => stripAccentsLower(t).includes(tag))) return true;
 
     return false;
 }
@@ -119,10 +127,6 @@ export function matchesMasterProductSearch(
             product.display_name,
             product.accounting_id != null ? String(product.accounting_id) : '',
             categoryLabel,
-            product.inventory_group,
-            product.buying_team,
-            product.purchase_sublist,
-            product.procurement_method,
             product.keywords,
             product.unit_of_measure,
         ]

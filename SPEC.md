@@ -21715,7 +21715,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   1. **Buscador Híbrido `GalleryOmnibox` + `@etiquetas` + `#ID`:**
      - Integrar `GalleryOmnibox` (`style={{ flex: 1, maxWidth: 'none' }}`, atajo `/`, sin pastilla interna duplicada).
      - Operador coma (`,`) actúa como **`OR` disyuntivo** y los espacios dentro de cada cláusula actúan como **`AND` multi-token no contiguo**.
-     - Tokens `#ID` coinciden por `accounting_id` exacto; tokens `@tag` (`@web`, `@foto`, `@sinfoto`, `@kg`, `@19`, `@on`, `@padre`, `@sindatos`, `@frutas`, logística/tags) se evalúan sin deformación fonética; tokens de texto libre se normalizan con `normalizeSearchText` (NFD + fonético `z↔s`, `ce↔se`, `ci↔si`).
+     - Tokens `#ID` coinciden por `accounting_id` exacto; tokens `@tag` (`@web`, `@foto`, `@sinfoto`, `@kg`, `@19`, `@on`, `@padre`, `@sindatos`, `@frutas`, logística/tags) aplican normalización NFD de diacríticos (`stripAccentsLower`, sin deformación fonética/seseo) para que `@plátano`/`@platano` y categorías con tilde (`@tuberculo`, `@lacteo`) coincidan; tokens de texto libre se normalizan con `normalizeSearchText` (NFD + fonético `z↔s`, `ce↔se`, `ci↔si`) buscando exclusivamente sobre identidad del producto (`name`, `display_name`, `accounting_id`, `category`, `keywords`, `unit_of_measure`), excluyendo campos logísticos (`inventory_group`, `buying_team`, `purchase_sublist`, `procurement_method`).
   2. **Telemetría Reactiva Completa & Limpieza Global:**
      - La pastilla de conteo reacciona a `searchQuery` **y** a los 7 filtros de columna (`filterHierarchy`, `filterCategoryHeader`, `filterIvaHeader`, `filterWebHeader`, `filterStatusHeader`, `filterPhotoHeader`, `filterUnitHeader`), mostrando `filtrados de total` y un botón rápido **«Limpiar filtros»** cuando exista cualquier filtro activo.
      - Completar el `useMemo` de `filteredProducts` incluyendo `filterPhotoHeader`, `filterUnitHeader` y `sortConfig`, y resetear `setCurrentPage(1)` ante cualquier cambio de búsqueda, filtro u orden.
@@ -21725,10 +21725,11 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - Preservar `overflow: visible` en los contenedores de la tabla (cero `overflowX: auto` para evitar el *Bug del Encabezado Desplazado* en Chromium y no recortar los dropdowns absolutos de los `<th>`).
      - Medir `header` (Navbar, sin modificar `Navbar.tsx`) y `toolbarRef` mediante `ResizeObserver` para calcular `toolbarTop = navbarHeight` y `theadTop = navbarHeight + toolbarHeight`, eliminando `marginBottom: '0.5rem'` de la Toolbar.
      - `<th>` 100% opaco (`#F1F5F9`), texto `#0F172A`, `borderBottom: '2px solid #CBD5E1'`, `whiteSpace: 'nowrap'`, `zIndex: isActive ? 65 : 30` (bajo Toolbar `zIndex: 40`).
-- **Criterios de Aceptación (Golden Cases `GC-592-1` a `GC-592-3`):**
+- **Criterios de Aceptación (Golden Cases `GC-592-1` a `GC-592-4`):**
   - `GC-592-1`: `"tomate, sebolla"` (`OR` + fonético) retorna tomates y cebollas; `"tomate @web"` (`AND` híbrido) retorna solo tomates publicados en web.
   - `GC-592-2`: `@sinfoto` y `#130` funcionan intactos dentro de cláusulas combinadas sin ser alterados por seseo.
   - `GC-592-3`: `sortMasterProducts` ordena correctamente números (`accounting_id`, `iva_rate`, `min_inventory_level`), textos en español (`name`) y booleanos (`show_on_web`, `is_active`).
+  - `GC-592-4`: `"plátano"` / `"platano"` en texto libre excluye productos ajenos cuyo `inventory_group` contenga `"PLATANO"` (ej. *Chuguas*, *Tomate*, *Papa*), mientras `@plátano`, `@platano` y `@tuberculo` sí los filtran.
 
 ---
 

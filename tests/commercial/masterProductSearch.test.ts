@@ -89,3 +89,54 @@ test('GC-592-3: sortMasterProducts sorts numeric, Spanish text, and boolean colu
     const byWebDesc = sortMasterProducts(mockProducts, { key: 'show_on_web', direction: 'desc' });
     assert.equal(byWebDesc[2].id, 'p2');
 });
+
+test('GC-592-4: free text excludes logistics group noise; @tag matches logistics & categories accent-insensitively', () => {
+    const logisticsSamples = [
+        {
+            id: 'g1',
+            accounting_id: 115,
+            name: 'Chuguas',
+            display_name: 'Chuguas',
+            category: 'TU',
+            inventory_group: 'INVENTARIO DE PAPAS, PLATANO, TOMATE Y AGUACATES',
+            buying_team: 'ALISTAMIENTO PAPAS Y TUBERCULOS',
+            purchase_sublist: 'VERDURAS',
+            procurement_method: 'COMPRAS GENERALES',
+            unit_of_measure: 'Kg',
+            is_active: true,
+            show_on_web: false,
+        } as unknown as Product,
+        {
+            id: 'g2',
+            accounting_id: 40,
+            name: 'Hojas de plátano',
+            display_name: 'Hojas de plátano',
+            category: 'VE',
+            inventory_group: 'INVENTARIO DE VERDURAS',
+            unit_of_measure: 'Kg',
+            is_active: true,
+            show_on_web: true,
+        } as unknown as Product,
+    ];
+
+    assert.deepEqual(
+        logisticsSamples.filter((p) => matchesMasterProductSearch(p, logisticsSamples, 'plátano')).map((p) => p.id),
+        ['g2']
+    );
+    assert.deepEqual(
+        logisticsSamples.filter((p) => matchesMasterProductSearch(p, logisticsSamples, 'platano')).map((p) => p.id),
+        ['g2']
+    );
+    assert.deepEqual(
+        logisticsSamples.filter((p) => matchesMasterProductSearch(p, logisticsSamples, '@plátano')).map((p) => p.id),
+        ['g1']
+    );
+    assert.deepEqual(
+        logisticsSamples.filter((p) => matchesMasterProductSearch(p, logisticsSamples, '@platano')).map((p) => p.id),
+        ['g1']
+    );
+    assert.deepEqual(
+        logisticsSamples.filter((p) => matchesMasterProductSearch(p, logisticsSamples, '@tuberculo')).map((p) => p.id),
+        ['g1']
+    );
+});
