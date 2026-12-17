@@ -9,6 +9,9 @@ import { normalizeDemandToKg } from '@/lib/procurement/procurementNettingEngine'
 import type { CatalogProductRow, CopilotToolDeps } from '@/lib/orders/ordersCopilotTools';
 
 const ORDER_ITEMS_CHUNK_SIZE = 30;
+const ORDER_ITEMS_CONCURRENCY = 4;
+const ORDERS_PAGE_SIZE = 1000;
+const ORDERS_MAX_ROWS = 5000;
 
 function clampTopN(raw: unknown, fallback = 10, max = 20): number {
   const n = Number(raw);
@@ -42,15 +45,22 @@ async function fetchOrderItemsChunked(
   selectCols: string
 ): Promise<any[]> {
   if (orderIds.length === 0) return [];
-  const allRows: any[] = [];
+  const chunks: string[][] = [];
   for (let i = 0; i < orderIds.length; i += ORDER_ITEMS_CHUNK_SIZE) {
-    const chunk = orderIds.slice(i, i + ORDER_ITEMS_CHUNK_SIZE);
-    const { data, error } = await supabaseAdmin
-      .from('order_items')
-      .select(selectCols)
-      .in('order_id', chunk);
-    if (error) throw error;
-    if (data) allRows.push(...data);
+    chunks.push(orderIds.slice(i, i + ORDER_ITEMS_CHUNK_SIZE));
+  }
+  const allRows: any[] = [];
+  for (let i = 0; i < chunks.length; i += ORDER_ITEMS_CONCURRENCY) {
+    const batch = chunks.slice(i, i + ORDER_ITEMS_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map(chunk =>
+        supabaseAdmin.from('order_items').select(selectCols).in('order_id', chunk)
+      )
+    );
+    for (const { data, error } of results) {
+      if (error) throw error;
+      if (data) allRows.push(...data);
+    }
   }
   return allRows;
 }
@@ -60,17 +70,24 @@ async function fetchOrdersForRange(
   dateFrom: string,
   dateTo: string
 ): Promise<any[]> {
-  const { data, error } = await supabaseAdmin
-    .from('orders')
-    .select(
-      'id, sequence_id, profile_id, status, delivery_date, created_at, subtotal, tax, total, origin_source, admin_notes, logistics_data, profiles(id, company_name, contact_name, parent_id, allow_off_agreement_purchases, override_parent_off_agreement, logistics_data)'
-    )
-    .gte('delivery_date', dateFrom)
-    .lte('delivery_date', dateTo)
-    .neq('status', 'cancelled')
-    .order('sequence_id', { ascending: false });
-  if (error) throw error;
-  return data || [];
+  const allRows: any[] = [];
+  for (let offset = 0; offset < ORDERS_MAX_ROWS; offset += ORDERS_PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from('orders')
+      .select(
+        'id, sequence_id, profile_id, status, delivery_date, created_at, subtotal, tax, total, origin_source, admin_notes, logistics_data, profiles(id, company_name, contact_name, parent_id, allow_off_agreement_purchases, override_parent_off_agreement, logistics_data)'
+      )
+      .gte('delivery_date', dateFrom)
+      .lte('delivery_date', dateTo)
+      .neq('status', 'cancelled')
+      .order('sequence_id', { ascending: false })
+      .range(offset, offset + ORDERS_PAGE_SIZE - 1);
+    if (error) throw error;
+    const rows = data || [];
+    allRows.push(...rows);
+    if (rows.length < ORDERS_PAGE_SIZE) break;
+  }
+  return allRows;
 }
 
 function normalizeUnitWeight(

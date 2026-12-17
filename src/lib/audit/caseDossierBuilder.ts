@@ -335,7 +335,7 @@ export async function buildCaseDossier(
                 'id, invoice_number, total_base, payment_status, worldoffice_sync_status, orders:orders!billing_invoices_order_id_fkey(sequence_id, created_at, profiles(company_name, contact_name))'
             )
             .eq('cut_id', cut.id)
-            .limit(30);
+            .limit(150);
 
         const erroresConsulta = collectSqlErrors([['billing_invoices', cutInvRes]]);
 
@@ -346,6 +346,7 @@ export async function buildCaseDossier(
             blackboxNote: erroresConsulta.length > 0 ? `Errores parciales de consulta: ${erroresConsulta.join(' | ')}` : null,
             dossier: sanitizeAuditDetails({
                 corte: cut,
+                totalCount: (cutInvRes.data || []).length,
                 cantidadDocumentos: (cutInvRes.data || []).length,
                 documentosMuestra: cutInvRes.data || [],
                 ...(erroresConsulta.length > 0 ? { erroresConsulta } : {}),
@@ -483,7 +484,14 @@ export async function buildCaseDossier(
     const auditWindowStartUtc = orderCreatedDate
         ? getBogotaDayRangeUtcIso(addBogotaDays(orderCreatedDate, -7)).startUtcIso
         : getBogotaDayRangeUtcIso(addBogotaDays(getBogotaDateString(), -30)).startUtcIso;
-    const blackboxStartUtc = getBogotaDayRangeUtcIso(BLACKBOX_ACTIVATION_DATE).startUtcIso;
+    const blackboxFloorUtc = getBogotaDayRangeUtcIso(BLACKBOX_ACTIVATION_DATE).startUtcIso;
+    const telWindowStart = orderCreatedDate
+        ? getBogotaDayRangeUtcIso(addBogotaDays(orderCreatedDate, -1)).startUtcIso
+        : blackboxFloorUtc;
+    const telStartUtc = telWindowStart > blackboxFloorUtc ? telWindowStart : blackboxFloorUtc;
+    const telEndUtc = orderCreatedDate
+        ? getBogotaDayRangeUtcIso(addBogotaDays(orderCreatedDate, 3)).endUtcIso
+        : getBogotaDayRangeUtcIso(getBogotaDateString()).endUtcIso;
     const blackboxNote =
         orderCreatedDate && orderCreatedDate < BLACKBOX_ACTIVATION_DATE
             ? `Nota honesta: este pedido es del ${orderCreatedDate}, anterior a la activación de la Caja Negra de errores (${BLACKBOX_ACTIVATION_DATE}), por lo que podrían no existir registros de fallos técnicos de esa fecha.`
@@ -494,6 +502,7 @@ export async function buildCaseDossier(
         itemsRes,
         draftsRes,
         auditLogsRes,
+        auditLogsArrayRes,
         orderAuditRes,
         routeStopsRes,
         deliveryEventsRes,
@@ -520,9 +529,16 @@ export async function buildCaseDossier(
             .from('audit_logs')
             .select('id, created_at, action, module, collaborator_name, details')
             .gte('created_at', auditWindowStartUtc)
-            .or(`details->>order_id.eq.${order.id},details->>sequence_id.eq.${order.sequence_id || 0}`)
+            .or(`details->>id.eq.${order.id},details->>order_id.eq.${order.id},details->>sequence_id.eq.${order.sequence_id || 0}`)
             .order('created_at', { ascending: false })
             .limit(40),
+        supabaseAdmin
+            .from('audit_logs')
+            .select('id, created_at, action, module, collaborator_name, details')
+            .gte('created_at', auditWindowStartUtc)
+            .contains('details', { order_ids: [order.id] })
+            .order('created_at', { ascending: false })
+            .limit(20),
         supabaseAdmin
             .from('order_audit_logs')
             .select('id, order_id, action, old_data, new_data, created_at')
@@ -564,12 +580,15 @@ export async function buildCaseDossier(
                   .select('model_id, special_agreement_models(id, name)')
                   .eq('client_id', order.profile_id)
             : Promise.resolve({ data: [], error: null }),
-        supabaseAdmin
-            .from('system_telemetry_errors')
-            .select('id, created_at, severity, module, error_message, status, metadata')
-            .gte('created_at', blackboxStartUtc)
-            .order('created_at', { ascending: false })
-            .limit(20),
+        telEndUtc >= telStartUtc
+            ? supabaseAdmin
+                  .from('system_telemetry_errors')
+                  .select('id, created_at, severity, module, error_message, status, metadata')
+                  .gte('created_at', telStartUtc)
+                  .lte('created_at', telEndUtc)
+                  .order('created_at', { ascending: false })
+                  .limit(20)
+            : Promise.resolve({ data: [], error: null }),
     ]);
 
     const routeIds = Array.from(new Set((routeStopsRes.data || []).map((s: any) => s.route_id).filter(Boolean)));
@@ -595,6 +614,7 @@ export async function buildCaseDossier(
         ['order_items', itemsRes],
         ['order_drafts', draftsRes],
         ['audit_logs', auditLogsRes],
+        ['audit_logs_batch', auditLogsArrayRes],
         ['order_audit_logs', orderAuditRes],
         ['route_stops', routeStopsRes],
         ['delivery_events', deliveryEventsRes],
@@ -607,6 +627,16 @@ export async function buildCaseDossier(
         ['routes', routesRes],
         ['red_box_transitions', redBoxTransRes],
     ]);
+
+    const mergedAuditMap = new Map<string, any>();
+    for (const row of [...(auditLogsRes.data || []), ...(auditLogsArrayRes.data || [])]) {
+        if (row?.id && !mergedAuditMap.has(row.id)) {
+            mergedAuditMap.set(row.id, row);
+        }
+    }
+    const mergedAuditRows = Array.from(mergedAuditMap.values()).sort((a, b) =>
+        String(a.created_at || '').localeCompare(String(b.created_at || ''))
+    );
 
     const postLaunchAdjustments = order?.logistics_data?.post_launch_adjustments || null;
 
@@ -626,11 +656,12 @@ export async function buildCaseDossier(
             postLaunchAdjustments,
         },
         productosCount: (itemsRes.data || []).length,
-        productosMuestra: (itemsRes.data || []).slice(0, 12),
+        productosMuestra: (itemsRes.data || []).slice(0, 100),
         borradorOrigen: draftsRes.data || [],
-        movimientosAuditoria: (auditLogsRes.data || []).map((l: any) => {
+        movimientosAuditoria: mergedAuditRows.map((l: any) => {
             const tr = translateAuditLogToHuman(l);
             return {
+                codigo: tr.shortCode,
                 fecha: tr.createdAt,
                 responsable: tr.actorName,
                 accion: tr.narrative,

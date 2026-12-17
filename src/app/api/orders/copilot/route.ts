@@ -4,6 +4,7 @@ import { GoogleGenerativeAI, type Content, type FunctionResponsePart } from '@go
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
 import { executeWithObsolescenceGuard } from '@/lib/ai/aiModelConfig';
 import { resolveGovernanceActor } from '@/lib/audit/governanceAuth';
+import { sanitizeCopilotOutput } from '@/lib/audit/governanceEngine';
 import {
   buildGovernanceLivePulse,
   executeGovernanceTool,
@@ -181,13 +182,32 @@ ${ctx!.promptText}`;
         }
 
         const genAI = new GoogleGenerativeAI(apiKey);
+        const maxTokens = mode === 'governance' ? 4096 : 2048;
+        const maxRounds = mode === 'governance' ? 7 : 5;
+        const startedAt = Date.now();
+        const callTimeoutMs = mode === 'governance' ? 18000 : 22000;
+
+        const callWithTimeout = async <T,>(promise: Promise<T>): Promise<T> => {
+          let timer: NodeJS.Timeout | undefined;
+          try {
+            return await Promise.race([
+              promise,
+              new Promise<never>((_, reject) => {
+                timer = setTimeout(() => reject(new Error(`Llamada Gemini excedió ${callTimeoutMs}ms`)), callTimeoutMs);
+              }),
+            ]);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        };
+
         const model = genAI.getGenerativeModel({
           model: modelName,
           systemInstruction: systemPrompt,
           tools: [{ functionDeclarations: activeToolDeclarations }],
           generationConfig: {
             temperature: 0.1,
-            maxOutputTokens: 2048,
+            maxOutputTokens: maxTokens,
           },
         });
 
@@ -195,10 +215,10 @@ ${ctx!.promptText}`;
           ...history,
           { role: 'user', parts: [{ text: lastUserMsg }] },
         ];
-        let result = await model.generateContent({ contents });
+        let result = await callWithTimeout(model.generateContent({ contents }));
         const toolsUsed: string[] = [];
 
-        for (let round = 0; round < 5; round++) {
+        for (let round = 0; round < maxRounds; round++) {
           const calls = result.response.functionCalls();
           if (!calls || calls.length === 0) break;
 
@@ -226,6 +246,9 @@ ${ctx!.promptText}`;
                     todayBogota,
                   });
                 }
+                if (mode === 'governance') {
+                  output = sanitizeCopilotOutput(output, { wrapExternalFields: true });
+                }
               } catch (toolErr: unknown) {
                 const errMsg = toolErr instanceof Error ? toolErr.message : String(toolErr);
                 console.error(`[Copilot Tool Error] ${call.name}:`, toolErr);
@@ -241,7 +264,23 @@ ${ctx!.promptText}`;
           );
 
           contents.push({ role: 'user', parts: responses });
-          result = await model.generateContent({ contents });
+
+          const isLastRound = round === maxRounds - 1;
+          const nearBudget = mode === 'governance' && Date.now() - startedAt > 36000;
+          if (isLastRound || nearBudget) {
+            const synthesisModel = genAI.getGenerativeModel({
+              model: modelName,
+              systemInstruction: systemPrompt,
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: maxTokens,
+              },
+            });
+            result = await callWithTimeout(synthesisModel.generateContent({ contents }));
+            break;
+          }
+
+          result = await callWithTimeout(model.generateContent({ contents }));
         }
 
         const reply =
@@ -251,7 +290,8 @@ ${ctx!.promptText}`;
         return { reply, toolsUsed };
       },
       {
-        timeoutMs: 25000,
+        cascade: mode === 'governance' ? ['gemini-3.5-flash', 'gemini-flash-latest'] : undefined,
+        timeoutMs: mode === 'governance' ? 50000 : 25000,
         cascadeOnTimeout: true,
         operationName: mode === 'governance' ? 'governance_copilot' : 'orders_copilot',
         moduleName: mode === 'governance' ? 'GOVERNANCE' : 'ORDERS',

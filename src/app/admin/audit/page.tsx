@@ -17,7 +17,7 @@ import { GovernanceTooltip } from '@/components/admin/audit/GovernanceTooltip';
 import { ActivityTab } from '@/components/admin/audit/ActivityTab';
 import { HealthAndAlertsTab } from '@/components/admin/audit/HealthAndAlertsTab';
 import { ExceptionsTab } from '@/components/admin/audit/ExceptionsTab';
-import { GovernanceAiCopilot, type GovernanceCopilotPrefill } from '@/components/admin/audit/GovernanceAiCopilot';
+import { dispatchGovernanceCopilotPrefill } from '@/components/admin/audit/GovernanceAiCopilot';
 
 type GovernanceTabId = 'activity' | 'exceptions' | 'health';
 
@@ -28,10 +28,9 @@ export default function GovernanceControlCenterPage() {
     const [activeTab, setActiveTab] = useState<GovernanceTabId>('activity');
     const [systemRoles, setSystemRoles] = useState<SystemRoleConfig[]>([]);
     const [rolesLoaded, setRolesLoaded] = useState(false);
-    const [copilotRequest, setCopilotRequest] = useState<GovernanceCopilotPrefill | null>(null);
 
     const handleInvestigateCase = (prompt: string) => {
-        setCopilotRequest({ prompt, nonce: Date.now() });
+        dispatchGovernanceCopilotPrefill(prompt);
     };
 
     useEffect(() => {
@@ -251,8 +250,6 @@ export default function GovernanceControlCenterPage() {
                 )}
                 {activeTab === 'exceptions' && canManage && <ExceptionsTab />}
             </div>
-
-            {canManage && <GovernanceAiCopilot prefillCase={copilotRequest} />}
         </div>
     );
 }

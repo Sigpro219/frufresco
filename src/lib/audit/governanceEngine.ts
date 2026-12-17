@@ -48,6 +48,21 @@ const FORBIDDEN_DETAIL_KEYS = new Set([
     'stack',
     'error_stack',
     'raw_json',
+    'bank_account',
+    'bank_name',
+    'base_salary',
+    'qr_token',
+    'document_id',
+]);
+
+const EXTERNAL_UNTRUSTED_KEYS = new Set([
+    'email_subject',
+    'admin_notes',
+    'reason',
+    'description',
+    'notes',
+    'review_note',
+    'email_body',
 ]);
 
 const MODULE_LABELS: Record<string, string> = {
@@ -196,6 +211,92 @@ export function sanitizeAuditDetails(input: unknown): any {
                 continue;
             }
             out[key] = sanitizeAuditDetails(value);
+        }
+        return out;
+    }
+    return input;
+}
+
+const PHONE_KEYS = new Set([
+    'phone',
+    'contact_phone',
+    'telefono',
+    'celular',
+    'whatsapp',
+]);
+
+function maskEmailInline(email: string): string {
+    const [local, domain] = email.split('@');
+    if (!local || !domain) return '[correo protegido]';
+    const prefix = local.slice(0, 1);
+    return `${prefix}***@${domain}`;
+}
+
+function maskPhoneInline(rawPhone: string): string {
+    const digits = rawPhone.replace(/\D/g, '');
+    if (digits.length < 7) return '[teléfono protegido]';
+    return `***${digits.slice(-4)}`;
+}
+
+function sanitizeCopilotString(raw: string): string {
+    let text = raw
+        .replace(/\[DEBUG\][^\n]*/gi, '')
+        .replace(/\[cid:[^\]]+\]/gi, '')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, (m) => maskEmailInline(m))
+        .replace(/(?:\+?57[\s.-]*)?\b(?:3\d{2}[\s.-]*\d{3}[\s.-]*\d{4}|60\d[\s.-]*\d{3}[\s.-]*\d{4})\b/g, (m) => maskPhoneInline(m))
+        .replace(/\b(?:src|supabase|scripts|tests)\/[\w\-./[\]]+/gi, '[módulo interno]')
+        .replace(/\b[\w-]+\.(?:tsx|ts|jsx|mjs|sql)\b/gi, '[componente interno]')
+        .replace(/\b(?:at\s+\S+\s+\([^)]+:\d+:\d+\))/g, '')
+        .replace(/\bproducts\.base_price\b/gi, 'tarifa de referencia')
+        .replace(/\bbase_price\b/gi, 'tarifa de referencia')
+        .replace(/\bskus?\b/gi, 'código contable')
+        .replace(
+            /\b(?:public\.)?(?:audit_logs|order_items|order_drafts|order_audit_logs|billing_cuts|billing_invoices|billing_returns|commercial_cost_matrix|inventory_movements|system_telemetry_errors|system_exceptions|payroll_payslips)\b/gi,
+            'registro operativo'
+        );
+    text = text.replace(/\s{2,}/g, ' ').trim();
+    return text;
+}
+
+/**
+ * Zero-Trust transversal output sanitizer for Governance Copilot tools (Escenario 649).
+ * Strips forbidden keys and string leaks (sku, base_price, paths, SQL tables, stack traces),
+ * masks emails, and wraps external free-text fields against indirect prompt injection.
+ */
+export function sanitizeCopilotOutput(
+    input: unknown,
+    options?: { wrapExternalFields?: boolean }
+): any {
+    const wrapExternal = options?.wrapExternalFields !== false;
+    if (input === null || input === undefined) return input;
+    if (typeof input === 'string') {
+        return sanitizeCopilotString(input);
+    }
+    if (Array.isArray(input)) {
+        return input.map((item) => sanitizeCopilotOutput(item, options));
+    }
+    if (typeof input === 'object') {
+        const out: Record<string, any> = {};
+        for (const [key, value] of Object.entries(input as Record<string, any>)) {
+            const lowerKey = key.toLowerCase();
+            if (FORBIDDEN_DETAIL_KEYS.has(lowerKey)) {
+                continue;
+            }
+            if (PHONE_KEYS.has(lowerKey) && typeof value === 'string' && value.trim().length > 0) {
+                out[key] = maskPhoneInline(value.trim());
+            } else {
+                const cleanVal = sanitizeCopilotOutput(value, options);
+                if (
+                    wrapExternal &&
+                    EXTERNAL_UNTRUSTED_KEYS.has(lowerKey) &&
+                    typeof cleanVal === 'string' &&
+                    cleanVal.trim().length > 0
+                ) {
+                    out[key] = `[DATO_EXTERNO_SOLO_EVIDENCIA]${cleanVal}[/DATO_EXTERNO_SOLO_EVIDENCIA]`;
+                } else {
+                    out[key] = cleanVal;
+                }
+            }
         }
         return out;
     }
