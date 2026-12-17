@@ -41,12 +41,20 @@ export function sanitizeDocText(text: string): string {
 /**
  * Extractor IA con Gobernanza Central y Centinela de Obsolescencia Poka-Yoke
  */
+export interface FetchGeminiExtractionOptions {
+  cascade?: readonly string[];
+  maxOutputTokens?: number;
+  moduleName?: string;
+  operationName?: string;
+}
+
 export async function fetchGeminiExtraction(
   apiKey: string,
   prompt: string,
   base64Data?: string,
   mimeType: string = 'application/pdf',
-  timeoutMs: number = 90000
+  timeoutMs: number = 90000,
+  options?: FetchGeminiExtractionOptions
 ): Promise<any> {
   const resolvedApiKey = apiKey?.trim() || getGeminiApiKey();
 
@@ -73,7 +81,15 @@ export async function fetchGeminiExtraction(
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ contents: [{ parts }], generationConfig: { temperature: 0.1, responseMimeType: 'application/json', ...(!modelName.includes('lite') && (modelName.includes('3.5-flash') || modelName.includes('flash-latest')) ? { thinkingConfig: { thinkingBudget: 0 } } : {}) } }),
+        body: JSON.stringify({
+          contents: [{ parts }],
+          generationConfig: {
+            temperature: 0.1,
+            responseMimeType: 'application/json',
+            ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+            ...(!modelName.includes('lite') && (modelName.includes('3.5-flash') || modelName.includes('flash-latest')) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
+          }
+        }),
         signal: signal
       });
 
@@ -106,17 +122,23 @@ export async function fetchGeminiExtraction(
       if (!text) {
         throw new Error(`El modelo ${modelName} no devolvió texto en la respuesta.`);
       }
+      const finishReason = data.candidates?.[0]?.finishReason;
+      if (finishReason === 'MAX_TOKENS') {
+        console.warn(`[OrderParserEngine] Respuesta truncada por MAX_TOKENS con modelo ${modelName} (${options?.operationName || 'order-parser-extraction'})`);
+      }
 
       console.log(`[OrderParserEngine] Extracción exitosa con modelo ${modelName}`);
       return { rawText: text, modelUsed: modelName };
     },
     {
       apiKey: resolvedApiKey,
-      moduleName: 'orders',
-      operationName: 'order-parser-extraction',
+      moduleName: options?.moduleName || 'orders',
+      operationName: options?.operationName || 'order-parser-extraction',
       timeoutMs,
       cascadeOnTimeout: true,
-      cascade: ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'],
+      cascade: options?.cascade
+        ? [...options.cascade]
+        : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'],
     }
   );
 

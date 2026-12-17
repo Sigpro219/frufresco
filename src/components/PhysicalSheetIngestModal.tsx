@@ -137,16 +137,16 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     }
   };
 
-  // Si un PDF escaneado supera 3.2 MB (ej. CamScanner pesado), desglosar sus páginas en imágenes JPEG ligeras (~220 KB c/u) usando el mismo motor PDF.js 3.11.174 de PdfCanvasViewer
+  // Si un PDF tiene múltiples páginas o supera 3.2 MB, desglosar cada página en una imagen JPEG nítida usando PDF.js 3.11.174 para evitar omisiones silenciosas en tablas largas
   const sliceHeavyPdfIntoPageJpegs = async (file: File): Promise<{ pages: File[]; warning: string | null }> => {
     const MAX_VERCEL_SAFE_BYTES = 3.2 * 1024 * 1024;
     const MAX_PDF_PAGES = 50;
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-    if (!isPdf || file.size <= MAX_VERCEL_SAFE_BYTES || typeof window === 'undefined') {
+    if (!isPdf || typeof window === 'undefined') {
       return { pages: [file], warning: null };
     }
     try {
-      setExtractionProgress(`Optimizando páginas de ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MB)...`);
+      setExtractionProgress(`Analizando páginas de ${file.name}...`);
       const win = window as unknown as WindowWithPdfJs;
       if (!win.pdfjsLib) {
         const script = document.createElement('script');
@@ -174,6 +174,9 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         useSystemFonts: true
       }).promise;
       const rawNumPages = pdf.numPages || 1;
+      if (rawNumPages === 1 && file.size <= MAX_VERCEL_SAFE_BYTES) {
+        return { pages: [file], warning: null };
+      }
       const totalPages = Math.min(rawNumPages, MAX_PDF_PAGES);
       const pageLimitWarning =
         rawNumPages > MAX_PDF_PAGES
@@ -186,8 +189,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         setExtractionProgress(`Preparando página ${pageNum} de ${totalPages} (${file.name})...`);
         const page = await pdf.getPage(pageNum);
         const unscaledVp = page.getViewport({ scale: 1 });
-        const maxDim = 1600;
-        const scale = Math.min(2.0, maxDim / Math.max(unscaledVp.width, unscaledVp.height, 1));
+        const maxDim = 2000;
+        const scale = Math.min(2.5, maxDim / Math.max(unscaledVp.width, unscaledVp.height, 1));
         const viewport = page.getViewport({ scale });
 
         const canvas = document.createElement('canvas');
@@ -200,7 +203,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
 
-        const blob: Blob | null = await new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.78));
+        const blob: Blob | null = await new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.85));
         if (blob) {
           pageFiles.push(
             new File([blob], `${baseName} - Pág ${pageNum}.jpg`, { type: 'image/jpeg' })

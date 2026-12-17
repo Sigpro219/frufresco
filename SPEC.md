@@ -23806,3 +23806,46 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** Un `sys_admin` no puede auto-desactivarse (`400`) ni dejar el sistema con 0 `admin`/`sys_admin` activos (`409`).
   - **GC-4:** Al asignar `+ops.compras.category:PEDIDOS NELSON` desde la Matriz, `/ops/compras` habilita esa categoría para el comprador.
   - **GC-5:** Editar un usuario con `["*"]` en la Matriz materializa los permisos explícitos sin mezclar `*` con `-perm` y conserva tokens legacy passthrough.
+
+
+---
+
+### Escenario 651 — Estandarización de Loaders a Matriz 2×2 Antigravity (`AntigravityDotsSpinner`) y Erradicación de Falsos Ceros (Ola 1)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** En el Cockpit Comercial (`/admin/commercial`), la píldora de remisiones sin precio parpadeaba inicialmente en verde `"0 en $0"` antes de resolver Supabase y saltar a `"16 en $0"`. La auditoría Forense E2E sobre 567 archivos identificó además 5 módulos con el mismo síntoma de "Falso Cero" inicial, 3 spinners rotos (`.loader` inexistente o clases Tailwind muertas), 2 falsos positivos semánticos (`<Zap>` y `<Clock>` con `animate-pulse` muerto) y la compuerta crítica de `savePdfDirect.ts:305` que espera `.animate-spin, [data-loading="true"]` antes de capturar PDFs.
+- **Reglas de Negocio y Contratos:**
+  1. **Componente Canónico (`src/components/ui/AntigravityDotsSpinner.tsx` + `src/app/globals.css`):**
+     - `'use client';` en línea 1, 100% estilos inline (0 Tailwind CSS, 0 emojis), `role="status"`, `aria-label={label}` y atributo obligatorio **`data-loading="true"`** en el root para compatibilidad con `savePdfDirect.ts:305`.
+     - Keyframes `@keyframes agyPulseDot` + clases `.agy-dot-1..4` (desfase `0s`, `0.2s`, `0.4s`, `0.6s`) en `src/app/globals.css`. Dentro de `@media (prefers-reduced-motion: reduce)` se fija `.agy-dot-1..4 { animation: none !important; opacity: 0.85; transform: none; }` para mantener visibilidad WCAG.
+     - Tamaños `xs | sm | md | lg` y colores `primary | emerald | white | muted | amber | danger | current`.
+  2. **Erradicación de Falsos Ceros (5 Módulos):**
+     - `CommercialUnifiedDashboard.tsx`: durante `loading`, centinela `$0` usa estilo neutro (`#F8FAFC`/`#CBD5E1`/`#475569`) + `<AntigravityDotsSpinner size="xs" color="amber" />` + `disabled={loading}`; centinela `Boletín` reemplaza `4C/3A` por `<AntigravityDotsSpinner size="xs" color="emerald" />` + `disabled={loading}` + bloqueo de popover; centinela `Vencidos` mantiene guard `expiredCount > 0` (anti-layout shift) y muestra `<AntigravityDotsSpinner size="xs" color="danger" />` durante recargas.
+     - `src/app/admin/dashboard/page.tsx`: estado `initialLoading` (solo primer montaje, nunca reiniciado por suscripción Realtime) + `isRefreshing` separado; KPIs muestran `<AntigravityDotsSpinner size="sm" color="primary" />` mientras carga.
+     - `src/app/admin/orders/loading/page.tsx`: `emailCountsLoaded` y `radarLoaded` independientes del `loading` de órdenes para evitar parpadeo en `0` en `Por Gestionar` y los 5 `<KPICard>`.
+     - `src/app/admin/commercial/billing/page.tsx`: los 5 contadores de subtabs (`Por Facturar`, `Lotes`, `Historial`, `Devoluciones`, `Facturas`) muestran `<AntigravityDotsSpinner size="xs" color="current" />` mientras `loading`.
+     - `src/app/admin/procurement/page.tsx`: las píldoras superiores de conteo muestran `<AntigravityDotsSpinner size="xs" color="current" />` mientras `loading`.
+  3. **Reparación de 3 Spinners Rotos y Exclusión Semántica:**
+     - Reemplazar `FleetManagement.tsx:1055` (`.loader` inexistente), `ClientsModule.tsx:7488` (`text-slate-400` muerto) e `InventoryDailyBalanceTab.tsx:6879` (`text-emerald-600` muerto) por `<AntigravityDotsSpinner />`.
+     - **Prohibición semántica:** NO reemplazar por spinner los íconos de alerta `<Zap>` en `billing/page.tsx:8122,8137` (solo limpiar clases Tailwind muertas con color inline `#EF4444`/`#F59E0B`) ni el reloj `<Clock>` de `PqrAuditModal.tsx:3967`.
+  4. **Layouts y Catálogo:** Migrar spinners circulares de `admin/layout.tsx`, `ops/layout.tsx` (`color="emerald"` sobre `#0a111c`), `ClientLayout.tsx` y `admin/products/page.tsx` (eliminando el overlay muerto `L917-933`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `AntigravityDotsSpinner` renderiza matriz `2×2` con `data-loading="true"`, `0` clases Tailwind y visibilidad `opacity: 0.85` bajo `prefers-reduced-motion: reduce`.
+  - **GC-2:** Ninguno de los 5 módulos de alto tráfico muestra `0` / `$0` / `4C/3A` falsos antes de recibir respuesta inicial de Supabase ni parpadea ante eventos Realtime en `/admin/dashboard`.
+  - **GC-3:** `billing/page.tsx:8122,8137` mantiene `<Zap>` con colores inline reales sin spinner de carga.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (todos en verde) y certificación `/goldfish` Post-Vuelo.
+
+
+---
+
+### Escenario 652 — Blindaje OCR Multipágina en Planillas Físicas (`extract-physical-sheet` + Partición Determinista PDF por Página)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Un PDF manuscrito de 4 páginas (`CONTROL DE LLEGADA DE PRODUCTOS EN KG`, `Col D — Entradas`) devolvió `116 renglones (72 nuevos) · 35.3s` en dos tomas consecutivas, omitiendo silenciosamente la última hoja completa (~35–40 filas). Causa raíz doble: (1) el cambio de cascada a `gemini-3.1-flash-lite` (`d2c3eaa6`) sin `maxOutputTokens`, y (2) `sliceHeavyPdfIntoPageJpegs` en `PhysicalSheetIngestModal.tsx` solo dividía PDFs `> 3.2 MB`, enviando PDFs multipágina livianos en una sola llamada monolítica.
+- **Reglas de Negocio y Contratos:**
+  1. **`fetchGeminiExtraction` (`src/lib/orders/order-parser-engine.ts`):** Acepta 6.º parámetro opcional `options?: FetchGeminiExtractionOptions` (`cascade`, `maxOutputTokens`, `moduleName`, `operationName`) sin alterar la firma ni el comportamiento de `orders`, e incluye `maxOutputTokens` en `generationConfig` + `console.warn` si `finishReason === 'MAX_TOKENS'`.
+  2. **`src/app/api/commercial/inventory/extract-physical-sheet/route.ts`:** Invoca `fetchGeminiExtraction` con `INVENTORY_OCR_OPTIONS` (`cascade: ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite']`, `maxOutputTokens: 16384`, `moduleName: 'inventory'`, `operationName: 'extract-physical-sheet'`) y añade regla 7 de exhaustividad en `buildPromptForSheetType`.
+  3. **`src/components/PhysicalSheetIngestModal.tsx` (`sliceHeavyPdfIntoPageJpegs`):** Todo PDF en cliente se inspecciona con `pdf.js`; si `rawNumPages === 1 && file.size <= MAX_VERCEL_SAFE_BYTES` retorna `[file]` intacto; si `rawNumPages > 1 || file.size > MAX_VERCEL_SAFE_BYTES` divide `1 página = 1 JPEG` (`maxDim = 2000`, `scale = Math.min(2.5, ...)`, calidad `0.85`) para procesamiento paralelo en lotes de 2 hojas.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `fetchGeminiExtraction` sin `options` mantiene exactamente la cascada y `moduleName: 'orders'` previos (cero impacto colateral).
+  - **GC-2:** `extract-physical-sheet/route.ts` pasa `INVENTORY_OCR_OPTIONS` (`gemini-3.5-flash` primero + `maxOutputTokens: 16384`) en sus 4 llamadas a `fetchGeminiExtraction`.
+  - **GC-3:** En `PhysicalSheetIngestModal.tsx`, un PDF de 4 páginas con tamaño `<= 3.2 MB` entra al ciclo de renderizado de `pdf.js` y genera 4 archivos JPEG (`1 página = 1 JPEG`) sin exigir que supere `3.2 MB`.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0` errores) + certificación `/goldfish` Modo 2 Post-Vuelo.

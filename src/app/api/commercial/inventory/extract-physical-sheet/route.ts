@@ -99,6 +99,7 @@ REGLAS ESTRICTAS DE EXTRACCIÓN:
 4. En cantidades de peso, la letra "K" significa Kilogramos (NO significa mil): "170K" = 170, "55K" = 55.
 5. PROHIBIDO hacer recálculos mayoristas: respeta el valor numérico directo escrito en la columna KG (no dupliques un mismo renglón si tiene una nota lateral; toma el valor de la columna KG).
 6. Remueve el número de orden inicial y el badge "#ID" del nombre del producto (ej. "1. #106 Cebolla cabezona blanca" -> rawProductName: "Cebolla cabezona blanca", accountingId: "106"). Nunca confundas el consecutivo de fila (1, 2, 3...) con el accountingId (#ID).
+7. EXHAUSTIVIDAD OBLIGATORIA: Procesa TODAS las páginas y TODOS los renglones de principio a fin sin omitir filas ni cortar la tabla antes del final.
 
 ESTRUCTURA JSON EXACTA REQUERIDA (Omite campos que sean null para máxima velocidad):
 {
@@ -116,6 +117,13 @@ ESTRUCTURA JSON EXACTA REQUERIDA (Omite campos que sean null para máxima veloci
 (Nota: Solo incluye "wasteQtyKg", "garbageQtyKg", "unitCostPaid", "supplierName" o "wasteTypeHint" cuando tengan valor real en la fila).
 `;
 }
+
+const INVENTORY_OCR_OPTIONS = {
+  cascade: ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'] as const,
+  maxOutputTokens: 16384,
+  moduleName: 'inventory',
+  operationName: 'extract-physical-sheet',
+};
 
 export const maxDuration = 120;
 
@@ -222,7 +230,7 @@ export async function POST(req: Request) {
       }
       const arrayBuffer = await remoteRes.arrayBuffer();
       const base64Data = Buffer.from(arrayBuffer).toString('base64');
-      const rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, remoteMimeType, 90000);
+      const rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, remoteMimeType, 90000, INVENTORY_OCR_OPTIONS);
       const normalized = parseAndNormalizeGeminiResponse(rawResponse);
       resultsByFile.push({
         fileName: remoteFileName,
@@ -250,11 +258,11 @@ export async function POST(req: Request) {
             if (csv.trim()) sheetTexts.push(`--- HOJA: ${sheetName} ---\n${csv}`);
           });
           const excelPrompt = `${basePrompt}\n\nCONTENIDO DEL ARCHIVO EXCEL (${file.name}):\n"""\n${sheetTexts.join('\n\n')}\n"""`;
-          rawResponse = await fetchGeminiExtraction(apiKey, excelPrompt, undefined, 'application/pdf', 90000);
+          rawResponse = await fetchGeminiExtraction(apiKey, excelPrompt, undefined, 'application/pdf', 90000, INVENTORY_OCR_OPTIONS);
         } else {
           const base64Data = Buffer.from(fileBytes).toString('base64');
           const mimeType = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
-          rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, mimeType, 90000);
+          rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, mimeType, 90000, INVENTORY_OCR_OPTIONS);
         }
         const normalized = parseAndNormalizeGeminiResponse(rawResponse);
 
@@ -270,7 +278,7 @@ export async function POST(req: Request) {
 
     if (textInput.trim().length > 0) {
       const textPrompt = `${basePrompt}\n\nTEXTO A PROCESAR:\n"""\n${textInput.trim()}\n"""`;
-      const rawResponse = await fetchGeminiExtraction(apiKey, textPrompt);
+      const rawResponse = await fetchGeminiExtraction(apiKey, textPrompt, undefined, 'text/plain', 90000, INVENTORY_OCR_OPTIONS);
       const normalized = parseAndNormalizeGeminiResponse(rawResponse);
 
       resultsByFile.push({
