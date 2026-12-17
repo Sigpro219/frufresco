@@ -42,6 +42,7 @@ import {
     SlidersHorizontal
 } from 'lucide-react';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
+import { RECIPE_BUNDLES, parseTypicalRecipesConfig } from '@/lib/storefront/storefrontEngine';
 
 const TYPICAL_RECIPES = [
     { id: 'ajiaco', label: 'Ajiaco' },
@@ -255,6 +256,26 @@ export default function AdminProductsPage() {
     const [isSyncingPrices, setIsSyncingPrices] = useState(false);
     const [autosyncEnabled, setAutosyncEnabled] = useState(true);
     const [b2cModelId, setB2cModelId] = useState<string | null>(null);
+    const [dynamicRecipes, setDynamicRecipes] = useState<{ id: string; label: string }[]>(() =>
+        RECIPE_BUNDLES.filter((r) => r.isActive !== false).map((r) => ({ id: r.id, label: r.labelEs }))
+    );
+
+    useEffect(() => {
+        supabase
+            .from('app_settings')
+            .select('value')
+            .eq('key', 'typical_recipes_config')
+            .maybeSingle()
+            .then(({ data }) => {
+                if (data?.value) {
+                    setDynamicRecipes(
+                        parseTypicalRecipesConfig(data.value)
+                            .filter((r) => r.isActive !== false)
+                            .map((r) => ({ id: r.id, label: r.labelEs }))
+                    );
+                }
+            });
+    }, []);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
     const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'hidden'>('all');
     const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -2306,7 +2327,7 @@ export default function AdminProductsPage() {
                                                             .map(k => k.trim())
                                                             .filter(Boolean)
                                                             .map((recipeKey, i) => {
-                                                                const matched = TYPICAL_RECIPES.find(r => r.id === recipeKey.toLowerCase() || r.label.toLowerCase() === recipeKey.toLowerCase());
+                                                                const matched = dynamicRecipes.find(r => r.id === recipeKey.toLowerCase() || r.label.toLowerCase() === recipeKey.toLowerCase());
                                                                 return (
                                                                     <span key={i} style={{ 
                                                                         fontSize: '0.65rem', 
@@ -2334,7 +2355,7 @@ export default function AdminProductsPage() {
 
                                                     {/* Quick Recipe Chips Toggle */}
                                                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '3px' }}>
-                                                        {TYPICAL_RECIPES.map(rec => {
+                                                        {dynamicRecipes.map(rec => {
                                                             const currentList = (product.keywords || '').split(',').map(k => k.trim().toLowerCase()).filter(Boolean);
                                                             const isAssigned = currentList.includes(rec.id) || currentList.includes(rec.label.toLowerCase());
                                                             if (isAssigned) return null;

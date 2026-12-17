@@ -324,15 +324,54 @@ export const RECIPE_BUNDLES: RecipeBundleDefinition[] = [
   { id: 'arroz con pollo', labelEs: 'Arroz con Pollo', labelEn: 'Chicken Rice', searchQuery: 'arroz con pollo', ingredientMatchTerms: ['arroz', 'zanahoria fina', 'arveja', 'habichuela', 'pimenton', 'cebolla cabezona', 'ajo'], optionalFrioganMatchTerms: ['pechuga', 'pollo'] },
 ];
 
-/** Resolves purchasable ingredients for one of the 7 canonical Colombian recipes respecting Friogan mode and pricing rules. */
+/** Parses app_settings.typical_recipes_config JSON safely, falling back to RECIPE_BUNDLES. */
+export function parseTypicalRecipesConfig(raw: string | null | undefined): RecipeBundleDefinition[] {
+  if (!raw || !raw.trim()) return RECIPE_BUNDLES;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return RECIPE_BUNDLES;
+    const seen = new Set<string>();
+    const result: RecipeBundleDefinition[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const labelEs = String(rec.labelEs || rec.label || '').trim();
+      const rawId = String(rec.id || labelEs || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (!rawId || !labelEs || seen.has(rawId)) continue;
+      seen.add(rawId);
+      const labelEn = String(rec.labelEn || '').trim() || labelEs;
+      const searchQuery = String(rec.searchQuery || '').trim() || rawId;
+      const cleanList = (val: unknown): string[] =>
+        Array.isArray(val)
+          ? Array.from(new Set(val.map((v) => String(v || '').trim().toLowerCase()).filter(Boolean)))
+          : [];
+      result.push({
+        id: rawId,
+        labelEs,
+        labelEn,
+        searchQuery,
+        ingredientMatchTerms: cleanList(rec.ingredientMatchTerms),
+        optionalFrioganMatchTerms: cleanList(rec.optionalFrioganMatchTerms),
+        isActive: rec.isActive !== false,
+      });
+    }
+    return result;
+  } catch {
+    return RECIPE_BUNDLES;
+  }
+}
+
+/** Resolves purchasable ingredients for a recipe bundle respecting Friogan mode, pricing rules, and assigned product keywords. */
 export function resolveRecipeBundleProducts(
   products: Product[],
   bundleId: string,
   mode: FrioganStorefrontMode,
-  locale: Locale = 'es'
+  locale: Locale = 'es',
+  customBundles?: RecipeBundleDefinition[]
 ): RecipeBundleItemResult[] {
+  const sourceBundles = customBundles && customBundles.length > 0 ? customBundles : RECIPE_BUNDLES;
   const cleanId = normalizeText(bundleId) as CanonicalRecipeId;
-  const bundle = RECIPE_BUNDLES.find((b) => normalizeText(b.id) === cleanId || normalizeText(b.searchQuery) === cleanId);
+  const bundle = sourceBundles.find((b) => normalizeText(b.id) === cleanId || normalizeText(b.searchQuery) === cleanId);
   if (!bundle) return [];
 
   const eligible = filterStorefrontProductsByFrioganMode(products, mode);
@@ -362,6 +401,28 @@ export function resolveRecipeBundleProducts(
       break;
     }
   }
+
+  const targetKeys = new Set([normalizeText(bundle.id), normalizeText(bundle.searchQuery)].filter(Boolean));
+  for (const product of eligible) {
+    if (usedIds.has(product.id)) continue;
+    const kwTokens = String(product.keywords || '')
+      .split(',')
+      .map((k) => normalizeText(k))
+      .filter(Boolean);
+    if (!kwTokens.some((token) => targetKeys.has(token))) continue;
+    const presentation = resolveProductStorefrontPresentation(product, locale);
+    const price = resolveStorefrontPrice(product, presentation.defaultOption);
+    if (!price.isPriceAvailable) continue;
+    usedIds.add(product.id);
+    const includeSuffix = presentation.options.length > 1 || presentation.kind === 'FIXED_VACUUM_PACK';
+    results.push({
+      product,
+      matchedTerm: bundle.searchQuery,
+      defaultOption: presentation.defaultOption,
+      price,
+      cartItemName: buildCartItemName(product, presentation.defaultOption, includeSuffix, locale),
+    });
+  }
   return results;
 }
 
@@ -376,6 +437,7 @@ export function pickStorefrontCardProduct(p: Product): Product {
     category: p.category,
     inventory_group: p.inventory_group,
     tags: p.tags,
+    keywords: p.keywords,
     unit_of_measure: p.unit_of_measure,
     web_unit: p.web_unit,
     weight_kg: p.weight_kg,
@@ -409,6 +471,7 @@ export const DEFAULT_STOREFRONT_CONFIG: StorefrontRuntimeConfig = {
   quickSuggestions: [],
   logoUrl: '/logo.png',
   heroImageUrl: '/hero_fresh_produce.png',
+  recipeBundles: RECIPE_BUNDLES,
 };
 
 /** Builds public StorefrontRuntimeConfig safely from app_settings rows and visible products without reading base_price. */
@@ -481,6 +544,7 @@ export function buildStorefrontRuntimeConfig(
     quickSuggestions,
     logoUrl: (map.get('app_logo_url') || '').trim() || '/logo.png',
     heroImageUrl: (map.get('hero_image_url') || '').trim() || '/hero_fresh_produce.png',
+    recipeBundles: parseTypicalRecipesConfig(map.get('typical_recipes_config')),
   };
 }
 

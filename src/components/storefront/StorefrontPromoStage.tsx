@@ -45,12 +45,17 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
   const [showAllRecipes, setShowAllRecipes] = useState(false);
   const [servings, setServings] = useState<number>(4);
 
-  const visibleBundles = showAllRecipes ? RECIPE_BUNDLES : RECIPE_BUNDLES.slice(0, 6);
+  const activeBundles = useMemo(
+    () => (config.recipeBundles || RECIPE_BUNDLES).filter((b) => b.isActive !== false),
+    [config.recipeBundles]
+  );
 
-  const activeBundle = useMemo(() => RECIPE_BUNDLES.find((b) => b.id === activeRecipeId) || null, [activeRecipeId]);
+  const visibleBundles = showAllRecipes ? activeBundles : activeBundles.slice(0, 6);
+
+  const activeBundle = useMemo(() => activeBundles.find((b) => b.id === activeRecipeId) || null, [activeBundles, activeRecipeId]);
   const resolvedIngredients = useMemo<RecipeBundleItemResult[]>(
-    () => (activeRecipeId ? resolveRecipeBundleProducts(products, activeRecipeId, config.frioganMode, locale) : []),
-    [activeRecipeId, products, config.frioganMode, locale]
+    () => (activeRecipeId ? resolveRecipeBundleProducts(products, activeRecipeId, config.frioganMode, locale, activeBundles) : []),
+    [activeRecipeId, products, config.frioganMode, locale, activeBundles]
   );
 
   const computeQuantitiesForServings = (items: RecipeBundleItemResult[], targetServings: number) => {
@@ -66,7 +71,7 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
   };
 
   const openRecipeModal = (bundleId: CanonicalRecipeId) => {
-    const items = resolveRecipeBundleProducts(products, bundleId, config.frioganMode, locale);
+    const items = resolveRecipeBundleProducts(products, bundleId, config.frioganMode, locale, activeBundles);
     const defaultServings = 4;
     const nextSel: Record<string, boolean> = {};
     for (const item of items) {
@@ -190,6 +195,7 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
 
         {/* Boutique Recipe Tiles Card */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 }}>
+          {activeBundles.length > 0 && (
           <div className="sf-recipe-card">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px', marginBottom: '14px', paddingBottom: '10px', borderBottom: '1px solid #F1ECE1' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
@@ -206,7 +212,7 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
                 </div>
               </div>
               <span style={{ fontSize: '0.78rem', color: '#0D7A57', fontWeight: 700, backgroundColor: '#ECFDF5', padding: '4px 10px', borderRadius: '9999px' }}>
-                {locale === 'en' ? '7 curated kits' : '7 recetas'}
+                {locale === 'en' ? `${activeBundles.length} curated kits` : `${activeBundles.length} recetas`}
               </span>
             </div>
 
@@ -232,7 +238,7 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
                 </button>
               ))}
             </div>
-            {RECIPE_BUNDLES.length > 6 && (
+            {activeBundles.length > 6 && (
               <div style={{ marginTop: '10px', display: 'flex', justifyContent: 'flex-end' }}>
                 <button
                   type="button"
@@ -251,12 +257,13 @@ export default function StorefrontPromoStage({ products, config, locale }: Store
                   {showAllRecipes
                     ? (locale === 'en' ? 'Show fewer recipes' : 'Ver menos recetas')
                     : (locale === 'en'
-                        ? `See more recipes (+${RECIPE_BUNDLES.length - 6})`
-                        : `Ver más recetas (+${RECIPE_BUNDLES.length - 6})`)}
+                        ? `See more recipes (+${activeBundles.length - 6})`
+                        : `Ver más recetas (+${activeBundles.length - 6})`)}
                 </button>
               </div>
             )}
           </div>
+          )}
 
           {config.frioganMode === 'TEASER' && (
             <div id="friogan-stage" style={{ backgroundColor: '#FFF5F5', borderRadius: '16px', border: '1px solid rgba(127,29,29,0.24)', padding: '12px 14px' }}>

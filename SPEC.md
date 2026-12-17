@@ -23684,3 +23684,23 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Búsqueda `"limon"` o `"platano"` sin tilde encuentra productos con tilde tanto en carga inicial como al paginar `"Ver más productos"`.
   - **GC-2:** Términos con paréntesis/comillas (`"limón (tahiti)"`) o `",,,"` no rompen PostgREST.
   - **GC-3:** Ante fallo de Gemini (`engines_multimodal.test.ts` test `6.6`) o término inexistente, `expandSearchQuery` retorna `category: undefined` y no muestra Despensa por error.
+
+
+---
+
+### Escenario 648 — Fuente Única de Recetas Típicas en BD (`app_settings.typical_recipes_config`), Gestor en `/admin/settings` y Sincronización Kit ↔ Keywords (`EditProductModal`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** En `EditProductModal.tsx` (Tab 4), la columna izquierda titulaba *Estados de Maduración* aunque permitía elegir cualquier atributo físico; la columna derecha mostraba *"Las recetas se administran en Configuración"* sin hipervínculo ni pantalla real en `/admin/settings`, y los kits del Storefront (`RECIPE_BUNDLES`) estaban hardcodeados en 4 archivos desconectados de los `keywords` asignados en Admin.
+- **Reglas de Negocio y Contratos:**
+  1. **Fuente Única Dinámica (`app_settings.typical_recipes_config` + `storefrontEngine.ts`):**
+     - `parseTypicalRecipesConfig(raw)` parsea el JSON de `app_settings` con fallback seguro a las 7 recetas base (`RECIPE_BUNDLES`), soportando creación, edición, activación/ocultamiento (`isActive`) y eliminación.
+     - `resolveRecipeBundleProducts(..., customBundles?)` resuelve tanto por `ingredientMatchTerms`/`optionalFrioganMatchTerms` como por coincidencia exacta en `product.keywords` (sincronizando 100% el Kit con los chips de Admin y con `"Ver en catálogo"`).
+  2. **Gestor Real en `/admin/settings?section=recipes` (`TypicalRecipesSettingsPanel.tsx`):**
+     - Sección acordeón dedicada con auto-apertura y scroll mediante `?section=recipes`, CRUD completo con confirmación inline (sin `window.confirm`), botón de restauración a las 7 recetas base y revalidación inmediata del Storefront.
+  3. **Storytelling y Hipervínculo en `EditProductModal.tsx` y `admin/products/page.tsx`:**
+     - Título izquierdo unificado a `Atributos Físicos & Maduración`.
+     - Columna derecha con título `Recetas Típicas & Palabras Clave de Búsqueda`, hipervínculo real `Administrar recetas en Configuración` → `/admin/settings?section=recipes`, chips clicables dinámicos 1-clic para asociar/quitar recetas y separación visual de palabras clave libres.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `parseTypicalRecipesConfig(null)` y `parseTypicalRecipesConfig('{corrupt')` retornan las 7 recetas base sin lanzar excepción.
+  - **GC-2:** Crear una receta nueva (ej. `"Cazuela"`) o eliminar/desactivar una existente en `typical_recipes_config` actualiza dinámicamente el Storefront, `EditProductModal` y `admin/products`.
+  - **GC-3:** Un producto con `keywords` conteniendo el `id` o `searchQuery` de una receta aparece automáticamente dentro de `resolveRecipeBundleProducts` incluso si su nombre no coincide con `ingredientMatchTerms`.

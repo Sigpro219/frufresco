@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import Image from 'next/image';
+import Link from 'next/link';
 import { supabase, Product } from '@/lib/supabase';
 import { diagnoseStorageError, diagnoseDatabaseError } from '@/lib/errorUtils';
 import { resolveSafeMinInventoryLevel } from '@/lib/procurement/buyerCardGroups';
@@ -11,23 +12,15 @@ import {
     HelpCircle, Info, Scale, Package, Truck, X, BookOpen, ChefHat, Soup, 
     UtensilsCrossed, Wheat, Drumstick, GitFork, Edit3, Search, Sliders, Settings, 
     Camera, CheckCircle2, Clock, Layers, RefreshCw, Trash2, EyeOff, Globe, 
-    ShoppingCart, FileEdit, AlertTriangle, ArrowRight, ArrowLeft, ChevronRight, Store
+    ShoppingCart, FileEdit, AlertTriangle, ArrowRight, ArrowLeft, ChevronRight, Store, ExternalLink
 } from 'lucide-react';
 import { CATEGORY_MAP } from '@/lib/constants';
 import { triggerProductRevalidation } from '@/lib/revalidate';
 import { optimizeImageForUpload } from '@/lib/imageOptimizer';
 import { normalizeCatalogSpelling, getSpellingSuggestion, hasSpellingSuggestion } from '@/lib/spellingNormalizer';
 import { validateProductCatalogRules, extractPackagingWeightKg } from '@/lib/products/productValidation';
-
-const TYPICAL_RECIPES = [
-    { id: 'ajiaco', label: 'Ajiaco', Icon: Soup },
-    { id: 'sancocho', label: 'Sancocho', Icon: Flame },
-    { id: 'bandeja paisa', label: 'Bandeja Paisa', Icon: UtensilsCrossed },
-    { id: 'mondongo', label: 'Mondongo', Icon: Soup },
-    { id: 'mute', label: 'Mute', Icon: Wheat },
-    { id: 'tamal', label: 'Tamal', Icon: Sparkles },
-    { id: 'arroz con pollo', label: 'Arroz con Pollo', Icon: Drumstick },
-];
+import type { RecipeBundleDefinition } from '@/lib/storefront/storefrontContracts';
+import { RECIPE_BUNDLES, parseTypicalRecipesConfig } from '@/lib/storefront/storefrontEngine';
 
 interface EditProductModalProps {
     product: Product;
@@ -538,16 +531,13 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
     const procurementMethods = ['Compras Generales', 'Contratación Directa', 'Importación', 'Local'];
     const [baseUnits, setBaseUnits] = useState<string[]>(['Kg', 'Unidad', 'Atado', 'Bolsa', 'Caja', 'Bandeja', 'Malla', 'Gramos', 'Libra']);
     const [masterAttributes, setMasterAttributes] = useState<{ name: string, values: string[], show_on_web?: boolean, show_in_picking?: boolean }[]>([]);
+    const [dynamicRecipes, setDynamicRecipes] = useState<RecipeBundleDefinition[]>(() => RECIPE_BUNDLES);
 
     useEffect(() => {
         const fetchMaster = async () => {
             try {
                 const { data, error } = await supabase.from('product_attributes_master').select('*').order('name');
-                if (error) {
-                    console.warn('EditModal: No master table found, using defaults.');
-                    return;
-                }
-                if (data && data.length > 0) {
+                if (!error && data && data.length > 0) {
                     setMasterAttributes(data.map(attr => ({ 
                         name: attr.name, 
                         values: sortSuggestedValues(attr.suggested_values || []),
@@ -556,10 +546,17 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                     })));
                 }
 
-                const { data: settingsData } = await supabase.from('app_settings').select('value').eq('key', 'standard_units').single();
-                if (settingsData?.value) {
-                    const dynamicList = settingsData.value.split(',').map((u: string) => u.trim());
-                    if (dynamicList.length > 0) setBaseUnits(dynamicList);
+                const { data: settingsData } = await supabase.from('app_settings').select('key, value').in('key', ['standard_units', 'typical_recipes_config']);
+                if (settingsData && settingsData.length > 0) {
+                    const unitsRow = settingsData.find((r: any) => r.key === 'standard_units');
+                    if (unitsRow?.value) {
+                        const dynamicList = unitsRow.value.split(',').map((u: string) => u.trim());
+                        if (dynamicList.length > 0) setBaseUnits(dynamicList);
+                    }
+                    const recipesRow = settingsData.find((r: any) => r.key === 'typical_recipes_config');
+                    if (recipesRow?.value) {
+                        setDynamicRecipes(parseTypicalRecipesConfig(recipesRow.value).filter((r) => r.isActive !== false));
+                    }
                 }
             } catch (e) {
                 console.warn('EditModal: Error fetching master attributes.');
@@ -3793,10 +3790,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                                             <div>
                                                 <h4 style={{ margin: 0, fontSize: '0.95rem', fontWeight: '800', color: '#1F2937', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                                    <Sliders size={16} strokeWidth={2} /> Estados de Maduración
+                                                    <Sliders size={16} strokeWidth={2} /> Atributos Físicos &amp; Maduración
                                                 </h4>
                                                 <p style={{ margin: '2px 0 0', fontSize: '0.72rem', color: '#6B7280' }}>
-                                                    Define estados físicos opcionales (ej: Verde, Pintón, Maduro). Las combinaciones se actualizan automáticamente al guardar.
+                                                    Define atributos físicos opcionales (ej: Maduración, Tamaño, Calibre). Las combinaciones se actualizan automáticamente al guardar.
                                                 </p>
                                             </div>
                                             <button 
@@ -3877,48 +3874,68 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                 <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
                                     {/* SECCIÓN RECETAS TÍPICAS & KEYWORDS */}
                                     <div style={{ backgroundColor: '#F0FDF4', padding: '1.2rem', borderRadius: '14px', border: '1px solid #BBF7D0' }}>
-                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px', gap: '8px', flexWrap: 'wrap' }}>
                                             <label style={{ fontSize: '0.82rem', fontWeight: '800', color: '#166534', display: 'flex', alignItems: 'center', gap: '6px', fontFamily: 'var(--font-outfit), sans-serif' }}>
-                                                <Search size={16} /> Palabras Clave de Búsqueda &amp; Recetas Asociadas
+                                                <ChefHat size={16} /> Recetas Típicas &amp; Palabras Clave de Búsqueda
                                             </label>
-                                            <span style={{ fontSize: '0.72rem', color: '#15803D', fontStyle: 'italic' }}>Las recetas se administran en Configuración</span>
+                                            <Link
+                                                href="/admin/settings?section=recipes"
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                style={{ fontSize: '0.72rem', color: '#15803D', fontWeight: '700', display: 'inline-flex', alignItems: 'center', gap: '4px', textDecoration: 'underline' }}
+                                            >
+                                                <span>Administrar recetas en Configuración</span>
+                                                <ExternalLink size={12} />
+                                            </Link>
                                         </div>
 
-                                        {/* BADGES INFORMATIVOS DE SOLO LECTURA (RECETAS ASOCIADAS) */}
+                                        {/* CHIPS CLICABLES DE RECETAS TÍPICAS */}
                                         {(() => {
-                                            const currentList = (formData.keywords || '')
-                                                .split(',')
-                                                .map(k => k.trim().toLowerCase())
-                                                .filter(Boolean);
-                                            const matchedRecipes = TYPICAL_RECIPES.filter(
-                                                ({ id, label }) => currentList.includes(id) || currentList.includes(label.toLowerCase())
-                                            );
-                                            if (matchedRecipes.length === 0) return null;
+                                            const rawList = (formData.keywords || '').split(',').map(k => k.trim()).filter(Boolean);
+                                            const lowerSet = new Set(rawList.map(k => k.toLowerCase()));
                                             return (
                                                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
-                                                    {matchedRecipes.map(({ id, label, Icon }) => (
-                                                        <span
-                                                            key={id}
-                                                            style={{
-                                                                display: 'inline-flex',
-                                                                alignItems: 'center',
-                                                                gap: '4px',
-                                                                padding: '3px 10px',
-                                                                borderRadius: '16px',
-                                                                fontSize: '0.72rem',
-                                                                fontWeight: '700',
-                                                                backgroundColor: '#DCFCE7',
-                                                                color: '#166534',
-                                                                border: '1px solid #86EFAC',
-                                                            }}
-                                                        >
-                                                            <Icon size={12} strokeWidth={2.2} />
-                                                            <span>En receta: {label}</span>
-                                                        </span>
-                                                    ))}
+                                                    {dynamicRecipes.map((rec) => {
+                                                        const isSelected = lowerSet.has(rec.id.toLowerCase()) || lowerSet.has(rec.labelEs.toLowerCase()) || lowerSet.has(rec.searchQuery.toLowerCase());
+                                                        return (
+                                                            <button
+                                                                key={rec.id}
+                                                                type="button"
+                                                                onClick={() => {
+                                                                    const updated = isSelected
+                                                                        ? rawList.filter((k) => {
+                                                                            const kl = k.toLowerCase();
+                                                                            return kl !== rec.id.toLowerCase() && kl !== rec.labelEs.toLowerCase() && kl !== rec.searchQuery.toLowerCase();
+                                                                        })
+                                                                        : [...rawList, rec.id];
+                                                                    setFormData({ ...formData, keywords: updated.join(', ') });
+                                                                }}
+                                                                style={{
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '4px',
+                                                                    padding: '3px 10px',
+                                                                    borderRadius: '16px',
+                                                                    fontSize: '0.72rem',
+                                                                    fontWeight: '700',
+                                                                    cursor: 'pointer',
+                                                                    backgroundColor: isSelected ? '#15803D' : '#FFFFFF',
+                                                                    color: isSelected ? '#FFFFFF' : '#166534',
+                                                                    border: isSelected ? '1px solid #15803D' : '1px dashed #86EFAC',
+                                                                }}
+                                                            >
+                                                                {isSelected ? <Check size={11} strokeWidth={2.5} /> : <Plus size={11} strokeWidth={2.2} />}
+                                                                <span>{rec.labelEs}</span>
+                                                            </button>
+                                                        );
+                                                    })}
                                                 </div>
                                             );
                                         })()}
+
+                                        <div style={{ fontSize: '0.7rem', fontWeight: '700', color: '#166534', marginBottom: '5px' }}>
+                                            Palabras clave y sinónimos de búsqueda (opcional)
+                                        </div>
 
                                         {/* LISTA DE KEYWORDS ACTIVOS Y CAMPO MANUAL */}
                             <div style={{ 
@@ -3936,7 +3953,10 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                     .split(',')
                                     .map(k => k.trim())
                                     .filter(Boolean)
-                                    .map((kw, idx) => (
+                                    .map((kw, idx) => {
+                                        const kl = kw.toLowerCase();
+                                        const isRecipeKw = dynamicRecipes.some((r) => r.id.toLowerCase() === kl || r.labelEs.toLowerCase() === kl || r.searchQuery.toLowerCase() === kl);
+                                        return (
                                         <div key={idx} style={{
                                             display: 'flex',
                                             alignItems: 'center',
@@ -3949,7 +3969,7 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                             fontWeight: '700',
                                             border: '1px solid #86EFAC'
                                         }}>
-                                            <ChefHat size={10} />
+                                            {isRecipeKw ? <ChefHat size={10} /> : <Search size={10} />}
                                             <span>{kw}</span>
                                             <button
                                                 type="button"
@@ -3963,7 +3983,8 @@ export default function EditProductModal({ product, allProducts, onClose, onSave
                                                 <X size={10} />
                                             </button>
                                         </div>
-                                    ))}
+                                        );
+                                    })}
                                 <input
                                     type="text"
                                     placeholder={(!formData.keywords || formData.keywords.trim() === '') ? "Ej: ajiaco, sancocho, sopa, guiso..." : "Agregar keyword manual..."}

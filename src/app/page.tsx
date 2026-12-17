@@ -83,9 +83,10 @@ export default async function Home({
         .slice(0, 10)
     : [];
 
+  const activeRecipes = (config.recipeBundles || RECIPE_BUNDLES).filter((b) => b.isActive !== false);
   const recipeProductsMap = new Map<string, Product>();
-  for (const bundle of RECIPE_BUNDLES) {
-    const matched = resolveRecipeBundleProducts(visibleProducts, bundle.id, config.frioganMode, locale);
+  for (const bundle of activeRecipes) {
+    const matched = resolveRecipeBundleProducts(visibleProducts, bundle.id, config.frioganMode, locale, activeRecipes);
     for (const item of matched) {
       if (!recipeProductsMap.has(item.product.id)) {
         recipeProductsMap.set(item.product.id, item.product);

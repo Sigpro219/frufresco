@@ -31,14 +31,7 @@ export interface StorefrontPriceResolution {
   hasCampaignDiscount: boolean;
 }
 
-export type CanonicalRecipeId =
-  | 'ajiaco'
-  | 'sancocho'
-  | 'bandeja paisa'
-  | 'mondongo'
-  | 'mute'
-  | 'tamal'
-  | 'arroz con pollo';
+export type CanonicalRecipeId = string;
 
 export interface RecipeBundleDefinition {
   id: CanonicalRecipeId;
@@ -47,6 +40,7 @@ export interface RecipeBundleDefinition {
   searchQuery: string;
   ingredientMatchTerms: string[];
   optionalFrioganMatchTerms: string[];
+  isActive?: boolean;
 }
 
 export interface RecipeBundleItemResult {
@@ -73,6 +67,7 @@ export interface StorefrontRuntimeConfig {
   quickSuggestions: Product[];
   logoUrl?: string;
   heroImageUrl?: string;
+  recipeBundles: RecipeBundleDefinition[];
 }
 
 export type LeadExpressChannel = 'B2B_EXPRESS' | 'FRIOGAN_TEASER';

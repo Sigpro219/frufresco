@@ -35,8 +35,10 @@ import {
     BookmarkCheck,
     CheckCircle2,
     Mail,
-    Clock
+    Clock,
+    ChefHat
 } from 'lucide-react';
+import TypicalRecipesSettingsPanel from '@/components/admin/TypicalRecipesSettingsPanel';
 import { parseStoreVacationConfig, isVacationConfigExpired, getHolyWeekRange, StoreVacationConfig } from '@/lib/colombianHolidays';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { triggerStorefrontSettingsRevalidation } from '@/lib/revalidate';
@@ -220,9 +222,20 @@ export default function AdminSettingsPage() {
     // Expand all sections if user is view-only
     useEffect(() => {
         if (!loading && !canEdit) {
-            setOpenSections(['operation', 'variants', 'design', 'b2b', 'contact', 'corporate']);
+            setOpenSections(['operation', 'variants', 'recipes', 'design', 'b2b', 'contact', 'corporate']);
         }
     }, [loading, canEdit]);
+
+    useEffect(() => {
+        if (typeof window === 'undefined' || loading) return;
+        const sectionParam = new URLSearchParams(window.location.search).get('section');
+        if (sectionParam === 'recipes') {
+            setOpenSections((prev) => (prev.includes('recipes') ? prev : [...prev, 'recipes']));
+            setTimeout(() => {
+                document.getElementById('settings-section-recipes')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 150);
+        }
+    }, [loading]);
 
     const checkHealth = async () => {
         setConnStatus(prev => ({ ...prev, checking: true }));
@@ -1620,6 +1633,61 @@ export default function AdminSettingsPage() {
                                     Gestionar
                                 </button>
                             </div>
+                        </div>
+                    )}
+                </div>
+
+                {/* --- SECCIÓN 2B: RECETAS TÍPICAS --- */}
+                <div id="settings-section-recipes" style={{ marginBottom: '1rem' }}>
+                    <button
+                        onClick={() => toggleSection('recipes')}
+                        onMouseEnter={() => setHoveredSection('recipes')}
+                        onMouseLeave={() => setHoveredSection(null)}
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '12px',
+                            background: THEME.colors.surface,
+                            border: `1px solid ${hoveredSection === 'recipes' ? THEME.colors.borderActive : THEME.colors.border}`,
+                            cursor: 'pointer',
+                            width: '100%',
+                            padding: '1.2rem',
+                            borderRadius: THEME.radius.lg,
+                            boxShadow: hoveredSection === 'recipes' ? THEME.shadow.md : THEME.shadow.sm,
+                            transform: hoveredSection === 'recipes' ? 'translateY(-1px)' : 'none',
+                            transition: 'all 0.2s ease-in-out'
+                        }}>
+                        <span style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '36px', height: '36px', borderRadius: THEME.radius.md, backgroundColor: '#DCFCE7', color: '#15803D' }}>
+                            <ChefHat size={18} strokeWidth={1.5} />
+                        </span>
+                        <div style={{ textAlign: 'left', flex: 1 }}>
+                            <h2 style={{ fontSize: '1.1rem', fontWeight: '700', color: THEME.colors.textMain, margin: 0 }}>Recetas Típicas &amp; Kits del Storefront</h2>
+                            <p style={{ color: THEME.colors.textSecondary, fontSize: '0.8rem', margin: 0 }}>Crea, edita, oculta o elimina recetas e ingredientes de la tienda.</p>
+                        </div>
+                        <span style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            color: THEME.colors.textSecondary,
+                            transform: openSections.includes('recipes') ? 'rotate(180deg)' : 'none',
+                            transition: 'transform 0.2s ease-in-out'
+                        }}>
+                            <ChevronDown size={18} strokeWidth={1.5} />
+                        </span>
+                    </button>
+                    {openSections.includes('recipes') && (
+                        <div style={{
+                            marginTop: '0.75rem',
+                            padding: '1.2rem',
+                            backgroundColor: '#FAFBFB',
+                            borderRadius: THEME.radius.lg,
+                            border: `1px solid ${THEME.colors.border}`,
+                            boxShadow: 'inset 0 1px 2px rgba(0,0,0,0.01)'
+                        }}>
+                            <TypicalRecipesSettingsPanel
+                                initialRawConfig={settings.find((s) => s.key === 'typical_recipes_config')?.value}
+                                canEdit={canEdit}
+                                onSaveConfig={(json) => handleUpdateSetting('typical_recipes_config', json)}
+                            />
                         </div>
                     )}
                 </div>
