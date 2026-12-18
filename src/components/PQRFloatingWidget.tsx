@@ -471,16 +471,28 @@ export default function PQRFloatingWidget() {
 
     const fetchCollaboratorsAndCurrentUser = async () => {
         try {
-            const [collabRes, authRes] = await Promise.all([
-                supabase
-                    .from('collaborators')
-                    .select('id, contact_name, role')
-                    .eq('is_active', true)
-                    .order('contact_name'),
+            const [{ data: sessionData }, authRes] = await Promise.all([
+                supabase.auth.getSession(),
                 supabase.auth.getUser()
             ]);
 
-            const collabList: CollaboratorItem[] = collabRes.data || [];
+            const token = sessionData?.session?.access_token;
+            let collabList: CollaboratorItem[] = [];
+
+            const res = await fetch('/api/pqrs/collaborators', {
+                headers: token ? { Authorization: `Bearer ${token}` } : undefined
+            });
+            if (res.ok) {
+                const payload = await res.json();
+                collabList = Array.isArray(payload?.collaborators) ? payload.collaborators : [];
+            } else {
+                const collabRes = await supabase
+                    .from('collaborators')
+                    .select('id, contact_name, role')
+                    .eq('is_active', true)
+                    .order('contact_name');
+                collabList = collabRes.data || [];
+            }
             setCollaborators(collabList);
 
             const user = authRes.data?.user;

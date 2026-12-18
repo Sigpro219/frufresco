@@ -230,11 +230,21 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                 .order('name');
             setProvidersList((provsData || []).map((p: any) => ({ ...p, nit: p.tax_id || '' })));
 
-            const { data: colabsData } = await supabase
-                .from('collaborators')
-                .select('id, contact_name, role, phone, is_active')
-                .order('contact_name');
-            setCollaboratorsList(colabsData || []);
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            const collabRes = await fetch('/api/pqrs/collaborators', {
+                headers: token ? { Authorization: `Bearer ${token}` } : undefined
+            });
+            if (collabRes.ok) {
+                const payload = await collabRes.json();
+                setCollaboratorsList(Array.isArray(payload?.collaborators) ? payload.collaborators : []);
+            } else {
+                const { data: colabsData } = await supabase
+                    .from('collaborators')
+                    .select('id, contact_name, role, phone, is_active')
+                    .order('contact_name');
+                setCollaboratorsList(colabsData || []);
+            }
 
         } catch (e: any) {
             console.error('Error fetching customer service data:', e);

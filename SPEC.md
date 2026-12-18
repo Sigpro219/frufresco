@@ -24009,3 +24009,18 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** `Cartera` renderiza máximo `50` filas por defecto (`100` opcional) en DOM mientras las tarjetas de Aging (`Al Día`, `Vencido 1–15d`, `16–30d`, `>30d`, `Pagadas`) reflejan el 100% de las facturas (>1.000).
   - **GC-2:** `fetchData` usa `fetchInFlightRef` + `Promise.all` + único bloque de `setState`, y `heartbeatInterval` está en `60000ms`.
   - **GC-3:** `npx.cmd tsc --noEmit` (`0`), `node scripts/audit-bogota-dates.mjs` (`0`), `npm.cmd run bdd-guard` (`EXIT 0`), `npm.cmd test` (`354/354`), verificación en vivo en `http://localhost:3001/admin/commercial/billing` (pestaña **Cartera** abre rápido sin `OP_TIMEOUT`, muestra total real `>1000` y valor real de `Vencido > 30 días`), y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 657 — Directorio Seguro de Colaboradores para Radicación y Gestión de PQRs (`GET /api/pqrs/collaborators`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Reporte en vivo de Estefanía Cuervo (`ANALISTA DE CALIDAD`): en el modal **Radicar PQR / Novedad** (pestaña *Interna / Planta & RRHH*, campo *Persona*), solo aparecía su propio nombre debido a que la RLS de `public.collaborators` (`20260708_secure_remaining_tables.sql`) limita la lectura global a 7 roles fijos y restringe al resto de roles internos a su propia fila.
+- **Reglas de Negocio y Contratos:**
+  1. **Principio de Menor Privilegio (Anti-Exposición de Nómina):** Prohibido abrir `SELECT *` sobre `public.collaborators` vía RLS para todos los roles, ya que la tabla almacena campos salariales sensibles (`base_salary`, etc.).
+  2. **Endpoint Canónico `GET /api/pqrs/collaborators` (`src/app/api/pqrs/collaborators/route.ts`):** Autentica al usuario vía `Authorization: Bearer` (`verifyStaffBearer`) o sesión SSR (`createServerSideClient`), bloquea usuarios anónimos (`401`) y clientes B2B/B2C o perfiles inactivos (`403`), y retorna mediante `createAdminClient()` exclusivamente `id, contact_name, role, is_active` de colaboradores activos (`is_active = true`) ordenados alfabéticamente.
+  3. **Consumidores Conectados:** `PQRFloatingWidget.tsx` (`fetchCollaboratorsAndCurrentUser`) y `src/app/admin/customer-service/page.tsx` (`collaboratorsList`) consumen `/api/pqrs/collaborators` con token Bearer y conservan fallback defensivo al query directo.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Petición sin sesión a `GET /api/pqrs/collaborators` devuelve `401`; cliente `b2b_client`/`b2c_client` devuelve `403`.
+  - **GC-2:** Cualquier rol interno activo (ej. `ANALISTA DE CALIDAD`) recibe el listado completo de colaboradores activos (`>1`, 53 en BD actual) sin exponer columnas salariales ni teléfonos.
+  - **GC-3:** `npx.cmd tsc --noEmit` (`0` errores).
