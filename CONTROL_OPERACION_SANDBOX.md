@@ -1,5 +1,11 @@
 # Control de Operación E2E en Sandbox (Trazabilidad en Vivo)
 
+> **REGLA DURA DE PRE-VUELO SANDBOX (Obligatoria antes de cualquier prueba E2E):**
+> Todo inicio o reinicio de prueba E2E en Sandbox **DEBE** ejecutarse con `npm run sandbox:from-zero` (`node scripts/sync-sandbox-today.mjs --from-zero`), el cual garantiza de forma atómica y *fail-closed*:
+> 1. **Inventario y Cierre del día anterior:** Copia obligatoria de `daily_inventory_closings` (`< targetDate`) y sus `inventory_movements` desde Producción (si no existe cierre, aborta).
+> 2. **Pedidos reales desde cero:** Sincroniza pedidos e ítems de Producción y reinicia el 100% de la jornada objetivo (`targetDate`) a `pending_approval` sin `warehouse_spaces` ni `assigned_route_id`.
+> 3. **Limpieza operacional:** Limpia `operational_shifts`, `procurement_tasks`, `route_stops`, `routes` e `inventory_movements` residuales de `targetDate` en Sandbox para que Estación 0 arranque limpia.
+
 - **Entorno Web Sandbox:** `https://frufresco-sandbox.vercel.app` (rama `origin/main`)
 - **Base de Datos Sandbox:** `FruFrescoSandbox` (`xqhjlfhjnnrmwvklppsh`)
 - **Inicio de Prueba Operativa:** `2026-11-27 14:00 COT` (Reanudación jornada `2026-11-30`)

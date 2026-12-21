@@ -24,16 +24,20 @@ function getBogotaToday() {
 function parseCliArgs(argv) {
   let targetDate = getBogotaToday();
   let refresh = false;
+  let fromZero = false;
 
   for (const arg of argv.slice(2)) {
     if (arg.startsWith('--date=')) {
       targetDate = arg.slice('--date='.length).trim();
     } else if (arg === '--refresh') {
       refresh = true;
+    } else if (arg === '--from-zero') {
+      fromZero = true;
+      refresh = true;
     }
   }
 
-  return { targetDate, refresh };
+  return { targetDate, refresh, fromZero };
 }
 
 async function fetchAllPaginated(queryBuilderFactory, pageSize = 500) {
@@ -80,7 +84,7 @@ async function upsertInChunks(client, table, rows, onConflict = 'id', chunkSize 
 }
 
 async function main() {
-  const { targetDate, refresh } = parseCliArgs(process.argv);
+  const { targetDate, refresh, fromZero } = parseCliArgs(process.argv);
 
   const prodEnv = loadEnvFile('.env.local');
   const sbxEnv = loadEnvFile('.env.sandbox');
@@ -110,7 +114,9 @@ async function main() {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  console.log(`[SYNC SANDBOX] Fecha objetivo (>= ${targetDate}) | Modo refresh: ${refresh ? 'SI' : 'NO (solo faltantes)'}`);
+  console.log(
+    `[SYNC SANDBOX] Fecha objetivo (>= ${targetDate}) | Modo refresh: ${refresh ? 'SI' : 'NO (solo faltantes)'}${fromZero ? ' | FROM-ZERO: SI (reinicio Estacion 0 + cierre inventario obligatorio)' : ''}`
+  );
 
   // 1. Read-only fetch from PROD
   const prodOrders = await fetchAllPaginated(() =>
@@ -200,6 +206,13 @@ async function main() {
         }
         if (clone.invoice_id && !validInvoiceIds.has(clone.invoice_id)) {
           clone.invoice_id = null;
+        }
+        if (fromZero && clone.delivery_date === targetDate) {
+          clone.status = 'pending_approval';
+          clone.warehouse_spaces = null;
+          clone.assigned_route_id = null;
+          if ('picking_status' in clone) clone.picking_status = null;
+          if ('driver_id' in clone) clone.driver_id = null;
         }
         return clone;
       });
@@ -385,6 +398,45 @@ async function main() {
         console.warn('[WARN] Movimientos inventario con error:', movRes.failures);
       }
     }
+  }
+
+  if (fromZero) {
+    if (!syncedClosingDate) {
+      throw new Error(
+        `[REGLA DURA SANDBOX ABORT] No existe cierre de inventario (< ${targetDate}) en Produccion para copiar a Sandbox.`
+      );
+    }
+
+    // Limpiar movimientos del targetDate en Sandbox para evitar arrastre de pruebas previas
+    const targetStartUtc = new Date(`${targetDate}T00:00:00.000-05:00`).toISOString();
+    const targetEndUtc = new Date(`${targetDate}T23:59:59.999-05:00`).toISOString();
+    await sbx.from('inventory_movements').delete().gte('created_at', targetStartUtc).lte('created_at', targetEndUtc);
+
+    // Limpiar turno operacional, tareas de compra y rutas de targetDate en Sandbox
+    await sbx.from('operational_shifts').delete().eq('shift_date', targetDate);
+    await sbx.from('procurement_tasks').delete().eq('delivery_date', targetDate);
+
+    const { data: targetOrders } = await sbx.from('orders').select('id').eq('delivery_date', targetDate);
+    const targetOrderIds = (targetOrders || []).map((o) => o.id);
+    if (targetOrderIds.length > 0) {
+      const routeIdsToClean = new Set();
+      for (let i = 0; i < targetOrderIds.length; i += 150) {
+        const slice = targetOrderIds.slice(i, i + 150);
+        const { data: stops } = await sbx.from('route_stops').select('route_id').in('order_id', slice);
+        for (const st of stops || []) if (st.route_id) routeIdsToClean.add(st.route_id);
+        await sbx.from('route_stops').delete().in('order_id', slice);
+      }
+      if (routeIdsToClean.size > 0) {
+        await sbx.from('routes').delete().in('id', Array.from(routeIdsToClean));
+      }
+      for (let i = 0; i < targetOrderIds.length; i += 150) {
+        await sbx
+          .from('orders')
+          .update({ status: 'pending_approval', warehouse_spaces: null, assigned_route_id: null })
+          .in('id', targetOrderIds.slice(i, i + 150));
+      }
+    }
+    console.log(`[SYNC SANDBOX] --from-zero limpio turnos, compras y rutas de ${targetDate} (cierre base: ${syncedClosingDate}).`);
   }
 
   // 9. Final status summary in Sandbox for targetDate
