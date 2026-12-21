@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
-import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 
 function getSupabaseAdmin() {
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -19,6 +19,8 @@ export async function POST(req: Request) {
         const orderIds: string[] = Array.isArray(body?.orderIds)
             ? body.orderIds.filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0)
             : [];
+        const flag: 'remission_reprint' | 'invoice_adjustment' =
+            body?.flag === 'invoice_adjustment' ? 'invoice_adjustment' : 'remission_reprint';
 
         if (orderIds.length === 0) {
             return NextResponse.json({ success: true, cleared: 0 });
@@ -49,6 +51,30 @@ export async function POST(req: Request) {
             const log = row.logistics_data && typeof row.logistics_data === 'object'
                 ? { ...(row.logistics_data as Record<string, any>) }
                 : {};
+
+            if (flag === 'invoice_adjustment') {
+                if (log.requires_invoice_adjustment !== true) continue;
+                log.requires_invoice_adjustment = false;
+                log.invoice_adjustment_resolved_at = nowIso;
+                log.invoice_adjustment_resolved_by = auth.actorName;
+
+                const { error: updErr } = await supabaseAdmin
+                    .from('orders')
+                    .update({ logistics_data: log })
+                    .eq('id', row.id);
+                if (!updErr) {
+                    cleared++;
+                    await insertAuditLogSafe(supabaseAdmin, {
+                        action: 'RESOLVE_INVOICE_ADJUSTMENT_ALERT',
+                        module: 'BILLING',
+                        collaboratorId: auth.userId,
+                        collaboratorName: auth.actorName,
+                        details: { order_id: row.id, resolved_at: nowIso },
+                    });
+                }
+                continue;
+            }
+
             if (log.requires_remission_reprint !== true) continue;
             log.requires_remission_reprint = false;
             log.remission_reprinted_at = nowIso;

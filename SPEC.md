@@ -24041,3 +24041,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** `"Limonaria"` sin `Limonaria` (solo `Limon tahiti`) → `null`; `"Perejil"` sin `Perejil` (solo `Pera verde`) → `null`; `"Ajo"` sin `Ajo` (solo `Ajonjoli`) → `null`.
   - **GC-3:** Plurales en español (`Limones → Limon tahiti`, `Nueces → Nuez del brasil`, `Tomates → Tomate chonto`, `Papayas → Papaya maradol`) empatan correctamente; prefijos (`length >= 5`) retornan `MEDIUM (75)`.
   - **GC-4:** `npx.cmd tsc --noEmit` (`0`), tests `tests/orders/tokenMatchingAntiFalsePositive658.test.ts` + `accountingIdMatching515.test.ts` + `productAliasUtils.test.ts` en verde, `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 659 — Detección de Desfase Post-Facturación (`requires_invoice_adjustment`), Banners Persistentes en Control Tower y Ciclo de Vida Fiscal
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Incidentes `#3445` (El Corral Gourmet Titán, facturado `FV-71166` a las 17:06 COT y editado a las 18:14 COT) y `#3455` (Colsubsidio Café de Letras, snapshot/remisión impresa a las 18:09 COT y editado a las 18:27 COT). `orders/update/route.ts` omitía alertas fiscales cuando `isFacImpExempt` era `true` o cuando no existía `dispatch_snapshot`, y la UI dependía solo de un `window.confirm` descartable.
+- **Reglas de Negocio y Contratos:**
+  1. **Detección Estricta por Hecho Fiscal (`orders/update/route.ts` + `postInvoiceAdjustmentGuard.ts`):** Evaluar `isAlreadyInvoiced = Boolean(invoice_id || billing_cut_id || logistics_data?.unified_invoice_id)` **fuera** de `if (existingSnapshot)` (jamás usar `isFacImpExempt`, evitando falsos positivos en clientes `FAC-IMP` aún no facturados). Si `hasAnyItemMutation && isAlreadyInvoiced`, marcar `requires_invoice_adjustment = true` (con fecha, autor, motivo y `diffs` o `requires_invoice_adjustment_attr_change = true`), proteger todos sus campos contra `incomingLogistics` stale y retornar `requiresInvoiceAdjustment` (camelCase) en el JSON.
+  2. **Banners Persistentes en Control Tower (`orders/loading/page.tsx`) y Detalle (`orders/[id]/page.tsx`):** Mostrar banner rojo persistente en el drawer del pedido mientras `requires_remission_reprint === true` (botón directo `"Reimprimir remisión ahora"`) o `requires_invoice_adjustment === true` (`"FACTURA DESFASADA (EDITADO)"`). Eliminar `&useLiveNet=1` global del enlace masivo de lote (proyección viva individual ya manejada en `contingency-print`).
+  3. **Visibilidad 1-a-1 y N-a-1 en Facturación (`billing/page.tsx`):** Consultar pedidos con `requires_invoice_adjustment = true` indexados por `invoice_id` y `unified_invoice_id` (cubre facturas unificadas Escenario 604) para mostrar badge rojo `"Factura desfasada (editado)"` en `Cartera → Facturas`.
+  4. **Ciclo de Vida y Apagado Auditado (`clear-reprint-flag/route.ts` + Reversión de Corte):** Extender `POST /api/orders/clear-reprint-flag` con `flag: 'remission_reprint' | 'invoice_adjustment'` (registrando `invoice_adjustment_resolved_at/by` y `RESOLVE_INVOICE_ADJUSTMENT_ALERT` en `audit_logs`), invocable desde el botón `"Marcar resuelto"` en Facturación; y limpiar `requires_invoice_adjustment: false` al revertir un corte.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Cliente `FAC-IMP` sin `invoice_id`/`billing_cut_id`/`unified_invoice_id` editado → `isOrderAlreadyInvoiced === false`, NO marca `requires_invoice_adjustment`.
+  - **GC-2:** Pedido con `invoice_id` y **sin** `dispatch_snapshot` editado → `requires_invoice_adjustment === true` (con autor, fecha y `diffs`).
+  - **GC-3:** Protección anti-stale: `incomingLogistics` con `{ requires_invoice_adjustment: false }` o vacío NO borra `requires_invoice_adjustment: true` existente.
+  - **GC-4:** Factura unificada N-a-1 (`Escenario 604`): editar pedido no-primario con `unified_invoice_id` indexa la alerta bajo el `invoice.id` de la factura unificada.
+  - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.

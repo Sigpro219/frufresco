@@ -48,6 +48,10 @@ import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { canCreateHistoricalBillingOrder } from '@/lib/billing/historicalBillingAuth';
 import { HistoricalBillingOrderModal } from '@/components/admin/billing/HistoricalBillingOrderModal';
+import {
+    indexInvoiceAdjustmentAlerts,
+    type InvoiceAdjustmentAlertSummary,
+} from '@/lib/orders/postInvoiceAdjustmentGuard';
 import { 
     ArrowUpDown,
     ArrowUp,
@@ -761,6 +765,7 @@ export default function BillingDashboard() {
     const [cuts, setCuts] = useState<BillingCut[]>([]);
     const [returns, setReturns] = useState<BillingReturn[]>([]);
     const [invoices, setInvoices] = useState<Invoice[]>([]);
+    const [invoiceAdjustmentMap, setInvoiceAdjustmentMap] = useState<Record<string, InvoiceAdjustmentAlertSummary>>({});
     const [pendingOrders, setPendingOrders] = useState<any[]>([]);
     const [parentProfilesMap, setParentProfilesMap] = useState<Map<string, any>>(new Map());
     const [loading, setLoading] = useState(true);
@@ -1694,7 +1699,7 @@ export default function BillingDashboard() {
             }
 
             // 1. Ejecutar consultas independientes en paralelo (cuts, returns, invoices, pendingOrders, allUnbilledOrders, settings)
-            const [cutsRes, returnsRes, invoicesRes, pOrdersRes, allUnbilledRes, settingsRes] = await Promise.all([
+            const [cutsRes, returnsRes, invoicesRes, pOrdersRes, allUnbilledRes, settingsRes, invoiceAdjRes] = await Promise.all([
                 fetchAllRows<any>((from, to) =>
                     supabase
                         .from('billing_cuts')
@@ -1806,7 +1811,12 @@ export default function BillingDashboard() {
                         'billing_cut_close_time',
                         'billing_wo_classification',
                         'billing_wo_warehouse'
-                    ])
+                    ]),
+                supabase
+                    .from('orders')
+                    .select('id, sequence_id, invoice_id, billing_cut_id, logistics_data')
+                    .eq('logistics_data->>requires_invoice_adjustment', 'true')
+                    .limit(500)
             ]);
 
             if (cutsRes.error) throw cutsRes.error;
@@ -1875,6 +1885,9 @@ export default function BillingDashboard() {
             setZombieCutAlert(openOrStuckCut ? { cut: openOrStuckCut, stuckOrdersCount: (stuckRes as any).count || 0 } : null);
             setReturns(returnsData);
             setInvoices(invoicesData);
+            if (!invoiceAdjRes?.error && invoiceAdjRes?.data) {
+                setInvoiceAdjustmentMap(indexInvoiceAdjustmentAlerts(invoiceAdjRes.data));
+            }
             if (!pOrdersRes.error) {
                 setBatchAccumulatedOrders(accumulatedOrders);
                 setBatchAccumulatedCount(accumulatedOrders.length);
@@ -4034,7 +4047,11 @@ export default function BillingDashboard() {
                 const unifiedOrders: any[] = [];
                 affectedOrdersMap.forEach((o: any) => {
                     const ld = o.logistics_data;
-                    if (ld && typeof ld === 'object' && ('unified_invoice_id' in ld || 'unified_invoice_number' in ld || 'is_batch_accumulated' in ld)) {
+                    if (
+                        ld &&
+                        typeof ld === 'object' &&
+                        ('unified_invoice_id' in ld || 'unified_invoice_number' in ld || 'is_batch_accumulated' in ld || ld.requires_invoice_adjustment === true)
+                    ) {
                         unifiedOrders.push(o);
                     } else {
                         normalOrderIds.push(o.id);
@@ -4054,6 +4071,9 @@ export default function BillingDashboard() {
                     delete nextLogistics.unified_invoice_id;
                     delete nextLogistics.unified_invoice_number;
                     delete nextLogistics.is_batch_accumulated;
+                    if (nextLogistics.requires_invoice_adjustment === true) {
+                        nextLogistics.requires_invoice_adjustment = false;
+                    }
                     const { error: uoErr } = await supabase
                         .from('orders')
                         .update({ billing_cut_id: null, invoice_id: null, logistics_data: nextLogistics })
@@ -8924,6 +8944,45 @@ export default function BillingDashboard() {
                                                                     <span style={{ backgroundColor: '#EFF6FF', color: '#1E40AF', border: '1px solid #BFDBFE', padding: '0.14rem 0.45rem', borderRadius: '99px', fontSize: '0.65rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
                                                                         <Clock size={10} /> PENDIENTE
                                                                     </span>
+                                                                )}
+                                                                {invoiceAdjustmentMap[inv.id] && (
+                                                                    <div style={{ marginTop: '4px', display: 'flex', flexDirection: 'column', gap: '3px', alignItems: 'flex-start' }}>
+                                                                        <span style={{ backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #FCA5A5', padding: '0.12rem 0.42rem', borderRadius: '6px', fontSize: '0.63rem', fontWeight: '800', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                                                            <AlertCircle size={10} /> Factura desfasada (editado)
+                                                                        </span>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={async () => {
+                                                                                const alertInfo = invoiceAdjustmentMap[inv.id];
+                                                                                if (!alertInfo?.orderIds?.length) return;
+                                                                                try {
+                                                                                    const { data: sessionData } = await supabase.auth.getSession();
+                                                                                    const token = sessionData?.session?.access_token;
+                                                                                    const res = await fetch('/api/orders/clear-reprint-flag', {
+                                                                                        method: 'POST',
+                                                                                        headers: {
+                                                                                            'Content-Type': 'application/json',
+                                                                                            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                                                                                        },
+                                                                                        body: JSON.stringify({ orderIds: alertInfo.orderIds, flag: 'invoice_adjustment' }),
+                                                                                    });
+                                                                                    if (res.ok) {
+                                                                                        setInvoiceAdjustmentMap(prev => {
+                                                                                            const next = { ...prev };
+                                                                                            delete next[inv.id];
+                                                                                            return next;
+                                                                                        });
+                                                                                        void fetchData(true);
+                                                                                    }
+                                                                                } catch (e) {
+                                                                                    console.error('Error resolviendo alerta de factura desfasada:', e);
+                                                                                }
+                                                                            }}
+                                                                            style={{ backgroundColor: '#FFFFFF', color: '#991B1B', border: '1px solid #FCA5A5', borderRadius: '5px', padding: '2px 6px', fontSize: '0.62rem', fontWeight: '800', cursor: 'pointer' }}
+                                                                        >
+                                                                            Marcar resuelto
+                                                                        </button>
+                                                                    </div>
                                                                 )}
                                                             </td>
                                                             <td style={{ padding: '0.65rem 0.75rem', textAlign: 'right' }}>

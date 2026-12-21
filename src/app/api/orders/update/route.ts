@@ -20,6 +20,11 @@ import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContract
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { isOrderInvoiceRequiredForPrint } from '@/lib/orders/printDocRules';
+import {
+  isOrderAlreadyInvoiced,
+  preserveInvoiceAdjustmentFields,
+  applyInvoiceAdjustmentIfNeeded,
+} from '@/lib/orders/postInvoiceAdjustmentGuard';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -299,20 +304,26 @@ export async function POST(req: Request) {
         ? { ...(previousOrder.logistics_data as Record<string, any>) }
         : {};
     const existingSnapshot = extractDispatchSnapshot(existingLogistics, previousOrder?.created_at);
-    const postLaunchDiffs = existingSnapshot
-      ? computePostLaunchItemDiffs(
-          ((previousOrder?.order_items as any[]) || []).map((pi: any) => ({
-            id: pi.id,
-            product_id: pi.product_id,
-            quantity: pi.quantity,
-          })),
-          ((finalItems as any[]) || []).map((fi: any) => ({
-            id: fi.id,
-            product_id: fi.product_id,
-            quantity: fi.quantity,
-          }))
-        )
-      : [];
+    const isAlreadyInvoiced = isOrderAlreadyInvoiced({
+      invoice_id: previousOrder?.invoice_id,
+      billing_cut_id: previousOrder?.billing_cut_id,
+      logistics_data: existingLogistics,
+    });
+    const postLaunchDiffs =
+      existingSnapshot || isAlreadyInvoiced
+        ? computePostLaunchItemDiffs(
+            ((previousOrder?.order_items as any[]) || []).map((pi: any) => ({
+              id: pi.id,
+              product_id: pi.product_id,
+              quantity: pi.quantity,
+            })),
+            ((finalItems as any[]) || []).map((fi: any) => ({
+              id: fi.id,
+              product_id: fi.product_id,
+              quantity: fi.quantity,
+            }))
+          )
+        : [];
 
     const prevItemById = new Map<string, any>(
       ((previousOrder?.order_items as any[]) || []).map((pi: any) => [String(pi.id), pi])
@@ -323,6 +334,7 @@ export async function POST(req: Request) {
         const prev = prevItemById.get(String(fi.id));
         if (!prev) return true;
         return (
+          Number(prev.quantity || 0) !== Number(fi.quantity || 0) ||
           Number(prev.unit_price || 0) !== Number(fi.unit_price || 0) ||
           String(prev.unit || '') !== String(fi.unit || '') ||
           String(prev.variant_label || '') !== String(fi.variant_label || '') ||
@@ -336,15 +348,15 @@ export async function POST(req: Request) {
 
     let finalLogisticsData: Record<string, any> = { ...existingLogistics };
 
-    if (existingSnapshot && (effectiveUpdates || hasAnyItemMutation)) {
+    if ((existingSnapshot || isAlreadyInvoiced) && (effectiveUpdates || hasAnyItemMutation)) {
       const incomingLogistics =
         effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object'
           ? effectiveUpdates.logistics_data
           : {};
-      const mergedLogistics: Record<string, any> = {
+      let mergedLogistics: Record<string, any> = {
         ...existingLogistics,
         ...incomingLogistics,
-        dispatch_snapshot: existingSnapshot,
+        ...(existingSnapshot ? { dispatch_snapshot: existingSnapshot } : {}),
         ...(existingLogistics.requires_remission_reprint !== undefined
           ? {
               requires_remission_reprint: existingLogistics.requires_remission_reprint,
@@ -352,9 +364,10 @@ export async function POST(req: Request) {
               requires_remission_reprint_reason: existingLogistics.requires_remission_reprint_reason ?? null,
             }
           : {}),
+        ...preserveInvoiceAdjustmentFields(existingLogistics),
       };
 
-      if (postLaunchDiffs.length > 0) {
+      if (existingSnapshot && postLaunchDiffs.length > 0) {
         const prevAdjustments: PostLaunchAdjustmentEntry[] = Array.isArray(
           existingLogistics.post_launch_adjustments
         )
@@ -374,12 +387,21 @@ export async function POST(req: Request) {
         ...previousOrder,
         order_items: (finalItems as any[]) || previousOrder?.order_items || [],
       } as any);
-      if (hasAnyItemMutation && !isFacImpExempt) {
+      if (existingSnapshot && hasAnyItemMutation && !isFacImpExempt) {
         mergedLogistics.requires_remission_reprint = true;
         mergedLogistics.requires_remission_reprint_at = new Date().toISOString();
         mergedLogistics.requires_remission_reprint_reason =
           auditLog?.reason || 'Edición posterior a impresión/corte';
       }
+
+      mergedLogistics = applyInvoiceAdjustmentIfNeeded(mergedLogistics, {
+        hasAnyItemMutation,
+        isAlreadyInvoiced,
+        nowIso: new Date().toISOString(),
+        actorName: auth.actorName,
+        reason: auditLog?.reason || 'Edición posterior a facturación',
+        diffs: postLaunchDiffs,
+      });
 
       finalLogisticsData = mergedLogistics;
       effectiveUpdates = {
@@ -642,6 +664,7 @@ export async function POST(req: Request) {
       orderId,
       items: finalItems || [],
       requiresRemissionReprint: Boolean(finalLogisticsData?.requires_remission_reprint),
+      requiresInvoiceAdjustment: Boolean(finalLogisticsData?.requires_invoice_adjustment),
       logistics_data: finalLogisticsData,
     });
 

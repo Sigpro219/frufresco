@@ -5140,14 +5140,9 @@ useEffect(() => {
                         <a
                             href={(() => {
                                 const dateParam = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : getBogotaDateString();
-                                const targetList = selectedOrders.size > 0
-                                    ? orders.filter(o => selectedOrders.has(o.id))
-                                    : filteredOrders;
-                                const anyReprint = targetList.some(o => o?.logistics_data?.requires_remission_reprint === true);
-                                const liveParam = anyReprint ? '&useLiveNet=1' : '';
                                 return selectedOrders.size > 0
-                                    ? `/admin/orders/contingency-print?mode=remissions&orderIds=${Array.from(selectedOrders).join(',')}&date=${dateParam}${liveParam}`
-                                    : `/admin/orders/contingency-print?mode=remissions&date=${dateParam}${liveParam}`;
+                                    ? `/admin/orders/contingency-print?mode=remissions&orderIds=${Array.from(selectedOrders).join(',')}&date=${dateParam}`
+                                    : `/admin/orders/contingency-print?mode=remissions&date=${dateParam}`;
                             })()}
                             target="_blank"
                             rel="noreferrer"
@@ -7331,6 +7326,33 @@ useEffect(() => {
                                     <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '6px 12px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         <AlertTriangle size={13} style={{ color: '#DC2626', flexShrink: 0 }} />
                                         <span>AVISO DE INTEGRIDAD CONTABLE: Este pedido ya fue pre-facturado en Corte PM (World Office). Su factura física ya fue emitida. Cualquier modificación física de cantidades requerirá nota contable de ajuste.</span>
+                                    </div>
+                                )}
+
+                                {selectedOrder.logistics_data?.requires_remission_reprint === true && (
+                                    <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #EF4444', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '800', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                            <AlertTriangle size={14} style={{ color: '#DC2626', flexShrink: 0 }} />
+                                            <span>REMISIÓN DESFASADA: Este pedido fue editado tras su impresión/congelación. Debe reimprimirse para evitar despacho con versión vieja.</span>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            onClick={() => window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}&useLiveNet=1`, '_blank', 'noopener,noreferrer')}
+                                            style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                        >
+                                            Reimprimir remisión ahora
+                                        </button>
+                                    </div>
+                                )}
+
+                                {selectedOrder.logistics_data?.requires_invoice_adjustment === true && (
+                                    <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #EF4444', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.75rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                        <AlertTriangle size={14} style={{ color: '#DC2626', flexShrink: 0 }} />
+                                        <span>
+                                            FACTURA DESFASADA (EDITADO)
+                                            {selectedOrder.logistics_data?.requires_invoice_adjustment_by ? ` por ${selectedOrder.logistics_data.requires_invoice_adjustment_by}` : ''}
+                                            : Requiere Nota Crédito o refacturación en Cartera / Facturación.
+                                        </span>
                                     </div>
                                 )}
 

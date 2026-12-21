@@ -579,6 +579,8 @@ export default function OrderDetailPage() {
                 if (wantsReprint) {
                     window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${id}&useLiveNet=1`, '_blank', 'noopener,noreferrer');
                 }
+            } else if (result.requiresInvoiceAdjustment) {
+                alert('⚠️ FACTURA DESFASADA: Este pedido ya estaba facturado y quedó marcado en Facturación como pendiente de Nota Crédito / ajuste.');
             } else {
                 alert(`Cambios guardados exitosamente por ${userEmail || 'Usuario'}`);
             }
@@ -1180,6 +1182,23 @@ export default function OrderDetailPage() {
                                     </span>
                                 )}
                             </div>
+                            {order.logistics_data?.requires_remission_reprint === true && (
+                                <div style={{ marginTop: '8px', backgroundColor: '#FEF2F2', border: '1.5px solid #EF4444', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.76rem', fontWeight: '800', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+                                    <span>REMISIÓN DESFASADA: Este pedido fue editado tras su impresión/congelación. Debe reimprimirse antes de despachar.</span>
+                                    <button
+                                        type="button"
+                                        onClick={() => window.open(`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}&useLiveNet=1`, '_blank', 'noopener,noreferrer')}
+                                        style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '0.72rem', fontWeight: '800', cursor: 'pointer', whiteSpace: 'nowrap' }}
+                                    >
+                                        Reimprimir remisión ahora
+                                    </button>
+                                </div>
+                            )}
+                            {order.logistics_data?.requires_invoice_adjustment === true && (
+                                <div style={{ marginTop: '8px', backgroundColor: '#FEF2F2', border: '1.5px solid #EF4444', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.76rem', fontWeight: '800' }}>
+                                    FACTURA DESFASADA (EDITADO){order.logistics_data?.requires_invoice_adjustment_by ? ` por ${order.logistics_data.requires_invoice_adjustment_by}` : ''}: Requiere Nota Crédito o refacturación en Cartera / Facturación.
+                                </div>
+                            )}
                             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '6px', flexWrap: 'wrap', fontSize: '0.8rem', color: '#475569' }}>
                                 <span style={{ fontWeight: '800', color: '#0F172A' }}>
                                     {order.profile?.company_name || 'Cliente Institucional'}
