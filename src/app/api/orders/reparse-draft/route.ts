@@ -6,6 +6,7 @@ import { resolveCanonicalConversion } from '@/lib/orders/unitConversionEngine';
 import { isSpreadsheetFile, parseSpreadsheetWorkbook } from '@/lib/spreadsheets';
 import { buildBogotaCalendarContext, hasExplicitNumericDate, resolveExplicitRelativeDeliveryDate, stripQuotedEmailHistory } from '@/lib/orders/bogotaDateParser';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 
 const getSupabaseAdmin = () => {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -348,10 +349,42 @@ Responde ÚNICAMENTE en JSON válido con el siguiente esquema:
       }
     }
 
+    const productCatalogById = new Map((productCatalog || []).map((p: any) => [p.id, p]));
+    let activeAliases: Record<string, string> = {};
+    try {
+      const { data: aliasSetting } = await supabase
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'ai_product_aliases')
+        .maybeSingle();
+      if (aliasSetting?.value) {
+        const rawAliases = typeof aliasSetting.value === 'string'
+          ? JSON.parse(aliasSetting.value)
+          : aliasSetting.value;
+        activeAliases = normalizeAliasesMap(rawAliases);
+      }
+    } catch (aliasErr) {
+      console.warn('[reparse-draft] Error cargando ai_product_aliases:', aliasErr);
+    }
+
     let cleanItems = (extractedData.items || []).filter(it => it.quantity > 0).map(it => {
       const itName = it.name.trim();
       const explicitAccId = (it as any).plu || (it as any).accounting_id || (it as any).code || null;
-      const matchResult = findBestProductMatchDetails(itName, productCatalog, learnedMemory, explicitAccId);
+      const baseMatch = findBestProductMatchDetails(itName, productCatalog, learnedMemory, explicitAccId);
+      const aliasTargetId =
+        !explicitAccId && baseMatch.matchSource !== 'MEMORY' && !/Identificador contable/i.test(baseMatch.matchReason)
+          ? activeAliases[normalizeAliasKey(itName)]
+          : null;
+      const aliasProd = aliasTargetId ? productCatalogById.get(aliasTargetId) : null;
+      const matchResult = aliasProd
+        ? {
+            product: aliasProd,
+            confidence: 'HIGH' as const,
+            confidenceScore: 100,
+            matchSource: 'MEMORY' as const,
+            matchReason: 'Alias global confirmado',
+          }
+        : baseMatch;
       const matchedProd = matchResult.product;
       const rawDocUnit = it.unit && String(it.unit).trim() !== '' ? String(it.unit).trim() : null;
       const prodConversions = matchedProd

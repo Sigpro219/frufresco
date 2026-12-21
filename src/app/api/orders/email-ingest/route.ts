@@ -12,7 +12,7 @@ const getSupabaseAdmin = () => {
   return createClient(url, key);
 };
 
-import { fetchGeminiExtraction, findBestProductMatch, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
+import { fetchGeminiExtraction, findBestProductMatchDetails, recordLearningMemory, extractPurchaseOrderFromText } from '@/lib/orders/order-parser-engine';
 import { isPlaceholderName, isPlaceholderProfile, normalizeNameTokensForMatch } from '@/lib/orders/profilePlaceholderGuard';
 import { inferExtensionFromMime } from '@/lib/orders/hostingerImapSync';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
@@ -773,6 +773,24 @@ export async function POST(req: Request) {
       }
     } catch (e) {
       console.error('[Email Ingest] Error pre-fetching active products:', e);
+    }
+
+    const activeProductById = new Map((globalDbProducts || []).map((p: any) => [p.id, p]));
+    let activeAliases: Record<string, string> = {};
+    try {
+      const { data: aliasSetting } = await supabaseAdmin
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'ai_product_aliases')
+        .maybeSingle();
+      if (aliasSetting?.value) {
+        const rawAliases = typeof aliasSetting.value === 'string'
+          ? JSON.parse(aliasSetting.value)
+          : aliasSetting.value;
+        activeAliases = normalizeAliasesMap(rawAliases);
+      }
+    } catch (aliasErr) {
+      console.warn('[Email Ingest] Error pre-fetching ai_product_aliases:', aliasErr);
     }
 
     let attachmentUrl: string | null = null;
@@ -1666,15 +1684,24 @@ export async function POST(req: Request) {
 
         let matchedProductId = itm.matched_product_id || null;
         let resolvedUnitPrice = itm.unit_price || 0;
+        const explicitAccId = itm.plu || itm.accounting_id || itm.code || null;
 
-        if (!matchedProductId && matchNameQuery) {
-          const bestMatch = findBestProductMatch(matchNameQuery, globalDbProducts || []);
-          if (bestMatch) {
-            matchedProductId = bestMatch.id;
+        if (!matchedProductId && (matchNameQuery || explicitAccId)) {
+          const baseMatch = findBestProductMatchDetails(matchNameQuery, globalDbProducts || [], [], explicitAccId);
+          const matchedByAccountingId = /Identificador contable/i.test(baseMatch.matchReason);
+          const aliasProductId =
+            !explicitAccId && baseMatch.matchSource !== 'MEMORY' && !matchedByAccountingId
+              ? (activeAliases[normalizeAliasKey(rawOriginalName)] || activeAliases[normalizeAliasKey(matchNameQuery)])
+              : null;
+          const aliasProd = aliasProductId ? activeProductById.get(aliasProductId) : null;
+          const chosenProd = aliasProd || baseMatch.product;
+
+          if (chosenProd) {
+            matchedProductId = chosenProd.id;
             resolvedUnitPrice = 0;
             // Only populate unit from catalog when the document left it blank; never overwrite UN/UND/Bandeja
             if (!assignedUnit) {
-              assignedUnit = bestMatch.unit_of_measure || 'Unidad';
+              assignedUnit = chosenProd.unit_of_measure || 'Unidad';
             }
           }
         }

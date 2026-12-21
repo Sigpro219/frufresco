@@ -6,6 +6,7 @@ import {
   getGeminiApiKey,
 } from '@/lib/ai/aiModelConfig';
 import { isValidPurchaseOrderCode } from '@/lib/orderDuplicates';
+import { stemSpanishToken } from '@/lib/orders/ordersCopilotTools';
 
 /**
  * Sanitizador de Texto Inteligente para OCR/PDF/Email
@@ -534,42 +535,79 @@ export function findBestProductMatchDetails(
     const queryHasAAA = /\b(?:tipo\s+)?aaa\b/i.test(normalizedTarget);
     const queryHasA = /\b(?:tipo\s+)?a\b/i.test(normalizedTarget) && !queryHasAA && !queryHasAAA;
 
-    const candidates = products.filter(p => {
+    const scoredCandidates: Array<{ product: any; worstTier: number; lenDiff: number }> = [];
+    const targetQuery = strippedInput || cleanInput;
+
+    for (const p of products) {
       const pClean = sanitizeDocText(p.name).toLowerCase();
 
       // Guardrail Estricto de Calibre / Grado (AA vs A vs AAA)
-      if (queryHasAA && !/\b(?:tipo\s+)?aa\b/i.test(pClean)) return false;
-      if (queryHasAAA && !/\b(?:tipo\s+)?aaa\b/i.test(pClean)) return false;
-      if (queryHasA && (/\b(?:tipo\s+)?aa\b/i.test(pClean) || /\b(?:tipo\s+)?aaa\b/i.test(pClean))) return false;
+      if (queryHasAA && !/\b(?:tipo\s+)?aa\b/i.test(pClean)) continue;
+      if (queryHasAAA && !/\b(?:tipo\s+)?aaa\b/i.test(pClean)) continue;
+      if (queryHasA && (/\b(?:tipo\s+)?aa\b/i.test(pClean) || /\b(?:tipo\s+)?aaa\b/i.test(pClean))) continue;
 
       const pTokens = pClean.split(/\s+/).filter(t => t.length > 2 || isGradeQualifier(t));
-      return queryTokens.every(qt => {
+      let allMatched = true;
+      let worstTier = 0;
+
+      for (const qt of queryTokens) {
         if (isGradeQualifier(qt)) {
-          return pTokens.some(pt => pt === qt);
+          if (!pTokens.some(pt => pt === qt)) {
+            allMatched = false;
+            break;
+          }
+          continue;
         }
-        return pTokens.some(pt => pt.startsWith(qt) || qt.startsWith(pt));
-      });
-    });
+        if (pTokens.some(pt => pt === qt)) {
+          continue;
+        }
+        const qtStem = stemSpanishToken(qt);
+        if (
+          pTokens.some(
+            pt => pt + 's' === qt || qt + 's' === pt || stemSpanishToken(pt) === qtStem
+          )
+        ) {
+          worstTier = Math.max(worstTier, 1);
+          continue;
+        }
+        // Prefijo unidireccional seguro (qt >= 5 chars): impide "papaya" -> "papa", "papa" -> "papaya", "ajo" -> "ajonjoli"
+        if (qt.length >= 5 && pTokens.some(pt => pt.startsWith(qt))) {
+          worstTier = Math.max(worstTier, 2);
+          continue;
+        }
+        allMatched = false;
+        break;
+      }
 
-    if (candidates.length > 0) {
-      // Ordenar: primero el que tenga menor diferencia de longitud con la búsqueda (el producto base)
-      const targetQuery = strippedInput || cleanInput;
-      candidates.sort((a, b) => {
-        const cleanA = sanitizeDocText(a.name);
-        const cleanB = sanitizeDocText(b.name);
-        const diffA = Math.abs(cleanA.length - targetQuery.length);
-        const diffB = Math.abs(cleanB.length - targetQuery.length);
-        return diffA - diffB;
+      if (allMatched) {
+        scoredCandidates.push({
+          product: p,
+          worstTier,
+          lenDiff: Math.abs(pClean.length - targetQuery.length),
+        });
+      }
+    }
+
+    if (scoredCandidates.length > 0) {
+      scoredCandidates.sort((a, b) => {
+        if (a.worstTier !== b.worstTier) return a.worstTier - b.worstTier;
+        return a.lenDiff - b.lenDiff;
       });
 
-      const best = candidates[0];
-      const isVeryClose = sanitizeDocText(best.name).length <= targetQuery.length + 4;
+      const bestEntry = scoredCandidates[0];
+      const best = bestEntry.product;
+      const isPrefixMatch = bestEntry.worstTier >= 2;
+      const isVeryClose = !isPrefixMatch && sanitizeDocText(best.name).length <= targetQuery.length + 4;
       return {
         product: best,
         confidence: isVeryClose ? 'HIGH' : 'MEDIUM',
         confidenceScore: isVeryClose ? 95 : 75,
         matchSource: 'TOKEN',
-        matchReason: isVeryClose ? 'Coincidencia base de catálogo' : 'Sugerencia por palabra clave'
+        matchReason: isVeryClose
+          ? 'Coincidencia base de catálogo'
+          : isPrefixMatch
+            ? 'Sugerencia por prefijo'
+            : 'Sugerencia por palabra clave'
       };
     }
   }

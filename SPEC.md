@@ -24024,3 +24024,20 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1:** Petición sin sesión a `GET /api/pqrs/collaborators` devuelve `401`; cliente `b2b_client`/`b2c_client` devuelve `403`.
   - **GC-2:** Cualquier rol interno activo (ej. `ANALISTA DE CALIDAD`) recibe el listado completo de colaboradores activos (`>1`, 53 en BD actual) sin exponer columnas salariales ni teléfonos.
   - **GC-3:** `npx.cmd tsc --noEmit` (`0` errores).
+
+
+---
+
+### Escenario 658 — Blindaje Anti-Falso-Positivo de Prefijos Inversos, Stemming Español Seguro y Alias Activos en Ingesta de Pedidos
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Pedido `#3445` de `El Corral Gourmet Titán Plaza` (`[EML-B6F976]`): el cliente pidió `"Papaya"` (`2 Kg`), pero ingresó como `#784 Papa capira` (`observations: "papaya"`), se facturó en `FV-71166` y luego Fabián lo corrigió a `#286 Papaya maradol` (desapareciendo de listas pero quedando en factura). Causa raíz en código: (a) `email-ingest/route.ts` nunca consultaba `app_settings.ai_product_aliases` en el flujo activo (el bloque estaba bajo `if (false && ...)`), y (b) `findBestProductMatchDetails` (`order-parser-engine.ts`) permitía `qt.startsWith(pt)` (`"papaya".startsWith("papa") === true`) y desempataba únicamente por longitud (`|"papa capira"| - |"papaya"| = 5 < |"papaya maradol"| - |"papaya"| = 8`).
+- **Reglas de Negocio y Contratos (5 Condiciones Goldfish):**
+  1. **Eliminación de Prefijo Inverso (`order-parser-engine.ts`):** Se prohíbe `qt.startsWith(pt)` en el matcher de tokens. Solo se aceptan: (0) coincidencia exacta `pt === qt`, (1) stem español exacto mediante `stemSpanishToken` (cubre `-ces→z`, consonante+`-es`, `-s` sin mutilar raíces), o (2) prefijo unidireccional seguro `qt.length >= 5 && pt.startsWith(qt)`.
+  2. **Prioridad por Calidad de Match y Confianza Honesta:** Los candidatos se ordenan primero por `worstTier` ascendente (`0` exacto < `1` stem < `2` prefijo) y luego por diferencia de longitud. Cualquier match que requiera prefijo (`worstTier === 2`) fuerza `confidence: 'MEDIUM'` (`confidenceScore: 75`), jamás `HIGH / 95`.
+  3. **Lectura Activa de `ai_product_aliases` en `email-ingest` y `reparse-draft`:** Antes de caer a `findBestProductMatch`, consultar `app_settings.ai_product_aliases` usando `normalizeAliasKey` / `normalizeAliasesMap` (preservando `ñ`) y validando que el UUID destino exista en el catálogo activo (`is_active = true`). En `email-ingest`, preservar `explicitAccountingId` (`itm.plu || itm.accounting_id`) al invocar `findBestProductMatch`.
+  4. **Guardrails en `EmailDraftsModule.tsx`:** Eliminar el fallback `includes` bidireccional (`originalClean.includes(productClean)`) en `findMatchedProduct` y restringir el guardado automático de `ai_product_aliases` para no sobrescribir silenciosamente un alias global existente salvo que el operador haya seleccionado/editado el producto manualmente (`isManuallyMatched: true`).
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `"Papaya"` contra `[Papa capira, Papaya maradol]` → `#286 Papaya maradol`; `"Papaya"` contra `[Papa capira, Papa]` → `null`; `"Papa"` contra `[Papaya maradol]` → `null`.
+  - **GC-2:** `"Limonaria"` sin `Limonaria` (solo `Limon tahiti`) → `null`; `"Perejil"` sin `Perejil` (solo `Pera verde`) → `null`; `"Ajo"` sin `Ajo` (solo `Ajonjoli`) → `null`.
+  - **GC-3:** Plurales en español (`Limones → Limon tahiti`, `Nueces → Nuez del brasil`, `Tomates → Tomate chonto`, `Papayas → Papaya maradol`) empatan correctamente; prefijos (`length >= 5`) retornan `MEDIUM (75)`.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0`), tests `tests/orders/tokenMatchingAntiFalsePositive658.test.ts` + `accountingIdMatching515.test.ts` + `productAliasUtils.test.ts` en verde, `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.

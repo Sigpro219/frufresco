@@ -1809,6 +1809,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     unitReviewReason: itm.unitReviewReason || null,
     reviewPackWeightKg: itm.reviewPackWeightKg ?? null,
     matched_product_id: itm.matched_product_id,
+    isManuallyMatched: Boolean(itm.isManuallyMatched),
     observations: itm.observations,
     selected_options: itm.selected_options,
     variant_label: itm.variant_label,
@@ -2655,7 +2656,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         searchQuery: `${product.name} (${getAccountingIdDisplay(product)})`,
         skuQuery: product.sku || '',
         conversion_factor: 1,
-        isConfirmed: true
+        isConfirmed: true,
+        isManuallyMatched: true
       };
       setEditableItems(newEdits);
       setActiveSearchRowIndex(null);
@@ -2667,6 +2669,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     newEdits[resolvedIdx].searchQuery = `${product.name} (${getAccountingIdDisplay(product)})`;
     newEdits[resolvedIdx].skuQuery = product.sku || '';
     newEdits[resolvedIdx].isConfirmed = true;
+    newEdits[resolvedIdx].isManuallyMatched = true;
 
     const prodConvs = (conversions || []).filter(c => c.product_id === product.id);
     const rawNameForConv = newEdits[resolvedIdx].originalName || product.name || '';
@@ -3817,6 +3820,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       return {
         ...it,
         matched_product_id: product.id,
+        isManuallyMatched: true,
         name: product.name,
         searchQuery: `${product.name} (${getAccountingIdDisplay(product)})`,
         skuQuery: product.sku || '',
@@ -5867,10 +5871,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         return bestMatch;
       }
 
-      if (originalClean.length >= 3 && !['tipo', 'para', 'con'].includes(originalClean)) {
+      if (originalClean.length >= 5 && !['tipo', 'para', 'con'].includes(originalClean)) {
         bestMatch = products.find((p: any) => {
           const productClean = cleanText(p.name);
-          return productClean.includes(originalClean) || originalClean.includes(productClean);
+          const pWords = productClean.split(/\s+/).filter(Boolean);
+          return pWords.some((w: string) => w === originalClean || w.startsWith(originalClean));
         });
       }
 
@@ -6472,12 +6477,13 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
           void triggerStagingSpaceRebalance([deliveryDate]);
 
-          // E. Guardar nuevos aliases/mapeos
+          // E. Guardar nuevos aliases/mapeos (nunca sobrescribir un alias global previo si no hubo selección manual)
           const newAliases: Record<string, string> = {};
           editableItems.filter(item => !item.isDeleted).forEach(item => {
             const originalText = normalizeAliasKey(item.originalName || '');
             if (originalText && item.matched_product_id) {
-              if (aliases[originalText] !== item.matched_product_id) {
+              const hasExistingAlias = Boolean(aliases[originalText]);
+              if ((!hasExistingAlias || item.isManuallyMatched === true) && aliases[originalText] !== item.matched_product_id) {
                 newAliases[originalText] = item.matched_product_id;
               }
             }
@@ -6684,13 +6690,13 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
     setSaving(true);
     
-    // 1. Prepare new aliases to save
+    // 1. Prepare new aliases to save (nunca sobrescribir un alias global previo si no hubo selección manual)
     const newAliases: Record<string, string> = {};
     editableItems.filter(item => !item.isDeleted).forEach(item => {
       const originalText = normalizeAliasKey(item.originalName || '');
       if (originalText && item.matched_product_id) {
-        // Solo guardamos si no estaba en la memoria o si cambió
-        if (aliases[originalText] !== item.matched_product_id) {
+        const hasExistingAlias = Boolean(aliases[originalText]);
+        if ((!hasExistingAlias || item.isManuallyMatched === true) && aliases[originalText] !== item.matched_product_id) {
           newAliases[originalText] = item.matched_product_id;
         }
       }
