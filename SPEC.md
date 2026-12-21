@@ -24077,3 +24077,19 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** Respuesta con array raíz `[...]` (1 ítem y N ítems) se parsea correctamente.
   - **GC-4:** 1 fila corrupta (`null`, primitivo, `rawProductName: null`) mezclada con filas válidas descarta solo la corrupta (`droppedRows > 0`) y preserva las válidas.
   - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (incluyendo `tests/inventory/physicalSheetResponseParser660.test.ts` en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 661 — Blindaje `z-index` en `PostCutoffExceptionModal` y Eliminación de Fechas Stale al Programar Inicio para Mañana (Post-1:00 p.m. COT)
+- **Estado:** 🟢 CERTIFICADO & PUBLICADO
+- **Contexto / Origen (Gemba):** Incidente reportado en producción a las 15:25 COT creando acuerdo de `INVERLEOKA` (151 ítems): al pulsar guardar después del corte operativo de la 1:00 p.m. COT, el botón quedó congelado indefinidamente en `Guardando Acuerdo...` sin mostrar diálogo ni error. Causa raíz: `PostCutoffExceptionModal` tenía `zIndex: 110`, quedando oculto detrás de los modales padres (`zIndex: 2000` en Creación/Edición de Acuerdos y `zIndex: 2500` en Consagración de Modelos Especiales). Adicionalmente, al elegir *"Programar inicio para mañana"*, `CommercialAgreementsModule` y `SpecialAgreementsModule` conservaban referencias stale a `startDate`, `editStartDate` y `modalStartDate` (HOY) al persistir o nombrar en BD.
+- **Reglas de Negocio y Contratos:**
+  1. **`PostCutoffExceptionModal.tsx` (`zIndex: 10000` + Sesión Expirada Explícita):** El overlay del modal debe renderizar en `zIndex: 10000` (estrictamente superior a `2000`, `2500`, `3000` y `9999`). Si `token` está ausente en `checkStatus` o `handleRequestException`, nunca retornar silenciosamente: limpiar estado previo de bypass/excepción y mostrar mensaje de error explícito en UI.
+  2. **`CommercialAgreementsModule.tsx` (`handleCreateAgreementSubmit` y `handleEditSubmit`):** Usar estrictamente `effectiveStartDate` / `effectiveStart` (nunca `startDate` / `editStartDate`) al calcular `dateSuffix`, `masterName`, `quotes.update({ start_date })` y logs de auditoría cuando el usuario elige *"Programar inicio para mañana"*.
+  3. **`SpecialAgreementsModule.tsx` (`handleConfirmConsagration` → `executeConsagration`):** Pasar `effectiveStart` como parámetro `effectiveStartDate` a `executeConsagration` y usarlo en `apply_special_agreement_to_clients` (`p_start_date`), `quotes.update({ start_date })`, actualización local de `modelsMeta`, log de auditoría y toast.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `PostCutoffExceptionModal` es visible e interactuable (`zIndex: 10000`) por encima de Creación (`2000`), Edición (`2000`) y Consagración (`2500`).
+  - **GC-2:** Al elegir *"Programar inicio para mañana"* después de la 1:00 p.m. COT, Creación, Edición y Consagración persisten `start_date` de mañana en PostgreSQL y usan la fecha de mañana en sufijos/logs.
+  - **GC-3:** Si la sesión expiró (`!token`), `PostCutoffExceptionModal` muestra error explícito en lugar de fallar silenciosamente.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.

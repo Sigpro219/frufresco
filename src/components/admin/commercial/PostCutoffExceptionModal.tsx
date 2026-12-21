@@ -45,7 +45,13 @@ export function PostCutoffExceptionModal({
             setErrorMsg(null);
             const { data: sessionData } = await supabase.auth.getSession();
             const token = sessionData?.session?.access_token;
-            if (!token) return;
+            if (!token) {
+                setCanBypassDirectly(false);
+                setActiveException(null);
+                setPendingException(null);
+                setErrorMsg('Sesión expirada o no autenticada. Recarga la página e intenta de nuevo.');
+                return;
+            }
 
             const params = new URLSearchParams({
                 check_active: 'true',
@@ -91,7 +97,10 @@ export function PostCutoffExceptionModal({
             setErrorMsg(null);
             const { data: sessionData } = await supabase.auth.getSession();
             const token = sessionData?.session?.access_token;
-            if (!token) return;
+            if (!token) {
+                setErrorMsg('Sesión expirada o no autenticada. Recarga la página e intenta de nuevo.');
+                return;
+            }
 
             const res = await fetch('/api/admin/governance/exceptions/request', {
                 method: 'POST',
@@ -135,7 +144,7 @@ export function PostCutoffExceptionModal({
                 alignItems: 'center',
                 justifyContent: 'center',
                 padding: '20px',
-                zIndex: 110,
+                zIndex: 10000,
             }}
         >
             <div

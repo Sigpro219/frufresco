@@ -3240,12 +3240,12 @@ export default function CommercialAgreementsModule() {
             }
             
             const total = subtotal + totalTax;
-            const [y, m, d] = startDate.split('-');
+            const [y, m, d] = effectiveStartDate.split('-');
             const dateSuffix = `${d || '01'}-${m || '01'}-${(y || '26').slice(-2)}`;
 
             if (isMultiClientMode) {
                 // SINGLE MASTER SHARED AGREEMENT (1 to N Cascade Architecture)
-                const masterName = agreementName.trim() || computeDefaultAgreementName(undefined, true, startDate);
+                const masterName = agreementName.trim() || computeDefaultAgreementName(undefined, true, effectiveStartDate);
 
                 // Portero Único de Conflictos (Escenario 480 & 521 F4) antes de crear nueva Lista Maestra
                 const { conflicts, branchExceptions } = await checkClientAgreementConflicts(supabase, selectedClientIds);
@@ -3428,8 +3428,8 @@ export default function CommercialAgreementsModule() {
                     details: {
                         target_summary: agreementName.trim() || targetClients[0]?.company_name || 'Institucional',
                         affected_count: targetIds.length,
-                        start_date: startDate || getBogotaDateString(),
-                        summary: `Camino 3 (Creación): Acuerdo "${agreementName.trim() || targetClients[0]?.company_name || 'Institucional'}" activado con inicio ${startDate || getBogotaDateString()} a las ${effectiveEval.formattedTime} para ${targetIds.length} cliente(s).`
+                        start_date: effectiveStartDate,
+                        summary: `Camino 3 (Creación): Acuerdo "${agreementName.trim() || targetClients[0]?.company_name || 'Institucional'}" activado con inicio ${effectiveStartDate} a las ${effectiveEval.formattedTime} para ${targetIds.length} cliente(s).`
                     }
                 });
             }
@@ -3724,10 +3724,10 @@ export default function CommercialAgreementsModule() {
             }
 
             // Actualizar sufijo de fecha DD-MM-YY en model_snapshot_name preservando [DTO_COMERCIAL: X%]
-            const rawDateParts = (editStartDate || getBogotaDateString()).split('-');
+            const rawDateParts = effectiveStart.split('-');
             const dateSuffix = rawDateParts.length === 3
                 ? `${rawDateParts[2]}-${rawDateParts[1]}-${rawDateParts[0].slice(-2)}`
-                : editStartDate;
+                : effectiveStart;
             const cleanWithoutDto = (editingAgreement.model_snapshot_name || `${editingAgreement.profiles?.company_name || editingAgreement.client_name || 'Acuerdo'} - ${dateSuffix}`)
                 .replace(/\s*\[DTO_COMERCIAL:\s*\d+(\.\d+)?%\]/gi, '')
                 .trim();
@@ -3741,7 +3741,7 @@ export default function CommercialAgreementsModule() {
             const { error: updateErr } = await supabase
                 .from('quotes')
                 .update({
-                    start_date: editStartDate || getBogotaDateString(),
+                    start_date: effectiveStart,
                     valid_until: calculatedValidUntil,
                     model_snapshot_name: defaultUpdatedName
                 })

@@ -1894,7 +1894,8 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
     const executeConsagration = async (
         finalClientIds: string[],
         effectiveEval: ReturnType<typeof evaluateAgreementEffectiveWindow>,
-        postCutoffConfirmed: boolean
+        postCutoffConfirmed: boolean,
+        effectiveStartDate: string
     ) => {
         setIsSaving(true);
         try {
@@ -1995,7 +1996,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             // 3. Ejecutar función RPC atómica `apply_special_agreement_to_clients` en PostgreSQL
             const { error: rpcErr } = await supabase.rpc('apply_special_agreement_to_clients', {
                 p_model_id: selectedClient,
-                p_start_date: modalStartDate,
+                p_start_date: effectiveStartDate,
                 p_valid_until: modalEndDate,
                 p_selected_client_ids: finalClientIds
             });
@@ -2007,7 +2008,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 await supabase
                     .from('quotes')
                     .update({
-                        start_date: modalStartDate,
+                        start_date: effectiveStartDate,
                         valid_until: modalEndDate,
                         status: 'agreement'
                     })
@@ -2049,7 +2050,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                 ...prev,
                 [selectedClient]: {
                     ...prev[selectedClient],
-                    start_date: modalStartDate,
+                    start_date: effectiveStartDate,
                     valid_until: modalEndDate
                 }
             }));
@@ -2059,9 +2060,9 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     action: 'POST_1PM_SAME_DAY_AGREEMENT_OVERRIDE',
                     module: 'COMMERCIAL',
                     details: {
-                        summary: `Camino 2 ("${currentMeta.name}") consagrado con vigencia desde ${modalStartDate} a las ${effectiveEval.formattedTime} para ${finalClientIds.length} clientes/sedes.`,
+                        summary: `Camino 2 ("${currentMeta.name}") consagrado con vigencia desde ${effectiveStartDate} a las ${effectiveEval.formattedTime} para ${finalClientIds.length} clientes/sedes.`,
                         target_summary: currentMeta.name,
-                        start_date: modalStartDate,
+                        start_date: effectiveStartDate,
                         affected_count: finalClientIds.length,
                     },
                 });
@@ -2070,7 +2071,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
             await fetchModelsAndRoster();
             setIsConsagrateModalOpen(false);
             setSuccessMsg(
-                `Fuente de Verdad actualizada: "${currentMeta.name}" (${modalStartDate} al ${modalEndDate}) aplicada en cascada a ${finalClientIds.length} clientes y sucursales.`
+                `Fuente de Verdad actualizada: "${currentMeta.name}" (${effectiveStartDate} al ${modalEndDate}) aplicada en cascada a ${finalClientIds.length} clientes y sucursales.`
             );
             setTimeout(() => setSuccessMsg(null), 6000);
         } catch (err: unknown) {
@@ -2145,7 +2146,7 @@ export default function SpecialAgreementsModule({ embedded = false }: { embedded
                     return;
                 }
             }
-            await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed);
+            await executeConsagration(finalClientIds, effectiveEval, postCutoffConfirmed, effectiveStart);
         };
 
         if (conflicts.length > 0) {
