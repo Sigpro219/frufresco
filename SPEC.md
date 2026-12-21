@@ -24059,3 +24059,21 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** Protección anti-stale: `incomingLogistics` con `{ requires_invoice_adjustment: false }` o vacío NO borra `requires_invoice_adjustment: true` existente.
   - **GC-4:** Factura unificada N-a-1 (`Escenario 604`): editar pedido no-primario con `unified_invoice_id` indexa la alerta bajo el `invoice.id` de la factura unificada.
   - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 660 — Blindaje Tolerante Fila-por-Fila en OCR de Planillas Físicas (`parseGeminiSheetResponse`) y Alerta Explícita de Páginas Sin Lectura
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL
+- **Contexto / Origen (Gemba):** Reporte en producción tras migrar a `gemini-3.5-flash` (`Escenario 652`): en PDFs multipágina de cierre de inventario (`CONTROL DE LLEGADA DE PRODUCTOS EN KG`), las Páginas 1 y 2 desaparecían por completo sin mostrar ningún error, empezando a listar desde Página 3 (`Habichuelín`). Causa raíz: `GeminiResponseSchema.safeParse(rawResponse)` en `extract-physical-sheet/route.ts` era todo-o-nada y destruía toda la página a `{ items: [] }` ante un solo `sheetTitleDetected: null`, `dateDetected: null`, `rawProductName: null`, string numérico (`"0,5"`), o `wasteTypeHint` fuera del enum.
+- **Reglas de Negocio y Contratos (4 Condiciones Goldfish):**
+  1. **Parser Tolerante Fila-por-Fila (`physical-sheet-parser.ts` → `parseGeminiSheetResponse`):** Exportado desde el Headless Core; soporta `{ items: [...] }` y array raíz `[...]`, headers `null` o no-string, `quantityKg` y `unitCostPaid` como `number | string | null` (`"0,5"`, `"$3.500"`, `"10 + 5"`, `"—"`), y `wasteTypeHint` tolerante (`'damage' | 'cleaning' | null`). Protege `normalizeGeminiItems` contra elementos `null`/no-objeto y cuenta filas descartadas en `droppedRows` sin tumbar el resto de la página.
+  2. **Endurecimiento de `fetchGeminiExtraction` (`order-parser-engine.ts`):** Leer primero la parte no-`thought` en `candidates[0].content.parts`, detectar raíz JSON array `[` antes de `{` para no recortar arrays de 1 elemento, y proteger la asignación de `_modelUsed` / `_finishReason` sobre objetos válidos.
+  3. **Telemetría y Reporte Completo (`extract-physical-sheet/route.ts`):** Eliminar `GeminiResponseSchema.safeParse` todo-o-nada, usar `parseGeminiSheetResponse`, emitir `console.warn` estructurado si `items.length === 0 || droppedRows > 0 || shapeIssue || finishReason === 'MAX_TOKENS'`, incluir `modelUsed`/`warning` en `results[]`, y reportar archivos de `size === 0` en lugar de omitirlos silenciosamente.
+  4. **Banner Ámbar Explícito en Staging (`PhysicalSheetIngestModal.tsx`):** Estado separado `emptyPagesWarning` que alerta qué páginas devolvieron `0` ítems (ej. `Pág 1, Pág 2`) o sufrieron fallback monolítico/omisión en `sliceHeavyPdfIntoPageJpegs`, sin mezclarse con `errorMsg` rojo ni ocultarse cuando otras páginas sí traen filas.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `sheetTitleDetected: null` y `dateDetected: null` preservan el 100% de las filas válidas.
+  - **GC-2:** `quantityKg` en string (`"0,5"`, `"35"`, `"10 + 5"`, `"—"`), `unitCostPaid` en string (`"3500"`, `"$3.500"`) y `wasteTypeHint: ""` / `"basura"` se parsean sin tumbar la página.
+  - **GC-3:** Respuesta con array raíz `[...]` (1 ítem y N ítems) se parsea correctamente.
+  - **GC-4:** 1 fila corrupta (`null`, primitivo, `rawProductName: null`) mezclada con filas válidas descarta solo la corrupta (`droppedRows > 0`) y preserva las válidas.
+  - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (incluyendo `tests/inventory/physicalSheetResponseParser660.test.ts` en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.

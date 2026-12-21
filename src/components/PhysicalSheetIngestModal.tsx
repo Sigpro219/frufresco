@@ -89,6 +89,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [digestionDuration, setDigestionDuration] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [emptyPagesWarning, setEmptyPagesWarning] = useState<string | null>(null);
   const [reconciledRows, setReconciledRows] = useState<ReconciledSheetRow[]>([]);
   const [collapseTitleBar, setCollapseTitleBar] = useState<boolean>(false);
   const [collapseStatsBar, setCollapseStatsBar] = useState<boolean>(false);
@@ -163,7 +164,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         }
       }
       if (!win.pdfjsLib) {
-        return { pages: [file], warning: null };
+        return { pages: [file], warning: `No se pudo cargar el divisor PDF.js para ${file.name}; se envió como archivo único.` };
       }
       const arrayBuffer = await file.arrayBuffer();
       const pdf = await win.pdfjsLib.getDocument({
@@ -178,10 +179,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         return { pages: [file], warning: null };
       }
       const totalPages = Math.min(rawNumPages, MAX_PDF_PAGES);
-      const pageLimitWarning =
-        rawNumPages > MAX_PDF_PAGES
-          ? `Advertencia: El archivo ${file.name} contiene ${rawNumPages} páginas; se procesaron las primeras ${MAX_PDF_PAGES} páginas permitidas por lote.`
-          : null;
+      const skippedRenderPages: number[] = [];
       const baseName = file.name.replace(/\.pdf$/i, '');
       const pageFiles: File[] = [];
 
@@ -197,7 +195,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         canvas.width = Math.round(viewport.width);
         canvas.height = Math.round(viewport.height);
         const ctx = canvas.getContext('2d');
-        if (!ctx) continue;
+        if (!ctx) {
+          skippedRenderPages.push(pageNum);
+          continue;
+        }
 
         ctx.fillStyle = '#FFFFFF';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -208,12 +209,27 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           pageFiles.push(
             new File([blob], `${baseName} - Pág ${pageNum}.jpg`, { type: 'image/jpeg' })
           );
+        } else {
+          skippedRenderPages.push(pageNum);
         }
       }
-      return { pages: pageFiles.length > 0 ? pageFiles : [file], warning: pageLimitWarning };
+      const warningParts: string[] = [];
+      if (rawNumPages > MAX_PDF_PAGES) {
+        warningParts.push(`El archivo ${file.name} tiene ${rawNumPages} páginas; se procesaron las primeras ${MAX_PDF_PAGES}.`);
+      }
+      if (skippedRenderPages.length > 0) {
+        warningParts.push(`No se pudieron renderizar las páginas: ${skippedRenderPages.map(p => `Pág ${p}`).join(', ')}.`);
+      }
+      return {
+        pages: pageFiles.length > 0 ? pageFiles : [file],
+        warning: warningParts.length > 0 ? warningParts.join(' ') : null
+      };
     } catch (pdfErr) {
       console.warn('Fallback a archivo PDF original:', pdfErr);
-      return { pages: [file], warning: null };
+      return {
+        pages: [file],
+        warning: `No se pudo dividir ${file.name} página por página; se procesó como PDF completo.`
+      };
     }
   };
 
@@ -275,6 +291,9 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     }
     setIsExtracting(true);
     setErrorMsg(null);
+    if (!appendMode) {
+      setEmptyPagesWarning(null);
+    }
     setExtractionProgress('Analizando documento con IA...');
     const startMs = performance.now();
 
@@ -317,14 +336,15 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       }
 
       const extractedRows: ReconciledSheetRow[] = [];
-      let accumulatedWarning: string | null = null;
+      const pageWarnings: string[] = [];
+      const emptyPageNames: string[] = [];
 
       // 2. Preparar archivos (si algún PDF supera 3.2 MB, desglosar sus páginas en JPEGs ligeros ~220 KB c/u para no chocar jamás con el límite de 4.5 MB de Vercel)
       if (targetFiles.length > 0) {
         const expandedFiles: File[] = [];
         for (const f of targetFiles) {
           const { pages: pagesOrFile, warning } = await sliceHeavyPdfIntoPageJpegs(f);
-          if (warning) accumulatedWarning = warning;
+          if (warning) pageWarnings.push(warning);
           for (const pf of pagesOrFile) {
             expandedFiles.push(await ensureFileUnderVercelLimit(pf));
           }
@@ -423,8 +443,15 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
             throw new Error(data?.error || 'No fue posible extraer la planilla física.');
           }
 
-          (data.results || []).forEach((fileRes: { fileName: string; items: RawExtractedSheetRow[] }) => {
-            extractedRows.push(...buildReconciledSheetRows(fileRes.items || [], targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
+          (data.results || []).forEach((fileRes: { fileName: string; items: RawExtractedSheetRow[]; warning?: string }) => {
+            const resItems = fileRes.items || [];
+            if (resItems.length === 0) {
+              const pMatch = fileRes.fileName.match(/Pág\s+\d+/i);
+              emptyPageNames.push(pMatch ? pMatch[0] : fileRes.fileName);
+            } else if (fileRes.warning === 'truncated') {
+              pageWarnings.push(`${fileRes.fileName} alcanzó el límite de salida de IA (revisa las últimas filas).`);
+            }
+            extractedRows.push(...buildReconciledSheetRows(resItems, targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
           });
         }
       } else if (targetText.trim()) {
@@ -466,9 +493,14 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         setCollapseTitleBar(true);
         setCollapseStatsBar(true);
       }
-      if (accumulatedWarning) {
-        setErrorMsg(accumulatedWarning);
-      } else if (extractedRows.length === 0 && !appendMode) {
+      if (emptyPageNames.length > 0 && (extractedRows.length > 0 || appendMode)) {
+        pageWarnings.unshift(`Páginas sin lectura detectada (${emptyPageNames.length}): ${emptyPageNames.join(', ')}. Verifica si quedaron en blanco o ilegibles.`);
+      }
+      if (pageWarnings.length > 0) {
+        const combinedWarn = pageWarnings.join(' ');
+        setEmptyPagesWarning(prev => (appendMode && prev ? `${prev} ${combinedWarn}` : combinedWarn));
+      }
+      if (extractedRows.length === 0 && !appendMode) {
         setErrorMsg('No se detectaron renglones con cantidades diligenciadas en el documento.');
       }
     } catch (err: unknown) {
@@ -519,6 +551,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     setReconciledRows([]);
     setCommitSummary(null);
     setErrorMsg(null);
+    setEmptyPagesWarning(null);
     setDigestionDuration(null);
     setActiveFileIdx(0);
     setCollapseTitleBar(false);
@@ -1405,6 +1438,12 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 <span>{errorMsg}</span>
               </div>
             )}
+            {emptyPagesWarning && (
+              <div style={{ padding: '0.85rem 1.25rem', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1.5px solid #F59E0B', color: '#92400E', fontSize: '0.84rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <AlertTriangle size={18} color="#D97706" />
+                <span>{emptyPagesWarning}</span>
+              </div>
+            )}
             {!sheetType && (
               <div style={{ padding: '0.85rem 1.25rem', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1.5px solid #FCD34D', color: '#92400E', fontSize: '0.84rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <AlertTriangle size={18} color="#D97706" />
@@ -1502,6 +1541,11 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
             {errorMsg && (
               <div style={{ margin: '0.4rem 1rem 0', padding: '0.5rem 0.85rem', borderRadius: '8px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <AlertTriangle size={14} /><span>{errorMsg}</span>
+              </div>
+            )}
+            {emptyPagesWarning && (
+              <div style={{ margin: '0.4rem 1rem 0', padding: '0.5rem 0.85rem', borderRadius: '8px', backgroundColor: '#FFFBEB', border: '1px solid #F59E0B', color: '#92400E', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <AlertTriangle size={14} style={{ color: '#D97706', flexShrink: 0 }} /><span>{emptyPagesWarning}</span>
               </div>
             )}
             {/* CUERPO SPLIT-SCREEN: DOCUMENTO ORIGINAL A LA IZQUIERDA + TABLA IA A LA DERECHA */}

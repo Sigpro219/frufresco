@@ -107,22 +107,42 @@ export interface RawGeminiItemInput {
   wasteQtyKg?: number | string | null;
   garbageQtyKg?: number | string | null;
   rawPresentation?: string | null;
-  unitCostPaid?: number | null;
+  unitCostPaid?: number | string | null;
   supplierName?: string | null;
-  wasteTypeHint?: 'damage' | 'cleaning' | null;
+  wasteTypeHint?: string | null;
   sourceNote?: string | null;
 }
 
+function parseUnitCostPaid(raw: unknown): number | null {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? raw : null;
+  }
+  if (typeof raw !== 'string') return null;
+  let cleaned = raw.trim().replace(/[^0-9.,]/g, '');
+  if (!cleaned) return null;
+  if (/^\d{1,3}(?:\.\d{3})+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/\./g, '');
+  } else if (/^\d{1,3}(?:,\d{3})+$/.test(cleaned)) {
+    cleaned = cleaned.replace(/,/g, '');
+  } else {
+    cleaned = cleaned.replace(',', '.');
+  }
+  const parsed = parseFloat(cleaned);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
 export function normalizeGeminiItems(rawItems: RawGeminiItemInput[]): RawExtractedSheetRow[] {
-  return (rawItems || [])
+  return (Array.isArray(rawItems) ? rawItems : [])
+    .filter((it): it is RawGeminiItemInput => Boolean(it) && typeof it === 'object' && !Array.isArray(it))
     .map(it => {
       const rawQtyStr = String(it.rawQuantityText ?? '').trim();
       const isExplicitDash = rawQtyStr.length > 0 && /^[-—–_/]+$/.test(rawQtyStr);
-      const parsedFromText = isExplicitDash ? 0 : parseHandwrittenQuantity(rawQtyStr || null, it.rawPresentation ?? null);
-      const rawNumericQty = parseHandwrittenQuantity(it.quantityKg);
+      const rawPresStr = typeof it.rawPresentation === 'string' ? it.rawPresentation : null;
+      const parsedFromText = isExplicitDash ? 0 : parseHandwrittenQuantity(rawQtyStr || null, rawPresStr);
+      const rawNumericQty = parseHandwrittenQuantity(it.quantityKg as number | string | null | undefined);
       const parsedQty = isExplicitDash ? 0 : parsedFromText > 0 ? parsedFromText : rawNumericQty;
-      const wasteQty = isExplicitDash ? 0 : parseHandwrittenQuantity(it.wasteQtyKg);
-      const garbageQty = isExplicitDash ? 0 : parseHandwrittenQuantity(it.garbageQtyKg);
+      const wasteQty = isExplicitDash ? 0 : parseHandwrittenQuantity(it.wasteQtyKg as number | string | null | undefined);
+      const garbageQty = isExplicitDash ? 0 : parseHandwrittenQuantity(it.garbageQtyKg as number | string | null | undefined);
       const finalQty = parsedQty > 0 ? parsedQty : Math.round((wasteQty + garbageQty) * 100) / 100;
       const resolvedRawText = isExplicitDash
         ? '0'
@@ -131,21 +151,88 @@ export function normalizeGeminiItems(rawItems: RawGeminiItemInput[]): RawExtract
         : wasteQty > 0 || garbageQty > 0
         ? `Desp:${wasteQty} / Bas:${garbageQty}`
         : String(finalQty);
+      const rawNameStr = typeof it.rawProductName === 'string' ? it.rawProductName : '';
+      const normalizedWasteHint: 'damage' | 'cleaning' | null =
+        it.wasteTypeHint === 'cleaning' ? 'cleaning' : it.wasteTypeHint === 'damage' ? 'damage' : null;
       return {
         rawAccountingId: it.accountingId ?? null,
-        rawProductName: cleanPhysicalSheetProductName(it.rawProductName || ''),
+        rawProductName: cleanPhysicalSheetProductName(rawNameStr),
         rawQuantityText: resolvedRawText,
         quantityKg: finalQty,
         wasteQtyKg: wasteQty > 0 ? wasteQty : null,
         garbageQtyKg: garbageQty > 0 ? garbageQty : null,
-        rawPresentation: it.rawPresentation ?? null,
-        unitCostPaid: typeof it.unitCostPaid === 'number' ? it.unitCostPaid : null,
-        supplierName: it.supplierName ?? null,
-        wasteTypeHint: it.wasteTypeHint === 'cleaning' || it.wasteTypeHint === 'damage' ? it.wasteTypeHint : null,
-        sourceNote: it.sourceNote ?? null
+        rawPresentation: rawPresStr,
+        unitCostPaid: parseUnitCostPaid(it.unitCostPaid),
+        supplierName: typeof it.supplierName === 'string' ? it.supplierName : null,
+        wasteTypeHint: normalizedWasteHint,
+        sourceNote: typeof it.sourceNote === 'string' ? it.sourceNote : null
       };
     })
     .filter(r => r.rawProductName.length > 0 && r.quantityKg >= 0);
+}
+
+export interface ParsedGeminiSheetResponse {
+  sheetTitleDetected?: string;
+  dateDetected?: string;
+  items: RawExtractedSheetRow[];
+  droppedRows: number;
+  shapeIssue?: string;
+}
+
+export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiSheetResponse {
+  if (!rawResponse || (typeof rawResponse !== 'object' && !Array.isArray(rawResponse))) {
+    return { items: [], droppedRows: 0, shapeIssue: 'non_object_response' };
+  }
+
+  let rawItemsList: unknown[] = [];
+  let sheetTitleDetected: string | undefined;
+  let dateDetected: string | undefined;
+  let shapeIssue: string | undefined;
+
+  if (Array.isArray(rawResponse)) {
+    rawItemsList = rawResponse;
+  } else {
+    const obj = rawResponse as Record<string, unknown>;
+    if (typeof obj.sheetTitleDetected === 'string' && obj.sheetTitleDetected.trim()) {
+      sheetTitleDetected = obj.sheetTitleDetected.trim();
+    }
+    if (typeof obj.dateDetected === 'string' && obj.dateDetected.trim()) {
+      dateDetected = obj.dateDetected.trim();
+    }
+    if (Array.isArray(obj.items)) {
+      rawItemsList = obj.items;
+    } else if (obj.items == null) {
+      rawItemsList = [];
+      shapeIssue = 'missing_items_array';
+    } else {
+      rawItemsList = [];
+      shapeIssue = 'invalid_items_type';
+    }
+  }
+
+  const normalizedItems: RawExtractedSheetRow[] = [];
+  let droppedRows = 0;
+
+  for (const row of rawItemsList) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      droppedRows++;
+      continue;
+    }
+    const normalized = normalizeGeminiItems([row as RawGeminiItemInput]);
+    if (normalized.length === 0) {
+      droppedRows++;
+      continue;
+    }
+    normalizedItems.push(...normalized);
+  }
+
+  return {
+    sheetTitleDetected,
+    dateDetected,
+    items: normalizedItems,
+    droppedRows,
+    ...(shapeIssue ? { shapeIssue } : {})
+  };
 }
 
 export function classifyWasteTargetColumn(rawProductName: string, wasteTypeHint?: 'damage' | 'cleaning' | null): 'Q' | 'R' {

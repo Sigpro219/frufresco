@@ -5,39 +5,58 @@ import { createAdminClient } from '@/lib/supabase';
 import { fetchGeminiExtraction } from '@/lib/orders/order-parser-engine';
 import { getGeminiApiKey } from '@/lib/ai/aiModelConfig';
 import { getBogotaDateString } from '@/lib/dateUtils';
-import { PhysicalSheetType, RawExtractedSheetRow, normalizeGeminiItems } from '@/lib/inventory/physical-sheet-parser';
+import { PhysicalSheetType, RawExtractedSheetRow, parseGeminiSheetResponse } from '@/lib/inventory/physical-sheet-parser';
 
 const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones', 'sobrepeso']);
-const GeminiExtractionItemSchema = z.object({
-  accountingId: z.union([z.string(), z.number()]).optional().nullable(),
-  rawProductName: z.string().optional().default(''),
-  rawQuantityText: z.union([z.string(), z.number()]).optional().nullable(),
-  quantityKg: z.number().optional().nullable(),
-  wasteQtyKg: z.union([z.number(), z.string()]).optional().nullable(),
-  garbageQtyKg: z.union([z.number(), z.string()]).optional().nullable(),
-  rawPresentation: z.string().optional().nullable(),
-  unitCostPaid: z.number().optional().nullable(),
-  supplierName: z.string().optional().nullable(),
-  wasteTypeHint: z.enum(['damage', 'cleaning']).optional().nullable(),
-  sourceNote: z.string().optional().nullable()
-});
-const GeminiResponseSchema = z.object({
-  sheetTitleDetected: z.string().optional(),
-  dateDetected: z.string().optional(),
-  items: z.array(GeminiExtractionItemSchema).optional().default([])
-});
 
-function parseAndNormalizeGeminiResponse(rawResponse: unknown): {
+function logAndBuildResult(
+  fileName: string,
+  balanceDate: string,
+  rawResponse: unknown
+): {
+  fileName: string;
   sheetTitleDetected?: string;
   dateDetected?: string;
   items: RawExtractedSheetRow[];
+  modelUsed?: string;
+  warning?: string;
 } {
-  const parsed = GeminiResponseSchema.safeParse(rawResponse);
-  const safeData = parsed.success ? parsed.data : { items: [] };
+  const metaObj = rawResponse && typeof rawResponse === 'object'
+    ? (rawResponse as Record<string, unknown>)
+    : null;
+  const respObj = metaObj && !Array.isArray(rawResponse) ? metaObj : null;
+  const modelUsed = typeof metaObj?._modelUsed === 'string' ? metaObj._modelUsed : undefined;
+  const finishReason = typeof metaObj?._finishReason === 'string' ? metaObj._finishReason : undefined;
+
+  const parsed = parseGeminiSheetResponse(rawResponse);
+  let warning: string | undefined;
+  if (finishReason === 'MAX_TOKENS') {
+    warning = 'truncated';
+  } else if (parsed.items.length === 0) {
+    warning = parsed.shapeIssue || 'empty_items';
+  } else if (parsed.droppedRows > 0) {
+    warning = `dropped_${parsed.droppedRows}_rows`;
+  }
+
+  if (parsed.items.length === 0 || parsed.droppedRows > 0 || parsed.shapeIssue || finishReason === 'MAX_TOKENS') {
+    console.warn('[ExtractPhysicalSheet]', {
+      fileName,
+      modelUsed,
+      finishReason,
+      itemsCount: parsed.items.length,
+      droppedRows: parsed.droppedRows,
+      shapeIssue: parsed.shapeIssue,
+      rootKeys: respObj ? Object.keys(respObj).filter(k => !k.startsWith('_')) : Array.isArray(rawResponse) ? ['array'] : [typeof rawResponse],
+    });
+  }
+
   return {
-    sheetTitleDetected: safeData.sheetTitleDetected,
-    dateDetected: safeData.dateDetected,
-    items: normalizeGeminiItems(safeData.items)
+    fileName,
+    sheetTitleDetected: parsed.sheetTitleDetected || fileName,
+    dateDetected: parsed.dateDetected || balanceDate,
+    items: parsed.items,
+    ...(modelUsed ? { modelUsed } : {}),
+    ...(warning ? { warning } : {}),
   };
 }
 
@@ -231,18 +250,21 @@ export async function POST(req: Request) {
       const arrayBuffer = await remoteRes.arrayBuffer();
       const base64Data = Buffer.from(arrayBuffer).toString('base64');
       const rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, remoteMimeType, 90000, INVENTORY_OCR_OPTIONS);
-      const normalized = parseAndNormalizeGeminiResponse(rawResponse);
-      resultsByFile.push({
-        fileName: remoteFileName,
-        sheetTitleDetected: normalized.sheetTitleDetected || remoteFileName,
-        dateDetected: normalized.dateDetected || balanceDate,
-        items: normalized.items
-      });
+      resultsByFile.push(logAndBuildResult(remoteFileName, balanceDate, rawResponse));
     }
 
-    const validFiles = uploadedFiles.filter(file => file && file.size > 0);
     const fileResults = await Promise.all(
-      validFiles.map(async file => {
+      uploadedFiles.map(async file => {
+        if (!file || file.size <= 0) {
+          console.warn('[ExtractPhysicalSheet] Archivo vacío recibido:', { fileName: file?.name || 'unknown' });
+          return {
+            fileName: file?.name || 'Archivo vacío',
+            sheetTitleDetected: file?.name || 'Archivo vacío',
+            dateDetected: balanceDate,
+            items: [] as RawExtractedSheetRow[],
+            warning: 'empty_file',
+          };
+        }
         const ab = await file.arrayBuffer();
         const fileBytes = new Uint8Array(ab);
         const lowerName = file.name.toLowerCase();
@@ -264,14 +286,7 @@ export async function POST(req: Request) {
           const mimeType = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
           rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, mimeType, 90000, INVENTORY_OCR_OPTIONS);
         }
-        const normalized = parseAndNormalizeGeminiResponse(rawResponse);
-
-        return {
-          fileName: file.name,
-          sheetTitleDetected: normalized.sheetTitleDetected || file.name,
-          dateDetected: normalized.dateDetected || balanceDate,
-          items: normalized.items
-        };
+        return logAndBuildResult(file.name, balanceDate, rawResponse);
       })
     );
     resultsByFile.push(...fileResults);
@@ -279,13 +294,10 @@ export async function POST(req: Request) {
     if (textInput.trim().length > 0) {
       const textPrompt = `${basePrompt}\n\nTEXTO A PROCESAR:\n"""\n${textInput.trim()}\n"""`;
       const rawResponse = await fetchGeminiExtraction(apiKey, textPrompt, undefined, 'text/plain', 90000, INVENTORY_OCR_OPTIONS);
-      const normalized = parseAndNormalizeGeminiResponse(rawResponse);
-
+      const textRes = logAndBuildResult('Texto / WhatsApp', balanceDate, rawResponse);
       resultsByFile.push({
-        fileName: 'Texto / WhatsApp',
+        ...textRes,
         sheetTitleDetected: 'Transcripción de Texto / WhatsApp',
-        dateDetected: balanceDate,
-        items: normalized.items
       });
     }
 

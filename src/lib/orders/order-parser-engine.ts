@@ -119,7 +119,11 @@ export async function fetchGeminiExtraction(
         throw apiErr;
       }
 
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      const partsArr = Array.isArray(data.candidates?.[0]?.content?.parts)
+        ? data.candidates[0].content.parts
+        : [];
+      const nonThoughtPart = partsArr.find((p: any) => p && !p.thought && typeof p.text === 'string');
+      const text = (nonThoughtPart?.text ?? partsArr[0]?.text)?.trim();
       if (!text) {
         throw new Error(`El modelo ${modelName} no devolvió texto en la respuesta.`);
       }
@@ -129,7 +133,7 @@ export async function fetchGeminiExtraction(
       }
 
       console.log(`[OrderParserEngine] Extracción exitosa con modelo ${modelName}`);
-      return { rawText: text, modelUsed: modelName };
+      return { rawText: text, modelUsed: modelName, finishReason };
     },
     {
       apiKey: resolvedApiKey,
@@ -157,9 +161,18 @@ export async function fetchGeminiExtraction(
   }
 
   if (!parsedJson) {
+    const firstBracket = resultText.indexOf('[');
+    const lastBracket = resultText.lastIndexOf(']');
     const firstBrace = resultText.indexOf('{');
     const lastBrace = resultText.lastIndexOf('}');
-    if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
+    if (firstBracket !== -1 && lastBracket > firstBracket && (firstBrace === -1 || firstBracket < firstBrace)) {
+      try {
+        parsedJson = JSON.parse(resultText.slice(firstBracket, lastBracket + 1).trim());
+      } catch (e) {
+        // Fallback below
+      }
+    }
+    if (!parsedJson && firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
       try {
         parsedJson = JSON.parse(resultText.slice(firstBrace, lastBrace + 1).trim());
       } catch (e) {
@@ -173,9 +186,14 @@ export async function fetchGeminiExtraction(
     parsedJson = JSON.parse(cleanJson);
   }
 
-  parsedJson._modelUsed = extractionResult.modelUsed || successfulModelUsed;
-  if (extractionResult._obsolescenceWarning) {
-    parsedJson._obsolescenceWarning = extractionResult._obsolescenceWarning;
+  if (parsedJson && typeof parsedJson === 'object') {
+    parsedJson._modelUsed = extractionResult.modelUsed || successfulModelUsed;
+    if (extractionResult.finishReason) {
+      parsedJson._finishReason = extractionResult.finishReason;
+    }
+    if (extractionResult._obsolescenceWarning) {
+      parsedJson._obsolescenceWarning = extractionResult._obsolescenceWarning;
+    }
   }
   return parsedJson;
 }
