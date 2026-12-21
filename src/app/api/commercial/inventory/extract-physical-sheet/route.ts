@@ -137,12 +137,132 @@ ESTRUCTURA JSON EXACTA REQUERIDA (Omite campos que sean null para máxima veloci
 `;
 }
 
+const PHYSICAL_SHEET_RESPONSE_SCHEMA: Record<string, unknown> = {
+  type: 'OBJECT',
+  properties: {
+    sheetTitleDetected: { type: 'STRING', nullable: true },
+    dateDetected: { type: 'STRING', nullable: true },
+    items: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          accountingId: { type: 'STRING', nullable: true },
+          rawProductName: { type: 'STRING' },
+          rawQuantityText: { type: 'STRING', nullable: true },
+          quantityKg: { type: 'NUMBER', nullable: true },
+          wasteQtyKg: { type: 'NUMBER', nullable: true },
+          garbageQtyKg: { type: 'NUMBER', nullable: true },
+          unitCostPaid: { type: 'NUMBER', nullable: true },
+          supplierName: { type: 'STRING', nullable: true },
+          wasteTypeHint: { type: 'STRING', nullable: true },
+        },
+        required: ['rawProductName'],
+      },
+    },
+  },
+  required: ['items'],
+};
+
+const REQUEST_BUDGET_MS = 100_000;
+const ATTEMPT_TIMEOUT_MS = 40_000;
+const MIN_RETRY_BUDGET_MS = 15_000;
+
 const INVENTORY_OCR_OPTIONS = {
-  cascade: ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.5-flash-lite'] as const,
+  cascade: ['gemini-3.5-flash', 'gemini-flash-latest', 'gemini-3.1-flash-lite'] as const,
   maxOutputTokens: 16384,
+  responseSchema: PHYSICAL_SHEET_RESPONSE_SCHEMA,
   moduleName: 'inventory',
   operationName: 'extract-physical-sheet',
 };
+
+type ExtractedSheetFileResult = ReturnType<typeof logAndBuildResult>;
+
+async function extractSheetWithRetry(
+  apiKey: string,
+  prompt: string,
+  base64Data: string | undefined,
+  mimeType: string,
+  fileName: string,
+  balanceDate: string,
+  deadlineMs: number
+): Promise<ExtractedSheetFileResult> {
+  let built: ExtractedSheetFileResult | null = null;
+  let firstFailedWithSchemaError = false;
+
+  try {
+    const rawResponse = await fetchGeminiExtraction(apiKey, prompt, base64Data, mimeType, ATTEMPT_TIMEOUT_MS, {
+      ...INVENTORY_OCR_OPTIONS,
+      deadlineMs,
+    });
+    built = logAndBuildResult(fileName, balanceDate, rawResponse);
+    if (built.items.length > 0) {
+      return built;
+    }
+  } catch (firstErr: unknown) {
+    const errMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+    if ((firstErr as { isBadFile?: boolean })?.isBadFile || /has no pages|no pages|empty page|Archivo dañado/i.test(errMsg)) {
+      throw firstErr;
+    }
+    firstFailedWithSchemaError = Boolean(
+      (firstErr as { isSchemaError?: boolean })?.isSchemaError ||
+      /responseSchema|response_schema|thinkingConfig|schema/i.test(errMsg)
+    );
+    console.warn('[ExtractPhysicalSheet] Primer intento falló, evaluando failover:', {
+      fileName,
+      firstFailedWithSchemaError,
+      error: errMsg,
+    });
+  }
+
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs < MIN_RETRY_BUDGET_MS) {
+    console.warn('[ExtractPhysicalSheet] Sin presupuesto de tiempo para reintento:', { fileName, remainingMs });
+    return built ?? {
+      fileName,
+      sheetTitleDetected: fileName,
+      dateDetected: balanceDate,
+      items: [],
+      warning: 'extraction_timeout_or_error',
+    };
+  }
+
+  console.warn('[ExtractPhysicalSheet] Reintentando página con modelo alterno:', {
+    fileName,
+    firstModel: built?.modelUsed,
+    warning: built?.warning,
+    remainingMs,
+    omitSchema: firstFailedWithSchemaError,
+  });
+
+  try {
+    const retryTimeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, Math.max(5000, remainingMs - 2000));
+    const retryRaw = await fetchGeminiExtraction(apiKey, prompt, base64Data, mimeType, retryTimeoutMs, {
+      ...INVENTORY_OCR_OPTIONS,
+      ...(firstFailedWithSchemaError ? { responseSchema: undefined } : {}),
+      deadlineMs,
+      cascade: ['gemini-flash-latest', 'gemini-3.1-flash-lite'] as const,
+    });
+    const retryBuilt = logAndBuildResult(fileName, balanceDate, retryRaw);
+    if (retryBuilt.items.length > 0) {
+      return retryBuilt;
+    }
+    return built ?? retryBuilt;
+  } catch (retryErr: unknown) {
+    const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+    if ((retryErr as { isBadFile?: boolean })?.isBadFile) {
+      throw retryErr;
+    }
+    console.warn('[ExtractPhysicalSheet] Reintento falló:', { fileName, error: retryMsg });
+    return built ?? {
+      fileName,
+      sheetTitleDetected: fileName,
+      dateDetected: balanceDate,
+      items: [],
+      warning: 'extraction_failed',
+    };
+  }
+}
 
 export const maxDuration = 120;
 
@@ -231,12 +351,8 @@ export async function POST(req: Request) {
     }
 
     const basePrompt = buildPromptForSheetType(sheetType, balanceDate);
-    const resultsByFile: Array<{
-      fileName: string;
-      sheetTitleDetected?: string;
-      dateDetected?: string;
-      items: RawExtractedSheetRow[];
-    }> = [];
+    const deadlineMs = Date.now() + REQUEST_BUDGET_MS;
+    const resultsByFile: ExtractedSheetFileResult[] = [];
 
     // Si el archivo pesado (> 3.2 MB) vino vía Supabase Storage URL para evitar el límite 413 de Vercel
     if (fileUrl.trim()) {
@@ -249,8 +365,7 @@ export async function POST(req: Request) {
       }
       const arrayBuffer = await remoteRes.arrayBuffer();
       const base64Data = Buffer.from(arrayBuffer).toString('base64');
-      const rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, remoteMimeType, 90000, INVENTORY_OCR_OPTIONS);
-      resultsByFile.push(logAndBuildResult(remoteFileName, balanceDate, rawResponse));
+      resultsByFile.push(await extractSheetWithRetry(apiKey, basePrompt, base64Data, remoteMimeType, remoteFileName, balanceDate, deadlineMs));
     }
 
     const fileResults = await Promise.all(
@@ -270,7 +385,6 @@ export async function POST(req: Request) {
         const lowerName = file.name.toLowerCase();
         const isSpreadsheet = lowerName.endsWith('.xlsx') || lowerName.endsWith('.xls') || lowerName.endsWith('.csv');
 
-        let rawResponse: unknown;
         if (isSpreadsheet) {
           const XLSX = await import('xlsx');
           const workbook = XLSX.read(fileBytes, { type: 'array' });
@@ -280,21 +394,18 @@ export async function POST(req: Request) {
             if (csv.trim()) sheetTexts.push(`--- HOJA: ${sheetName} ---\n${csv}`);
           });
           const excelPrompt = `${basePrompt}\n\nCONTENIDO DEL ARCHIVO EXCEL (${file.name}):\n"""\n${sheetTexts.join('\n\n')}\n"""`;
-          rawResponse = await fetchGeminiExtraction(apiKey, excelPrompt, undefined, 'application/pdf', 90000, INVENTORY_OCR_OPTIONS);
-        } else {
-          const base64Data = Buffer.from(fileBytes).toString('base64');
-          const mimeType = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
-          rawResponse = await fetchGeminiExtraction(apiKey, basePrompt, base64Data, mimeType, 90000, INVENTORY_OCR_OPTIONS);
+          return extractSheetWithRetry(apiKey, excelPrompt, undefined, 'application/pdf', file.name, balanceDate, deadlineMs);
         }
-        return logAndBuildResult(file.name, balanceDate, rawResponse);
+        const base64Data = Buffer.from(fileBytes).toString('base64');
+        const mimeType = file.type || (lowerName.endsWith('.pdf') ? 'application/pdf' : 'image/jpeg');
+        return extractSheetWithRetry(apiKey, basePrompt, base64Data, mimeType, file.name, balanceDate, deadlineMs);
       })
     );
     resultsByFile.push(...fileResults);
 
     if (textInput.trim().length > 0) {
       const textPrompt = `${basePrompt}\n\nTEXTO A PROCESAR:\n"""\n${textInput.trim()}\n"""`;
-      const rawResponse = await fetchGeminiExtraction(apiKey, textPrompt, undefined, 'text/plain', 90000, INVENTORY_OCR_OPTIONS);
-      const textRes = logAndBuildResult('Texto / WhatsApp', balanceDate, rawResponse);
+      const textRes = await extractSheetWithRetry(apiKey, textPrompt, undefined, 'text/plain', 'Texto / WhatsApp', balanceDate, deadlineMs);
       resultsByFile.push({
         ...textRes,
         sheetTitleDetected: 'Transcripción de Texto / WhatsApp',

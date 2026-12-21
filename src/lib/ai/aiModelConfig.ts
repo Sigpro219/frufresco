@@ -16,7 +16,6 @@ export const PRIMARY_AI_MODEL = 'gemini-3.1-flash-lite';
  */
 export const CANONICAL_MODEL_CASCADE = [
   'gemini-3.1-flash-lite',
-  'gemini-3.5-flash-lite',
   'gemini-3.5-flash',
   'gemini-flash-latest',
 ] as const;
@@ -45,6 +44,8 @@ export interface ObsolescenceGuardOptions {
   collaboratorName?: string;
   /** Whether to cascade to the next model if a timeout or 503/504 gateway error occurs */
   cascadeOnTimeout?: boolean;
+  /** Global epoch timestamp (ms) deadline across all cascade attempts */
+  deadlineMs?: number;
 }
 
 /**
@@ -264,6 +265,15 @@ export async function executeWithObsolescenceGuard<T>(
 
   for (let i = 0; i < cascade.length; i++) {
     const currentModel = cascade[i];
+    const remainingBudgetMs = options?.deadlineMs !== undefined
+      ? options.deadlineMs - Date.now()
+      : undefined;
+    if (remainingBudgetMs !== undefined && remainingBudgetMs < 3000) {
+      throw new Error(`AI operation deadline exceeded before attempting model '${currentModel}'`);
+    }
+    const effectiveTimeoutMs = remainingBudgetMs !== undefined
+      ? Math.min(timeoutMs, Math.max(3000, remainingBudgetMs))
+      : timeoutMs;
     const controller = new AbortController();
     let timeoutId: NodeJS.Timeout | undefined;
 
@@ -271,8 +281,8 @@ export async function executeWithObsolescenceGuard<T>(
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(() => {
           controller.abort();
-          reject(new Error(`AI operation timed out after ${timeoutMs}ms (model: ${currentModel})`));
-        }, timeoutMs);
+          reject(new Error(`AI operation timed out after ${effectiveTimeoutMs}ms (model: ${currentModel})`));
+        }, effectiveTimeoutMs);
       });
 
       const result = await Promise.race([
@@ -340,6 +350,10 @@ export async function executeWithObsolescenceGuard<T>(
             operationName,
             moduleName,
           });
+
+          if (options?.deadlineMs !== undefined && (options.deadlineMs - Date.now()) < 5000) {
+            throw err;
+          }
 
           // Cascade to the next model
           continue;

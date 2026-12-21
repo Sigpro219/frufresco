@@ -179,6 +179,18 @@ export interface ParsedGeminiSheetResponse {
   shapeIssue?: string;
 }
 
+function extractContainerItems(obj: Record<string, unknown>): unknown[] | null {
+  let firstEmpty: unknown[] | null = null;
+  for (const key of ['items', 'products', 'rows', 'filas']) {
+    if (Array.isArray(obj[key])) {
+      const arr = obj[key] as unknown[];
+      if (arr.length > 0) return arr;
+      if (firstEmpty === null) firstEmpty = arr;
+    }
+  }
+  return firstEmpty;
+}
+
 export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiSheetResponse {
   if (!rawResponse || (typeof rawResponse !== 'object' && !Array.isArray(rawResponse))) {
     return { items: [], droppedRows: 0, shapeIssue: 'non_object_response' };
@@ -190,7 +202,35 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
   let shapeIssue: string | undefined;
 
   if (Array.isArray(rawResponse)) {
-    rawItemsList = rawResponse;
+    const hasContainerBlock = rawResponse.some(
+      el =>
+        el &&
+        typeof el === 'object' &&
+        !Array.isArray(el) &&
+        extractContainerItems(el as Record<string, unknown>) !== null &&
+        typeof (el as Record<string, unknown>).rawProductName !== 'string'
+    );
+    if (hasContainerBlock) {
+      for (const el of rawResponse) {
+        if (el && typeof el === 'object' && !Array.isArray(el)) {
+          const block = el as Record<string, unknown>;
+          const innerItems = extractContainerItems(block);
+          if (innerItems !== null && typeof block.rawProductName !== 'string') {
+            if (!sheetTitleDetected && typeof block.sheetTitleDetected === 'string' && block.sheetTitleDetected.trim()) {
+              sheetTitleDetected = block.sheetTitleDetected.trim();
+            }
+            if (!dateDetected && typeof block.dateDetected === 'string' && block.dateDetected.trim()) {
+              dateDetected = block.dateDetected.trim();
+            }
+            rawItemsList.push(...innerItems);
+            continue;
+          }
+        }
+        rawItemsList.push(el);
+      }
+    } else {
+      rawItemsList = rawResponse;
+    }
   } else {
     const obj = rawResponse as Record<string, unknown>;
     if (typeof obj.sheetTitleDetected === 'string' && obj.sheetTitleDetected.trim()) {
@@ -199,8 +239,9 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
     if (typeof obj.dateDetected === 'string' && obj.dateDetected.trim()) {
       dateDetected = obj.dateDetected.trim();
     }
-    if (Array.isArray(obj.items)) {
-      rawItemsList = obj.items;
+    const containerItems = extractContainerItems(obj);
+    if (containerItems !== null) {
+      rawItemsList = containerItems;
     } else if (obj.items == null) {
       rawItemsList = [];
       shapeIssue = 'missing_items_array';

@@ -339,6 +339,96 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       const pageWarnings: string[] = [];
       const emptyPageNames: string[] = [];
 
+      const collectFileResults = (results: Array<{ fileName: string; items: RawExtractedSheetRow[]; warning?: string }>) => {
+        results.forEach(fileRes => {
+          const resItems = fileRes.items || [];
+          if (fileRes.warning === 'truncated') {
+            pageWarnings.push(
+              resItems.length === 0
+                ? `${fileRes.fileName} se truncó por límite de salida de IA sin filas recuperables.`
+                : `${fileRes.fileName} alcanzó el límite de salida de IA (revisa las últimas filas).`
+            );
+          } else if (fileRes.warning === 'extraction_failed' || fileRes.warning === 'extraction_timeout_or_error') {
+            pageWarnings.push(`${fileRes.fileName} falló por tiempo de espera o error temporal de IA (puedes re-subir solo esa página).`);
+          }
+          if (fileRes.warning?.startsWith('dropped_')) {
+            const droppedCount = fileRes.warning.replace('dropped_', '').replace('_rows', '');
+            pageWarnings.push(`${fileRes.fileName}: se descartaron ${droppedCount} filas con formato inválido (revisa la hoja).`);
+          }
+          if (resItems.length === 0) {
+            emptyPageNames.push(fileRes.fileName);
+          }
+          extractedRows.push(...buildReconciledSheetRows(resItems, targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
+        });
+      };
+
+      const postExtractionBatch = async (batchFiles: File[], includeText: boolean) => {
+        const batchLabel = batchFiles.map(f => f.name).join(', ');
+        const formData = new FormData();
+        formData.append('sheetType', targetSheetType);
+        formData.append('balanceDate', balanceDate);
+        if (includeText && targetText.trim()) {
+          formData.append('text', targetText.trim());
+        }
+
+        // Si un archivo individual aún supera 3.2 MB, usar URL firmada con service_role en el servidor
+        const singleHeavyFile = batchFiles.length === 1 && batchFiles[0].size > 3.2 * 1024 * 1024 ? batchFiles[0] : null;
+        if (singleHeavyFile) {
+          setExtractionProgress(`Subiendo documento (${(singleHeavyFile.size / (1024 * 1024)).toFixed(1)} MB) por canal seguro...`);
+          const signedRes = await fetch(
+            `/api/commercial/inventory/extract-physical-sheet?fileName=${encodeURIComponent(singleHeavyFile.name)}`,
+            { method: 'GET', headers, credentials: 'include' }
+          );
+          const signedData = await signedRes.json().catch(() => null);
+          if (signedRes.ok && signedData?.path && signedData?.token) {
+            const { error: upErr } = await supabase.storage
+              .from('inventory-evidence')
+              .uploadToSignedUrl(signedData.path, signedData.token, singleHeavyFile);
+            if (!upErr) {
+              formData.append('fileUrl', signedData.publicUrl);
+              formData.append('storagePath', signedData.path);
+              formData.append('fileName', singleHeavyFile.name);
+              formData.append('fileMimeType', singleHeavyFile.type || 'application/pdf');
+            } else {
+              formData.append('file', singleHeavyFile);
+            }
+          } else {
+            formData.append('file', singleHeavyFile);
+          }
+        } else if (batchFiles.length === 1) {
+          formData.append('file', batchFiles[0]);
+        } else {
+          batchFiles.forEach(f => formData.append('files', f));
+        }
+
+        const response = await fetch('/api/commercial/inventory/extract-physical-sheet', {
+          method: 'POST',
+          headers,
+          credentials: 'include',
+          body: formData
+        });
+
+        const responseText = await response.text();
+        let data: ExtractPhysicalSheetApiResponse | null = null;
+        try {
+          data = JSON.parse(responseText) as ExtractPhysicalSheetApiResponse;
+        } catch {
+          if (response.status === 413) {
+            throw new Error(`El bloque (${batchLabel}) excedió el límite de red (413). Intenta nuevamente.`);
+          }
+          if (!response.ok) {
+            throw new Error(responseText || `Error de servidor (${response.status})`);
+          }
+          throw new Error('Respuesta no válida de la API de extracción');
+        }
+
+        if (!response.ok || !data?.success) {
+          throw new Error(data?.error || 'No fue posible extraer la planilla física.');
+        }
+
+        return data.results || [];
+      };
+
       // 2. Preparar archivos (si algún PDF supera 3.2 MB, desglosar sus páginas en JPEGs ligeros ~220 KB c/u para no chocar jamás con el límite de 4.5 MB de Vercel)
       if (targetFiles.length > 0) {
         const expandedFiles: File[] = [];
@@ -381,78 +471,30 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               : `Interpretando ${batchLabel} con IA...`
           );
 
-          const formData = new FormData();
-          formData.append('sheetType', targetSheetType);
-          formData.append('balanceDate', balanceDate);
-          if (bIdx === 0 && targetText.trim()) {
-            formData.append('text', targetText.trim());
-          }
-
-          // Si un archivo individual aún supera 3.2 MB, usar URL firmada con service_role en el servidor
-          const singleHeavyFile = batch.length === 1 && batch[0].size > 3.2 * 1024 * 1024 ? batch[0] : null;
-          if (singleHeavyFile) {
-            setExtractionProgress(`Subiendo documento (${(singleHeavyFile.size / (1024 * 1024)).toFixed(1)} MB) por canal seguro...`);
-            const signedRes = await fetch(
-              `/api/commercial/inventory/extract-physical-sheet?fileName=${encodeURIComponent(singleHeavyFile.name)}`,
-              { method: 'GET', headers, credentials: 'include' }
-            );
-            const signedData = await signedRes.json().catch(() => null);
-            if (signedRes.ok && signedData?.path && signedData?.token) {
-              const { error: upErr } = await supabase.storage
-                .from('inventory-evidence')
-                .uploadToSignedUrl(signedData.path, signedData.token, singleHeavyFile);
-              if (!upErr) {
-                formData.append('fileUrl', signedData.publicUrl);
-                formData.append('storagePath', signedData.path);
-                formData.append('fileName', singleHeavyFile.name);
-                formData.append('fileMimeType', singleHeavyFile.type || 'application/pdf');
-              } else {
-                formData.append('file', singleHeavyFile);
+          try {
+            const results = await postExtractionBatch(batch, bIdx === 0 && Boolean(targetText.trim()));
+            collectFileResults(results);
+          } catch (batchErr: unknown) {
+            if (batch.length > 1) {
+              for (let fIdx = 0; fIdx < batch.length; fIdx++) {
+                const singleFile = batch[fIdx];
+                setExtractionProgress(`Reintentando página individual (${singleFile.name})...`);
+                try {
+                  const singleResults = await postExtractionBatch(
+                    [singleFile],
+                    bIdx === 0 && fIdx === 0 && Boolean(targetText.trim())
+                  );
+                  collectFileResults(singleResults);
+                } catch (singleErr: unknown) {
+                  const errMsg = singleErr instanceof Error ? singleErr.message : 'Error desconocido';
+                  pageWarnings.push(`${singleFile.name} no pudo procesarse (${errMsg}).`);
+                }
               }
             } else {
-              formData.append('file', singleHeavyFile);
+              const errMsg = batchErr instanceof Error ? batchErr.message : 'Error desconocido';
+              pageWarnings.push(`${batch[0].name} no pudo procesarse (${errMsg}).`);
             }
-          } else if (batch.length === 1) {
-            formData.append('file', batch[0]);
-          } else {
-            batch.forEach(f => formData.append('files', f));
           }
-
-          const response = await fetch('/api/commercial/inventory/extract-physical-sheet', {
-            method: 'POST',
-            headers,
-            credentials: 'include',
-            body: formData
-          });
-
-          const responseText = await response.text();
-          let data: ExtractPhysicalSheetApiResponse | null = null;
-          try {
-            data = JSON.parse(responseText) as ExtractPhysicalSheetApiResponse;
-          } catch {
-            if (response.status === 413) {
-              throw new Error(`El bloque (${batchLabel}) excedió el límite de red (413). Intenta nuevamente.`);
-            }
-            if (!response.ok) {
-              throw new Error(responseText || `Error de servidor (${response.status})`);
-            }
-            throw new Error('Respuesta no válida de la API de extracción');
-          }
-
-          if (!response.ok || !data?.success) {
-            throw new Error(data?.error || 'No fue posible extraer la planilla física.');
-          }
-
-          (data.results || []).forEach((fileRes: { fileName: string; items: RawExtractedSheetRow[]; warning?: string }) => {
-            const resItems = fileRes.items || [];
-            if (resItems.length === 0) {
-              const pMatch = fileRes.fileName.match(/Pág\s+\d+/i);
-              emptyPageNames.push(pMatch ? pMatch[0] : fileRes.fileName);
-            } else if (fileRes.warning === 'truncated') {
-              pageWarnings.push(`${fileRes.fileName} alcanzó el límite de salida de IA (revisa las últimas filas).`);
-            }
-            extractedRows.push(...buildReconciledSheetRows(resItems, targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
-          });
         }
       } else if (targetText.trim()) {
         const formData = new FormData();
@@ -482,9 +524,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           throw new Error(data?.error || 'No fue posible extraer la planilla física.');
         }
 
-        (data.results || []).forEach((fileRes: { fileName: string; items: RawExtractedSheetRow[] }) => {
-          extractedRows.push(...buildReconciledSheetRows(fileRes.items || [], targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
-        });
+        collectFileResults(data.results || []);
       }
 
       setDigestionDuration(((performance.now() - startMs) / 1000).toFixed(1));

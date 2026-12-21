@@ -45,8 +45,25 @@ export function sanitizeDocText(text: string): string {
 export interface FetchGeminiExtractionOptions {
   cascade?: readonly string[];
   maxOutputTokens?: number;
+  responseSchema?: Record<string, unknown>;
+  deadlineMs?: number;
   moduleName?: string;
   operationName?: string;
+}
+
+export function buildGeminiGenerationConfig(
+  modelName: string,
+  options?: FetchGeminiExtractionOptions
+): Record<string, unknown> {
+  return {
+    temperature: 0.1,
+    responseMimeType: 'application/json',
+    ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
+    ...(options?.responseSchema ? { responseSchema: options.responseSchema } : {}),
+    ...(!modelName.includes('lite') && (modelName.includes('3.5-flash') || modelName.includes('flash-latest'))
+      ? { thinkingConfig: { thinkingBudget: 0 } }
+      : {}),
+  };
 }
 
 export async function fetchGeminiExtraction(
@@ -84,12 +101,7 @@ export async function fetchGeminiExtraction(
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: [{ parts }],
-          generationConfig: {
-            temperature: 0.1,
-            responseMimeType: 'application/json',
-            ...(options?.maxOutputTokens ? { maxOutputTokens: options.maxOutputTokens } : {}),
-            ...(!modelName.includes('lite') && (modelName.includes('3.5-flash') || modelName.includes('flash-latest')) ? { thinkingConfig: { thinkingBudget: 0 } } : {})
-          }
+          generationConfig: buildGeminiGenerationConfig(modelName, options),
         }),
         signal: signal
       });
@@ -103,14 +115,33 @@ export async function fetchGeminiExtraction(
         // Si el error es de cliente (el archivo no tiene páginas, documento inválido, etc.)
         // NO tiene sentido reintentar con otros modelos: el archivo es el que tiene el problema.
         if (errorMsg.includes('has no pages') || errorMsg.includes('no pages') || errorMsg.includes('empty page')) {
-          throw new Error('Archivo dañado o no compatible. El documento PDF no contiene páginas legibles o está vacío. Por favor verifique que sea un documento PDF original completo.');
+          const badFileErr = new Error('Archivo dañado o no compatible. El documento PDF no contiene páginas legibles o está vacío. Por favor verifique que sea un documento PDF original completo.');
+          (badFileErr as any).isBadFile = true;
+          throw badFileErr;
         }
 
-        if (response.status === 400 && (errorMsg.includes('corrupted') || errorMsg.includes('failed to parse') || errorMsg.includes('invalid argument') || errorMsg.includes('Invalid base64 payload'))) {
-          const badReqErr = new Error(`Archivo dañado o no compatible. No fue posible interpretar la estructura del documento.`);
-          (badReqErr as any).status = 400;
-          (badReqErr as any).statusCode = 400;
-          throw badReqErr;
+        if (response.status === 400) {
+          const isSchemaOrConfigErr =
+            /responseSchema|response_schema|thinkingConfig|thinking_config|Unknown name|JSON schema/i.test(errorMsg);
+          if (isSchemaOrConfigErr) {
+            const schemaErr = new Error(`[Gemini 400] ${errorMsg}`);
+            (schemaErr as any).status = 400;
+            (schemaErr as any).statusCode = 400;
+            (schemaErr as any).isSchemaError = true;
+            throw schemaErr;
+          }
+          if (
+            errorMsg.includes('corrupted') ||
+            errorMsg.includes('failed to parse') ||
+            errorMsg.includes('Invalid base64 payload') ||
+            errorMsg.includes('Unable to process input image')
+          ) {
+            const badReqErr = new Error('Archivo dañado o no compatible. No fue posible interpretar la estructura del documento.');
+            (badReqErr as any).status = 400;
+            (badReqErr as any).statusCode = 400;
+            (badReqErr as any).isBadFile = true;
+            throw badReqErr;
+          }
         }
 
         const apiErr = new Error(`[Gemini ${response.status}] ${errorMsg}`);
@@ -140,10 +171,11 @@ export async function fetchGeminiExtraction(
       moduleName: options?.moduleName || 'orders',
       operationName: options?.operationName || 'order-parser-extraction',
       timeoutMs,
+      deadlineMs: options?.deadlineMs,
       cascadeOnTimeout: true,
       cascade: options?.cascade
         ? [...options.cascade]
-        : ['gemini-3.1-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'],
+        : [...CANONICAL_MODEL_CASCADE],
     }
   );
 
@@ -183,7 +215,15 @@ export async function fetchGeminiExtraction(
 
   if (!parsedJson) {
     const cleanJson = resultText.replace(/^```json/i, '').replace(/^```/i, '').replace(/```$/i, '').trim();
-    parsedJson = JSON.parse(cleanJson);
+    try {
+      parsedJson = JSON.parse(cleanJson);
+    } catch (parseErr: any) {
+      if (parseErr && typeof parseErr === 'object') {
+        parseErr.isJsonParseError = true;
+        parseErr.isTruncatedJson = extractionResult.finishReason === 'MAX_TOKENS';
+      }
+      throw parseErr;
+    }
   }
 
   if (parsedJson && typeof parsedJson === 'object') {
