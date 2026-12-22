@@ -339,3 +339,19 @@ export function computeDedupedPostCutoffKg(
     const effectiveKg = Math.max(0, Number((rawTotalKg - skippedKg).toFixed(4)));
     return { effectiveKg, activeDetails, skippedDupDetails };
 }
+
+export function resolveInitialOrderStatusForDeliveryDate(params: {
+    deliveryDate: string;
+    todayBogota: string;
+    isSameDayExpress?: boolean;
+    hasLaunchCutoffForDate?: boolean;
+}): 'para_compra' | 'pending_approval' {
+    if (params.isSameDayExpress || params.hasLaunchCutoffForDate) {
+        return 'para_compra';
+    }
+    const normalized = String(params.deliveryDate || '').trim().slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(normalized) && normalized <= params.todayBogota) {
+        return 'para_compra';
+    }
+    return 'pending_approval';
+}

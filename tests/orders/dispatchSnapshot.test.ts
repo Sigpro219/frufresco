@@ -278,3 +278,47 @@ test('Escenario 590 GC-2: buildOrderDispatchSnapshot y projectOrderFromDispatchS
     assert.equal(projected.order_items?.length, 1);
     assert.equal(projected.order_items?.[0].product_id, 'prod-aguacate');
 });
+
+test('Escenario 664: resolveInitialOrderStatusForDeliveryDate clasifica HOY, Express y post-cierre en para_compra y futuro sin corte en pending_approval', () => {
+    const { resolveInitialOrderStatusForDeliveryDate } = require('../../src/lib/orders/dispatchSnapshot');
+
+    assert.equal(
+        resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate: '2026-12-23',
+            todayBogota: '2026-12-22',
+            isSameDayExpress: false,
+            hasLaunchCutoffForDate: false,
+        }),
+        'pending_approval'
+    );
+
+    assert.equal(
+        resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate: '2026-12-22',
+            todayBogota: '2026-12-22',
+            isSameDayExpress: false,
+            hasLaunchCutoffForDate: false,
+        }),
+        'para_compra'
+    );
+
+    assert.equal(
+        resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate: '2026-12-23',
+            todayBogota: '2026-12-22',
+            isSameDayExpress: true,
+            hasLaunchCutoffForDate: false,
+        }),
+        'para_compra'
+    );
+
+    assert.equal(
+        resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate: '2026-12-23',
+            todayBogota: '2026-12-22',
+            isSameDayExpress: false,
+            hasLaunchCutoffForDate: true,
+        }),
+        'para_compra'
+    );
+});

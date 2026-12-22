@@ -758,6 +758,30 @@ export default function ManualDispatchWizardModal({
                 return;
             }
 
+            const { data: { session: freezeSession } } = await supabase.auth.getSession();
+            if (!freezeSession?.access_token) {
+                alert('Los pedidos pasaron a Compras, pero no se pudo sellar el corte oficial de tanda (sesión expirada). Recarga la página e intenta de nuevo.');
+                return;
+            }
+
+            const freezeRes = await fetch('/api/orders/launch-freeze', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${freezeSession.access_token}`,
+                },
+                body: JSON.stringify({
+                    orderIds: targetIds,
+                    deliveryDate: safeBatchDate,
+                    reason: 'launch_operation',
+                }),
+            });
+            const freezeJson = await freezeRes.json().catch(() => null);
+            if (!freezeRes.ok || !freezeJson?.success) {
+                alert(`Error al sellar el corte oficial de tanda (launch-freeze): ${freezeJson?.error || freezeRes.statusText || 'Error desconocido'}`);
+                return;
+            }
+
             const launchedAtCot = formatBogotaDate(new Date(), {
                 day: '2-digit',
                 month: '2-digit',

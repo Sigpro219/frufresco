@@ -100,6 +100,7 @@ import PdfCanvasViewer from '@/components/PdfCanvasViewer';
 import ExcelTableViewer from '@/components/ExcelTableViewer';
 import { getNextValidDeliveryDate, isValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, getBogotaNow, parseStoreVacationConfig, StoreVacationConfig, isB2BSameDayExpressAvailable, getMaxFutureDeliveryDate } from '@/lib/colombianHolidays';
 import { isSpreadsheetFile } from '@/lib/spreadsheets';
+import { getLaunchCutoffSettingKey, resolveInitialOrderStatusForDeliveryDate } from '@/lib/orders/dispatchSnapshot';
 
 export const normalizeDocUnit = (unitStr: string): string => {
     if (!unitStr) return '';
@@ -803,6 +804,34 @@ function CreateOrderContent() {
         fetchDeliverySettings();
     }, []);
     const [isSameDayExpress, setIsSameDayExpress] = useState(false);
+
+    const resolveOrderInitialStatus = async (targetDateStr: string, expressFlag: boolean): Promise<'para_compra' | 'pending_approval'> => {
+        const todayBogota = getBogotaDateString();
+        const normalized = String(targetDateStr || '').trim().slice(0, 10);
+        let hasLaunchCutoffForDate = false;
+        if (/^\d{4}-\d{2}-\d{2}$/.test(normalized) && normalized > todayBogota && !expressFlag) {
+            try {
+                const { data: cutoffRow } = await supabase
+                    .from('app_settings')
+                    .select('value')
+                    .eq('key', getLaunchCutoffSettingKey(normalized))
+                    .maybeSingle();
+                hasLaunchCutoffForDate = Boolean(cutoffRow?.value);
+            } catch {
+                hasLaunchCutoffForDate = false;
+            }
+        }
+        return resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate: normalized,
+            todayBogota,
+            isSameDayExpress: expressFlag,
+            hasLaunchCutoffForDate,
+        });
+    };
+
+    const showSameDayInventoryWarning = Boolean(
+        isSameDayExpress || (deliveryDate && /^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) && deliveryDate <= getBogotaDateString())
+    );
     const [deliverySlot, setDeliverySlot] = useState('AM'); // AM or PM
     const [isManualDelivery, setIsManualDelivery] = useState(false);
     const [manualDeliveryTime, setManualDeliveryTime] = useState('');
@@ -4411,6 +4440,7 @@ function CreateOrderContent() {
             }
             const primaryWeightKg = hasMixedDirectSplit ? totalWeightKg : (totalWeightKg + offAgreementWeightKg);
             const primaryDirectAdminNotes = hasMixedDirectSplit ? baseAdminNotes : finalAdminNotes;
+            const resolvedDirectStatus = await resolveOrderInitialStatus(targetDeliveryDate, isSameDayExpress);
 
             const { data: newOrder, error: orderErr } = await supabase
                 .from('orders')
@@ -4422,7 +4452,7 @@ function CreateOrderContent() {
                     total_weight_kg: parseFloat(primaryWeightKg.toFixed(3)),
                     subtotal: isOnlyOffAgreementOrder ? 0 : Math.round(subtotal),
                     tax: isOnlyOffAgreementOrder ? 0 : Math.round(tax),
-                    status: 'pending_approval',
+                    status: resolvedDirectStatus,
                     payment_status: isGiftRemissionClient ? 'Exonerado' : 'Pendiente',
                     payment_method: isGiftRemissionClient ? 'obsequio_cortesia' : (paymentMethod || (clientType === 'B2B' ? 'Crédito B2B' : 'Contra Entrega')),
                     origin: 'Admin Panel',
@@ -4491,7 +4521,7 @@ function CreateOrderContent() {
                         total_weight_kg: parseFloat(offAgreementWeightKg.toFixed(3)),
                         subtotal: 0,
                         tax: 0,
-                        status: 'pending_approval',
+                        status: resolvedDirectStatus,
                         payment_status: 'Pendiente',
                         payment_method: paymentMethod || (clientType === 'B2B' ? 'Crédito B2B' : 'Contra Entrega'),
                         origin: 'Admin Panel',
@@ -4944,7 +4974,7 @@ function CreateOrderContent() {
             const poNum = poTokens.length > 0 ? poTokens.join(' | ') : 'OC S/N';
             const secondarySchedule = group2Items[0]?.deliverySchedule || 'Entrega Diferida';
 
-            const buildOrderPayload = (itemsGroup: any[], targetDate: string, deliveryLabel: string) => {
+            const buildOrderPayload = (itemsGroup: any[], targetDate: string, deliveryLabel: string, resolvedStatus: 'para_compra' | 'pending_approval') => {
                 let subtotal = 0;
                 let tax = 0;
                 let totalWeight = 0;
@@ -5007,7 +5037,7 @@ function CreateOrderContent() {
                         subtotal: parseFloat(subtotal.toFixed(2)),
                         tax: parseFloat(tax.toFixed(2)),
                         total_weight_kg: parseFloat(totalWeight.toFixed(3)),
-                        status: 'pending_approval',
+                        status: resolvedStatus,
                         payment_status: 'Pendiente',
                         payment_method: paymentMethod,
                         origin: 'Admin Panel',
@@ -5033,8 +5063,12 @@ function CreateOrderContent() {
                 };
             };
 
-            const payload1 = buildOrderPayload(group1Items, multiOrderDate1, 'Entrega 1/2 - Principal');
-            const payload2 = buildOrderPayload(group2Items, multiOrderDate2, `Entrega 2/2 - ${secondarySchedule}`);
+            const [resolvedStatus1, resolvedStatus2] = await Promise.all([
+                resolveOrderInitialStatus(multiOrderDate1, isSameDayExpress),
+                resolveOrderInitialStatus(multiOrderDate2, isSameDayExpress),
+            ]);
+            const payload1 = buildOrderPayload(group1Items, multiOrderDate1, 'Entrega 1/2 - Principal', resolvedStatus1);
+            const payload2 = buildOrderPayload(group2Items, multiOrderDate2, `Entrega 2/2 - ${secondarySchedule}`, resolvedStatus2);
 
             // Insertar Pedido 1
             const { data: order1, error: err1 } = await supabase
@@ -5664,6 +5698,8 @@ ${primaryAdminNotes}`.trim();
                 } : {})
             };
 
+            const resolvedManualStatus = await resolveOrderInitialStatus(deliveryOnly, expressActive);
+
             const baseOrderInsert: Record<string, any> = {
                 profile_id: finalProfileId,
                 purchase_order_number: effectivePo || (effectiveSolped ? `SOLPED: ${effectiveSolped}` : null),
@@ -5671,7 +5707,7 @@ ${primaryAdminNotes}`.trim();
                 total_weight_kg: primaryFin.weight,
                 subtotal: primaryForceZero ? 0 : primaryFin.subtotal,
                 tax: primaryForceZero ? 0 : primaryFin.tax,
-                status: 'pending_approval',
+                status: resolvedManualStatus,
                 payment_status: isExoneratedZero ? 'Exonerado' : (isCollabPayroll ? 'payroll_authorized' : 'Pendiente'),
                 payment_method: orderNature === 'replacement' ? 'reposicion_garantia' : isGiftRemissionClient ? 'obsequio_cortesia' : (isCollaboratorOrder ? 'payroll_deduction' : paymentMethod),
                 origin: 'Admin Panel',
@@ -5823,7 +5859,7 @@ ${primaryAdminNotes}`.trim();
                             total_weight_kg: offSplitFin.weight,
                             subtotal: 0,
                             tax: 0,
-                            status: 'pending_approval',
+                            status: resolvedManualStatus,
                             payment_status: 'Pendiente',
                             payment_method: paymentMethod,
                             origin: 'Admin Panel',
@@ -7821,6 +7857,27 @@ ${primaryAdminNotes}`.trim();
                             <div style={{ marginBottom: '2.5rem' }}>
                                 {!isStaging ? (
                                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                                        {showSameDayInventoryWarning && (
+                                            <div style={{
+                                                padding: '0.85rem 1.1rem',
+                                                borderRadius: '12px',
+                                                backgroundColor: '#FEF2F2',
+                                                border: '2px solid #DC2626',
+                                                display: 'flex',
+                                                alignItems: 'flex-start',
+                                                gap: '10px',
+                                                color: '#991B1B',
+                                                boxShadow: '0 4px 12px rgba(220, 38, 38, 0.12)',
+                                            }}>
+                                                <AlertTriangle size={20} strokeWidth={2.3} color="#DC2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                                <div style={{ fontSize: '0.82rem', lineHeight: 1.45 }}>
+                                                    <strong style={{ display: 'block', fontSize: '0.86rem', color: '#7F1D1D', marginBottom: '2px' }}>
+                                                        PEDIDO ADICIONAL PARA HOY (MERCANCÍA NO COMPRADA)
+                                                    </strong>
+                                                    Este pedido entra fuera del corte de compras y <strong>puede generar faltantes de inventario</strong>. Confirma disponibilidad física con bodega antes de remisionar; al crearse entrará automáticamente en <strong>Compras</strong> y en <strong>Vta. Adicional</strong>.
+                                                </div>
+                                            </div>
+                                        )}
                                         {/* Selector de Canal / Pestañas de Ingesta */}
                                         <div style={{ display: 'flex', justifyContent: 'center' }}>
                                             <div style={{ display: 'inline-flex', padding: '4px', backgroundColor: '#E2E8F0', borderRadius: '12px', gap: '4px' }}>
@@ -8080,6 +8137,27 @@ ${primaryAdminNotes}`.trim();
                                     border: '1px solid #E2E8F0', 
                                     boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.1)' 
                                     }}>
+                                    {showSameDayInventoryWarning && (
+                                        <div style={{
+                                            padding: '0.85rem 1.5rem',
+                                            backgroundColor: '#FEF2F2',
+                                            borderBottom: '2px solid #DC2626',
+                                            borderTopLeftRadius: '24px',
+                                            borderTopRightRadius: '24px',
+                                            display: 'flex',
+                                            alignItems: 'flex-start',
+                                            gap: '10px',
+                                            color: '#991B1B',
+                                        }}>
+                                            <AlertTriangle size={20} strokeWidth={2.3} color="#DC2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                            <div style={{ fontSize: '0.82rem', lineHeight: 1.45 }}>
+                                                <strong style={{ display: 'block', fontSize: '0.86rem', color: '#7F1D1D', marginBottom: '2px' }}>
+                                                    PEDIDO ADICIONAL PARA HOY (MERCANCÍA NO COMPRADA)
+                                                </strong>
+                                                Este pedido entra fuera del corte de compras y <strong>puede generar faltantes de inventario</strong>. Confirma disponibilidad física con bodega antes de remisionar; al crearse entrará automáticamente en <strong>Compras</strong> y en <strong>Vta. Adicional</strong>.
+                                            </div>
+                                        </div>
+                                    )}
                                     {/* Mesa de Trabajo Header: Client Validation */}
                                     <div style={{ 
                                         padding: '1.25rem 2rem', 
@@ -11409,6 +11487,28 @@ ${primaryAdminNotes}`.trim();
                                         })()}
                                     </div>
                                 </div>
+
+                                {showSameDayInventoryWarning && (
+                                    <div style={{
+                                        marginTop: '0.65rem',
+                                        padding: '0.7rem 0.85rem',
+                                        borderRadius: '10px',
+                                        backgroundColor: '#FEF2F2',
+                                        border: '2px solid #DC2626',
+                                        display: 'flex',
+                                        alignItems: 'flex-start',
+                                        gap: '8px',
+                                        color: '#991B1B',
+                                    }}>
+                                        <AlertTriangle size={18} strokeWidth={2.3} color="#DC2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                        <div style={{ fontSize: '0.76rem', lineHeight: 1.4 }}>
+                                            <strong style={{ display: 'block', fontSize: '0.8rem', color: '#7F1D1D', marginBottom: '2px' }}>
+                                                PEDIDO ADICIONAL PARA HOY (MERCANCÍA NO COMPRADA)
+                                            </strong>
+                                            Este pedido entra fuera del corte de compras y <strong>puede generar faltantes de inventario</strong>. Confirma disponibilidad física con bodega antes de remisionar; entrará automáticamente en <strong>Compras</strong> y en <strong>Vta. Adicional</strong>.
+                                        </div>
+                                    </div>
+                                )}
 
                                 {/* ASISTENTE CONSCIENTE DE PRÓXIMA FECHA HÁBIL EN PANEL DE ENTREGA */}
                                 {!deliveryRestrictionStatus.isValid && (
