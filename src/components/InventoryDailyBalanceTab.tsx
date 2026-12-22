@@ -124,6 +124,7 @@ import FastPlazaPurchasesModal from '@/components/FastPlazaPurchasesModal';
 import PhysicalSheetIngestModal from '@/components/PhysicalSheetIngestModal';
 import ClosingAuditReportModal from '@/components/ClosingAuditReportModal';
 import { InventoryColumnFilterPopover, HierarchyFilterType, CellFilterOption } from './InventoryColumnFilterPopover';
+import InventoryHeaderTooltip, { BalanceColumnMeta, closeInventoryHeaderTooltips } from '@/components/InventoryHeaderTooltip';
 
 interface ProductItem {
     id: string;
@@ -266,47 +267,384 @@ export const DEFAULT_COLUMN_ORDER = [
 export const OVERSCROLL_BUFFER_COLS = ['_B1', '_B2', '_B3', '_B4', '_B5', '_B6', '_B7', '_B8'] as const;
 export const OVERSCROLL_COL_WIDTH = 105;
 
-export const COLUMN_METADATA: Record<string, {
-    letter: string;
-    title: string;
-    shortName: string;
-    sign: string;
-    block: string;
-    formula?: string;
-    effect: string;
-    useCases: string;
-    massBalanceEffect: string;
-    color: string;
-    bgColor?: string;
-    borderLeft?: string;
-    borderRight?: string;
-}> = {
-    E: { letter: 'E', title: 'Inventario Inicial', shortName: 'Inv. Inicial', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Saldo con el que arranca la bodega hoy (heredado del Conteo Físico cerrado ayer). Solo lectura.', useCases: 'Ej. Si ayer quedaron 40 kg de papa en bodega, hoy arranca exactamente en 40 kg.', massBalanceEffect: 'SUMA (+) como base inicial del Inventario Calculado.', color: '#34D399' },
-    F: { letter: 'F', title: 'Corrección de Inventario', shortName: 'Corrección', sign: '(±)', block: 'ENTRADAS (±)', effect: 'Ajuste manual autorizado o transformación interna entre presentaciones (procesados).', useCases: 'Ej. Pelar 20 kg de papa sin lavar para convertirlos en papa lavada, o corregir un saldo inicial.', massBalanceEffect: 'SUMA o RESTA (±) directamente sobre el Inventario Calculado.', color: '#34D399' },
-    G: { letter: 'G', title: 'Compras del Día', shortName: 'Compras', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Mercancía recibida físicamente en bodega desde plaza Corabastos o proveedores.', useCases: 'Ej. Ingresan 120 kg de tomate chonto recibidos en muelle de recepción.', massBalanceEffect: 'SUMA (+) dentro de Compra Real y aumenta el Inventario Calculado.', color: '#34D399' },
-    G2: { letter: 'G2', title: 'Devolución en Compra', shortName: 'Dev. Compra', sign: '(-)', block: 'ENTRADAS (±)', effect: 'Mercancía devuelta al proveedor con descuento en su factura.', useCases: 'Ej. De los 120 kg comprados se devuelven 15 kg por mala calidad y el proveedor los descuenta.', massBalanceEffect: 'RESTA (-) de Compras para obtener Compra Real (reduce el stock teórico).', color: '#F87171' },
-    GR: { letter: 'GR', title: 'Compra Real', shortName: 'Compra Real', sign: '(=)', block: 'ENTRADAS (+)', formula: 'Compra Real = Compras - Dev. Compra', effect: 'Subtotal automático de mercancía neta que efectivamente quedó comprada para bodega.', useCases: 'Ej. 120 kg comprados - 15 kg devueltos al proveedor = 105 kg de Compra Real.', massBalanceEffect: 'SUMA (+) como entrada neta de compras en el Inventario Calculado.', color: '#34D399', borderRight: '2px solid #334155' },
-    H: { letter: 'H', title: 'Venta del Día (Kg)', shortName: 'Venta (Kg)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Pedidos normales de la tanda principal vendidos por peso (kilogramos/libras). Solo lectura.', useCases: 'Ej. Todos los pedidos lanzados antes de la hora de corte que piden producto en Kg o Lb.', massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.', color: '#60A5FA' },
-    I: { letter: 'I', title: 'Venta del Día (Und)', shortName: 'Venta (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Pedidos normales vendidos por unidad (cubetas, atados, lechugas). Solo lectura.', useCases: 'Ej. 100 cubetas de huevos o 20 lechugas pedidas en la tanda normal.', massBalanceEffect: 'RESTA (-) mediante su peso equivalente en Venta Total y reduce el Inventario Calculado.', color: '#60A5FA', borderRight: '2px solid #334155' },
-    J: { letter: 'J', title: 'Peso Venta (Und)', shortName: 'Peso (Und)', sign: '(-)', block: 'VENTAS & PEDIDOS (-)', effect: 'Kilogramos equivalentes de los productos vendidos por unidad.', useCases: 'Ej. 10 unidades de 0,5 kg equivalen a 5 kg salidos de bodega.', massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.', color: '#60A5FA', borderRight: '2px solid #334155' },
-    K: { letter: 'K', title: 'Producto Escaso', shortName: 'Escasos', sign: '(+)', block: 'ENTRADAS (+)', effect: 'Producto pedido por clientes que no se consiguió en compra y por tanto NO salió de bodega.', useCases: 'Ej. Pidieron 10 kg de arándano, no hubo en plaza; se compensa para no restarlo del stock.', massBalanceEffect: 'SUMA (+) compensando la venta no despachada (topado hasta Venta Total).', color: '#34D399' },
-    L: { letter: 'L', title: 'Producto Sin Enviar', shortName: 'Sin Enviar', sign: '(+)', block: 'EXCEPCIONES (+)', effect: 'Producto facturado o pedido que finalmente quedó en bodega sin despachar en ruta.', useCases: 'Ej. Un pedido se aplazó o quedó una caja sin subir al camión y permaneció en bodega.', massBalanceEffect: 'SUMA (+) devolviendo esa cantidad al Inventario Calculado (topado hasta Venta Total).', color: '#34D399' },
-    M: { letter: 'M', title: 'Venta Adicional (Post-Corte)', shortName: 'Vta. Adicional', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Pedidos completos o adiciones que ingresaron al sistema después de la hora de corte. Automática e inalterable.', useCases: 'Ej. CESAP solicita un pedido adicional de 70 kg de papa criolla a las 2:00 p. m. ya cerrada la tanda.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#C084FC' },
-    SP: { letter: 'SP', title: 'Peso Adicional en Envío', shortName: 'Peso Adic. Envío', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Excedente de peso despachado en remisión física sobre un pedido normal que SÍ se cobra al cliente.', useCases: 'Ej. El cliente pidió 50 kg y en báscula se enviaron 52 kg; los +2 kg cobrados al cliente se registran aquí.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado (mismo efecto que una venta).', color: '#D946EF' },
-    M2: { letter: 'M2', title: 'Venta Adic. No Remisionada', shortName: 'Vta. No Remis.', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Salidas adicionales manuales entregadas sin remisión creada en sistema.', useCases: 'Ej. Venta de mostrador o despacho manual adjunto que aún no tiene orden en plataforma.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#A855F7' },
-    N: { letter: 'N', title: 'Venta Nómina (Empleados)', shortName: 'Vta. Nómina', sign: '(-)', block: 'EXCEPCIONES (-)', effect: 'Producto vendido internamente a colaboradores con descuento por nómina.', useCases: 'Ej. Un operario compra 3 kg de aguacate autorizados para descuento de nómina.', massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.', color: '#60A5FA' },
-    VT: { letter: 'VT', title: 'Venta Total', shortName: 'Venta Total', sign: '(-)', block: 'EXCEPCIONES (-)', formula: 'Venta Total = Venta Kg + Peso Und + Vta. Adicional + Peso Adic. Envío + Vta. No Remis. + Vta. Nómina', effect: 'Consolidado automático de toda la mercancía vendida y despachada en la jornada.', useCases: 'Ej. Permite ver en un solo número el total de kilos salidos por ventas antes de restarlo del inventario.', massBalanceEffect: 'RESTA (-) total de salidas comerciales dentro del Inventario Calculado.', color: '#38BDF8', borderRight: '2px solid #334155' },
-    O: { letter: 'O', title: 'Devoluciones de Clientes', shortName: 'Devoluciones', sign: '(+)', block: 'DEVOLUCIONES & MERMAS (+)', effect: 'Producto rechazado por el cliente en ruta que regresa a la bodega.', useCases: 'Ej. Un hotel devuelve 5 kg de fresa porque llegó muy madura y el camión la retorna a bodega.', massBalanceEffect: 'SUMA (+) reintegrando esos kilos al Inventario Calculado.', color: '#FBBF24' },
-    O2: { letter: 'O2', title: 'Faltante de Devoluciones', shortName: 'Falt. Dev.', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Diferencia que NO llegó físicamente a bodega respecto a lo reportado devuelto en ruta.', useCases: 'Ej. En ruta reportaron 5 kg devueltos pero al recibir el camión solo llegaron 3 kg (faltan 2 kg).', massBalanceEffect: 'RESTA (-) descontando la parte que no ingresó físicamente al Inventario Calculado.', color: '#F87171' },
-    P: { letter: 'P', title: 'Pesada (Merma)', shortName: 'Pesada', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Excedente de báscula NO cobrado al cliente (asumido por FruFresco) o merma por calibración/humedad.', useCases: 'Ej. Se enviaron +0,2 kg de más en un pedido (por debajo del umbral de cobro) y se asumen como merma.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado como pérdida por pesaje.', color: '#FBBF24' },
-    Q: { letter: 'Q', title: 'Desperdicio', shortName: 'Desperdicio', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Producto dañado, sobremaduro o perdido durante almacenamiento y selección.', useCases: 'Ej. 4 kg de tomate aplastado o podrido dados de baja con evidencia fotográfica.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#F87171' },
-    R: { letter: 'R', title: 'Basura / Descapote', shortName: 'Basura', sign: '(-)', block: 'DEVOLUCIONES & MERMAS (-)', effect: 'Descarte orgánico no aprovechable (hojas externas, cáscaras, tallos).', useCases: 'Ej. 6 kg de hojas externas de repollo o descapote de piña descartados en alistamiento.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#FBBF24', borderRight: '2px solid #334155' },
-    S: { letter: 'S', title: 'Inventario Calculado', shortName: 'Cálculo Final', sign: '(=)', block: 'CIERRE & BODEGA', formula: 'Calculado = Inicial + Corrección + Compra Real - Venta Total + Escasos + Sin Enviar + Devoluciones - Falt. Dev. - Pesada - Desperdicio - Basura - Donaciones', effect: 'Existencia teórica exacta que debería haber físicamente en bodega al cerrar el día.', useCases: 'Ej. Se compara directamente contra el Conteo Físico para detectar Faltantes o Sobrantes.', massBalanceEffect: 'RESULTADO (=) teórico del balance de masas del día.', color: '#5EEAD4' },
-    T: { letter: 'T', title: 'Conteo Físico Bodega', shortName: 'Conteo Físico', sign: '(Físico)', block: 'CIERRE & BODEGA', effect: 'Cantidad real pesada y contada físicamente en bodega al finalizar la jornada.', useCases: 'Ej. Al cerrar turno, bodega pesa 18,5 kg reales en canastillas y lo registra aquí.', massBalanceEffect: 'REFERENCIA REAL contra la cual se compara el Calculado para generar Faltantes o Sobrantes (y será el Inicial de mañana).', color: '#34D399', borderRight: '2px solid #334155' },
-    U: { letter: 'U', title: 'Inventario en Bodega', shortName: 'Inv. Bodega', sign: '(T + Dev.)', block: 'CIERRE & BODEGA', formula: 'Inv. Bodega = Conteo Físico + Max(0, Devoluciones - Falt. Dev.)', effect: 'Saldo físico total disponible en bodega (Conteo Físico + Devoluciones netas) que alimenta Compras y el Inventario Inicial de mañana. Nota: Col T debe excluir físicamente las devoluciones de Col O.', useCases: 'Ej. Conteo físico de 102 kg + 0,76 kg devueltos de ruta = 102,76 kg disponibles en bodega para Compras.', massBalanceEffect: 'RESULTADO (=) físico real de cierre heredado a Compras y al día siguiente.', color: '#F8FAFC', borderRight: '2px solid #334155' },
-    V: { letter: 'V', title: 'Faltantes', shortName: 'Faltantes', sign: '(-)', block: 'CONCILIACIÓN (-)', formula: 'Faltantes = Max(0, Calculado - Inv. Bodega)', effect: 'Diferencia negativa: hay MENOS producto físico en bodega del que debería haber según el sistema.', useCases: 'Ej. El sistema calcula 20 kg pero Inv. Bodega es 17 kg → Faltante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (-): alerta de pérdida o salida sin registrar (solo en fila Consolidada/Estándar).', color: '#F87171' },
-    W: { letter: 'W', title: 'Sobrantes', shortName: 'Sobrantes', sign: '(+)', block: 'CONCILIACIÓN (+)', formula: 'Sobrantes = Max(0, Inv. Bodega - Calculado)', effect: 'Diferencia positiva: hay MÁS producto físico en bodega del que calcula el sistema.', useCases: 'Ej. El sistema calcula 15 kg pero Inv. Bodega es 18 kg → Sobrante de 3 kg.', massBalanceEffect: 'CONCILIACIÓN (+): alerta de entrada no registrada o pesaje a favor (solo en fila Consolidada/Estándar).', color: '#34D399' },
-    X: { letter: 'X', title: 'Donaciones / Banco Alimentos', shortName: 'Donaciones', sign: '(-)', block: 'CONCILIACIÓN', effect: 'Mercancía retirada de bodega para donación autorizada o Banco de Alimentos.', useCases: 'Ej. 12 kg de fruta madura entregados al Banco de Alimentos con soporte.', massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.', color: '#F472B6' }
+export const COLUMN_METADATA: Record<string, BalanceColumnMeta> = {
+    E: {
+        letter: 'E',
+        title: 'Inventario Inicial',
+        shortName: 'Inv. Inicial',
+        sign: '(+)',
+        block: 'ENTRADAS (+)',
+        editMode: 'auto',
+        effect: 'Saldo con el que arranca la bodega hoy. Hereda directamente del Inventario en Bodega cerrado el día anterior (Conteo Físico + Devoluciones netas). Solo lectura.',
+        manualOrigin: 'Cierre oficial aprobado del día anterior en la Sábana.',
+        digitalOrigin: 'Cierre oficial automático del día anterior en el sistema.',
+        useCases: 'Si ayer cerraron 102,76 kg en Inventario en Bodega, hoy arranca exactamente en 102,76 kg.',
+        massBalanceEffect: 'SUMA (+) como base inicial del Inventario Calculado.',
+        color: '#34D399'
+    },
+    F: {
+        letter: 'F',
+        title: 'Corrección de Inventario',
+        shortName: 'Corrección',
+        sign: '(±)',
+        block: 'ENTRADAS (±)',
+        editMode: 'manual_inline',
+        effect: 'Ajuste manual autorizado o transformación interna entre presentaciones (procesados o pelados).',
+        manualOrigin: 'Digitación directa en celda en Modo Edición con nota de autorización.',
+        digitalOrigin: 'Ajuste autorizado o transformación registrada desde operación.',
+        useCases: 'Pelar 20 kg de papa sin lavar (-20) para convertirlos en papa lavada (+20), o corregir un saldo inicial.',
+        massBalanceEffect: 'SUMA o RESTA (±) directamente sobre el Inventario Calculado.',
+        color: '#34D399'
+    },
+    G: {
+        letter: 'G',
+        title: 'Compras del Día',
+        shortName: 'Compras',
+        sign: '(+)',
+        block: 'ENTRADAS (+)',
+        editMode: 'manual_inline',
+        effect: 'Mercancía recibida físicamente en bodega desde plaza Corabastos o proveedores.',
+        manualOrigin: 'Planilla física de Llegada/Compras (escáner IA), modal rápido de compras o digitación directa.',
+        digitalOrigin: 'Terminal móvil de Compras en Plaza y recepción en muelle.',
+        useCases: 'Ingresan 120 kg de tomate chonto recibidos en muelle de recepción.',
+        massBalanceEffect: 'SUMA (+) dentro de Compra Real y aumenta el Inventario Calculado.',
+        color: '#34D399'
+    },
+    G2: {
+        letter: 'G2',
+        title: 'Devolución en Compra',
+        shortName: 'Dev. Compra',
+        sign: '(-)',
+        block: 'ENTRADAS (±)',
+        editMode: 'manual_inline',
+        effect: 'Mercancía devuelta al proveedor con descuento en su factura.',
+        manualOrigin: 'Digitación directa en celda de la devolución reportada en patio.',
+        digitalOrigin: 'Registro de rechazo o devolución en terminal de recepción.',
+        useCases: 'De los 120 kg comprados se devuelven 15 kg por mala calidad y el proveedor los descuenta.',
+        massBalanceEffect: 'RESTA (-) de Compras para obtener Compra Real (reduce el stock teórico).',
+        color: '#F87171'
+    },
+    GR: {
+        letter: 'GR',
+        title: 'Compra Real',
+        shortName: 'Compra Real',
+        sign: '(=)',
+        block: 'ENTRADAS (+)',
+        editMode: 'auto',
+        formula: 'Compra Real = Compras - Dev. Compra',
+        effect: 'Subtotal automático de mercancía neta que efectivamente quedó comprada para bodega.',
+        manualOrigin: 'Cálculo automático del sistema a partir de Compras y Dev. Compra.',
+        digitalOrigin: 'Cálculo automático del sistema en tiempo real.',
+        useCases: '120 kg comprados - 15 kg devueltos al proveedor = 105 kg de Compra Real.',
+        massBalanceEffect: 'SUMA (+) como entrada neta de compras en el Inventario Calculado.',
+        color: '#34D399',
+        borderRight: '2px solid #334155'
+    },
+    H: {
+        letter: 'H',
+        title: 'Venta del Día (Kg)',
+        shortName: 'Venta (Kg)',
+        sign: '(-)',
+        block: 'VENTAS & PEDIDOS (-)',
+        editMode: 'auto',
+        effect: 'Pedidos normales de la tanda principal vendidos por peso (kilogramos o libras convertidas a kg). Solo lectura.',
+        manualOrigin: 'Pedidos consolidados antes de la hora de corte al lanzar la tanda.',
+        digitalOrigin: 'Pedidos confirmados en Portal B2B, correo o administración antes del corte.',
+        useCases: 'Todos los pedidos lanzados antes de la hora de corte que piden producto en Kg o Lb.',
+        massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.',
+        color: '#60A5FA'
+    },
+    I: {
+        letter: 'I',
+        title: 'Venta del Día (Und)',
+        shortName: 'Venta (Und)',
+        sign: '(-)',
+        block: 'VENTAS & PEDIDOS (-)',
+        editMode: 'auto',
+        effect: 'Pedidos normales vendidos por unidad (cubetas, atados, lechugas), mostrando su peso equivalente en kilogramos cuando aplica. Solo lectura.',
+        manualOrigin: 'Pedidos por unidad consolidados antes de la hora de corte.',
+        digitalOrigin: 'Pedidos por unidad confirmados antes del corte y alistados en terminal.',
+        useCases: '100 cubetas de huevos o 20 lechugas pedidas en la tanda normal (con su peso equivalente en kg).',
+        massBalanceEffect: 'RESTA (-) mediante su peso equivalente en Venta Total y reduce el Inventario Calculado.',
+        color: '#60A5FA',
+        borderRight: '2px solid #334155'
+    },
+    J: {
+        letter: 'J',
+        title: 'Peso Venta (Und)',
+        shortName: 'Peso (Und)',
+        sign: '(-)',
+        block: 'VENTAS & PEDIDOS (-)',
+        editMode: 'auto',
+        effect: 'Kilogramos equivalentes de los productos vendidos por unidad (columna auxiliar interna integrada en Venta Und).',
+        manualOrigin: 'Conversión automática por peso estándar del catálogo.',
+        digitalOrigin: 'Conversión automática o peso real capturado en alistamiento.',
+        useCases: '10 unidades de 0,5 kg equivalen a 5 kg salidos de bodega.',
+        massBalanceEffect: 'RESTA (-) entrando en Venta Total y reduciendo el Inventario Calculado.',
+        color: '#60A5FA',
+        borderRight: '2px solid #334155'
+    },
+    K: {
+        letter: 'K',
+        title: 'Producto Escaso',
+        shortName: 'Escasos',
+        sign: '(+)',
+        block: 'ENTRADAS (+)',
+        editMode: 'manual_inline',
+        effect: 'Producto pedido por clientes que no se consiguió en compra y por tanto NO salió de bodega (en fila consolidada de familia se topa hasta Venta Total).',
+        manualOrigin: 'Digitación directa en celda con base en el reporte del comprador de plaza.',
+        digitalOrigin: 'Marcación de escasez desde la consola o terminal de Compras/Alistamiento.',
+        useCases: 'Pidieron 10 kg de arándano, no hubo en plaza; se compensa para no restarlo del stock.',
+        massBalanceEffect: 'SUMA (+) compensando la venta no despachada.',
+        color: '#34D399'
+    },
+    L: {
+        letter: 'L',
+        title: 'Producto Sin Enviar',
+        shortName: 'Sin Enviar',
+        sign: '(+)',
+        block: 'EXCEPCIONES (+)',
+        editMode: 'manual_inline',
+        effect: 'Producto pedido que finalmente quedó en bodega sin despachar en ruta (en fila consolidada de familia se topa hasta Venta Total).',
+        manualOrigin: 'Digitación directa en celda tras verificación física en muelle.',
+        digitalOrigin: 'Registro de ítem no despachado en terminal de alistamiento o despacho.',
+        useCases: 'Un pedido se aplazó o quedó una caja sin subir al camión y permaneció en bodega.',
+        massBalanceEffect: 'SUMA (+) devolviendo esa cantidad al Inventario Calculado.',
+        color: '#34D399'
+    },
+    M: {
+        letter: 'M',
+        title: 'Venta Adicional (Post-Corte)',
+        shortName: 'Vta. Adicional',
+        sign: '(-)',
+        block: 'EXCEPCIONES (-)',
+        editMode: 'auto',
+        effect: 'Pedidos completos o adiciones creadas desde oficina después de la hora de corte. Automática y de solo lectura para proteger pedidos ya facturados.',
+        manualOrigin: 'Pedidos extemporáneos o de emergencia ingresados en plataforma después del corte.',
+        digitalOrigin: 'Pedidos post-corte ingresados desde Portal B2B, correo o administración tras el corte.',
+        useCases: 'CESAP solicita un pedido adicional de 70 kg de papa criolla a las 2:00 p. m. ya cerrada la tanda.',
+        massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.',
+        color: '#C084FC'
+    },
+    SP: {
+        letter: 'SP',
+        title: 'Peso Adicional en Envío',
+        shortName: 'Peso Adic. Envío',
+        sign: '(-)',
+        block: 'EXCEPCIONES (-)',
+        editMode: 'manual_modal',
+        effect: 'Excedente de peso despachado en remisión física sobre un pedido normal que SÍ se cobra al cliente. Se registra guiado (no en celda libre) para vincularlo al pedido.',
+        manualOrigin: 'Botón + en la celda (asistente de 3 pasos), Planilla física de Sobrepesos (IA) o Excel.',
+        digitalOrigin: 'Sobrepeso pesado y aprobado para cobro en terminal de alistamiento.',
+        useCases: 'El cliente pidió 50 kg y en báscula se enviaron 52 kg; los +2 kg cobrados al cliente se registran aquí.',
+        massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.',
+        color: '#D946EF'
+    },
+    M2: {
+        letter: 'M2',
+        title: 'Venta Adic. No Remisionada',
+        shortName: 'Vta. No Remis.',
+        sign: '(-)',
+        block: 'EXCEPCIONES (-)',
+        editMode: 'manual_inline',
+        effect: 'Salidas adicionales entregadas desde bodega sin remisión creada en sistema.',
+        manualOrigin: 'Digitación directa en celda de ventas de mostrador o despachos manuales reportados por bodega.',
+        digitalOrigin: 'Registro manual de contingencia cuando aún no existe orden en plataforma.',
+        useCases: 'Venta urgente de mostrador o despacho manual adjunto que aún no tiene orden en plataforma.',
+        massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.',
+        color: '#A855F7'
+    },
+    N: {
+        letter: 'N',
+        title: 'Venta Nómina (Empleados)',
+        shortName: 'Vta. Nómina',
+        sign: '(-)',
+        block: 'EXCEPCIONES (-)',
+        editMode: 'manual_inline_and_modal',
+        effect: 'Producto vendido internamente a colaboradores con descuento por nómina.',
+        manualOrigin: 'Botón + en la celda (seleccionando empleado y cantidad) o digitación directa en celda.',
+        digitalOrigin: 'Registro con empleado asignado que alimenta el Reporte de Descuentos de Nómina.',
+        useCases: 'Un operario compra 3 kg de aguacate autorizados para descuento de nómina.',
+        massBalanceEffect: 'RESTA (-) sumándose a Venta Total y descontando del Inventario Calculado.',
+        color: '#60A5FA'
+    },
+    VT: {
+        letter: 'VT',
+        title: 'Venta Total',
+        shortName: 'Venta Total',
+        sign: '(-)',
+        block: 'EXCEPCIONES (-)',
+        editMode: 'auto',
+        formula: 'Venta Total = Venta (Kg) + Venta (Und eq. Kg) + Vta. Adicional + Peso Adic. Envío + Vta. No Remis. + Vta. Nómina',
+        effect: 'Consolidado automático de toda la mercancía vendida y despachada en la jornada.',
+        manualOrigin: 'Cálculo automático del sistema sumando tanda principal y ventas adicionales.',
+        digitalOrigin: 'Cálculo automático del sistema en tiempo real.',
+        useCases: 'Permite ver en un solo número el total de kilos salidos por ventas antes de restarlo del inventario.',
+        massBalanceEffect: 'RESTA (-) total de salidas comerciales dentro del Inventario Calculado.',
+        color: '#38BDF8',
+        borderRight: '2px solid #334155'
+    },
+    O: {
+        letter: 'O',
+        title: 'Devoluciones de Clientes',
+        shortName: 'Devoluciones',
+        sign: '(+)',
+        block: 'DEVOLUCIONES & MERMAS (+)',
+        editMode: 'manual_inline',
+        effect: 'Producto rechazado por el cliente en ruta que regresa físicamente a la bodega.',
+        manualOrigin: 'Digitación directa en celda tras retorno del camión y verificación de remisión firmada.',
+        digitalOrigin: 'Liquidación de novedad en Calidad/SAC con retorno físico marcado en el camión.',
+        useCases: 'Un hotel devuelve 5 kg de fresa porque llegó muy madura y el camión la retorna a bodega.',
+        massBalanceEffect: 'SUMA (+) reintegrando esos kilos al Inventario Calculado y al Inventario en Bodega.',
+        color: '#FBBF24'
+    },
+    O2: {
+        letter: 'O2',
+        title: 'Faltante de Devoluciones',
+        shortName: 'Falt. Dev.',
+        sign: '(-)',
+        block: 'DEVOLUCIONES & MERMAS (-)',
+        editMode: 'manual_inline',
+        effect: 'Diferencia que NO llegó físicamente a bodega respecto a lo reportado devuelto en ruta.',
+        manualOrigin: 'Digitación directa en celda al recibir y pesar el camión en patio.',
+        digitalOrigin: 'Cruce entre lo reportado por conductor/SAC y recepción física en patio.',
+        useCases: 'En ruta reportaron 5 kg devueltos pero al recibir el camión solo llegaron 3 kg (faltan 2 kg).',
+        massBalanceEffect: 'RESTA (-) descontando la parte que no ingresó físicamente al Inventario Calculado.',
+        color: '#F87171'
+    },
+    P: {
+        letter: 'P',
+        title: 'Pesada (Merma)',
+        shortName: 'Pesada',
+        sign: '(-)',
+        block: 'DEVOLUCIONES & MERMAS (-)',
+        editMode: 'manual_inline',
+        effect: 'Excedente de báscula NO cobrado al cliente (asumido por FruFresco) o merma por calibración/humedad.',
+        manualOrigin: 'Digitación directa en celda según tolerancia de pesaje.',
+        digitalOrigin: 'Registro automático de sobrepesos no cobrables o ajuste de báscula.',
+        useCases: 'Se enviaron +0,2 kg de más en un pedido (por debajo del umbral de cobro) y se asumen como merma.',
+        massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado como pérdida por pesaje.',
+        color: '#FBBF24'
+    },
+    Q: {
+        letter: 'Q',
+        title: 'Desperdicio',
+        shortName: 'Desperdicio',
+        sign: '(-)',
+        block: 'DEVOLUCIONES & MERMAS (-)',
+        editMode: 'manual_inline',
+        effect: 'Producto dañado, sobremaduro o perdido durante almacenamiento y selección.',
+        manualOrigin: 'Planilla física de Desperdicio (escáner IA) o digitación directa en celda.',
+        digitalOrigin: 'Registro en terminal de bodega o calidad con evidencia fotográfica.',
+        useCases: '4 kg de tomate aplastado o podrido dados de baja con evidencia fotográfica.',
+        massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.',
+        color: '#F87171'
+    },
+    R: {
+        letter: 'R',
+        title: 'Basura / Descapote',
+        shortName: 'Basura',
+        sign: '(-)',
+        block: 'DEVOLUCIONES & MERMAS (-)',
+        editMode: 'manual_inline',
+        effect: 'Descarte orgánico no aprovechable (hojas externas, cáscaras, tallos).',
+        manualOrigin: 'Planilla física de Basura/Descapote (escáner IA) o digitación directa en celda.',
+        digitalOrigin: 'Registro en terminal de alistamiento o procesamiento.',
+        useCases: '6 kg de hojas externas de repollo o descapote de piña descartados en alistamiento.',
+        massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.',
+        color: '#FBBF24',
+        borderRight: '2px solid #334155'
+    },
+    S: {
+        letter: 'S',
+        title: 'Inventario Calculado',
+        shortName: 'Cálculo Final',
+        sign: '(=)',
+        block: 'CIERRE & BODEGA',
+        editMode: 'auto',
+        formula: 'Calculado = Inicial + Corrección + Compra Real - Venta Total + Escasos + Sin Enviar + Devoluciones - Falt. Dev. - Pesada - Desperdicio - Basura - Donaciones',
+        effect: 'Existencia teórica exacta que debería haber físicamente en bodega al cerrar el día.',
+        manualOrigin: 'Cálculo automático del sistema con todas las entradas y salidas registradas.',
+        digitalOrigin: 'Cálculo automático del sistema en tiempo real.',
+        useCases: 'Se compara directamente contra el Inventario en Bodega para detectar Faltantes o Sobrantes.',
+        massBalanceEffect: 'RESULTADO (=) teórico del balance de masas del día.',
+        color: '#5EEAD4'
+    },
+    T: {
+        letter: 'T',
+        title: 'Conteo Físico Bodega',
+        shortName: 'Conteo Físico',
+        sign: '(Físico)',
+        block: 'CIERRE & BODEGA',
+        editMode: 'manual_inline',
+        effect: 'Cantidad real pesada y contada físicamente en bodega al finalizar la jornada (debe excluir físicamente las devoluciones para evitar doble conteo).',
+        manualOrigin: 'Planilla física de Conteo en 6 Folios (escáner IA), Excel o digitación directa en celda.',
+        digitalOrigin: 'Toma física de inventario registrada desde dispositivo en bodega.',
+        useCases: 'Al cerrar turno, bodega pesa 102 kg reales en canastillas y lo registra aquí.',
+        massBalanceEffect: 'BASE FÍSICA que al sumarse con Devoluciones netas conforma el Inventario en Bodega.',
+        color: '#34D399',
+        borderRight: '2px solid #334155'
+    },
+    U: {
+        letter: 'U',
+        title: 'Inventario en Bodega',
+        shortName: 'Inv. Bodega',
+        sign: '(Fís. + Dev.)',
+        block: 'CIERRE & BODEGA',
+        editMode: 'auto',
+        formula: 'Inv. Bodega = Conteo Físico + Max(0, Devoluciones - Falt. Dev.)',
+        effect: 'Saldo físico total disponible en bodega (Conteo Físico + Devoluciones netas) que alimenta Compras y el Inventario Inicial de mañana.',
+        manualOrigin: 'Cálculo automático sumando Conteo Físico y Devoluciones netas.',
+        digitalOrigin: 'Cálculo automático en tiempo real para Compras y cierre oficial.',
+        useCases: 'Conteo físico de 102 kg + 0,76 kg devueltos de ruta = 102,76 kg disponibles en bodega para Compras.',
+        massBalanceEffect: 'RESULTADO (=) físico real de cierre heredado a Compras y al día siguiente.',
+        color: '#F8FAFC',
+        borderRight: '2px solid #334155'
+    },
+    V: {
+        letter: 'V',
+        title: 'Faltantes',
+        shortName: 'Faltantes',
+        sign: '(-)',
+        block: 'CONCILIACIÓN (-)',
+        editMode: 'auto',
+        formula: 'Faltantes = Max(0, Calculado - Inv. Bodega)  [solo si hay Conteo Físico; tol. 0,001]',
+        effect: 'Diferencia negativa: aparece automáticamente tras registrar el Conteo Físico cuando hay MENOS producto real en bodega del que calcula el sistema.',
+        manualOrigin: 'Cálculo automático al ingresar el Conteo Físico de cierre.',
+        digitalOrigin: 'Cálculo automático al registrar el Conteo Físico de cierre.',
+        useCases: 'El sistema calcula 20 kg pero Inv. Bodega es 17 kg → Faltante de 3 kg.',
+        massBalanceEffect: 'CONCILIACIÓN (-): alerta de pérdida o salida sin registrar (solo en fila Consolidada/Estándar).',
+        color: '#F87171'
+    },
+    W: {
+        letter: 'W',
+        title: 'Sobrantes',
+        shortName: 'Sobrantes',
+        sign: '(+)',
+        block: 'CONCILIACIÓN (+)',
+        editMode: 'auto',
+        formula: 'Sobrantes = Max(0, Inv. Bodega - Calculado)  [solo si hay Conteo Físico; tol. 0,001]',
+        effect: 'Diferencia positiva: aparece automáticamente tras registrar el Conteo Físico cuando hay MÁS producto real en bodega del que calcula el sistema.',
+        manualOrigin: 'Cálculo automático al ingresar el Conteo Físico de cierre.',
+        digitalOrigin: 'Cálculo automático al registrar el Conteo Físico de cierre.',
+        useCases: 'El sistema calcula 15 kg pero Inv. Bodega es 18 kg → Sobrante de 3 kg.',
+        massBalanceEffect: 'CONCILIACIÓN (+): alerta de entrada no registrada o pesaje a favor (solo en fila Consolidada/Estándar).',
+        color: '#34D399'
+    },
+    X: {
+        letter: 'X',
+        title: 'Donaciones / Banco Alimentos',
+        shortName: 'Donaciones',
+        sign: '(-)',
+        block: 'CONCILIACIÓN',
+        editMode: 'manual_inline',
+        effect: 'Mercancía retirada de bodega para donación autorizada o Banco de Alimentos.',
+        manualOrigin: 'Planilla física de Donaciones (escáner IA) o digitación directa en celda.',
+        digitalOrigin: 'Registro autorizado de salida por donación desde bodega.',
+        useCases: '12 kg de fruta madura entregados al Banco de Alimentos con soporte.',
+        massBalanceEffect: 'RESTA (-) reduciendo el Inventario Calculado.',
+        color: '#F472B6'
+    }
 };
 
 export const matchNumericFilter = (val: number | null | undefined, filterStr: string): boolean => {
@@ -558,6 +896,7 @@ export default function InventoryDailyBalanceTab({
     const handleResizeStart = useCallback((e: React.MouseEvent, colKey: string) => {
         e.preventDefault();
         e.stopPropagation();
+        closeInventoryHeaderTooltips();
         const startWidth = columnWidths[colKey] || 95;
         const startX = e.clientX;
         resizingRef.current = { colKey, startX, startWidth };
@@ -6206,20 +6545,18 @@ interface CommittedSaleData {
                                     const hasRightBorder = colKey === 'G' || colKey === 'I' || colKey === 'J' || colKey === 'N' || colKey === 'R' || colKey === 'U' || colKey === 'W';
                                     const colWidth = getColWidth(colKey);
 
-                                    // Tooltip estructurado de 5 campos sin letras residuales de Excel (Escenario 629)
-                                    const tooltipText = meta
-                                        ? `${meta.title} ${meta.sign}  [${meta.block}]\n• Qué hace: ${meta.effect}\n• Caso de uso: ${meta.useCases}\n• Efecto en balance de masas: ${meta.massBalanceEffect}${meta.formula ? `\n• Fórmula: ${meta.formula}` : ''}\n\n(Arrastra para reordenar • Ajusta el ancho en el borde derecho)`
-                                        : 'Columna de Balance Diario';
-
                                     return (
                                         <th
                                             key={`header-${colKey}`}
                                             draggable
-                                            onDragStart={(e) => handleDragStart(e, colKey)}
+                                            onDragStart={(e) => {
+                                                closeInventoryHeaderTooltips();
+                                                handleDragStart(e, colKey);
+                                            }}
                                             onDragOver={(e) => handleDragOver(e, colKey)}
                                             onDrop={(e) => handleDrop(e, colKey)}
                                             onDragEnd={handleDragEnd}
-                                            title={tooltipText}
+                                            aria-label={meta ? `${meta.title} ${meta.sign}` : 'Columna de Balance Diario'}
                                             style={{
                                                 height: '32px',
                                                 boxSizing: 'border-box',
@@ -6271,9 +6608,17 @@ interface CommittedSaleData {
                                                         <Trash2 size={10} strokeWidth={2.4} />
                                                     </button>
                                                 )}
-                                                <span style={{ fontSize: '0.69rem', fontWeight: '800', letterSpacing: '0.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                                    {meta?.shortName || meta?.title || colKey}
-                                                </span>
+                                                {meta ? (
+                                                    <InventoryHeaderTooltip meta={meta}>
+                                                        <span style={{ fontSize: '0.69rem', fontWeight: '800', letterSpacing: '0.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                            {meta.shortName || meta.title || colKey}
+                                                        </span>
+                                                    </InventoryHeaderTooltip>
+                                                ) : (
+                                                    <span style={{ fontSize: '0.69rem', fontWeight: '800', letterSpacing: '0.02em', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                        {colKey}
+                                                    </span>
+                                                )}
                                                 {(physicalDocsByCol[colKey]?.length || 0) > 0 && (() => {
                                                     const colDocs = physicalDocsByCol[colKey];
                                                     const tooltipDocs = colDocs
