@@ -2396,7 +2396,7 @@ export default function InventoryAdminPage() {
                         <TabButton 
                             active={activeTab === 'daily_balance'} 
                             onClick={() => setActiveTab('daily_balance')} 
-                            label="Balance Diario (24 Col)" 
+                            label="Balance Diario" 
                             icon={<FileSpreadsheet size={15} strokeWidth={2} />} 
                         />
                         <TabButton 

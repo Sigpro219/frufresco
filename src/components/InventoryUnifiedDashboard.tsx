@@ -1788,7 +1788,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 </span>
                                 <div style={{ marginTop: '3px' }}>
                                     <span style={{ fontWeight: '800', color: '#475569', backgroundColor: '#F1F5F9', padding: '1px 5px', borderRadius: THEME.radius.sm, fontSize: '0.62rem', display: 'inline-flex', alignItems: 'center', gap: '2px', whiteSpace: 'nowrap', fontFamily: THEME.typography.fontFamilySecondary }}>
-                                        D + P + F
+                                        Desp. + Pesada + Falt.
                                     </span>
                                 </div>
                             </div>
@@ -1843,7 +1843,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem' }}>
                     <div>
                         <h3 style={{ margin: 0, fontSize: '1rem', fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '7px', fontFamily: THEME.typography.fontFamilyMain }}>
-                            <ShieldCheck size={18} color={THEME.colors.primary} /> Conciliación Diaria & Auditoría de Piso (Cols N, V, W)
+                            <ShieldCheck size={18} color={THEME.colors.primary} /> Conciliación Diaria & Auditoría de Piso
                         </h3>
                         <p style={{ margin: '0.15rem 0 0 0', fontSize: '0.74rem', color: THEME.colors.textSecondary, fontFamily: THEME.typography.fontFamilySecondary }}>
                             Métricas físicas de la Sábana Oficial migradas para control directivo ({timeRange === 'today' ? 'Hoy' : timeRange}).
@@ -1868,7 +1868,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                     }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ fontSize: '0.68rem', fontWeight: '800', textTransform: 'uppercase', color: '#B91C1C', letterSpacing: '0.04em', fontFamily: THEME.typography.fontFamilyMain }}>
-                                Faltantes Físicos (Col V)
+                                Faltantes Físicos
                             </span>
                             <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: '#FEE2E2', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <AlertTriangle size={13} color="#B91C1C" />
@@ -1899,7 +1899,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                     }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ fontSize: '0.68rem', fontWeight: '800', textTransform: 'uppercase', color: '#15803D', letterSpacing: '0.04em', fontFamily: THEME.typography.fontFamilyMain }}>
-                                Sobrantes Físicos (Col W)
+                                Sobrantes Físicos
                             </span>
                             <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: '#DCFCE7', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
                                 <CheckCircle2 size={13} color="#15803D" />
@@ -1918,13 +1918,13 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                         </div>
                     </div>
 
-                    {/* VENTAS NÓMINA COL N */}
+                    {/* VENTAS NÓMINA */}
                     <button
                         type="button"
                         onClick={() => setIsPayrollReportOpen(true)}
                         style={{
                             backgroundColor: '#EFF6FF',
-                            border: '1px solid #BFDBFE',
+                            border: '1.5px solid #93C5FD',
                             borderRadius: THEME.radius.md,
                             padding: '0.85rem 1rem',
                             display: 'flex',
@@ -1932,16 +1932,37 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                             justifyContent: 'space-between',
                             textAlign: 'left',
                             cursor: 'pointer',
-                            width: '100%'
+                            width: '100%',
+                            transition: 'border-color 0.15s ease, box-shadow 0.15s ease'
+                        }}
+                        onMouseEnter={e => {
+                            e.currentTarget.style.borderColor = '#2563EB';
+                            e.currentTarget.style.boxShadow = '0 4px 12px rgba(37, 99, 235, 0.15)';
+                        }}
+                        onMouseLeave={e => {
+                            e.currentTarget.style.borderColor = '#93C5FD';
+                            e.currentTarget.style.boxShadow = 'none';
                         }}
                     >
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', gap: '6px' }}>
                             <span style={{ fontSize: '0.68rem', fontWeight: '800', textTransform: 'uppercase', color: '#1D4ED8', letterSpacing: '0.04em', fontFamily: THEME.typography.fontFamilyMain }}>
-                                Ventas a Nómina (Col N)
+                                Ventas a Nómina
                             </span>
-                            <div style={{ width: '24px', height: '24px', borderRadius: '6px', backgroundColor: '#DBEAFE', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                <User size={13} color="#1D4ED8" />
-                            </div>
+                            <span style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '2px 7px',
+                                borderRadius: '999px',
+                                backgroundColor: '#DBEAFE',
+                                color: '#1D4ED8',
+                                fontSize: '0.65rem',
+                                fontWeight: '800',
+                                fontFamily: THEME.typography.fontFamilySecondary,
+                                whiteSpace: 'nowrap'
+                            }}>
+                                <FileSpreadsheet size={11} color="#1D4ED8" /> Tabla + Excel
+                            </span>
                         </div>
                         <div style={{ margin: '0.35rem 0' }}>
                             <div style={{ fontSize: '1.4rem', fontWeight: '900', color: '#1E40AF', letterSpacing: '-0.02em', fontVariantNumeric: 'tabular-nums', fontFamily: THEME.typography.fontFamilyMain }}>
@@ -1951,9 +1972,24 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 Volumen: <strong>{formatNumber(floorConciliation.payrollKg, 1)} Kg</strong> · {payrollByEmployee.length} colaborador(es)
                             </div>
                         </div>
-                        <div style={{ paddingTop: '0.4rem', borderTop: '1px solid #93C5FD', fontSize: '0.68rem', color: '#1E40AF', fontWeight: '800', fontFamily: THEME.typography.fontFamilySecondary, display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-                            <span>Ver reporte y descargar Excel</span>
-                            <ChevronRight size={14} color="#1D4ED8" />
+                        <div style={{
+                            marginTop: '0.25rem',
+                            padding: '0.42rem 0.7rem',
+                            borderRadius: '8px',
+                            backgroundColor: '#1D4ED8',
+                            color: '#FFFFFF',
+                            fontSize: '0.7rem',
+                            fontWeight: '800',
+                            fontFamily: THEME.typography.fontFamilySecondary,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            width: '100%'
+                        }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                                <FileSpreadsheet size={13} color="#FFFFFF" /> Abrir Reporte y Excel
+                            </span>
+                            <ChevronRight size={14} color="#FFFFFF" />
                         </div>
                     </button>
                 </div>
@@ -2055,12 +2091,12 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.15rem' }}>
                             <div>
                                 <h2 style={{ margin: 0, fontSize: '1.15rem', fontWeight: '800', color: THEME.colors.textMain, display: 'flex', alignItems: 'center', gap: '8px', fontFamily: THEME.typography.fontFamilyMain }}>
-                                    <BarChart3 size={20} color={THEME.colors.primary} /> {paretoMode === 'total_leakage' ? 'Pareto Top 5: Fuga Financiera ($)' : 'Pareto Top 5: Sobrepeso Pesada (M vs P)'}
+                                    <BarChart3 size={20} color={THEME.colors.primary} /> {paretoMode === 'total_leakage' ? 'Pareto Top 5: Fuga Financiera ($)' : 'Pareto Top 5: Sobrepeso Pesada'}
                                 </h2>
                                 <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: THEME.colors.textSecondary, fontFamily: THEME.typography.fontFamilySecondary }}>
                                     {paretoMode === 'total_leakage'
                                         ? 'Los 5 productos con mayor impacto acumulado de merma, pesada y faltante.'
-                                        : 'Desviación en pesada (picked - quantity): Facturado Col M, Asumido Col P y Devuelto Col O.'}
+                                        : 'Desviación en pesada (alistado - pedido): Facturado, Asumido y Devuelto.'}
                                 </p>
                             </div>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -2099,7 +2135,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                             boxShadow: paretoMode === 'overweight_mp' ? '0 1px 2px rgba(0,0,0,0.08)' : 'none'
                                         }}
                                     >
-                                        Sobrepeso Pesada (M vs P)
+                                        Sobrepeso Pesada
                                     </button>
                                 </div>
                                 <span style={{ fontSize: '0.7rem', fontWeight: '800', color: '#334155', backgroundColor: '#F1F5F9', border: '1px solid #E2E8F0', padding: '3px 8px', borderRadius: THEME.radius.sm, fontFamily: THEME.typography.fontFamilySecondary }}>
@@ -2182,7 +2218,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 fontFamily: THEME.typography.fontFamilySecondary
                             }}>
                                 <CheckCircle2 size={16} color={THEME.colors.primary} />
-                                <span>No se registraron desviaciones de sobrepeso (M vs P) en el período seleccionado.</span>
+                                <span>No se registraron desviaciones de sobrepeso en el período seleccionado.</span>
                             </div>
                         ) : (
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
@@ -2228,18 +2264,18 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                                 </div>
                                             </div>
                                             <div style={{ height: '6px', backgroundColor: '#F1F5F9', borderRadius: '3px', overflow: 'hidden', display: 'flex' }}>
-                                                <div style={{ height: '100%', width: `${mSharePct}%`, backgroundColor: '#059669' }} title="Facturado Col M"></div>
-                                                <div style={{ height: '100%', width: `${pSharePct}%`, backgroundColor: '#D97706' }} title="Asumido Col P"></div>
+                                                <div style={{ height: '100%', width: `${mSharePct}%`, backgroundColor: '#059669' }} title="Facturado"></div>
+                                                <div style={{ height: '100%', width: `${pSharePct}%`, backgroundColor: '#D97706' }} title="Asumido"></div>
                                             </div>
                                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', fontSize: '0.7rem', color: THEME.colors.textSecondary, fontVariantNumeric: 'tabular-nums', fontFamily: THEME.typography.fontFamilySecondary }}>
                                                 <span>
-                                                    <strong style={{ color: '#059669' }}>Facturado Col M:</strong> {formatNumber(item.colMKg, 2)} kg · {formatMoney(item.colMCop)}
+                                                    <strong style={{ color: '#059669' }}>Facturado:</strong> {formatNumber(item.colMKg, 2)} kg · {formatMoney(item.colMCop)}
                                                 </span>
                                                 <span>
-                                                    <strong style={{ color: '#D97706' }}>Asumido Col P:</strong> {formatNumber(item.colPKg, 2)} kg · {formatMoney(item.colPCop)}
+                                                    <strong style={{ color: '#D97706' }}>Asumido:</strong> {formatNumber(item.colPKg, 2)} kg · {formatMoney(item.colPCop)}
                                                 </span>
                                                 <span>
-                                                    <strong style={{ color: '#475569' }}>Devuelto Col O:</strong> {formatNumber(item.colOKg, 2)} kg · {formatMoney(item.colOCop)}
+                                                    <strong style={{ color: '#475569' }}>Devuelto:</strong> {formatNumber(item.colOKg, 2)} kg · {formatMoney(item.colOCop)}
                                                 </span>
                                             </div>
                                         </div>
@@ -2677,7 +2713,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                 </th>
                                 <th
                                     onClick={() => handleToggleShrinkageSort('purchased')}
-                                    onMouseEnter={() => setActiveShrinkageTooltip('KG COMPRADOS (ENTRADAS): Total de kilos recepcionados desde compra en Corabastos / proveedores (Col G de Sábana Oficial) durante el periodo seleccionado. Clic para ordenar.')}
+                                    onMouseEnter={() => setActiveShrinkageTooltip('KG COMPRADOS (ENTRADAS): Total de kilos recepcionados desde compra en Corabastos / proveedores (Entradas de Sábana Oficial) durante el periodo seleccionado. Clic para ordenar.')}
                                     onMouseLeave={() => setActiveShrinkageTooltip(null)}
                                     title="Ordenar por Kilos Comprados"
                                     style={{
@@ -2758,7 +2794,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
 
                                 <th
                                     onClick={() => handleToggleShrinkageSort('waste')}
-                                    onMouseEnter={() => setActiveShrinkageTooltip('MERMA DESAGREGADA (P+Q+R): Suma física en Kg de Pesada (Col P) + Desperdicio (Col Q) + Basura (Col R) + Faltantes en el periodo. Clic para ordenar.')}
+                                    onMouseEnter={() => setActiveShrinkageTooltip('MERMA DESAGREGADA: Suma física en Kg de Pesada + Desperdicio + Basura + Faltantes en el periodo. Clic para ordenar.')}
                                     onMouseLeave={() => setActiveShrinkageTooltip(null)}
                                     title="Ordenar por Kilos de Merma"
                                     style={{
@@ -3048,7 +3084,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                             {/* MERMA TOTAL DESAGREGADA (P+Q+R) */}
                                             <td
                                                 style={{ padding: '0.55rem 0.65rem', textAlign: 'right', borderLeft: '1px solid #E2E8F0', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}
-                                                title={`Desglose Merma: Pesada (Col P): ${formatNumber(row.activeTotal.wasteWeighingKg, 1)} kg | Desperdicio (Col Q): ${formatNumber(row.activeTotal.wasteDamageKg, 1)} kg | Basura (Col R): ${formatNumber(row.activeTotal.wasteCleaningKg, 1)} kg | Ajustes/Faltantes: ${formatNumber(row.activeTotal.wasteAdjustKg, 1)} kg`}
+                                                title={`Desglose Merma: Pesada: ${formatNumber(row.activeTotal.wasteWeighingKg, 1)} kg | Desperdicio: ${formatNumber(row.activeTotal.wasteDamageKg, 1)} kg | Basura: ${formatNumber(row.activeTotal.wasteCleaningKg, 1)} kg | Ajustes/Faltantes: ${formatNumber(row.activeTotal.wasteAdjustKg, 1)} kg`}
                                             >
                                                 <div style={{ fontWeight: 800, color: row.activeTotal.totalWasteKg > 0 ? '#B45309' : '#94A3B8' }}>
                                                     {row.activeTotal.totalWasteKg > 0 ? `-${formatNumber(row.activeTotal.totalWasteKg, 1)} kg` : '0 kg'}
@@ -3650,7 +3686,7 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                                     </div>
                                     <div>
                                         <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: '900', color: '#0F172A' }}>
-                                            Reporte de Descuentos a Nómina (Col N)
+                                            Reporte de Descuentos a Nómina
                                         </h3>
                                         <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569', fontWeight: '600' }}>
                                             Período: {timeRange} · {payrollByEmployee.length} colaborador(es) · Total: {formatMoney(floorConciliation.payrollCost)} COP

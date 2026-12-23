@@ -24189,3 +24189,16 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3:** `POST /api/orders/update` auto-promueve `PENDING_RELEASE_STATUSES -> para_compra` y sella `promoted_to_purchase_at` cuando `delivery_date` cambia a `<= todayBogota` o a fecha con `operational_launch_cutoff`.
   - **GC-4:** `aggregateDailyOrderSales` clasifica en `postCutoffSales` (`Vta. Adicional`) un pedido creado antes de `launchCutoffIso` pero con `promoted_to_purchase_at > launchCutoffIso` (y sin `launch_operation` snapshot), con test unitario en `tests/`.
   - **GC-5:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+
+---
+
+### Escenario 666 — Erradicación Total de Letras Excel en Dashboard Directivo y CTA Explícito de Reporte de Nómina
+- **Estado:** 🟢 IMPLEMENTADO
+- **Contexto / Origen (Gemba):** Revisión visual del Dashboard Directivo (`InventoryUnifiedDashboard.tsx` y `admin/commercial/inventory/page.tsx`) el `22/12/2026`: aún aparecían referencias heredadas de Excel (`(24 Col)`, `D + P + F`, `(Cols N, V, W)`, `(Col V)`, `(Col W)`, `(Col N)`, `(M vs P)`, `Col M/P/O/G/Q/R`) y la tarjeta azul de `Ventas a Nómina` no comunicaba visualmente con suficiente claridad que al hacer clic abre el modal con las tablas y la descarga a Excel.
+- **Reglas de Negocio y Contratos:**
+  1. Cero letras de columnas Excel en etiquetas, badges, títulos, subtítulos, tooltips y modales visibles de `InventoryUnifiedDashboard.tsx` y `src/app/admin/commercial/inventory/page.tsx` (pestaña `Balance Diario`).
+  2. La tarjeta interactiva `Ventas a Nómina` en `InventoryUnifiedDashboard.tsx` muestra badge superior `Tabla + Excel` y botón CTA sólido azul `Abrir Reporte y Excel` con estado hover.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Búsqueda de `Col [A-Z]|Cols |M vs P|D \+ P \+ F|\(24 Col\)` en textos visibles de UI devuelve `0` coincidencias.
+  - **GC-2:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` y `node scripts/bdd-guard.mjs` (`EXIT 0`).
