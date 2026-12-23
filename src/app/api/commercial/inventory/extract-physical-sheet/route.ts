@@ -5,7 +5,7 @@ import { createAdminClient } from '@/lib/supabase';
 import { fetchGeminiExtraction } from '@/lib/orders/order-parser-engine';
 import { getGeminiApiKey } from '@/lib/ai/aiModelConfig';
 import { getBogotaDateString } from '@/lib/dateUtils';
-import { PhysicalSheetType, RawExtractedSheetRow, parseGeminiSheetResponse } from '@/lib/inventory/physical-sheet-parser';
+import { PhysicalSheetType, RawExtractedSheetRow, hasPositiveQty, parseGeminiSheetResponse } from '@/lib/inventory/physical-sheet-parser';
 
 const SheetTypeSchema = z.enum(['entrada', 'inv_manual', 'desperdicio', 'pedidos_desperdicio', 'donaciones', 'sobrepeso']);
 
@@ -17,6 +17,7 @@ function logAndBuildResult(
   fileName: string;
   sheetTitleDetected?: string;
   dateDetected?: string;
+  totalRowsSeen?: number;
   items: RawExtractedSheetRow[];
   modelUsed?: string;
   warning?: string;
@@ -29,21 +30,35 @@ function logAndBuildResult(
   const finishReason = typeof metaObj?._finishReason === 'string' ? metaObj._finishReason : undefined;
 
   const parsed = parseGeminiSheetResponse(rawResponse);
+  const nonZeroItems = parsed.items.filter(hasPositiveQty);
+  const isLegitimateBlankPage =
+    nonZeroItems.length === 0 &&
+    typeof parsed.totalRowsSeen === 'number' &&
+    parsed.totalRowsSeen > 0 &&
+    finishReason !== 'MAX_TOKENS' &&
+    !parsed.shapeIssue &&
+    parsed.droppedRows === 0;
+
   let warning: string | undefined;
   if (finishReason === 'MAX_TOKENS') {
     warning = 'truncated';
-  } else if (parsed.items.length === 0) {
-    warning = parsed.shapeIssue || 'empty_items';
+  } else if (isLegitimateBlankPage) {
+    warning = undefined;
+  } else if (nonZeroItems.length === 0) {
+    warning = parsed.shapeIssue || (parsed.droppedRows > 0 ? `dropped_${parsed.droppedRows}_rows` : 'empty_items');
   } else if (parsed.droppedRows > 0) {
     warning = `dropped_${parsed.droppedRows}_rows`;
   }
 
-  if (parsed.items.length === 0 || parsed.droppedRows > 0 || parsed.shapeIssue || finishReason === 'MAX_TOKENS') {
+  if (nonZeroItems.length === 0 || parsed.droppedRows > 0 || parsed.shapeIssue || finishReason === 'MAX_TOKENS') {
     console.warn('[ExtractPhysicalSheet]', {
       fileName,
       modelUsed,
       finishReason,
-      itemsCount: parsed.items.length,
+      totalRowsSeen: parsed.totalRowsSeen,
+      rawItemsCount: parsed.items.length,
+      itemsCount: nonZeroItems.length,
+      isLegitimateBlankPage,
       droppedRows: parsed.droppedRows,
       shapeIssue: parsed.shapeIssue,
       rootKeys: respObj ? Object.keys(respObj).filter(k => !k.startsWith('_')) : Array.isArray(rawResponse) ? ['array'] : [typeof rawResponse],
@@ -54,7 +69,8 @@ function logAndBuildResult(
     fileName,
     sheetTitleDetected: parsed.sheetTitleDetected || fileName,
     dateDetected: parsed.dateDetected || balanceDate,
-    items: parsed.items,
+    ...(typeof parsed.totalRowsSeen === 'number' ? { totalRowsSeen: parsed.totalRowsSeen } : {}),
+    items: nonZeroItems,
     ...(modelUsed ? { modelUsed } : {}),
     ...(warning ? { warning } : {}),
   };
@@ -73,7 +89,7 @@ function buildPromptForSheetType(sheetType: PhysicalSheetType, balanceDate: stri
            * PROHIBIDO hacer recálculos o multiplicaciones por bultos, canastillas, arrobas o docenas. Lee el número exacto escrito en la columna "KG".
            * Si hay una suma explícita escrita con signo "+" (ej. "10 + 5" o "408 + 70"), suma los números en "quantityKg" (15 o 478) y conserva la expresión en "rawQuantityText".
          - Captura también el Precio pagado si aparece ("unitCostPaid") y el Nombre del Proveedor ("supplierName") desde "Nombre Proveedor".
-         - Si un producto tiene una línea horizontal atravesada ("—", "-", raya) o no tiene valor en la casilla "KG", asígnale quantityKg: 0 y rawQuantityText: "0".`
+         - Si un producto tiene una línea horizontal atravesada ("—", "-", raya), cero ("0") o no tiene valor en la casilla "KG", OMÍTELO del arreglo "items" (solo cuéntalo en "totalRowsSeen").`
       : sheetType === 'inv_manual'
       ? `PLANILLA DE CONTEO FÍSICO DE BODEGA EN DOS BLOQUES PARALELOS ("Inventario de bodega - fin de turno" -> Columna T):
          - Es un formato impreso de DOS TABLAS lado a lado por página, cada una con 4 columnas: "N°" | "ID" | "Producto" | "KG" (diligenciada a mano al cierre del turno).
@@ -81,27 +97,27 @@ function buildPromptForSheetType(sheetType: PhysicalSheetType, balanceDate: stri
          - La columna "N°" (1, 2, 3...) es SOLO el consecutivo marginal de fila: IGNÓRALO.
          - La columna "ID" contiene el código contable exacto (accountingId, ej. "106", "1582"). Extráelo SIEMPRE en el campo "accountingId" (solo dígitos).
          - La columna "Producto" contiene el nombre limpio del producto ("rawProductName"). Si es un formato antiguo sin columna "ID" separada y trae "#ID" dentro del texto, extráelo igual en "accountingId" y limpia "rawProductName".
-         - Si la casilla "KG" tiene una línea horizontal atravesada ("—", "-", raya) o está en blanco / sin valor escrito, asigna obligatoriamente quantityKg: 0 y rawQuantityText: "0".
+         - Si la casilla "KG" tiene una línea horizontal atravesada ("—", "-", raya), cero ("0") o está en blanco / sin valor escrito, OMITE ese renglón del arreglo "items" (solo cuéntalo en "totalRowsSeen").
          - Si una celda tiene una suma escrita a mano (ej. "408 + 70"), suma los valores (478) en "quantityKg" y guarda la expresión original en "rawQuantityText".`
       : sheetType === 'pedidos_desperdicio'
       ? `FORMATO BICOLUMNA DE PRODUCTOS SUSCEPTIBLES A DESPERDICIO DEL PEDIDO ("FORMATO DE DESPERDICIO Y MERMA" -> Columnas Q y R):
          - Es el formato impreso desde el Módulo de Pedidos con los productos susceptibles a desperdicio y DOS columnas manuscritas:
            1. Columna "DESPERDICIO" -> devuélvela en el campo "wasteQtyKg" (alimenta Columna Q).
            2. Columna "BASURA" / "BASURA-MERMA" -> devuélvela en el campo "garbageQtyKg" (alimenta Columna R).
-         - Si tiene raya atravesada ("—") o no hay valor, toma la cantidad como 0.`
+         - Si AMBAS columnas tienen raya atravesada ("—"), cero o están vacías, OMITE el renglón de "items" (solo cuéntalo en "totalRowsSeen"). Si al menos una es > 0, inclúyelo.`
       : sheetType === 'donaciones'
       ? `PLANTILLA FÍSICA DE DONACIONES / BANCO DE ALIMENTOS (Autorizada por Supervisor de Planta -> Columna X):
          - Es un acta o plantilla de donación de alimentos autorizada por el Supervisor de Planta.
-         - Extrae cada producto donado ("rawProductName") y su cantidad exacta en Kg o Unidades ("quantityKg"). Si tiene raya atravesada o sin valor, tómalo como 0.`
+         - Extrae cada producto donado ("rawProductName") con cantidad exacta mayor a 0 en Kg o Unidades ("quantityKg"). Si tiene raya atravesada, cero o sin valor, OMÍTELO de "items" (cuéntalo en "totalRowsSeen").`
       : sheetType === 'sobrepeso'
       ? `PLANILLA O REMISIÓN FÍSICA DE PESO ADICIONAL EN ENVÍO / SOBREPESOS (Ajuste de despacho -> Peso Adic. Envío):
          - Es una planilla física, remisión anotada a mano, Excel o listado de WhatsApp con los kilos o unidades adicionales despachados por ajuste de peso en empaque/envío (ej. pidieron 50 kg y salieron 52 kg -> sobrepeso = 2 kg).
-         - Extrae cada producto ("rawProductName"), su código contable exacto si aparece ("accountingId", solo dígitos, ignorando consecutivos de fila) y la cantidad exacta de sobrepeso en "quantityKg".
+         - Extrae cada producto ("rawProductName"), su código contable exacto si aparece ("accountingId", solo dígitos, ignorando consecutivos de fila) y la cantidad exacta de sobrepeso > 0 en "quantityKg".
          - Si hay una suma escrita con "+" (ej. "2 + 1.5"), suma los números en "quantityKg" (3.5) y guarda el texto original en "rawQuantityText".
-         - Si un renglón tiene raya atravesada ("—", "-") o está vacío, asigna quantityKg: 0 y rawQuantityText: "0".`
+         - Si un renglón tiene raya atravesada ("—", "-"), cero o está vacío, OMÍTELO de "items" (cuéntalo en "totalRowsSeen").`
       : `FORMATO FÍSICO DE DESPERDICIO Y DESCAPOTE ("FORMATO DESPERDICIO" -> Columnas Q y R):
-         - Extrae cada fila. Si tiene raya atravesada ("—") o sin valor, toma quantityKg: 0.
-         - Si el documento tiene 2 columnas separadas para "DESPERDICIO" y "BASURA / MERMA", llena "wasteQtyKg" y "garbageQtyKg".
+         - Extrae únicamente filas con cantidad mayor a 0. Si tiene raya atravesada ("—"), cero o sin valor en todas sus columnas de cantidad, OMÍTELA de "items" (cuéntala en "totalRowsSeen").
+         - Si el documento tiene 2 columnas separadas para "DESPERDICIO" y "BASURA / MERMA", llena "wasteQtyKg" y "garbageQtyKg" (incluye la fila si al menos una es > 0).
          - Si es una sola columna de cantidad, llena "quantityKg" y clasifica en "wasteTypeHint": "cleaning" si es cáscara/descapote/rama/hoja/tallo, o "damage" si es avería/desperdicio.`;
 
   return `
@@ -113,17 +129,18 @@ ${typeDescription}
 
 REGLAS ESTRICTAS DE EXTRACCIÓN:
 1. Devuelve ÚNICAMENTE un objeto JSON válido, sin bloques markdown adicionales ni comentarios.
-2. REGLA DE LÍNEA ATRAVESADA O SIN VALOR = CERO (0): Cuando un renglón tenga una línea horizontal atravesada ("—", "-", raya) o su casilla de cantidad esté vacía / sin valor, regístralo SIEMPRE como cero: "quantityKg": 0 y "rawQuantityText": "0". JAMÁS interpretes una raya horizontal como el número 1 o 11.
+2. REGLA ONLY-NONZERO (CERO RENGLONES VACÍOS O RAYAS): Incluye en "items" ÚNICAMENTE los renglones que tengan una cantidad manuscrita o impresa MAYOR A 0 (en "quantityKg", "wasteQtyKg" o "garbageQtyKg"). OMITE por completo los renglones en blanco, con cero ("0") o con línea horizontal atravesada ("—", "-", raya). JAMÁS interpretes una raya horizontal como el número 1 o 11.
 3. En números con coma o punto decimal (ej. "9,9", "8,50" o "184,7"), conviértelos siempre a número flotante estándar con punto (9.9, 8.5, 184.7).
 4. En cantidades de peso, la letra "K" significa Kilogramos (NO significa mil): "170K" = 170, "55K" = 55.
 5. PROHIBIDO hacer recálculos mayoristas: respeta el valor numérico directo escrito en la columna KG (no dupliques un mismo renglón si tiene una nota lateral; toma el valor de la columna KG).
 6. Remueve el número de orden inicial y el badge "#ID" del nombre del producto (ej. "1. #106 Cebolla cabezona blanca" -> rawProductName: "Cebolla cabezona blanca", accountingId: "106"). Nunca confundas el consecutivo de fila (1, 2, 3...) con el accountingId (#ID).
-7. EXHAUSTIVIDAD OBLIGATORIA: Procesa TODAS las páginas y TODOS los renglones de principio a fin sin omitir filas ni cortar la tabla antes del final.
+7. COBERTURA TOTAL Y CONTEO: Inspecciona TODOS los bloques/columnas (izquierdo y derecho si es bicolumna) y reporta en "totalRowsSeen" el número entero aproximado de renglones impresos de producto que observaste en la hoja (incluyendo los vacíos), aunque "items" quede vacío ([]). Si la hoja realmente no tiene ninguna cantidad escrita > 0, devuelve "items": [] y el entero correcto en "totalRowsSeen".
 
 ESTRUCTURA JSON EXACTA REQUERIDA (Omite campos que sean null para máxima velocidad):
 {
   "sheetTitleDetected": "Título leído",
   "dateDetected": "YYYY-MM-DD",
+  "totalRowsSeen": 120,
   "items": [
     {
       "accountingId": "106",
@@ -142,6 +159,7 @@ const PHYSICAL_SHEET_RESPONSE_SCHEMA: Record<string, unknown> = {
   properties: {
     sheetTitleDetected: { type: 'STRING', nullable: true },
     dateDetected: { type: 'STRING', nullable: true },
+    totalRowsSeen: { type: 'INTEGER', nullable: true },
     items: {
       type: 'ARRAY',
       items: {
@@ -189,6 +207,7 @@ async function extractSheetWithRetry(
 ): Promise<ExtractedSheetFileResult> {
   let built: ExtractedSheetFileResult | null = null;
   let firstFailedWithSchemaError = false;
+  let firstFailedWithRateLimit = false;
 
   try {
     const rawResponse = await fetchGeminiExtraction(apiKey, prompt, base64Data, mimeType, ATTEMPT_TIMEOUT_MS, {
@@ -196,7 +215,12 @@ async function extractSheetWithRetry(
       deadlineMs,
     });
     built = logAndBuildResult(fileName, balanceDate, rawResponse);
-    if (built.items.length > 0) {
+    const isVerifiedBlankPage =
+      built.items.length === 0 &&
+      !built.warning &&
+      typeof built.totalRowsSeen === 'number' &&
+      built.totalRowsSeen > 0;
+    if (built.items.length > 0 || isVerifiedBlankPage) {
       return built;
     }
   } catch (firstErr: unknown) {
@@ -208,9 +232,11 @@ async function extractSheetWithRetry(
       (firstErr as { isSchemaError?: boolean })?.isSchemaError ||
       /responseSchema|response_schema|thinkingConfig|schema/i.test(errMsg)
     );
+    firstFailedWithRateLimit = /429|RESOURCE_EXHAUSTED|quota|rate limit/i.test(errMsg);
     console.warn('[ExtractPhysicalSheet] Primer intento falló, evaluando failover:', {
       fileName,
       firstFailedWithSchemaError,
+      firstFailedWithRateLimit,
       error: errMsg,
     });
   }
@@ -227,16 +253,22 @@ async function extractSheetWithRetry(
     };
   }
 
+  if (firstFailedWithRateLimit) {
+    const backoffMs = 1200 + Math.floor(Math.random() * 800);
+    await new Promise(resolve => setTimeout(resolve, backoffMs));
+  }
+
   console.warn('[ExtractPhysicalSheet] Reintentando página con modelo alterno:', {
     fileName,
     firstModel: built?.modelUsed,
     warning: built?.warning,
-    remainingMs,
+    remainingMs: deadlineMs - Date.now(),
     omitSchema: firstFailedWithSchemaError,
+    rateLimitBackoff: firstFailedWithRateLimit,
   });
 
   try {
-    const retryTimeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, Math.max(5000, remainingMs - 2000));
+    const retryTimeoutMs = Math.min(ATTEMPT_TIMEOUT_MS, Math.max(5000, deadlineMs - Date.now() - 2000));
     const retryRaw = await fetchGeminiExtraction(apiKey, prompt, base64Data, mimeType, retryTimeoutMs, {
       ...INVENTORY_OCR_OPTIONS,
       ...(firstFailedWithSchemaError ? { responseSchema: undefined } : {}),
@@ -244,13 +276,18 @@ async function extractSheetWithRetry(
       cascade: ['gemini-flash-latest', 'gemini-3.1-flash-lite'] as const,
     });
     const retryBuilt = logAndBuildResult(fileName, balanceDate, retryRaw);
-    if (retryBuilt.items.length > 0) {
+    const retryIsVerifiedBlank =
+      retryBuilt.items.length === 0 &&
+      !retryBuilt.warning &&
+      typeof retryBuilt.totalRowsSeen === 'number' &&
+      retryBuilt.totalRowsSeen > 0;
+    if (retryBuilt.items.length > 0 || retryIsVerifiedBlank) {
       return retryBuilt;
     }
     return built ?? retryBuilt;
   } catch (retryErr: unknown) {
     const retryMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
-    if ((retryErr as { isBadFile?: boolean })?.isBadFile) {
+    if ((retryErr as { isBadFile?: boolean })?.isBadFile || /has no pages|no pages|empty page|Archivo dañado/i.test(retryMsg)) {
       throw retryErr;
     }
     console.warn('[ExtractPhysicalSheet] Reintento falló:', { fileName, error: retryMsg });
@@ -421,7 +458,10 @@ export async function POST(req: Request) {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Error inesperado al extraer planilla física con IA';
+    const isBadFile =
+      Boolean((err as { isBadFile?: boolean })?.isBadFile) ||
+      /has no pages|no pages|empty page|Archivo dañado/i.test(message);
     console.error('[ExtractPhysicalSheet API Error]:', err);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json({ error: message }, { status: isBadFile ? 400 : 500 });
   }
 }

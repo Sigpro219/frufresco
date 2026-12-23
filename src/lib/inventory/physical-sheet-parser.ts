@@ -174,9 +174,31 @@ export function normalizeGeminiItems(rawItems: RawGeminiItemInput[]): RawExtract
 export interface ParsedGeminiSheetResponse {
   sheetTitleDetected?: string;
   dateDetected?: string;
+  totalRowsSeen?: number;
   items: RawExtractedSheetRow[];
   droppedRows: number;
   shapeIssue?: string;
+}
+
+export function hasPositiveQty(row: RawExtractedSheetRow): boolean {
+  return (
+    (Number(row.quantityKg) || 0) > 0 ||
+    (Number(row.wasteQtyKg) || 0) > 0 ||
+    (Number(row.garbageQtyKg) || 0) > 0
+  );
+}
+
+function parseOptionalTotalRowsSeen(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+    return Math.round(value);
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.round(parsed);
+    }
+  }
+  return undefined;
 }
 
 function extractContainerItems(obj: Record<string, unknown>): unknown[] | null {
@@ -199,6 +221,7 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
   let rawItemsList: unknown[] = [];
   let sheetTitleDetected: string | undefined;
   let dateDetected: string | undefined;
+  let totalRowsSeen: number | undefined;
   let shapeIssue: string | undefined;
 
   if (Array.isArray(rawResponse)) {
@@ -222,6 +245,10 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
             if (!dateDetected && typeof block.dateDetected === 'string' && block.dateDetected.trim()) {
               dateDetected = block.dateDetected.trim();
             }
+            const blockSeen = parseOptionalTotalRowsSeen(block.totalRowsSeen);
+            if (typeof blockSeen === 'number') {
+              totalRowsSeen = (totalRowsSeen ?? 0) + blockSeen;
+            }
             rawItemsList.push(...innerItems);
             continue;
           }
@@ -239,6 +266,7 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
     if (typeof obj.dateDetected === 'string' && obj.dateDetected.trim()) {
       dateDetected = obj.dateDetected.trim();
     }
+    totalRowsSeen = parseOptionalTotalRowsSeen(obj.totalRowsSeen);
     const containerItems = extractContainerItems(obj);
     if (containerItems !== null) {
       rawItemsList = containerItems;
@@ -270,6 +298,7 @@ export function parseGeminiSheetResponse(rawResponse: unknown): ParsedGeminiShee
   return {
     sheetTitleDetected,
     dateDetected,
+    ...(typeof totalRowsSeen === 'number' ? { totalRowsSeen } : {}),
     items: normalizedItems,
     droppedRows,
     ...(shapeIssue ? { shapeIssue } : {})

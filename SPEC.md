@@ -24202,3 +24202,43 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1:** Búsqueda de `Col [A-Z]|Cols |M vs P|D \+ P \+ F|\(24 Col\)` en textos visibles de UI devuelve `0` coincidencias.
   - **GC-2:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` y `node scripts/bdd-guard.mjs` (`EXIT 0`).
+
+
+---
+
+### Escenario 667 — OCR de Planillas Físicas `only-nonzero` + `totalRowsSeen` + Worker Pool 1 Pág/Request (Concurrencia 2)
+- **Estado:** 🟢 CERTIFICADO
+- **Contexto / Origen (Gemba):** Reporte de Yina (`22/12/2026`, `inv_manual` / Col T): con los modelos Gemini 3.x (ya no existe `gemini-2.5-flash`, responde HTTP 404), el prompt heredado que obligaba a transcribir **todos** los renglones en blanco (~85 % de las 110–143 filas por página) disparaba tokens de salida, latencia (`84.4s`–`151.2s` cerca del límite de `40s`/`100s`) y pérdida de atención con hojas/columnas omitidas (`88 de 500` o `103 de 719`). En benchmark real con el PDF de 11 páginas (`camscanner_22_12.pdf`), `gemini-3.5-flash` con extracción solo `qty > 0` respondió en `27.3s` con `111` ítems y `finishReason: STOP`.
+- **Enmiendas Contractuales Explícitas:**
+  - Enmienda `§8.8.12.3` (deja de exigir transcripción 1:1 de filas en cero/raya en la salida de IA).
+  - Enmienda `§8.8.12.2` y `Escenario 652` (renderizado PDF.js a `maxDim: 2200`, `JPEG 0.90` con escalera de compresión progresiva hasta `<= 3.2 MB`, `1 página/request`).
+  - Reemplaza la estrategia de lotes de 2 de `Escenario 662` por worker pool `1 página/request` con concurrencia `2`.
+- **Reglas de Negocio y Contratos:**
+  1. **Predicado `only-nonzero` en los 6 `sheetType` (`route.ts`):**
+     - El prompt instruye devolver **únicamente** renglones con cantidad positiva escrita (omitiendo blancos, rayas y ceros) en las 6 modalidades (`entrada`, `inv_manual`, `desperdicio`, `pedidos_desperdicio`, `donaciones`, `sobrepeso`) y Reglas 2 y 7; `PHYSICAL_SHEET_RESPONSE_SCHEMA` agrega `totalRowsSeen` (`INTEGER`, `nullable: true`).
+     - Predicado determinista en `src/lib/inventory/physical-sheet-parser.ts` (importado por `src/app/api/commercial/inventory/extract-physical-sheet/route.ts`): `hasPositiveQty(row) = (row.quantityKg > 0) || ((row.wasteQtyKg ?? 0) > 0) || ((row.garbageQtyKg ?? 0) > 0)`.
+     - **`parseGeminiSheetResponse` preserva ceros** (no rompe `tests/inventory/physicalSheetResponseParser660.test.ts` GC-2 ni `src/lib/inventory/__tests__/physical-sheet-parser.test.ts`); el filtrado `only-nonzero` se aplica exclusivamente en `route.ts`.
+     - **Compromiso operativo asumido:** en `inv_manual` y `entrada`, filas donde OPS tiene `> 0` y el papel tiene `0`/raya no aparecen en Staging (se corrigen con `+ Agregar Ítem Manual` si hiciera falta).
+  2. **Contrato tri-estado de `totalRowsSeen`:**
+     - `PHYSICAL_SHEET_RESPONSE_SCHEMA` incluye `totalRowsSeen: { type: 'INTEGER', nullable: true }`.
+     - `ParsedGeminiSheetResponse` expone `totalRowsSeen?: number` (entero `>= 0` normalizado; sumado si llegan múltiples bloques en array raíz; `undefined` si falta o en failover sin esquema).
+     - **Hoja en blanco legítima (sin reintento ni error):** solo cuando `items.length === 0 && typeof totalRowsSeen === 'number' && totalRowsSeen > 0 && finishReason !== 'MAX_TOKENS' && !parsed.shapeIssue && parsed.droppedRows === 0`.
+  3. **Resiliencia HTTP y backoff en `route.ts`:**
+     - `isBadFile` responde **HTTP `400`** (no `500`) para evitar reintentos inútiles.
+     - En `extractSheetWithRetry`, ante error `429` (`RESOURCE_EXHAUSTED`), esperar backoff breve (`1200ms–2000ms` con jitter) si queda presupuesto antes de intentar modelo alterno.
+  4. **Worker Pool Cliente (`src/components/PhysicalSheetIngestModal.tsx`):**
+     - `1 página por request`, concurrencia `2`, almacenamiento por índice fijo `resultsByPageIdx[i]` (reemplazo idempotente en reintento, prohibido `.push()` por llegada), progreso monotónico (`completadas / total`).
+     - Etiqueta de página determinista (`fileName`; incluye `Pág X de Y` en PDFs y `Archivo X de Y` en cargas múltiples).
+     - Error tipado (`status`, `retryable`): máx. `1` reintento individual con backoff + jitter **solo** en errores transitorios (`429`, `502`, `503`, `504`, timeout/red); `0` reintentos en `400`, `401`, `413`, `empty_file`, `isBadFile`.
+     - `AbortController` + `extractionRunIdRef` cancelan corridas obsoletas al desmontar, cerrar, reiniciar o cambiar `sheetType`.
+     - `rawText` aislado estrictamente al tab `aiInputTab === 'text'`.
+     - Escalera de compresión progresiva para `maxDim: 2200 / JPEG 0.90`: `2200` (`0.90 → 0.82 → 0.74`) → `1800` (`0.80`) → `1600` (`0.78`), deteniéndose en el primer blob `<= 3.2 MB`. Eliminado el fallback silencioso a `formData.append('file', singleHeavyFile)` si falla `uploadToSignedUrl` (error accionable en lugar de HTTP `413`).
+  5. **Warnings, contadores y `commitSummary`:**
+     - `ExtractPhysicalSheetApiResponse` incluye `warning?`, `modelUsed?`, `totalRowsSeen?`, `sheetTitleDetected?`, `dateDetected?`.
+     - `PhysicalSheetIngestModal.tsx` separa 3 categorías: `blankPages` (aviso informativo), `failedPages` (error con etiqueta de página y causa) y `unverifiedEmptyPages` (advertencia ámbar cuando `items.length === 0` y `totalRowsSeen` es `0` o `undefined`). Si todas las páginas son legítimamente en blanco, mostrar mensaje informativo en lugar de error rojo.
+     - Contadores de barra verde, footer, `commitSummary` y `PhysicalSheetStagingTable.tsx` usan `totalRowsSeen` cuando está disponible en lugar de rotular falsamente `"Renglones en Cero Omitidos"`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** `parseGeminiSheetResponse` sigue preservando filas con `quantityKg: 0` (GC-2 de Escenario 660 en verde) y suma `totalRowsSeen` en bloques múltiples.
+  - **GC-2:** En `route.ts`, `hasPositiveQty` conserva filas de `desperdicio`/`pedidos_desperdicio` con `quantityKg: 0` y `wasteQtyKg > 0` o `garbageQtyKg > 0`, y descarta filas con las 3 cantidades en `0`.
+  - **GC-3:** Hoja con `items: []` y `totalRowsSeen: 120` (sin truncamiento ni `shapeIssue` ni `droppedRows`) no dispara reintento y se clasifica como `blankPages`.
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.

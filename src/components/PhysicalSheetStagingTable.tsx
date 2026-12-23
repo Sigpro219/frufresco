@@ -43,6 +43,7 @@ function normalizePhoneticSpanish(text: string): string {
 interface PhysicalSheetStagingTableProps {
   sheetType: PhysicalSheetType;
   reconciledRows: ReconciledSheetRow[];
+  totalRowsSeen?: number | null;
   filteredCatalog: CatalogProductOption[];
   onToggleSelect: (rowId: string, selected: boolean) => void;
   onToggleSelectAll: (selected: boolean) => void;
@@ -75,6 +76,7 @@ function evaluateMathExpression(raw: string): number {
 export default function PhysicalSheetStagingTable({
   sheetType,
   reconciledRows,
+  totalRowsSeen = null,
   filteredCatalog,
   onToggleSelect,
   onToggleSelectAll,
@@ -304,7 +306,12 @@ export default function PhysicalSheetStagingTable({
         </div>
 
         <div style={{ fontSize: '0.68rem', fontWeight: 700, color: '#64748B' }}>
-          {positiveQtyCount} con cantidad · {reconciledRows.length - positiveQtyCount} en cero
+          {positiveQtyCount} con cantidad
+          {reconciledRows.length - positiveQtyCount > 0
+            ? ` · ${reconciledRows.length - positiveQtyCount} en cero`
+            : typeof totalRowsSeen === 'number' && totalRowsSeen > 0
+            ? ` · ~${totalRowsSeen} renglones leídos`
+            : ''}
         </div>
       </div>
 

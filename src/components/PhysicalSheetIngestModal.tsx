@@ -40,10 +40,33 @@ interface PdfJsLibrary {
 interface WindowWithPdfJs extends Window {
   pdfjsLib?: PdfJsLibrary;
 }
+interface ExtractPhysicalSheetFileResult {
+  fileName: string;
+  sheetTitleDetected?: string;
+  dateDetected?: string;
+  totalRowsSeen?: number;
+  items: RawExtractedSheetRow[];
+  modelUsed?: string;
+  warning?: string;
+}
 interface ExtractPhysicalSheetApiResponse {
   success?: boolean;
   error?: string;
-  results?: Array<{ fileName: string; items: RawExtractedSheetRow[] }>;
+  results?: ExtractPhysicalSheetFileResult[];
+}
+class HttpExtractionError extends Error {
+  status: number;
+  retryable: boolean;
+  constructor(message: string, status: number, retryable: boolean) {
+    super(message);
+    this.name = 'HttpExtractionError';
+    this.status = status;
+    this.retryable = retryable;
+  }
+}
+
+function isRetryableHttpStatus(status: number): boolean {
+  return status === 429 || status === 502 || status === 503 || status === 504;
 }
 
 interface CommittedItemSummary {
@@ -61,6 +84,7 @@ interface CommitSummaryData {
   balanceDate: string;
   sheetType: PhysicalSheetType;
   totalExtractedRows: number;
+  totalRowsSeen: number | null;
   omittedZeroOrUnmatchedRows: number;
   injectedProductsCount: number;
   insertedCount: number;
@@ -90,6 +114,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   const [digestionDuration, setDigestionDuration] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [emptyPagesWarning, setEmptyPagesWarning] = useState<string | null>(null);
+  const [blankPagesInfo, setBlankPagesInfo] = useState<string | null>(null);
+  const [totalRowsSeen, setTotalRowsSeen] = useState<number | null>(null);
   const [reconciledRows, setReconciledRows] = useState<ReconciledSheetRow[]>([]);
   const [collapseTitleBar, setCollapseTitleBar] = useState<boolean>(false);
   const [collapseStatsBar, setCollapseStatsBar] = useState<boolean>(false);
@@ -99,11 +125,30 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   const fileInputRef = useRef<HTMLInputElement>(null);
   const appendFileInputRef = useRef<HTMLInputElement>(null);
   const previewUrlsRef = useRef<string[]>([]);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const extractionRunIdRef = useRef<number>(0);
   previewUrlsRef.current = previewUrls;
   const isStaging = sheetType !== null && reconciledRows.length > 0 && !commitSummary;
 
+  const cancelActiveExtraction = () => {
+    extractionRunIdRef.current += 1;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+      abortControllerRef.current = null;
+    }
+    setIsExtracting(false);
+    setExtractionProgress('');
+  };
+
+  useEffect(() => {
+    if (!isOpen) {
+      cancelActiveExtraction();
+    }
+  }, [isOpen]);
+
   useEffect(() => {
     return () => {
+      cancelActiveExtraction();
       previewUrlsRef.current.forEach(u => URL.revokeObjectURL(u));
     };
   }, []);
@@ -139,7 +184,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
   };
 
   // Si un PDF tiene múltiples páginas o supera 3.2 MB, desglosar cada página en una imagen JPEG nítida usando PDF.js 3.11.174 para evitar omisiones silenciosas en tablas largas
-  const sliceHeavyPdfIntoPageJpegs = async (file: File): Promise<{ pages: File[]; warning: string | null }> => {
+  const sliceHeavyPdfIntoPageJpegs = async (file: File, isStale?: () => boolean): Promise<{ pages: File[]; warning: string | null }> => {
     const MAX_VERCEL_SAFE_BYTES = 3.2 * 1024 * 1024;
     const MAX_PDF_PAGES = 50;
     const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
@@ -147,6 +192,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       return { pages: [file], warning: null };
     }
     try {
+      if (isStale?.()) return { pages: [], warning: null };
       setExtractionProgress(`Analizando páginas de ${file.name}...`);
       const win = window as unknown as WindowWithPdfJs;
       if (!win.pdfjsLib) {
@@ -184,10 +230,11 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
       const pageFiles: File[] = [];
 
       for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+        if (isStale?.()) return { pages: [], warning: null };
         setExtractionProgress(`Preparando página ${pageNum} de ${totalPages} (${file.name})...`);
         const page = await pdf.getPage(pageNum);
         const unscaledVp = page.getViewport({ scale: 1 });
-        const maxDim = 2000;
+        const maxDim = 2200;
         const scale = Math.min(2.5, maxDim / Math.max(unscaledVp.width, unscaledVp.height, 1));
         const viewport = page.getViewport({ scale });
 
@@ -204,10 +251,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
 
-        const blob: Blob | null = await new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.85));
+        const blob: Blob | null = await new Promise(res => canvas.toBlob(b => res(b), 'image/jpeg', 0.90));
         if (blob) {
           pageFiles.push(
-            new File([blob], `${baseName} - Pág ${pageNum}.jpg`, { type: 'image/jpeg' })
+            new File([blob], `${baseName} - Pág ${pageNum} de ${totalPages}.jpg`, { type: 'image/jpeg' })
           );
         } else {
           skippedRenderPages.push(pageNum);
@@ -233,47 +280,55 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     }
   };
 
-  // Si una foto individual supera 3.2 MB (límite de Vercel = 4.5 MB), comprimirla ligeramente para evitar HTTP 413; de lo contrario enviarla intacta igual que en /admin/orders/create
+  // Escalera progresiva de compresión para mantener nitidez (2200/0.90 -> 0.82 -> 0.74 -> 1800 -> 1600) respetando <= 3.2 MB
   const ensureFileUnderVercelLimit = async (file: File): Promise<File> => {
     const MAX_VERCEL_SAFE_BYTES = 3.2 * 1024 * 1024;
     if (file.size <= MAX_VERCEL_SAFE_BYTES || !file.type.startsWith('image/')) {
       return file;
     }
+    const ladder: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: 2200, quality: 0.90 },
+      { maxDim: 2200, quality: 0.82 },
+      { maxDim: 2200, quality: 0.74 },
+      { maxDim: 1800, quality: 0.80 },
+      { maxDim: 1600, quality: 0.78 },
+    ];
     return new Promise<File>((resolve) => {
       const img = new Image();
       const objUrl = URL.createObjectURL(file);
-      img.onload = () => {
+      img.onload = async () => {
         URL.revokeObjectURL(objUrl);
-        const maxDim = 1600;
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height);
-          width = Math.round(width * scale);
-          height = Math.round(height * scale);
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(file);
-          return;
-        }
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fillRect(0, 0, width, height);
-        ctx.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            if (!blob || blob.size >= file.size) {
-              resolve(file);
-              return;
-            }
-            const baseName = file.name.replace(/\.[^.]+$/, '');
+        const baseName = file.name.replace(/\.[^.]+$/, '');
+        let bestBlob: Blob | null = null;
+
+        for (const step of ladder) {
+          let { width, height } = img;
+          if (width > step.maxDim || height > step.maxDim) {
+            const scale = step.maxDim / Math.max(width, height);
+            width = Math.round(width * scale);
+            height = Math.round(height * scale);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) continue;
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, width, height);
+          ctx.drawImage(img, 0, 0, width, height);
+          const blob = await new Promise<Blob | null>(res => canvas.toBlob(b => res(b), 'image/jpeg', step.quality));
+          if (!blob) continue;
+          if (!bestBlob || blob.size < bestBlob.size) bestBlob = blob;
+          if (blob.size <= MAX_VERCEL_SAFE_BYTES) {
             resolve(new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' }));
-          },
-          'image/jpeg',
-          0.78
-        );
+            return;
+          }
+        }
+        if (bestBlob && bestBlob.size < file.size) {
+          resolve(new File([bestBlob], `${baseName}.jpg`, { type: 'image/jpeg' }));
+        } else {
+          resolve(file);
+        }
       };
       img.onerror = () => {
         URL.revokeObjectURL(objUrl);
@@ -283,22 +338,31 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     });
   };
 
-  // Arquitectura 1:1 copiada de parseOrderWithAI (/admin/orders/create/page.tsx)
+  // Worker Pool 1 página/request (concurrencia 2), slots fijos por índice, cancelación y reintento acotado
   const executeAiExtraction = async (targetFiles: File[], targetText: string, targetSheetType: PhysicalSheetType, appendMode = false) => {
-    if (targetFiles.length === 0 && !targetText.trim()) {
+    const cleanText = aiInputTab === 'text' ? targetText.trim() : '';
+    if (targetFiles.length === 0 && !cleanText) {
       setErrorMsg('Selecciona al menos un archivo (Foto, PDF o Excel) o pega el texto de la planilla.');
       return;
     }
+
+    cancelActiveExtraction();
+    const runId = extractionRunIdRef.current;
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const isStale = () => runId !== extractionRunIdRef.current || controller.signal.aborted;
+
     setIsExtracting(true);
-    setErrorMsg(null);
     if (!appendMode) {
+      setErrorMsg(null);
       setEmptyPagesWarning(null);
+      setBlankPagesInfo(null);
+      setTotalRowsSeen(null);
     }
     setExtractionProgress('Analizando documento con IA...');
     const startMs = performance.now();
 
     try {
-      // 1. Obtener token de sesión idéntico a /admin/orders/create/page.tsx (líneas 3172-3200)
       let token: string | null = null;
       try {
         const { data: sessionData } = await supabase.auth.getSession();
@@ -330,82 +394,131 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         }
       }
 
+      if (isStale()) return;
+
       const headers: Record<string, string> = {};
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      const extractedRows: ReconciledSheetRow[] = [];
-      const pageWarnings: string[] = [];
-      const emptyPageNames: string[] = [];
+      const setupWarnings: string[] = [];
 
-      const collectFileResults = (results: Array<{ fileName: string; items: RawExtractedSheetRow[]; warning?: string }>) => {
-        results.forEach(fileRes => {
-          const resItems = fileRes.items || [];
-          if (fileRes.warning === 'truncated') {
-            pageWarnings.push(
-              resItems.length === 0
-                ? `${fileRes.fileName} se truncó por límite de salida de IA sin filas recuperables.`
-                : `${fileRes.fileName} alcanzó el límite de salida de IA (revisa las últimas filas).`
-            );
-          } else if (fileRes.warning === 'extraction_failed' || fileRes.warning === 'extraction_timeout_or_error') {
-            pageWarnings.push(`${fileRes.fileName} falló por tiempo de espera o error temporal de IA (puedes re-subir solo esa página).`);
+      interface PageSlotResult {
+        label: string;
+        rows: ReconciledSheetRow[];
+        warnings: string[];
+        blankPageLabel?: string;
+        failedPageMsg?: string;
+        unverifiedEmptyLabel?: string;
+        totalRowsSeen?: number;
+      }
+
+      const processSingleResult = (
+        fileRes: ExtractPhysicalSheetFileResult,
+        label: string
+      ): PageSlotResult => {
+        const resItems = fileRes.items || [];
+        const slotWarnings: string[] = [];
+        const hasSeenCount = typeof fileRes.totalRowsSeen === 'number' && fileRes.totalRowsSeen > 0;
+        const isTruncated = fileRes.warning === 'truncated';
+        const isExtractionError =
+          fileRes.warning === 'extraction_failed' || fileRes.warning === 'extraction_timeout_or_error';
+        const isEmptyFile = fileRes.warning === 'empty_file';
+        const hasDroppedRows = Boolean(fileRes.warning?.startsWith('dropped_'));
+        const hasShapeIssue = Boolean(
+          fileRes.warning &&
+            !isTruncated &&
+            !isExtractionError &&
+            !isEmptyFile &&
+            !hasDroppedRows &&
+            fileRes.warning !== 'empty_items'
+        );
+
+        let blankPageLabel: string | undefined;
+        let failedPageMsg: string | undefined;
+        let unverifiedEmptyLabel: string | undefined;
+
+        if (isTruncated) {
+          slotWarnings.push(
+            resItems.length === 0
+              ? `${label} se truncó por límite de salida de IA sin filas recuperables.`
+              : `${label} alcanzó el límite de salida de IA (revisa las últimas filas).`
+          );
+        } else if (isExtractionError) {
+          failedPageMsg = `${label} falló por tiempo de espera o error temporal de IA.`;
+        } else if (isEmptyFile) {
+          failedPageMsg = `${label} llegó vacío o corrupto.`;
+        } else if (hasShapeIssue) {
+          failedPageMsg = `${label} devolvió una estructura inválida (${fileRes.warning}).`;
+        }
+
+        if (hasDroppedRows) {
+          const droppedCount = fileRes.warning!.replace('dropped_', '').replace('_rows', '');
+          slotWarnings.push(`${label}: se descartaron ${droppedCount} filas con formato inválido (revisa la hoja).`);
+        }
+
+        if (resItems.length === 0 && !failedPageMsg && !isTruncated && !hasDroppedRows) {
+          if (hasSeenCount) {
+            blankPageLabel = label;
+          } else {
+            unverifiedEmptyLabel = label;
           }
-          if (fileRes.warning?.startsWith('dropped_')) {
-            const droppedCount = fileRes.warning.replace('dropped_', '').replace('_rows', '');
-            pageWarnings.push(`${fileRes.fileName}: se descartaron ${droppedCount} filas con formato inválido (revisa la hoja).`);
-          }
-          if (resItems.length === 0) {
-            emptyPageNames.push(fileRes.fileName);
-          }
-          extractedRows.push(...buildReconciledSheetRows(resItems, targetSheetType, fileRes.fileName, catalog, opsCurrentByProductAndCol));
-        });
+        }
+
+        return {
+          label,
+          rows: buildReconciledSheetRows(resItems, targetSheetType, label, catalog, opsCurrentByProductAndCol),
+          warnings: slotWarnings,
+          blankPageLabel,
+          failedPageMsg,
+          unverifiedEmptyLabel,
+          totalRowsSeen: typeof fileRes.totalRowsSeen === 'number' ? fileRes.totalRowsSeen : undefined,
+        };
       };
 
-      const postExtractionBatch = async (batchFiles: File[], includeText: boolean) => {
-        const batchLabel = batchFiles.map(f => f.name).join(', ');
+      const postSinglePage = async (singleFile: File, label: string): Promise<ExtractPhysicalSheetFileResult[]> => {
         const formData = new FormData();
         formData.append('sheetType', targetSheetType);
         formData.append('balanceDate', balanceDate);
-        if (includeText && targetText.trim()) {
-          formData.append('text', targetText.trim());
-        }
 
-        // Si un archivo individual aún supera 3.2 MB, usar URL firmada con service_role en el servidor
-        const singleHeavyFile = batchFiles.length === 1 && batchFiles[0].size > 3.2 * 1024 * 1024 ? batchFiles[0] : null;
-        if (singleHeavyFile) {
-          setExtractionProgress(`Subiendo documento (${(singleHeavyFile.size / (1024 * 1024)).toFixed(1)} MB) por canal seguro...`);
+        if (singleFile.size > 3.2 * 1024 * 1024) {
+          setExtractionProgress(`Subiendo ${label} (${(singleFile.size / (1024 * 1024)).toFixed(1)} MB) por canal seguro...`);
           const signedRes = await fetch(
-            `/api/commercial/inventory/extract-physical-sheet?fileName=${encodeURIComponent(singleHeavyFile.name)}`,
-            { method: 'GET', headers, credentials: 'include' }
+            `/api/commercial/inventory/extract-physical-sheet?fileName=${encodeURIComponent(singleFile.name)}`,
+            { method: 'GET', headers, credentials: 'include', signal: controller.signal }
           );
           const signedData = await signedRes.json().catch(() => null);
-          if (signedRes.ok && signedData?.path && signedData?.token) {
-            const { error: upErr } = await supabase.storage
-              .from('inventory-evidence')
-              .uploadToSignedUrl(signedData.path, signedData.token, singleHeavyFile);
-            if (!upErr) {
-              formData.append('fileUrl', signedData.publicUrl);
-              formData.append('storagePath', signedData.path);
-              formData.append('fileName', singleHeavyFile.name);
-              formData.append('fileMimeType', singleHeavyFile.type || 'application/pdf');
-            } else {
-              formData.append('file', singleHeavyFile);
-            }
-          } else {
-            formData.append('file', singleHeavyFile);
+          if (!signedRes.ok || !signedData?.path || !signedData?.token) {
+            throw new HttpExtractionError(
+              `No se pudo abrir el canal seguro para ${label} (${(singleFile.size / (1024 * 1024)).toFixed(1)} MB). Reduce el tamaño o divide el archivo.`,
+              signedRes.status || 413,
+              false
+            );
           }
-        } else if (batchFiles.length === 1) {
-          formData.append('file', batchFiles[0]);
+          const { error: upErr } = await supabase.storage
+            .from('inventory-evidence')
+            .uploadToSignedUrl(signedData.path, signedData.token, singleFile);
+          if (upErr) {
+            throw new HttpExtractionError(
+              `Falló la carga segura de ${label}: ${upErr.message}`,
+              500,
+              false
+            );
+          }
+          formData.append('fileUrl', signedData.publicUrl);
+          formData.append('storagePath', signedData.path);
+          formData.append('fileName', label);
+          formData.append('fileMimeType', singleFile.type || 'application/pdf');
         } else {
-          batchFiles.forEach(f => formData.append('files', f));
+          formData.append('file', singleFile);
         }
 
         const response = await fetch('/api/commercial/inventory/extract-physical-sheet', {
           method: 'POST',
           headers,
           credentials: 'include',
-          body: formData
+          body: formData,
+          signal: controller.signal,
         });
 
         const responseText = await response.text();
@@ -414,99 +527,143 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           data = JSON.parse(responseText) as ExtractPhysicalSheetApiResponse;
         } catch {
           if (response.status === 413) {
-            throw new Error(`El bloque (${batchLabel}) excedió el límite de red (413). Intenta nuevamente.`);
+            throw new HttpExtractionError(
+              `${label} excedió el límite de red (413). Intenta dividirlo o reducir resolución.`,
+              413,
+              false
+            );
           }
-          if (!response.ok) {
-            throw new Error(responseText || `Error de servidor (${response.status})`);
-          }
-          throw new Error('Respuesta no válida de la API de extracción');
+          throw new HttpExtractionError(
+            response.ok ? 'Respuesta no válida de la API de extracción' : (responseText || `Error de servidor (${response.status})`),
+            response.status,
+            isRetryableHttpStatus(response.status)
+          );
         }
 
         if (!response.ok || !data?.success) {
-          throw new Error(data?.error || 'No fue posible extraer la planilla física.');
+          throw new HttpExtractionError(
+            data?.error || `No fue posible extraer ${label}.`,
+            response.status,
+            isRetryableHttpStatus(response.status)
+          );
         }
 
         return data.results || [];
       };
 
-      // 2. Preparar archivos (si algún PDF supera 3.2 MB, desglosar sus páginas en JPEGs ligeros ~220 KB c/u para no chocar jamás con el límite de 4.5 MB de Vercel)
+      const slotResults: Array<PageSlotResult | null> = [];
+
       if (targetFiles.length > 0) {
-        const expandedFiles: File[] = [];
-        for (const f of targetFiles) {
-          const { pages: pagesOrFile, warning } = await sliceHeavyPdfIntoPageJpegs(f);
-          if (warning) pageWarnings.push(warning);
-          for (const pf of pagesOrFile) {
-            expandedFiles.push(await ensureFileUnderVercelLimit(pf));
+        const expandedPages: Array<{ file: File; label: string }> = [];
+        for (let fIdx = 0; fIdx < targetFiles.length; fIdx++) {
+          if (isStale()) return;
+          const f = targetFiles[fIdx];
+          const { pages: pagesOrFile, warning } = await sliceHeavyPdfIntoPageJpegs(f, isStale);
+          if (isStale()) return;
+          if (warning) setupWarnings.push(warning);
+          const isPdfInput = f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf');
+          const isPdfSliced = pagesOrFile.length > 1 || (isPdfInput && pagesOrFile[0]?.type === 'image/jpeg');
+          for (let pIdx = 0; pIdx < pagesOrFile.length; pIdx++) {
+            if (isStale()) return;
+            const compressed = await ensureFileUnderVercelLimit(pagesOrFile[pIdx]);
+            const label = isPdfSliced
+              ? compressed.name
+              : targetFiles.length > 1
+              ? `${compressed.name} (Archivo ${fIdx + 1} de ${targetFiles.length})`
+              : compressed.name;
+            expandedPages.push({ file: compressed, label });
           }
         }
 
-        // Agrupar páginas/archivos en lotes seguros de máximo 2 archivos y máximo 2.8 MB por petición HTTP
-        const requestBatches: File[][] = [];
-        let currentBatch: File[] = [];
-        let currentBatchBytes = 0;
-        const MAX_BATCH_BYTES = 2.8 * 1024 * 1024;
+        if (isStale()) return;
 
-        for (const ef of expandedFiles) {
-          if (
-            currentBatch.length > 0 &&
-            (currentBatch.length >= 2 || currentBatchBytes + ef.size > MAX_BATCH_BYTES)
-          ) {
-            requestBatches.push(currentBatch);
-            currentBatch = [];
-            currentBatchBytes = 0;
-          }
-          currentBatch.push(ef);
-          currentBatchBytes += ef.size;
-        }
-        if (currentBatch.length > 0) {
-          requestBatches.push(currentBatch);
-        }
+        slotResults.length = expandedPages.length;
+        slotResults.fill(null);
 
-        for (let bIdx = 0; bIdx < requestBatches.length; bIdx++) {
-          const batch = requestBatches[bIdx];
-          const batchLabel = batch.map(f => f.name).join(', ');
-          setExtractionProgress(
-            requestBatches.length > 1
-              ? `Interpretando con IA bloque ${bIdx + 1} de ${requestBatches.length} (${batchLabel})...`
-              : `Interpretando ${batchLabel} con IA...`
-          );
+        const totalPages = expandedPages.length;
+        let nextIndex = 0;
+        let completedCount = 0;
+        const CONCURRENCY = Math.min(2, totalPages);
 
-          try {
-            const results = await postExtractionBatch(batch, bIdx === 0 && Boolean(targetText.trim()));
-            collectFileResults(results);
-          } catch (batchErr: unknown) {
-            if (batch.length > 1) {
-              for (let fIdx = 0; fIdx < batch.length; fIdx++) {
-                const singleFile = batch[fIdx];
-                setExtractionProgress(`Reintentando página individual (${singleFile.name})...`);
-                try {
-                  const singleResults = await postExtractionBatch(
-                    [singleFile],
-                    bIdx === 0 && fIdx === 0 && Boolean(targetText.trim())
-                  );
-                  collectFileResults(singleResults);
-                } catch (singleErr: unknown) {
-                  const errMsg = singleErr instanceof Error ? singleErr.message : 'Error desconocido';
-                  pageWarnings.push(`${singleFile.name} no pudo procesarse (${errMsg}).`);
+        const runWorker = async () => {
+          while (true) {
+            if (isStale()) return;
+            const currentIdx = nextIndex++;
+            if (currentIdx >= totalPages) return;
+            const { file: pageFile, label } = expandedPages[currentIdx];
+
+            setExtractionProgress(
+              totalPages > 1
+                ? `Procesando página ${completedCount + 1} de ${totalPages} (${label})...`
+                : `Interpretando ${label} con IA...`
+            );
+
+            let lastErr: unknown = null;
+            for (let attempt = 0; attempt <= 1; attempt++) {
+              if (isStale()) return;
+              try {
+                if (attempt > 0) {
+                  const backoffMs = 1200 + Math.floor(Math.random() * 600);
+                  setExtractionProgress(`Reintentando ${label} (${completedCount}/${totalPages} listas)...`);
+                  await new Promise<void>(resolve => {
+                    const timer = setTimeout(() => {
+                      controller.signal.removeEventListener('abort', onAbort);
+                      resolve();
+                    }, backoffMs);
+                    const onAbort = () => {
+                      clearTimeout(timer);
+                      resolve();
+                    };
+                    controller.signal.addEventListener('abort', onAbort, { once: true });
+                  });
+                  if (isStale()) return;
                 }
+                const results = await postSinglePage(pageFile, label);
+                const firstRes = results[0] ?? { fileName: label, items: [], warning: 'empty_items' };
+                slotResults[currentIdx] = processSingleResult(firstRes, label);
+                lastErr = null;
+                break;
+              } catch (err: unknown) {
+                if (isStale() || (err instanceof DOMException && err.name === 'AbortError')) return;
+                lastErr = err;
+                const retryable = err instanceof HttpExtractionError
+                  ? err.retryable
+                  : true; // errores de red/timeout transitorios
+                if (!retryable || attempt >= 1) break;
               }
-            } else {
-              const errMsg = batchErr instanceof Error ? batchErr.message : 'Error desconocido';
-              pageWarnings.push(`${batch[0].name} no pudo procesarse (${errMsg}).`);
+            }
+
+            if (lastErr && !isStale()) {
+              const errMsg = lastErr instanceof Error ? lastErr.message : 'Error desconocido';
+              slotResults[currentIdx] = {
+                label,
+                rows: [],
+                warnings: [],
+                failedPageMsg: `${label} no pudo procesarse (${errMsg}).`,
+              };
+            }
+
+            completedCount++;
+            if (!isStale()) {
+              setExtractionProgress(`Completadas ${completedCount} de ${totalPages} páginas...`);
             }
           }
-        }
-      } else if (targetText.trim()) {
+        };
+
+        await Promise.all(Array.from({ length: CONCURRENCY }, () => runWorker()));
+        if (isStale()) return;
+      } else if (cleanText) {
         const formData = new FormData();
         formData.append('sheetType', targetSheetType);
         formData.append('balanceDate', balanceDate);
-        formData.append('text', targetText.trim());
+        formData.append('text', cleanText);
 
         const response = await fetch('/api/commercial/inventory/extract-physical-sheet', {
           method: 'POST',
           headers,
           credentials: 'include',
-          body: formData
+          body: formData,
+          signal: controller.signal,
         });
 
         const responseText = await response.text();
@@ -524,30 +681,86 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
           throw new Error(data?.error || 'No fue posible extraer la planilla física.');
         }
 
-        collectFileResults(data.results || []);
+        const results = data.results || [];
+        results.forEach((res, idx) => {
+          slotResults[idx] = processSingleResult(res, res.fileName || 'Texto / WhatsApp');
+        });
+      }
+
+      if (isStale()) return;
+
+      const extractedRows: ReconciledSheetRow[] = [];
+      const pageWarnings: string[] = [...setupWarnings];
+      const blankPageLabels: string[] = [];
+      const failedPageMsgs: string[] = [];
+      const unverifiedEmptyLabels: string[] = [];
+      let batchRowsSeen = 0;
+      let hasAnyRowsSeen = false;
+
+      for (const slot of slotResults) {
+        if (!slot) continue;
+        extractedRows.push(...slot.rows);
+        pageWarnings.push(...slot.warnings);
+        if (slot.blankPageLabel) blankPageLabels.push(slot.blankPageLabel);
+        if (slot.failedPageMsg) failedPageMsgs.push(slot.failedPageMsg);
+        if (slot.unverifiedEmptyLabel) unverifiedEmptyLabels.push(slot.unverifiedEmptyLabel);
+        if (typeof slot.totalRowsSeen === 'number') {
+          batchRowsSeen += slot.totalRowsSeen;
+          hasAnyRowsSeen = true;
+        }
       }
 
       setDigestionDuration(((performance.now() - startMs) / 1000).toFixed(1));
       setReconciledRows(prev => (appendMode ? [...prev, ...extractedRows] : extractedRows));
+      if (hasAnyRowsSeen) {
+        setTotalRowsSeen(prev => (appendMode ? (prev ?? 0) + batchRowsSeen : batchRowsSeen));
+      }
       if (extractedRows.length > 0) {
         setCollapseTitleBar(true);
         setCollapseStatsBar(true);
       }
-      if (emptyPageNames.length > 0 && (extractedRows.length > 0 || appendMode)) {
-        pageWarnings.unshift(`Páginas sin lectura detectada (${emptyPageNames.length}): ${emptyPageNames.join(', ')}. Verifica si quedaron en blanco o ilegibles.`);
+
+      if (blankPageLabels.length > 0) {
+        const infoText = `Páginas en blanco verificadas (${blankPageLabels.length}): ${blankPageLabels.join(', ')}.`;
+        setBlankPagesInfo(prev => (appendMode && prev ? `${prev} ${infoText}` : infoText));
+      }
+      if (failedPageMsgs.length > 0) {
+        const failedText = `Páginas con error (${failedPageMsgs.length}): ${failedPageMsgs.join(' | ')}`;
+        setErrorMsg(prev => (appendMode && prev ? `${prev} ${failedText}` : failedText));
+      }
+      if (unverifiedEmptyLabels.length > 0) {
+        pageWarnings.push(`Páginas vacías sin conteo verificado (${unverifiedEmptyLabels.length}): ${unverifiedEmptyLabels.join(', ')}. Verifica si quedaron en blanco o ilegibles.`);
       }
       if (pageWarnings.length > 0) {
         const combinedWarn = pageWarnings.join(' ');
         setEmptyPagesWarning(prev => (appendMode && prev ? `${prev} ${combinedWarn}` : combinedWarn));
       }
       if (extractedRows.length === 0 && !appendMode) {
-        setErrorMsg('No se detectaron renglones con cantidades diligenciadas en el documento.');
+        const hasOnlyVerifiedBlanks =
+          blankPageLabels.length > 0 &&
+          failedPageMsgs.length === 0 &&
+          unverifiedEmptyLabels.length === 0 &&
+          pageWarnings.length === 0;
+        if (hasOnlyVerifiedBlanks) {
+          setErrorMsg(null);
+        } else if (failedPageMsgs.length === 0) {
+          setErrorMsg(
+            pageWarnings.length > 0
+              ? 'No se recuperaron renglones con cantidades diligenciadas. Revisa las advertencias de página arriba.'
+              : 'No se detectaron renglones con cantidades diligenciadas en el documento.'
+          );
+        }
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Error durante la lectura IA');
+      if (isStale() || (err instanceof DOMException && err.name === 'AbortError')) return;
+      const msg = err instanceof Error ? err.message : 'Error durante la lectura IA';
+      setErrorMsg(prev => (appendMode && prev ? `${prev} ${msg}` : msg));
     } finally {
-      setIsExtracting(false);
-      setExtractionProgress('');
+      if (runId === extractionRunIdRef.current) {
+        setIsExtracting(false);
+        setExtractionProgress('');
+        abortControllerRef.current = null;
+      }
     }
   };
   const handleInitialFilesSelected = (selectedList: FileList | null) => {
@@ -582,6 +795,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     void executeAiExtraction(newFiles, '', sheetType, true);
   };
   const handleResetWorkspace = () => {
+    cancelActiveExtraction();
     previewUrls.forEach(u => URL.revokeObjectURL(u));
     setSheetType(null);
     setPendingCloneAlert(null);
@@ -592,6 +806,8 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
     setCommitSummary(null);
     setErrorMsg(null);
     setEmptyPagesWarning(null);
+    setBlankPagesInfo(null);
+    setTotalRowsSeen(null);
     setDigestionDuration(null);
     setActiveFileIdx(0);
     setCollapseTitleBar(false);
@@ -1094,6 +1310,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
         balanceDate,
         sheetType,
         totalExtractedRows: reconciledRows.length,
+        totalRowsSeen,
         omittedZeroOrUnmatchedRows: Math.max(0, reconciledRows.length - rowsToApply.length),
         injectedProductsCount: committedItems.length,
         insertedCount: toInsert.length,
@@ -1206,6 +1423,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               return (
                 <button key={card.id} type="button" onClick={() => {
                     const prevType = sheetType;
+                    cancelActiveExtraction();
                     setSheetType(card.id);
                     setErrorMsg(null);
                     setPendingCloneAlert(null);
@@ -1240,7 +1458,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                           };
                         })
                       );
-                    } else if (files.length > 0 || rawText.trim()) {
+                    } else if (files.length > 0 || (aiInputTab === 'text' && rawText.trim())) {
                       void executeAiExtraction(files, rawText, card.id, false);
                     }
                   }}
@@ -1275,7 +1493,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                     style={{ fontSize: '0.7rem', fontWeight: 900, padding: '4px 9px', borderRadius: '8px', backgroundColor: '#DCFCE7', color: '#166534', border: '1px solid #86EFAC', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}
                   >
                     <CheckCircle2 size={12} color="#16A34A" />
-                    <span>{stats.total} renglones ({stats.newEntries} nuevos)</span>
+                    <span>{stats.total} renglones ({stats.newEntries} nuevos){typeof totalRowsSeen === 'number' && totalRowsSeen > 0 ? ` · ~${totalRowsSeen} leídos` : ''}</span>
                   </span>
                   {digestionDuration && (
                     <span style={{ backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #6EE7B7', padding: '4px 8px', borderRadius: '8px', fontSize: '0.68rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '3px', whiteSpace: 'nowrap' }}>
@@ -1283,7 +1501,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                       <span>{digestionDuration}s</span>
                     </span>
                   )}
-                  <button type="button" onClick={() => appendFileInputRef.current?.click()} title="Añadir Otra Hoja / Foto" style={{ padding: '4px 9px', backgroundColor: '#FFFFFF', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#0F766E', border: '1px solid #99F6E4', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
+                  <button type="button" disabled={isExtracting} onClick={() => appendFileInputRef.current?.click()} title="Añadir Otra Hoja / Foto" style={{ padding: '4px 9px', backgroundColor: '#FFFFFF', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#0F766E', border: '1px solid #99F6E4', cursor: isExtracting ? 'not-allowed' : 'pointer', opacity: isExtracting ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
                     <Plus size={12} /><span>+ Hoja</span>
                   </button>
                   <button type="button" disabled={isExtracting || !sheetType} onClick={() => { if (sheetType) void executeAiExtraction(files, rawText, sheetType, false); }} title="Re-analizar con IA" style={{ padding: '4px 9px', backgroundColor: '#F8FAFC', borderRadius: '8px', fontSize: '0.7rem', fontWeight: 800, color: '#334155', border: '1px solid #CBD5E1', cursor: isExtracting || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
@@ -1396,12 +1614,21 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 ))}
 
               <div style={{ padding: '0.75rem 1rem', borderRadius: '12px', backgroundColor: '#F8FAFC', border: '1.5px solid #CBD5E1' }}>
-                <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>Renglones en Cero Omitidos</div>
+                <div style={{ fontSize: '0.68rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase' }}>
+                  {typeof commitSummary.totalRowsSeen === 'number' && commitSummary.totalRowsSeen > 0
+                    ? 'Renglones Escaneados vs Omitidos'
+                    : 'No Homologados / Desmarcados'}
+                </div>
                 <div style={{ fontSize: '1.45rem', fontWeight: 900, color: '#334155', marginTop: '2px' }}>
-                  {commitSummary.omittedZeroOrUnmatchedRows} <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>de {commitSummary.totalExtractedRows}</span>
+                  {commitSummary.omittedZeroOrUnmatchedRows}{' '}
+                  <span style={{ fontSize: '0.8rem', fontWeight: 700 }}>
+                    de {commitSummary.totalExtractedRows}
+                  </span>
                 </div>
                 <div style={{ fontSize: '0.72rem', fontWeight: 600, color: '#64748B', marginTop: '2px' }}>
-                  Descartados por tener raya (&mdash;) o valor 0
+                  {typeof commitSummary.totalRowsSeen === 'number' && commitSummary.totalRowsSeen > 0
+                    ? `Total impreso inspeccionado: ~${commitSummary.totalRowsSeen} renglones (blancos omitidos por IA)`
+                    : 'Filas extraídas sin homologar, desmarcadas o en cero'}
                 </div>
               </div>
             </div>
@@ -1484,6 +1711,12 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                 <span>{emptyPagesWarning}</span>
               </div>
             )}
+            {blankPagesInfo && (
+              <div style={{ padding: '0.85rem 1.25rem', borderRadius: '12px', backgroundColor: '#F0F9FF', border: '1.5px solid #7DD3FC', color: '#0C4A6E', fontSize: '0.84rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <CheckCircle2 size={18} color="#0284C7" />
+                <span>{blankPagesInfo}</span>
+              </div>
+            )}
             {!sheetType && (
               <div style={{ padding: '0.85rem 1.25rem', borderRadius: '12px', backgroundColor: '#FFFBEB', border: '1.5px solid #FCD34D', color: '#92400E', fontSize: '0.84rem', fontWeight: 800, display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <AlertTriangle size={18} color="#D97706" />
@@ -1539,7 +1772,9 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                       Validación de Planilla Física (Auditoría Lado a Lado en Vivo)
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '1px', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '0.84rem', fontWeight: 900, color: '#0F172A' }}>{stats.total} renglones extraídos</span>
+                      <span style={{ fontSize: '0.84rem', fontWeight: 900, color: '#0F172A' }}>
+                        {stats.total} renglones{typeof totalRowsSeen === 'number' && totalRowsSeen > 0 ? ` (~${totalRowsSeen} leídos)` : ''}
+                      </span>
                       <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '1px 7px', borderRadius: '6px', backgroundColor: '#DCFCE7', color: '#15803D', border: '1px solid #86EFAC' }}>Nuevos: {stats.newEntries}</span>
                       <span style={{ fontSize: '0.7rem', fontWeight: 800, padding: '1px 7px', borderRadius: '6px', backgroundColor: '#E0F2FE', color: '#0369A1', border: '1px solid #BAE6FD' }}>Conciliados OPS: {stats.matched}</span>
                       {stats.discrepancies > 0 && (
@@ -1555,7 +1790,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
                       <span>Digestión: <strong>{digestionDuration}s</strong></span>
                     </span>
                   )}
-                  <button type="button" onClick={() => appendFileInputRef.current?.click()} style={{ padding: '5px 11px', backgroundColor: '#FFFFFF', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#0F766E', border: '1.5px solid #99F6E4', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                  <button type="button" disabled={isExtracting} onClick={() => appendFileInputRef.current?.click()} style={{ padding: '5px 11px', backgroundColor: '#FFFFFF', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#0F766E', border: '1.5px solid #99F6E4', cursor: isExtracting ? 'not-allowed' : 'pointer', opacity: isExtracting ? 0.6 : 1, display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                     <Plus size={12} /><span>Añadir Otra Hoja / Foto</span>
                   </button>
                   <button type="button" disabled={isExtracting || !sheetType} onClick={() => { if (sheetType) void executeAiExtraction(files, rawText, sheetType, false); }} style={{ padding: '5px 12px', backgroundColor: '#F8FAFC', borderRadius: '100px', fontSize: '0.72rem', fontWeight: 800, color: '#334155', border: '1.5px solid #CBD5E1', cursor: isExtracting || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
@@ -1586,6 +1821,11 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
             {emptyPagesWarning && (
               <div style={{ margin: '0.4rem 1rem 0', padding: '0.5rem 0.85rem', borderRadius: '8px', backgroundColor: '#FFFBEB', border: '1px solid #F59E0B', color: '#92400E', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <AlertTriangle size={14} style={{ color: '#D97706', flexShrink: 0 }} /><span>{emptyPagesWarning}</span>
+              </div>
+            )}
+            {blankPagesInfo && (
+              <div style={{ margin: '0.4rem 1rem 0', padding: '0.5rem 0.85rem', borderRadius: '8px', backgroundColor: '#F0F9FF', border: '1px solid #7DD3FC', color: '#0C4A6E', fontSize: '0.76rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <CheckCircle2 size={14} style={{ color: '#0284C7', flexShrink: 0 }} /><span>{blankPagesInfo}</span>
               </div>
             )}
             {/* CUERPO SPLIT-SCREEN: DOCUMENTO ORIGINAL A LA IZQUIERDA + TABLA IA A LA DERECHA */}
@@ -1653,6 +1893,7 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               <PhysicalSheetStagingTable
                 sheetType={sheetType as PhysicalSheetType}
                 reconciledRows={reconciledRows}
+                totalRowsSeen={totalRowsSeen}
                 filteredCatalog={catalog}
                 onToggleSelect={(rowId, selected) =>
                   setReconciledRows(prev =>
@@ -1697,7 +1938,10 @@ export default function PhysicalSheetIngestModal({ isOpen, onClose, balanceDate,
               <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontSize: '0.64rem', fontWeight: 800, color: '#94A3B8', textTransform: 'uppercase' }}>Renglones Homologados a Inyectar</div>
-                  <div style={{ fontSize: '0.9rem', fontWeight: 900, color: '#0F172A' }}>{stats.readyToCommit} de {stats.total} productos listos ({balanceDate})</div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 900, color: '#0F172A' }}>
+                    {stats.readyToCommit} de {stats.total} productos listos ({balanceDate})
+                    {typeof totalRowsSeen === 'number' && totalRowsSeen > 0 ? ` · ~${totalRowsSeen} renglones vistos` : ''}
+                  </div>
                 </div>
                 <button type="button" disabled={isSaving || !sheetType || stats.readyToCommit === 0} onClick={() => void handleApproveAndCommit(false)} style={{ padding: '9px 20px', borderRadius: '12px', border: 'none', backgroundColor: stats.readyToCommit === 0 || isSaving || !sheetType ? '#94A3B8' : '#16A34A', color: '#FFFFFF', fontSize: '0.86rem', fontWeight: 900, cursor: stats.readyToCommit === 0 || isSaving || !sheetType ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: stats.readyToCommit === 0 || isSaving || !sheetType ? 'none' : '0 4px 12px rgba(22, 163, 74, 0.3)' }}>
                   <span>{getSheetCommitButtonLabel(sheetType, stats.readyToCommit, isSaving)}</span>
