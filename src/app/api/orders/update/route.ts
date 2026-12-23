@@ -8,8 +8,12 @@ import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpa
 import {
   computePostLaunchItemDiffs,
   extractDispatchSnapshot,
+  getLaunchCutoffSettingKey,
+  isPendingReleaseStatus,
   PostLaunchAdjustmentEntry,
+  resolveInitialOrderStatusForDeliveryDate,
 } from '@/lib/orders/dispatchSnapshot';
+import { getBogotaDateString } from '@/lib/dateUtils';
 import { validatePrepaidOrderUpdate } from '@/lib/orders/prepaidLock';
 import {
   applyDeliveryDateChangeSpaceReset,
@@ -421,6 +425,100 @@ export async function POST(req: Request) {
         ...effectiveUpdates,
         delivery_date: requestedDeliveryDate,
       };
+    }
+
+    if (effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object') {
+      finalLogisticsData = effectiveUpdates.logistics_data;
+    }
+
+    // Escenario 665: Auto-promoción de pedidos sin lanzar cuando cambia delivery_date a HOY o fecha con corte cerrado,
+    // y sello inmutable de promoted_to_purchase_at al transicionar a 'para_compra'.
+    const wasPendingRelease = isPendingReleaseStatus(previousOrder?.status);
+    const requestedStatusNorm =
+      typeof effectiveUpdates?.status === 'string'
+        ? effectiveUpdates.status.trim().toLowerCase()
+        : null;
+
+    if (
+      wasPendingRelease &&
+      didDeliveryDateChange &&
+      requestedDeliveryDate &&
+      requestedStatusNorm !== 'cancelled' &&
+      requestedStatusNorm !== 'rejected'
+    ) {
+      const todayBogota = getBogotaDateString();
+      let hasLaunchCutoffForDate = false;
+      if (requestedDeliveryDate > todayBogota) {
+        const { data: cutoffRow, error: cutoffErr } = await supabaseAdmin
+          .from('app_settings')
+          .select('value')
+          .eq('key', getLaunchCutoffSettingKey(requestedDeliveryDate))
+          .maybeSingle();
+
+        if (cutoffErr) {
+          console.error('[Order Update API] Error consultando corte operativo:', cutoffErr);
+          return NextResponse.json(
+            { success: false, error: `Error consultando corte operativo: ${cutoffErr.message}` },
+            { status: 500 }
+          );
+        }
+
+        if (typeof cutoffRow?.value === 'string' && cutoffRow.value.trim()) {
+          try {
+            const parsed = JSON.parse(cutoffRow.value);
+            if (typeof parsed?.launched_at === 'string' && parsed.launched_at.trim().length > 0) {
+              hasLaunchCutoffForDate = true;
+            }
+          } catch {
+            hasLaunchCutoffForDate = false;
+          }
+        }
+      }
+
+      if (
+        resolveInitialOrderStatusForDeliveryDate({
+          deliveryDate: requestedDeliveryDate,
+          todayBogota,
+          hasLaunchCutoffForDate,
+        }) === 'para_compra'
+      ) {
+        effectiveUpdates = {
+          ...(effectiveUpdates || {}),
+          status: 'para_compra',
+        };
+      }
+    }
+
+    const nextStatusNorm =
+      typeof effectiveUpdates?.status === 'string'
+        ? effectiveUpdates.status.trim().toLowerCase()
+        : String(previousOrder?.status || '').trim().toLowerCase();
+
+    if (wasPendingRelease && nextStatusNorm === 'para_compra') {
+      const baseLogistics =
+        effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object'
+          ? effectiveUpdates.logistics_data
+          : existingLogistics;
+      const existingPromotedRaw =
+        typeof existingLogistics?.promoted_to_purchase_at === 'string'
+          ? existingLogistics.promoted_to_purchase_at.trim()
+          : '';
+      const hasValidExistingPromoted =
+        Boolean(existingPromotedRaw) && Number.isFinite(new Date(existingPromotedRaw).getTime());
+
+      const stampedLogistics: Record<string, any> = {
+        ...(didDeliveryDateChange ? {} : existingLogistics),
+        ...baseLogistics,
+        promoted_to_purchase_at: hasValidExistingPromoted
+          ? existingPromotedRaw
+          : new Date().toISOString(),
+      };
+
+      effectiveUpdates = {
+        ...(effectiveUpdates || {}),
+        logistics_data: stampedLogistics,
+      };
+      finalLogisticsData = stampedLogistics;
     }
 
     if (effectiveUpdates && Object.keys(effectiveUpdates).length > 0) {

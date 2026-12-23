@@ -343,11 +343,23 @@ export function aggregateDailyOrderSales(params: {
         });
 
         const createdMs = o.created_at ? new Date(o.created_at).getTime() : NaN;
+        const rawPromotedAt =
+            typeof o.logistics_data?.promoted_to_purchase_at === 'string'
+                ? o.logistics_data.promoted_to_purchase_at.trim()
+                : '';
+        const promotedMs = rawPromotedAt ? new Date(rawPromotedAt).getTime() : NaN;
+        const effectiveMs =
+            Number.isFinite(createdMs) && Number.isFinite(promotedMs)
+                ? Math.max(createdMs, promotedMs)
+                : Number.isFinite(promotedMs)
+                    ? promotedMs
+                    : createdMs;
+
         if (launchCutoffMs !== null) {
-            if (Number.isFinite(createdMs) && createdMs > launchCutoffMs) {
+            if (Number.isFinite(effectiveMs) && effectiveMs > launchCutoffMs) {
                 postCutoffOrderIdsSet.add(o.id);
             }
-        } else if (enableCutoffRules && Number.isFinite(createdMs) && createdMs > cutoffTimestampMs) {
+        } else if (enableCutoffRules && Number.isFinite(effectiveMs) && effectiveMs > cutoffTimestampMs) {
             postCutoffOrderIdsSet.add(o.id);
         }
 
@@ -376,7 +388,14 @@ export function aggregateDailyOrderSales(params: {
         const snapshot = orderSnapshots.get(o.id);
         const isLaunchedBatchSnapshot = Boolean(snapshot && snapshot.frozen_reason !== 'contingency_print');
         if (postCutoffOrderIdsSet.has(o.id) && !isLaunchedBatchSnapshot) {
-            const orderEventTimeCot = formatBogotaTimeHHmm(o.created_at);
+            const rawPromotedAt =
+                typeof o.logistics_data?.promoted_to_purchase_at === 'string'
+                    ? o.logistics_data.promoted_to_purchase_at.trim()
+                    : '';
+            const promotedMs = rawPromotedAt ? new Date(rawPromotedAt).getTime() : NaN;
+            const orderEventTimeCot = formatBogotaTimeHHmm(
+                Number.isFinite(promotedMs) ? rawPromotedAt : o.created_at
+            );
             for (const it of liveItems) {
                 if (!it.product_id) continue;
                 accumulatePostCutoff(

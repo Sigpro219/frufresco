@@ -16,6 +16,10 @@ interface DirectPdfSaveButtonProps {
     paperSize?: PrintViaNewWindowOptions['paperSize'];
     orientation?: 'portrait' | 'landscape';
     margin?: string;
+    beforePrint?: () =>
+        | Promise<boolean | { proceed: boolean; targetWindow?: Window | null }>
+        | boolean
+        | { proceed: boolean; targetWindow?: Window | null };
     onPrintSuccess?: () => void;
 }
 
@@ -28,6 +32,7 @@ export default function DirectPdfSaveButton({
     paperSize,
     orientation,
     margin,
+    beforePrint,
     onPrintSuccess,
 }: DirectPdfSaveButtonProps) {
     const [saving, setSaving] = useState(false);
@@ -37,10 +42,31 @@ export default function DirectPdfSaveButton({
         if (saving) return;
         setSaving(true);
         setProgressText('Abriendo PDF vectorial...');
+        let preOpenedWindow: Window | null | undefined = undefined;
         try {
+            if (beforePrint) {
+                const guardRes = await beforePrint();
+                if (guardRes === false) {
+                    return;
+                }
+                if (typeof guardRes === 'object' && guardRes !== null) {
+                    if (!guardRes.proceed) {
+                        if (guardRes.targetWindow && !guardRes.targetWindow.closed) {
+                            guardRes.targetWindow.close();
+                        }
+                        return;
+                    }
+                    if (guardRes.targetWindow !== undefined) {
+                        preOpenedWindow = guardRes.targetWindow;
+                    }
+                }
+            }
             const title = suggestedName || `${docType}_${selectedDate || 'documento'}`;
             const targetEl = containerRef?.current || (document.querySelector('.print-container') as HTMLElement | null);
             if (!targetEl) {
+                if (preOpenedWindow && !preOpenedWindow.closed) {
+                    preOpenedWindow.close();
+                }
                 window.print();
                 return;
             }
@@ -50,11 +76,15 @@ export default function DirectPdfSaveButton({
                 ...(paperSize ? { paperSize } : {}),
                 ...(orientation ? { orientation } : {}),
                 ...(margin ? { margin } : {}),
+                ...(preOpenedWindow !== undefined ? { targetWindow: preOpenedWindow } : {}),
             });
             if (win !== null && onPrintSuccess) {
                 onPrintSuccess();
             }
         } catch (err: any) {
+            if (preOpenedWindow && !preOpenedWindow.closed) {
+                preOpenedWindow.close();
+            }
             console.error('[DirectPdfSaveButton] Error abriendo vista PDF vectorial:', err);
             alert(err?.message || 'Error al abrir la vista PDF.');
         } finally {

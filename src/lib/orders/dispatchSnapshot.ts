@@ -355,3 +355,10 @@ export function resolveInitialOrderStatusForDeliveryDate(params: {
     }
     return 'pending_approval';
 }
+
+export const PENDING_RELEASE_STATUSES = ['pending_approval', 'pending', 'recibido'] as const;
+
+export function isPendingReleaseStatus(status: string | null | undefined): boolean {
+    const normalized = String(status || '').trim().toLowerCase();
+    return (PENDING_RELEASE_STATUSES as readonly string[]).includes(normalized);
+}

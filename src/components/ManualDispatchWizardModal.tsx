@@ -1880,7 +1880,7 @@ export default function ManualDispatchWizardModal({
                                     <button
                                         type="button"
                                         disabled={!!pdfBusyDoc}
-                                        onClick={() => handleDirectPdfSave('contingency', `/admin/orders/contingency-print?mode=remissions&orderIds=${orderIdsParam}&date=${deliveryDate}`)}
+                                        onClick={() => handleDirectPdfSave('contingency', `/admin/orders/contingency-print?mode=remissions&orderIds=${orderIdsParam}&date=${deliveryDate}&source=dispatch_wizard`)}
                                         style={{
                                             flex: 1, padding: '9px 10px', backgroundColor: pdfBusyDoc === 'contingency' ? '#EFF6FF' : '#FFFFFF', color: '#1D4ED8', border: '1.5px solid #1D4ED8',
                                             borderRadius: '8px', fontSize: '0.76rem', fontWeight: '900', cursor: pdfBusyDoc === 'contingency' ? 'wait' : 'pointer',
@@ -1891,7 +1891,7 @@ export default function ManualDispatchWizardModal({
                                         <Download size={14} /> {pdfBusyDoc === 'contingency' ? (pdfProgressText || 'Guardando...') : 'Descargar PDF'}
                                     </button>
                                     <Link
-                                        href={`/admin/orders/contingency-print?mode=remissions&orderIds=${orderIdsParam}&date=${deliveryDate}`}
+                                        href={`/admin/orders/contingency-print?mode=remissions&orderIds=${orderIdsParam}&date=${deliveryDate}&source=dispatch_wizard`}
                                         target="_blank"
                                         style={{
                                             flex: 1.4, padding: '9px 12px', backgroundColor: '#1D4ED8', color: '#FFFFFF',
@@ -1927,7 +1927,7 @@ export default function ManualDispatchWizardModal({
                                     <button
                                         type="button"
                                         disabled={!!pdfBusyDoc}
-                                        onClick={() => handleDirectPdfSave('manifest', `/admin/orders/contingency-print?mode=dispatch&orderIds=${orderIdsParam}&date=${deliveryDate}`)}
+                                        onClick={() => handleDirectPdfSave('manifest', `/admin/orders/contingency-print?mode=dispatch&orderIds=${orderIdsParam}&date=${deliveryDate}&source=dispatch_wizard`)}
                                         style={{
                                             flex: 1, padding: '9px 10px', backgroundColor: pdfBusyDoc === 'manifest' ? '#F8FAFC' : '#FFFFFF', color: '#0F172A', border: '1.5px solid #0F172A',
                                             borderRadius: '8px', fontSize: '0.76rem', fontWeight: '900', cursor: pdfBusyDoc === 'manifest' ? 'wait' : 'pointer',
@@ -1938,7 +1938,7 @@ export default function ManualDispatchWizardModal({
                                         <Download size={14} /> {pdfBusyDoc === 'manifest' ? (pdfProgressText || 'Guardando...') : 'Descargar PDF'}
                                     </button>
                                     <Link
-                                        href={`/admin/orders/contingency-print?mode=dispatch&orderIds=${orderIdsParam}&date=${deliveryDate}`}
+                                        href={`/admin/orders/contingency-print?mode=dispatch&orderIds=${orderIdsParam}&date=${deliveryDate}&source=dispatch_wizard`}
                                         target="_blank"
                                         style={{
                                             flex: 1.4, padding: '9px 12px', backgroundColor: '#0F172A', color: '#FFFFFF',
@@ -2133,7 +2133,7 @@ export default function ManualDispatchWizardModal({
                                 </div>
                             </div>
                             <Link
-                                href={`/admin/orders/contingency-print?mode=all&orderIds=${orderIdsParam}&date=${deliveryDate}`}
+                                href={`/admin/orders/contingency-print?mode=all&orderIds=${orderIdsParam}&date=${deliveryDate}&source=dispatch_wizard`}
                                 target="_blank"
                                 style={{
                                     padding: '8px 14px',

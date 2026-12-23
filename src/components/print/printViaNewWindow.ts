@@ -21,6 +21,8 @@ export interface PrintViaNewWindowOptions {
     autoClose?: boolean;
     /** Delay en ms antes de disparar window.print() (defecto: 500ms) */
     printDelay?: number;
+    /** Ventana emergente pre-abierta antes de operaciones async para evitar bloqueo de pop-ups */
+    targetWindow?: Window | null;
 }
 
 /**
@@ -40,6 +42,9 @@ export function printViaNewWindow(options: PrintViaNewWindowOptions): Window | n
     }
 
     if (!htmlContent) {
+        if (options.targetWindow && !options.targetWindow.closed) {
+            options.targetWindow.close();
+        }
         console.warn('printViaNewWindow: No se proporcionó contenido ni elemento para imprimir.');
         return null;
     }
@@ -53,8 +58,14 @@ export function printViaNewWindow(options: PrintViaNewWindowOptions): Window | n
     // Márgenes por defecto optimizados (0.6cm a 1.0cm)
     const margin = options.margin || (orientation === 'landscape' ? '0.8cm 1.0cm' : paperSize === 'letter' ? '0.6cm 0.8cm' : '0.8cm 1.0cm');
 
-    // 2. Abrir ventana limpia
-    const printWindow = window.open('', '_blank');
+    // 2. Abrir ventana limpia (o reutilizar ventana pre-abierta síncronamente)
+    if (options.targetWindow === null) {
+        return null;
+    }
+    const printWindow =
+        options.targetWindow && !options.targetWindow.closed
+            ? options.targetWindow
+            : window.open('', '_blank');
     if (!printWindow) {
         alert('Por favor permite las ventanas emergentes (pop-ups) en tu navegador para generar el documento de impresión.');
         return null;

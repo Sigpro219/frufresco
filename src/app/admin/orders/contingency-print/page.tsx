@@ -18,7 +18,8 @@ import { QRCodeSVG } from 'qrcode.react';
 import { buildSpecialAttentionByProfileMap, SpecialClientAttentionState } from '@/lib/specialClientAttention';
 import SpecialClientBadge from '@/components/SpecialClientBadge';
 import { resolveRemissionPaymentSeal, buildRemissionItemSpecLine } from '@/lib/storefront/storefrontEngine';
-import { extractDispatchSnapshot, projectOrderFromDispatchSnapshot } from '@/lib/orders/dispatchSnapshot';
+import { extractDispatchSnapshot, getLaunchCutoffSettingKey, isPendingReleaseStatus, projectOrderFromDispatchSnapshot, resolveInitialOrderStatusForDeliveryDate } from '@/lib/orders/dispatchSnapshot';
+import { LAUNCHED_OPERATIONAL_STATUSES } from '@/lib/constants';
 
 interface OrderItem {
     id: string;
@@ -594,11 +595,14 @@ function ContingencyPrintContent() {
     const paramDate = searchParams?.get('date') || directDate;
     const directMode = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('mode') : null;
     const mode = searchParams?.get('mode') || directMode || 'remissions'; // 'remissions' (default) | 'dispatch' | 'picking' | 'purchases' | 'all'
+    const directSource = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('source') : null;
+    const isWizardBatch = (searchParams?.get('source') || directSource) === 'dispatch_wizard';
 
     // Si se especificaron pedidos concretos, NUNCA defaultear a hoy para evitar consultar todo el tiraje del día por accidente
     const [selectedDate, setSelectedDate] = useState<string>(() => paramDate || (rawOrderIds ? '' : getBogotaDate(0)));
 
     const [orders, setOrders] = useState<OrderData[]>([]);
+    const [launchCutoffDates, setLaunchCutoffDates] = useState<Set<string>>(() => new Set());
     const [includeFacImpGuides, setIncludeFacImpGuides] = useState(false);
     const [spaceSyncWarning, setSpaceSyncWarning] = useState<string | null>(null);
     const [stocks, setStocks] = useState<Record<string, number>>({});
@@ -734,15 +738,53 @@ function ContingencyPrintContent() {
                     const rawOrders = (ordersRes.data as any[]) || [];
                     setSpaceSyncWarning(null);
                     try {
+                        // Precargar operational_launch_cutoff por fecha para que la compuerta de impresión sea síncrona (cero popup blocker)
+                        const uniqueDates = Array.from(
+                            new Set(
+                                [
+                                    ...rawOrders.map((o: any) => String(o?.delivery_date || '').trim().slice(0, 10)),
+                                    String(selectedDate || '').trim().slice(0, 10),
+                                ].filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))
+                            )
+                        );
+                        if (uniqueDates.length > 0) {
+                            const { data: cutoffRows } = await supabase
+                                .from('app_settings')
+                                .select('key, value')
+                                .in('key', uniqueDates.map((d) => getLaunchCutoffSettingKey(d)));
+                            const closedDates = new Set<string>();
+                            for (const row of (cutoffRows || []) as any[]) {
+                                if (typeof row?.value !== 'string' || !row.value.trim()) continue;
+                                try {
+                                    const parsed = JSON.parse(row.value);
+                                    if (typeof parsed?.launched_at === 'string' && parsed.launched_at.trim().length > 0) {
+                                        const dateSuffix = String(row.key || '').split(':').pop() || '';
+                                        if (/^\d{4}-\d{2}-\d{2}$/.test(dateSuffix)) {
+                                            closedDates.add(dateSuffix);
+                                        }
+                                    }
+                                } catch {
+                                    // Ignorar JSON malformado
+                                }
+                            }
+                            setLaunchCutoffDates(closedDates);
+                        } else {
+                            setLaunchCutoffDates(new Set());
+                        }
+
                         // Escenario 299 / 461: Garantía universal de asignación de bahías aislada ante fallo de escritura
                         await ensureUniversalStagingSpaces(rawOrders, supabase);
-                        // Escenario 527: Sellar spaces_locked_at síncronamente dentro del mutex al entrar a impresión física
-                        await triggerStagingSpaceRebalance(
-                            rawOrders.map(o => o.delivery_date),
-                            { lockOrderIds: rawOrders.map(o => o.id), lockReason: 'contingency_print' }
+                        // Escenario 665: Nunca sellar spaces_locked_at ni dispatch_snapshot sobre pedidos sin lanzar en vista previa
+                        const launchedOrders = rawOrders.filter((o: any) =>
+                            (LAUNCHED_OPERATIONAL_STATUSES as readonly string[]).includes(String(o?.status || '').trim().toLowerCase())
                         );
-                        // Escenario 542: Sellar dispatch_snapshot de respaldo en pedidos sin congelación previa
-                        if (rawOrders.length > 0) {
+                        if (launchedOrders.length > 0) {
+                            // Escenario 527: Sellar spaces_locked_at síncronamente dentro del mutex al entrar a impresión física
+                            await triggerStagingSpaceRebalance(
+                                launchedOrders.map(o => o.delivery_date),
+                                { lockOrderIds: launchedOrders.map(o => o.id), lockReason: 'contingency_print' }
+                            );
+                            // Escenario 542: Sellar dispatch_snapshot de respaldo en pedidos ya lanzados sin congelación previa
                             const { data: { session: freezeSession } } = await supabase.auth.getSession();
                             if (freezeSession?.access_token) {
                                 await fetch('/api/orders/launch-freeze', {
@@ -752,7 +794,7 @@ function ContingencyPrintContent() {
                                         Authorization: `Bearer ${freezeSession.access_token}`,
                                     },
                                     body: JSON.stringify({
-                                        orderIds: rawOrders.map(o => o.id),
+                                        orderIds: launchedOrders.map(o => o.id),
                                         reason: 'contingency_print',
                                     }),
                                 }).catch((freezeErr) => {
@@ -910,6 +952,16 @@ function ContingencyPrintContent() {
 
     const handleExportExcel = async () => {
         if (!orders || orders.length === 0) return;
+        if (!isWizardBatch && orders.some((o) => isPendingReleaseStatus(o.status))) {
+            const pendingList = orders
+                .filter((o) => isPendingReleaseStatus(o.status))
+                .map((o) => `#${getFriendlyOrderId(o)}`)
+                .join(', ');
+            const ok = window.confirm(
+                `Advertencia: Hay pedidos aún pendientes de aprobación (${pendingList}) que NO entrarán al Balance Diario hasta ser lanzados/impresos.\n\n¿Deseas exportar el Excel de todos modos?`
+            );
+            if (!ok) return;
+        }
         const fileDateForPicker = orders[0]?.delivery_date || selectedDate || getBogotaDateString();
         const manifestExcelName = `Manifiesto_Ruta_${fileDateForPicker}.xlsx`;
         let fileHandle: any = null;
@@ -1113,7 +1165,158 @@ function ContingencyPrintContent() {
         }
     };
 
-    const handlePrintSingleOrder = (orderId: string, orderNum: string, clientName: string) => {
+    const confirmAndPromotePendingOrders = async (
+        targetOrders: OrderData[]
+    ): Promise<{ proceed: boolean; targetWindow?: Window | null }> => {
+        if (isWizardBatch) {
+            return { proceed: true };
+        }
+        const pendingOrders = targetOrders.filter((o) => isPendingReleaseStatus(o.status));
+        if (pendingOrders.length === 0) {
+            return { proceed: true };
+        }
+
+        const todayBogota = getBogotaDateString();
+        const eligibleToPromote: OrderData[] = [];
+        const futureDrafts: OrderData[] = [];
+
+        for (const o of pendingOrders) {
+            const delivDate = String(o.delivery_date || selectedDate || '').trim().slice(0, 10);
+            const hasCutoff = Boolean(delivDate && launchCutoffDates.has(delivDate));
+            if (
+                resolveInitialOrderStatusForDeliveryDate({
+                    deliveryDate: delivDate,
+                    todayBogota,
+                    hasLaunchCutoffForDate: hasCutoff,
+                }) === 'para_compra'
+            ) {
+                eligibleToPromote.push(o);
+            } else {
+                futureDrafts.push(o);
+            }
+        }
+
+        if (eligibleToPromote.length === 0) {
+            const futureNums = futureDrafts.map((o) => `#${getFriendlyOrderId(o)}`).join(', ');
+            const okFuture = window.confirm(
+                `Los siguientes pedidos (${futureDrafts.length}: ${futureNums}) corresponden a una fecha futura sin corte de compras cerrado.\n\nSe imprimirán únicamente como BORRADOR — SIN LANZAR (NO DESPACHAR) para no alterar la cola de Fabián. ¿Continuar?`
+            );
+            return { proceed: okFuture };
+        }
+
+        const promoNums = eligibleToPromote.map((o) => `#${getFriendlyOrderId(o)}`).join(', ');
+        const futureNote =
+            futureDrafts.length > 0
+                ? `\n\nNota: ${futureDrafts.length} pedido(s) de fecha futura sin corte (${futureDrafts
+                      .map((o) => `#${getFriendlyOrderId(o)}`)
+                      .join(', ')}) permanecerán como BORRADOR.`
+                : '';
+
+        const confirmed = window.confirm(
+            `Los siguientes ${eligibleToPromote.length} pedido(s) están Pendientes de Aprobación:\n${promoNums}\n\nPara imprimir su remisión y despacharlos, pasarán a Compras (para_compra) y quedarán visibles en Inventarios.${futureNote}\n\n¿Confirmar aprobación e imprimir?`
+        );
+        if (!confirmed) {
+            return { proceed: false };
+        }
+
+        // Pre-abrir ventana síncronamente antes del await para evitar popup blocker en Chromium
+        const targetWindow = window.open('', '_blank');
+        if (!targetWindow) {
+            alert('Por favor permite las ventanas emergentes (pop-ups) en tu navegador para generar el documento de impresión.');
+            return { proceed: false };
+        }
+
+        try {
+            const { data: { session } } = await supabase.auth.getSession();
+            if (!session?.access_token) {
+                if (!targetWindow.closed) targetWindow.close();
+                alert('Tu sesión expiró. Recarga la página e inicia sesión antes de aprobar e imprimir.');
+                return { proceed: false };
+            }
+
+            const promotedIds: string[] = [];
+            for (const o of eligibleToPromote) {
+                const res = await fetch('/api/orders/update', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        Authorization: `Bearer ${session.access_token}`,
+                    },
+                    body: JSON.stringify({
+                        orderId: o.id,
+                        updates: { status: 'para_compra' },
+                        auditLog: {
+                            action: 'promote_on_remission_print',
+                            old_data: { status: o.status },
+                            new_data: { status: 'para_compra' },
+                        },
+                    }),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok || !json?.success) {
+                    if (!targetWindow.closed) targetWindow.close();
+                    alert(`No se pudo aprobar el pedido #${getFriendlyOrderId(o)}: ${json?.error || res.statusText}`);
+                    return { proceed: false };
+                }
+                promotedIds.push(o.id);
+            }
+
+            // Sellar dispatch_snapshot de respaldo (best-effort) para trazabilidad de ediciones posteriores
+            await fetch('/api/orders/launch-freeze', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${session.access_token}`,
+                },
+                body: JSON.stringify({
+                    orderIds: promotedIds,
+                    reason: 'contingency_print',
+                }),
+            }).catch((err) => {
+                console.warn('[ContingencyPrint] Advertencia sellando launch-freeze tras promoción:', err);
+            });
+
+            const promotedSet = new Set(promotedIds);
+            setOrders((prev) =>
+                prev.map((o) => (promotedSet.has(o.id) ? { ...o, status: 'para_compra' } : o))
+            );
+            // Esperar flush del DOM (2 rAF) para remover el banner BORRADOR antes de capturar innerHTML
+            await new Promise<void>((resolve) =>
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+            );
+
+            return { proceed: true, targetWindow };
+        } catch (err: any) {
+            if (!targetWindow.closed) targetWindow.close();
+            alert(err?.message || 'Error aprobando pedidos para impresión.');
+            return { proceed: false };
+        }
+    };
+
+    const handlePrintSingleOrder = async (orderId: string, orderNum: string, clientName: string) => {
+        const targetOrder = orders.find((o) => o.id === orderId);
+        if (targetOrder) {
+            const guard = await confirmAndPromotePendingOrders([targetOrder]);
+            if (!guard.proceed) return;
+            const el = document.getElementById(`remission-order-${orderId}`);
+            if (!el) {
+                if (guard.targetWindow && !guard.targetWindow.closed) guard.targetWindow.close();
+                return;
+            }
+            const safeClient = clientName.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
+            const win = printViaNewWindow({
+                element: el,
+                title: `Remision_${orderNum}_${safeClient}`,
+                paperSize: 'letter',
+                orientation: 'portrait',
+                margin: '6mm 8mm',
+                ...(guard.targetWindow !== undefined ? { targetWindow: guard.targetWindow } : {}),
+            });
+            if (win !== null) {
+                void clearReprintFlagsForOrders([orderId]);
+            }
+            return;
+        }
         const el = document.getElementById(`remission-order-${orderId}`);
         if (!el) return;
         const safeClient = clientName.replace(/[^a-zA-Z0-9]/g, '_').substring(0, 30);
@@ -1473,6 +1676,9 @@ function ContingencyPrintContent() {
                         docType={mode === 'dispatch' ? 'manifest' : 'contingency'}
                         selectedDate={orders[0]?.delivery_date || selectedDate}
                         containerRef={printDocRef}
+                        beforePrint={() =>
+                            confirmAndPromotePendingOrders(mode === 'remissions' ? activePrintOrders : orders)
+                        }
                         onPrintSuccess={() => {
                             if (mode === 'remissions') {
                                 void clearReprintFlagsForOrders(activePrintOrders.map((o) => o.id));
@@ -1522,7 +1728,10 @@ function ContingencyPrintContent() {
                     )}
                     {/* Botón Imprimir Físico */}
                     <button
-                        onClick={() => {
+                        onClick={async () => {
+                            const targetList = mode === 'remissions' ? activePrintOrders : orders;
+                            const guard = await confirmAndPromotePendingOrders(targetList);
+                            if (!guard.proceed) return;
                             const win = printViaNewWindow({
                                 element: printDocRef.current,
                                 title: mode === 'dispatch' 
@@ -1532,7 +1741,8 @@ function ContingencyPrintContent() {
                                     : `Kit de Contingencia - ${orders.length} Pedidos (${mode.toUpperCase()})`,
                                 paperSize: mode === 'dispatch' ? 'oficio' : 'letter',
                                 orientation: 'portrait',
-                                margin: mode === 'dispatch' ? '8mm 10mm' : '6mm 8mm'
+                                margin: mode === 'dispatch' ? '8mm 10mm' : '6mm 8mm',
+                                ...(guard.targetWindow !== undefined ? { targetWindow: guard.targetWindow } : {}),
                             });
                             if (win !== null && mode === 'remissions') {
                                 void clearReprintFlagsForOrders(activePrintOrders.map((o) => o.id));
@@ -1678,6 +1888,23 @@ function ContingencyPrintContent() {
                                         internalList={true}
                                     >
                                         {/* Banner superior con resumen */}
+                                        {!isWizardBatch && orders.some((o) => isPendingReleaseStatus(o.status)) && (
+                                            <div style={{
+                                                backgroundColor: '#FEF2F2',
+                                                border: '1.5px solid #DC2626',
+                                                color: '#991B1B',
+                                                padding: '4px 8px',
+                                                borderRadius: '4px',
+                                                marginBottom: '6px',
+                                                fontSize: '7.2pt',
+                                                fontWeight: 900,
+                                                textAlign: 'center',
+                                                WebkitPrintColorAdjust: 'exact',
+                                                printColorAdjust: 'exact',
+                                            }}>
+                                                BORRADOR — INCLUYE PEDIDOS PENDIENTES DE APROBACIÓN (NO DESPACHAR SIN LANZAR)
+                                            </div>
+                                        )}
                                         <div style={{
                                             backgroundColor: '#F8FAFC',
                                             padding: '4px 8px',
@@ -1992,6 +2219,25 @@ function ContingencyPrintContent() {
                                         </div>
                                     )}
                                     {/* Banner Remisión Fuera de Acuerdo ($0 Pendiente de Liquidación Comercial) */}
+                                    {/* Sello Anti-Ctrl+P para pedidos sin lanzar (Escenario 665) */}
+                                    {!isWizardBatch && isPendingReleaseStatus(order.status) && (
+                                        <div style={{
+                                            backgroundColor: '#FEF2F2',
+                                            border: '2px dashed #DC2626',
+                                            color: '#991B1B',
+                                            padding: '4px 9px',
+                                            borderRadius: '4px',
+                                            marginBottom: '4px',
+                                            fontSize: '7.5pt',
+                                            fontWeight: 900,
+                                            textAlign: 'center',
+                                            letterSpacing: '0.03em',
+                                            WebkitPrintColorAdjust: 'exact',
+                                            printColorAdjust: 'exact',
+                                        }}>
+                                            BORRADOR — PENDIENTE DE APROBACIÓN (NO DESPACHAR)
+                                        </div>
+                                    )}
                                     {isOffAgreementRemission && (
                                         <div style={{ backgroundColor: '#FFFBEB', border: '1.2px solid #F59E0B', padding: '3px 8px', borderRadius: '4px', marginBottom: '4px', fontSize: '6.8pt', color: '#92400E', fontWeight: 'bold', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                                             <span>REMISIÓN DE PRODUCTOS ADICIONALES FUERA DE ACUERDO COMERCIAL ({isUnpricedOffAgreement ? 'Valor en liquidación comercial post-entrega' : 'Tarifa comercial asignada'}).</span>
@@ -2420,6 +2666,23 @@ function ContingencyPrintContent() {
                                 showHeader={true}
                                 showFooter={false}
                             >
+                                {!isWizardBatch && orders.some((o) => isPendingReleaseStatus(o.status)) && (
+                                    <div style={{
+                                        backgroundColor: '#FEF2F2',
+                                        border: '1.5px solid #DC2626',
+                                        color: '#991B1B',
+                                        padding: '4px 8px',
+                                        borderRadius: '4px',
+                                        marginBottom: '6px',
+                                        fontSize: '7.2pt',
+                                        fontWeight: 900,
+                                        textAlign: 'center',
+                                        WebkitPrintColorAdjust: 'exact',
+                                        printColorAdjust: 'exact',
+                                    }}>
+                                        BORRADOR — INCLUYE PEDIDOS PENDIENTES DE APROBACIÓN (NO DESPACHAR SIN LANZAR)
+                                    </div>
+                                )}
                                 <table>
                                     <thead>
                                         <tr>

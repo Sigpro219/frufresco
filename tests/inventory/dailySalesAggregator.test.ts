@@ -438,3 +438,61 @@ test('Escenario 635 GC-1 & GC-2: Trazabilidad humana (quién, hora Bogotá HH:mm
     const midDetail = payload.postCutoffSales['prod-251']?.details[0];
     assert.equal(midDetail?.eventTimeCot, '00:05');
 });
+
+test('Escenario 665 GC-4: rezagado creado pre-corte y promovido post-corte entra en postCutoffSales (Vta. Adicional) y protege contra NaN', () => {
+    const payload = aggregateDailyOrderSales({
+        date: '2026-12-22',
+        cutoffHour: 20,
+        enableCutoffRules: true,
+        launchCutoffIso: '2026-12-21T23:26:08.000Z', // 18:26 COT
+        orders: [
+            {
+                id: 'order-3575-rezagado',
+                sequence_id: 3575,
+                created_at: '2026-12-21T22:24:15.000Z', // 17:24 COT (antes del corte)
+                logistics_data: {
+                    promoted_to_purchase_at: '2026-12-22T14:48:47.000Z', // 09:48 COT (post-corte)
+                },
+                profiles: { company_name: 'HOTEL 84' },
+            },
+            {
+                id: 'order-invalid-created',
+                sequence_id: 3599,
+                created_at: null,
+                logistics_data: {
+                    promoted_to_purchase_at: '2026-12-22T15:10:00.000Z', // 10:10 COT
+                },
+                profiles: { company_name: 'CLIENTE SIN CREATED' },
+            },
+            {
+                id: 'order-launched-batch',
+                sequence_id: 3537,
+                created_at: '2026-12-21T19:42:00.000Z',
+                logistics_data: {
+                    dispatch_snapshot: buildOrderDispatchSnapshot(
+                        { total: 270000, subtotal: 270000, tax: 0, total_weight_kg: 20 },
+                        [{ id: 'it-3537', product_id: 'prod-985', quantity: 20, unit: 'Kg', unit_price: 13500 }],
+                        { id: 'fabian', name: 'Fabian' },
+                        'launch_operation',
+                        '2026-12-21T23:26:08.000Z'
+                    ),
+                },
+                profiles: { company_name: 'EL CUBO' },
+            },
+        ],
+        orderItems: [
+            { id: 'it-3575', order_id: 'order-3575-rezagado', product_id: 'prod-293', quantity: 8, unit: 'Kg' },
+            { id: 'it-3599', order_id: 'order-invalid-created', product_id: 'prod-293', quantity: 2, unit: 'Kg' },
+            { id: 'it-3537', order_id: 'order-launched-batch', product_id: 'prod-985', quantity: 20, unit: 'Kg' },
+        ],
+    });
+
+    assert.equal(payload.committedSales['prod-293'], undefined);
+    assert.equal(payload.postCutoffSales['prod-293']?.pureKg, 10);
+    const det3575 = payload.postCutoffSales['prod-293']?.details.find((d) => d.orderSeq === 3575);
+    assert.equal(det3575?.eventTimeCot, '09:48');
+    const det3599 = payload.postCutoffSales['prod-293']?.details.find((d) => d.orderSeq === 3599);
+    assert.equal(det3599?.eventTimeCot, '10:10');
+    assert.equal(payload.committedSales['prod-985']?.pureKg, 20);
+    assert.equal(payload.postCutoffSales['prod-985'], undefined);
+});
