@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +20,10 @@ const GENERAL_INSTITUCIONAL_MODEL_ID = 'd90a91e5-827c-473d-9d4f-3e28c7c91e15';
 export async function POST(req: NextRequest) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
         const body = await req.json();
         const { quote_id, author } = body;
 

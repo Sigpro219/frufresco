@@ -3,6 +3,7 @@ import { createAdminClient } from '@/lib/supabase';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { getOrderReplacementInfo } from '@/lib/orderUtils';
 import { formatBogotaDate } from '@/lib/dateUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,14 +15,18 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(req: NextRequest) {
     try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
+
         const body = await req.json();
         const orderIds: string[] = body.orderIds || (body.orderId ? [body.orderId] : []);
 
         if (!orderIds || orderIds.length === 0) {
             return NextResponse.json({ error: 'Debes proporcionar al menos un ID de pedido para liquidar.' }, { status: 400 });
         }
-
-        const supabaseAdmin = createAdminClient();
 
         // 1. Cargar matriz de costos comerciales activa
         const { data: costMatrixData } = await supabaseAdmin

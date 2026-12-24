@@ -1,7 +1,7 @@
 # 🗺️ Atlas Integral del Sistema & Matriz de Estrellas Rojas (Lean VSM)
 ## Plataforma: onFRU / FruFresco — SCOS (Supply Chain Operating System)
 ## Marco Contractual: Auditado contra SPEC.md (Contrato Normativo Canónico) & TECHNICAL_DEBT.md
-## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo: 2026-12-16 (Cobertura OPS 18/18 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · hasta Escenario 641)
+## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo + /goldfish: 2026-12-24 (Cobertura OPS 19/19 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · 89 páginas · 128 `/api/**` + `/auth/callback` · hasta Escenario 668)
 
 > **Vínculo Constitucional con el SDD:**  
 > Este Atlas no redefine el alcance ni prescribe nuevas reglas de negocio. Su función es levantar la radiografía física del 100% de los bytes en disco y auditar el código vivo contra los escenarios estipulados en el [`SPEC.md`](./SPEC.md). Toda discrepancia donde el código no cumpla el contrato o presente cables pelados se etiqueta como **Estrella Roja (Red Tag)** hasta su erradicación.
@@ -460,7 +460,7 @@ flowchart TD
 - **Escenario 575 (Escasez E2E Compras → PQRS Consolidada SAC → Alerta Visual Picking + Reapertura & UX Compras):**
   - **API Servidor:** [`src/app/api/ops/compras/shortage/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/compras/shortage/route.ts) (`declare` / `reopen`, 1 PQRS consolidada `category: 'producto'` con pedidos afectados y reversión limpia; Parche B: `resolveInitialInventory` + stock familiar + escaseces acumuladas + validación de errores en `reopen`).
   - **Compras & Tarjetas:** [`src/lib/procurement/buyerCardGroups.ts`](file:///c:/Projects/frufresco/src/lib/procurement/buyerCardGroups.ts), [`src/app/ops/compras/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/compras/page.tsx) y [`src/components/ops/TodayPurchasesSheet.tsx`](file:///c:/Projects/frufresco/src/components/ops/TodayPurchasesSheet.tsx) (`ESCASO (NO LO HAY)`, `Reabrir (Lo conseguí)`, título dinámico `dateLabel`, foco comprador, resalte `En Efectivo`, padding `Continuar`, texto real sobrecompra; Parche A: sub-filas clickeables con `familyRemaining` sin romper `Reabrir (Lo conseguí)`).
-  - **Alerta Picking:** [`src/app/ops/picking/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/page.tsx), [`src/app/ops/picking/terminal/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/terminal/page.tsx) y [`src/app/ops/picking/cliente/[id]/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/cliente/%5Bid%5D/page.tsx) (badge `ESCASO EN PLAZA` sin borrar `order_items`).
+  - **Alerta Picking:** [`src/app/ops/picking/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/page.tsx) y [`src/app/ops/picking/terminal/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/picking/terminal/page.tsx) (badge `ESCASO EN PLAZA` sin borrar `order_items`; la ruta `src/app/ops/picking/cliente/[id]/page.tsx` fue eliminada en `Escenario 582-A`).
 - **Escenario 576 (Blindaje Atómico Recogida, Cero Huérfanos `'accepted'`, `collaborators.contact_name` & Kiosco `/display/recogida`):**
   - **Operadores Bodega (`✅`):** [`src/app/api/ops/recogida/operators/route.ts`](file:///c:/Projects/frufresco/src/app/api/ops/recogida/operators/route.ts) (`collaborators.contact_name`) + [`src/lib/ops/recogidaHelpers.ts`](file:///c:/Projects/frufresco/src/lib/ops/recogidaHelpers.ts) (`contact_name || full_name`).
   - **Cierre Atómico & Kiosco (`🟢`):** [`src/app/ops/recogida/page.tsx`](file:///c:/Projects/frufresco/src/app/ops/recogida/page.tsx) (cierre verificado en `pickup_dispatches` para `partial_pickup` y conciliación `'accepted'`), [`src/lib/storefront/storefrontEngine.ts`](file:///c:/Projects/frufresco/src/lib/storefront/storefrontEngine.ts) (excluir `'/display'` en `FRIOGAN_EXCLUDED_PREFIXES`), [`src/components/ClientLayout.tsx`](file:///c:/Projects/frufresco/src/components/ClientLayout.tsx) (`isDisplayPage` limpio), [`src/app/display/recogida/page.tsx`](file:///c:/Projects/frufresco/src/app/display/recogida/page.tsx) (pausar polling en `401`/`403`) y [`src/components/Navbar.tsx`](file:///c:/Projects/frufresco/src/components/Navbar.tsx) (`OPERATIONAL SYSTEM`).
@@ -495,8 +495,8 @@ flowchart TD
 - **Escenario 594 (Portal B2B Zero-Trust, Membresías N:M, Autoridad de Precios Server-Side & Gestión Comercial):**
   - **Estado:** `🟢 Certificado en Producción`
   - **Persistencia & Motor de Auth/Tarifas:** [`supabase/migrations/20261210183000_b2b_client_memberships.sql`](file:///c:/Projects/frufresco/supabase/migrations/20261210183000_b2b_client_memberships.sql) (`b2b_client_memberships` con roles `company_admin`, `branch_buyer`, `viewer`), [`src/lib/b2b/b2bAuthServer.ts`](file:///c:/Projects/frufresco/src/lib/b2b/b2bAuthServer.ts) (resolución Zero-Trust N:M y `canOrder = false` para Staff Inspector), [`src/lib/b2b/resolveAgreementPricingServer.ts`](file:///c:/Projects/frufresco/src/lib/b2b/resolveAgreementPricingServer.ts) (tarifas desde acuerdos/modelos dinámicos y split A/B) y [`src/lib/authContext.tsx`](file:///c:/Projects/frufresco/src/lib/authContext.tsx) (`b2bMemberships`).
-  - **Rutas API Blindadas & Purga de Mocks:** [`src/app/api/b2b/orders/create/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/orders/create/route.ts) (creación server-side con recálculo de precios y split A/B), [`src/app/api/b2b/orders/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/orders/route.ts), [`src/app/api/b2b/agreements/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/agreements/route.ts), [`src/app/api/b2b/invoices/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/invoices/route.ts), [`src/app/api/b2b/consumption/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/consumption/route.ts), [`src/app/api/b2b/crates/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/crates/route.ts), [`src/app/api/admin/b2b-memberships/route.ts`](file:///c:/Projects/frufresco/src/app/api/admin/b2b-memberships/route.ts) y eliminación definitiva de `/api/b2b/pilot-profiles`.
-  - **Gestión Comercial & Pruebas:** [`src/components/commercial/B2BAccessManagerTab.tsx`](file:///c:/Projects/frufresco/src/components/commercial/B2BAccessManagerTab.tsx) (5ta pestaña `Accesos Portal B2B` en [`src/app/admin/commercial/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/commercial/page.tsx)) y [`tests/b2b/b2bAuthServer.test.ts`](file:///c:/Projects/frufresco/tests/b2b/b2bAuthServer.test.ts).
+  - **Rutas API Blindadas & Purga de Mocks:** [`src/app/api/b2b/orders/create/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/orders/create/route.ts) (creación server-side con recálculo de precios y split A/B), [`src/app/api/b2b/orders/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/orders/route.ts), [`src/app/api/b2b/agreements/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/agreements/route.ts), [`src/app/api/b2b/invoices/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/invoices/route.ts), [`src/app/api/b2b/consumption/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/consumption/route.ts), [`src/app/api/b2b/crates/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/crates/route.ts), [`src/app/api/b2b/memberships/route.ts`](file:///c:/Projects/frufresco/src/app/api/b2b/memberships/route.ts) y eliminación definitiva de `/api/b2b/pilot-profiles`.
+  - **Gestión Comercial & Pruebas:** [`src/components/B2BAccessManagerTab.tsx`](file:///c:/Projects/frufresco/src/components/B2BAccessManagerTab.tsx) (5ta pestaña `Accesos Portal B2B` en [`src/app/admin/commercial/page.tsx`](file:///c:/Projects/frufresco/src/app/admin/commercial/page.tsx)) y [`tests/b2b/b2bAuthServer.test.ts`](file:///c:/Projects/frufresco/tests/b2b/b2bAuthServer.test.ts).
 - **Escenario 595 (Desmantelamiento Modular de `b2b/dashboard/page.tsx` en Subcomponentes `<= 600` Líneas — Zero-Drift Refactor):**
   - **Estado:** `🟢 Certificado conforme al SPEC`
   - **Orquestador, Tipos & CSS:** [`src/app/b2b/dashboard/page.tsx`](file:///c:/Projects/frufresco/src/app/b2b/dashboard/page.tsx) (`577L`), [`src/app/b2b/dashboard/b2bDashboard.css`](file:///c:/Projects/frufresco/src/app/b2b/dashboard/b2bDashboard.css) (`208L`) y [`src/lib/b2b/b2bDashboardTypes.ts`](file:///c:/Projects/frufresco/src/lib/b2b/b2bDashboardTypes.ts) (`34L`).
@@ -575,17 +575,17 @@ flowchart TD
 | Tag ID | Dominio | Ubicación / Entorno | Hallazgo | Prioridad | Estado |
 | :--- | :---: | :--- | :--- | :---: | :---: |
 | **RED-OPS-SIZE-01** | Procesados | `src/app/ops/procesados/page.tsx` | Archivo de `1.050` líneas (supera umbral `<= 600 L` de refactor modular) | 🟡 P3 Higiene | Abierto |
-| **RED-OPS-DOC-01** | Contrato | `SPEC.md` (`L22807/23180`, `L22829/23202`, `L22855/22908`) | Numeración repetida en `Escenario 625`, `626` y `628` por sesiones paralelas | 🟡 P3 Doc | Abierto |
+| **RED-OPS-DOC-01** | Contrato | `SPEC.md` (cabecera + IDs históricos repetidos, incl. `625, 626, 628, 649, 652, 653, 654, 655`) | Numeración histórica repetida en `SPEC.md` (`56+` IDs duplicados); `docs/adr/` inexistente en disco | 🟡 P3 Doc | Abierto |
 | **RED-OPS-ENV-01** | Producción | Supabase Prod (`profiles`) | `0` cuentas activas con rol `CONDUCTOR` (`ops.driver`) antes de encender ruta digital | 🟠 P2 Operativa | Abierto |
 | **RED-OPS-ENV-02** | Infra | `frufresco-sandbox.vercel.app` | Nube Sandbox aún en despliegue manual antiguo (`1ac275f`, 3 dic) frente a Prod (`fdfab2ba`) | 🟡 P3 Infra | Abierto |
 
-### 5. 🏁 Certificación Pericial de Cobertura (`2026-12-16`)
+### 5. 🏁 Certificación Pericial de Cobertura (`2026-12-24`)
 
-- **Pantallas OPS (`src/app/ops/**`):** **18 / 18 (100%)**
-- **Endpoints `/api/ops/*`:** **18 / 18 (100% mapeados, 100% autenticados)**
-- **Endpoints `/api/transport/*`:** **15 / 15 (100% mapeados, 100% autenticados)**
-- **Último escenario vinculado:** **`Escenario 641`** ([`SPEC.md`](./SPEC.md))
-- **Dictamen Cartográfico:** `🟢 ATLAS OPS & TRANSPORTE SINCRONIZADO AL 100% EN DISCO`
+- **Pantallas OPS (`src/app/ops/**`):** **19 / 19 (100%)** *(incluye `src/app/ops/gastos/page.tsx`)*
+- **Pantallas Totales en Disco (`src/app/**`):** **89** (`54` Admin · `19` OPS · `3` B2B · `1` Display · `12` Público/Checkout/Track)
+- **Endpoints Totales (`route.ts`):** **128** en `src/app/api/**` + **1** en `src/app/auth/callback/route.ts` (**129** totales; `18/18` `/api/ops/*` y `15/15` `/api/transport/*` autenticados + `19` endpoints P0 blindados en `Escenario 668`)
+- **Último escenario vinculado:** **`Escenario 668`** ([`SPEC.md`](./SPEC.md))
+- **Dictamen Cartográfico:** `🟢 ATLAS SINCRONIZADO AL 100% EN DISCO (Pendiente ola de deuda técnica P1)`
 
 ---
 
@@ -650,3 +650,21 @@ flowchart LR
 3. **Trazabilidad de Autoría en Cotizaciones (`Escenario 653`):**
    - Migración idempotente `supabase/migrations/20261217181500_quotes_author_traceability.sql` (`created_by`, `created_by_name`, `updated_by`, `updated_by_name`).
    - Los 7 puntos de inserción (`api/b2b/quote` como `'Sistema automático'`, más `quotes/create`, `activate-agreement`, `master-template`, `send-counter-offer` y `CommercialAgreementsModule`) y los flujos de aprobación/conversión registran autoría real, renderizada en `src/app/admin/commercial/quotes/page.tsx`.
+
+---
+
+## Anexo Cartográfico — Consolidado Escenarios `654`–`668` & Seguridad P0 (`2026-12-24`)
+
+1. **Comercial, Inventarios & OCR Resiliente (`Escenarios 654–667`):**
+   - **Inventarios / Balance Diario (`654, 663, 666`):** Restauración de `Inv. Bodega` (`Conteo Físico + Devoluciones Netas`) en `massBalanceEngine.ts`, `officialExcelExport.ts` y `resolveInitialInventory.ts`; tooltips portalizados en `InventoryHeaderTooltip.tsx` y erradicación de letras de Excel en Dashboard Directivo.
+   - **OCR Planillas Físicas (`652, 660, 662, 667`):** Parser tolerante fila-por-fila (`parseGeminiSheetResponse`), `PHYSICAL_SHEET_RESPONSE_SCHEMA` con `totalRowsSeen`, extracción `only-nonzero` en `/api/commercial/inventory/extract-physical-sheet`, worker pool `1 pág/request` (concurrencia `2`) en `PhysicalSheetIngestModal.tsx` y retiro de `gemini-3.5-flash-lite` en `aiModelConfig.ts`.
+   - **Comercial, Facturación & Pedidos (`655–659, 661, 664–665`):** Erradicación de mocks y paginación `fetchAllRows` + Cartera (`50/100` filas) en `billing/page.tsx`; directorio `/api/pqrs/collaborators`; anti-falso-positivo de prefijos inversos en `order-parser-engine.ts`; detección persistente post-facturación (`requires_invoice_adjustment`); `PostCutoffExceptionModal` en `zIndex: 10000`; sello `launch-freeze` en `ManualDispatchWizardModal.tsx` y compuerta única de promoción en `contingency-print/page.tsx`.
+2. **Blindaje Zero-Trust P0 de 19 Endpoints API (`Escenario 668`):**
+   - **`src/lib/auth/verifyStaffBearer.ts`:** Helpers `verifyStaffRequest` (Bearer + cookie SSR), `verifyAuthenticatedRequest` y `verifyStaffOrCronRequest`.
+   - **14 Staff-Only (`verifyStaffRequest`):** `/api/orders/{aliases,email-drafts/list,reparse-draft,pricing-models}` y `/api/commercial/{billing/liquidate-open-order,billing/assign-off-agreement-prices,analyze-proposal,digest-agreement-file,cost-matrix/bulk-import,cost-matrix/sync-product,master-template,master-template/apply,send-counter-offer,send-market-bulletin}`.
+   - **2 Cron + Staff (`verifyStaffOrCronRequest`):** `/api/orders/{imap-watchdog,sync-hostinger}`.
+   - **2 Duales (`Staff` o `B2B`):** `/api/orders/resolve-agreement-pricing` (`verifyStaffRequest` o `verifyB2BClientAccess`, con `authHeaders` desde `useB2BDashboardData.ts`) y `/api/orders/rebalance-staging-spaces` (`verifyAuthenticatedRequest` + `lockOrderIds` exclusivo para `auth.isStaff`).
+   - **1 Público B2C Anti-IDOR:** `/api/orders/last-purchase` (sanitización PostgREST y `verifyAuthenticatedRequest` cuando se consulta por `profile_id`).
+3. **Deuda Activa Registrada para Siguiente Ola:**
+   - **Regresión `RED-26`:** `window.confirm(...)` residual en `src/app/ops/driver/delivery/[id]/page.tsx:364` (además de `alert`/`confirm` en `ops/compras:1618,1623`, `ops/inventory:670,782`, `orders/loading` y `orders/create`).
+   - **Regla §6 (`products.base_price`):** 4 usos vivos pendientes de erradicar en `PqrAuditModal.tsx`, `SpecialAgreementsModule.tsx`, `checkout/page.tsx` y `admin/master/products/page.tsx`.

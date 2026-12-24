@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient, fetchAllRows } from '@/lib/supabase';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +15,12 @@ const CACHE_TTL_MS = 60_000;
 
 export async function GET(req: NextRequest) {
   try {
+    const supabaseAdmin = createAdminClient();
+    const auth = await verifyStaffRequest(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
     const now = Date.now();
     if (cachedData && (now - cachedData.timestamp < CACHE_TTL_MS)) {
       return NextResponse.json({
@@ -22,8 +29,6 @@ export async function GET(req: NextRequest) {
         cached: true
       });
     }
-
-    const supabaseAdmin = createAdminClient();
 
     // 1. Fetch all pricing models
     const { data: models, error: modelsError } = await supabaseAdmin

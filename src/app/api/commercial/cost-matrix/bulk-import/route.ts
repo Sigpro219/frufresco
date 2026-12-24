@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { revalidatePath, revalidateTag } from 'next/cache';
 import { createClient } from '@supabase/supabase-js';
 import { batchRecalculateAndSyncPrices, applyProductUnitConversion } from '@/lib/pricingUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +19,10 @@ function getSupabaseAdmin() {
 export async function POST(req: NextRequest) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
         const body = await req.json();
         const { updates, fileName, collaboratorName, collaboratorId } = body;
 

@@ -1,5 +1,6 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { isOrderUnpricedOffAgreement, type BillingParentProfileInfo } from '@/lib/commercial/billingOrderUtils';
 import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
@@ -26,11 +27,15 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(req: NextRequest) {
     try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
+
         const { searchParams } = new URL(req.url);
         const deliveryDate = searchParams.get('delivery_date') || searchParams.get('date');
         const orderId = searchParams.get('order_id') || searchParams.get('orderId');
-
-        const supabaseAdmin = createAdminClient();
 
         let query = supabaseAdmin
             .from('orders')
@@ -226,6 +231,12 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
     try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
+
         const body = await req.json();
         let assignments: Array<{
             orderItemId?: string;
@@ -259,7 +270,6 @@ export async function POST(req: NextRequest) {
             );
         }
 
-        const supabaseAdmin = createAdminClient();
         const affectedOrderIds = new Set<string>();
         let updatedItemsCount = 0;
 

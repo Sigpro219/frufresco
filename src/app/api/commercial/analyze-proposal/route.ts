@@ -4,6 +4,7 @@ import { extractCommercialProposalAI, parseExcelPriceProposal, enrichCommercialP
 import { resolveClientProfile } from '@/lib/orders/order-parser-engine';
 import { isSpreadsheetFile } from '@/lib/spreadsheets';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,10 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   try {
     const supabaseAdmin = createAdminClient();
+    const auth = await verifyStaffRequest(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
     const { mailId, clientProfileId, forceReanalyze } = await req.json();
 
     if (!mailId) {

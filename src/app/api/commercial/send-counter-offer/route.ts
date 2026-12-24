@@ -2,10 +2,15 @@ import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import nodemailer from 'nodemailer';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export async function POST(req: Request) {
   try {
     const supabaseAdmin = createAdminClient();
+    const auth = await verifyStaffRequest(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
     const {
       mailId,
       toEmail,

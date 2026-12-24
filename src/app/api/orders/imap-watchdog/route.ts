@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { runHostingerImapWatchdog } from '@/lib/orders/hostingerImapWatchdog';
 import { isSandboxMode } from '@/lib/sandboxGuard';
+import { createAdminClient } from '@/lib/supabase';
+import { verifyStaffOrCronRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -12,6 +14,10 @@ export async function POST(req: Request) {
       { skipped: true, sandbox: true, missingCount: 0, recoveredCount: 0, missingSamples: [], reason: 'IMAP watchdog disabled in Sandbox mode' },
       { status: 200 }
     );
+  }
+  const auth = await verifyStaffOrCronRequest(req, createAdminClient());
+  if (!auth.ok) {
+    return NextResponse.json({ error: auth.error }, { status: auth.status });
   }
   try {
     const { searchParams } = new URL(req.url);

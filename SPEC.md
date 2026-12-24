@@ -2,18 +2,18 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.432 (Fase I: Escenarios 1..397 | Extensiones Gemba & Blindaje Digital/Sandbox: Escenarios 398..477)  
-> **Fecha:** 20 de Noviembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) Aprobada & 100% Certificada (76/76 Pantallas) | Escenarios 431..476 Certificados | 🛡️ Escenario 477 (Sandbox Permanente Vercel + Enmienda Digital/Transporte/OPS bajo Veto Manual READ-ONLY) En Compuerta Pre-Código | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Versión:** 1.9.668 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..668)  
+> **Fecha:** 24 de Diciembre, 2026  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 668 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Físicas, 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..477 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..668 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
 ## 📑 ÍNDICE CANÓNICO DE ARQUITECTURA & MATRIZ DE LOS 10 DOMINIOS
 
-### Mapa de Cobertura por Dominios Operativos (76 / 76 Pantallas Físicas Certificadas)
+### Mapa de Cobertura por Dominios Operativos (76 Pantallas Núcleo D1–D10 + 13 Extensiones = 89 Pantallas en Disco)
 
 | Dominio | Nombre del Dominio | Pantallas | Capítulos SDD | Rango de Escenarios BDD | Cobertura |
 | :---: | :--- | :---: | :--- | :---: | :---: |
@@ -28,7 +28,7 @@
 | **D9** | **Calidad Operativa, Servicio al Cliente (SAC) & RCA** | 4 | Capítulos 20, 20.9, 35 | Escenarios 146 a 149, 210 a 215, 235, 236, 239, 241, 242, 244, 246, 247, 248, 255, 258, 267 (§7.7.D, §35.1 - §35.2) | 🟢 100% |
 | **D10** | **Gobernanza Central, Command Center y RRHH** | 7 | Capítulos 5, 6, 10, 12, 22, 23, 24, 28, 29, 32, 33, 42 | Escenarios 197 a 203, 224, 228, 229, 236, 238, 239, 240, 241, 242, 243, 244, 245, 246, 248, 249, 250, 251, 252, 253, 254, 255, 258, 430, 462 (§42.1 - §42.7) | 🟢 100% |
 | **DEBT** | **Apéndice de Deuda Técnica y Escalabilidad** | — | Capítulo 43 (`TECHNICAL_DEBT.md`) | Escenario 239 (Grupo A Mitigado) | 🟢 100% |
-| **TOTAL ONFRU** | **onFRU SCOS v1.9.432 (TENANT FRUFRESCO) FULL-STACK** | **76** | **44 Capítulos** | **477 Escenarios Canónicos (1..477)** | **🟢 100%** |
+| **TOTAL ONFRU** | **onFRU SCOS v1.9.668 (TENANT FRUFRESCO) FULL-STACK** | **89** *(54 Admin · 19 OPS · 3 B2B · 1 Display · 12 Público)* | **44 Capítulos + 128 `/api/**` (+ `/auth/callback`)** | **Escenarios 1..668** | **🟢 100% Mapeado** |
 | **FASE II (`v2.0`)** | **onFRU 2.0: WFM/RTLS Indoor, Planta Procesados (MES) & Alianza Carnes `FruFresco × Friogan`** | **+6 (Nuevas)** | **Capítulos 45, 46 y 47 (Anexo Comercial Fase II)** | **Escenarios Serie 400+ (400 a 408)** | **🚀 Fase II (Cotización Independiente)** |
 
 ---
@@ -24242,3 +24242,25 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-2:** En `route.ts`, `hasPositiveQty` conserva filas de `desperdicio`/`pedidos_desperdicio` con `quantityKg: 0` y `wasteQtyKg > 0` o `garbageQtyKg > 0`, y descarta filas con las 3 cantidades en `0`.
   - **GC-3:** Hoja con `items: []` y `totalRowsSeen: 120` (sin truncamiento ni `shapeIssue` ni `droppedRows`) no dispara reintento y se clasifica como `blankPages`.
   - **GC-4:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+---
+
+### Escenario 668 — Blindaje Zero-Trust P0 de 19 Endpoints API (`/api/orders/*` y `/api/commercial/*`) y Sincronización SPEC-Atlas (`2026-12-24`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (`2026-12-24`)
+- **Contexto / Origen (Auditoría `/goldfish` en Frío 2026-12-24):** La auditoría forense E2E en frío detectó 19 endpoints API que operaban con `SUPABASE_SERVICE_ROLE_KEY` / `createAdminClient()` sin verificación de identidad, además de desfase documental en cabecera de `SPEC.md` (`v1.9.432`), rutas fantasma en `SYSTEM_ATLAS.md` y escenarios `654..667` sin sincronizar en el Atlas.
+- **Reglas de Negocio y Contratos:**
+  1. **Helpers Unificados en `src/lib/auth/verifyStaffBearer.ts` (Bearer + Cookie SSR + Cron):**
+     - `verifyStaffRequest(req, supabaseAdmin)`: acepta `Authorization: Bearer <token>` o sesión SSR por cookie (`createServerSideClient()`), exigiendo rol interno activo (`!NON_STAFF_ROLES`).
+     - `verifyAuthenticatedRequest(req, supabaseAdmin)`: valida sesión activa (staff o cliente B2B/B2C) y retorna `{ userId, role, isStaff }`.
+     - `verifyStaffOrCronRequest(req, supabaseAdmin)`: fail-closed; exige `Authorization: Bearer <CRON_SECRET>` (cuando `CRON_SECRET` está configurado) o sesión de staff activa vía `verifyStaffRequest` (sin `?token=`, sin `serviceKey` en URL y sin bypass `x-vercel-cron`).
+  2. **Clasificación de Seguridad de los 19 Endpoints:**
+     - **Staff-Only (`14` endpoints con `verifyStaffRequest`, retornando `401` sin sesión o `403` si es cliente):** `/api/orders/aliases` (`POST`), `/api/orders/email-drafts/list` (`GET`), `/api/orders/reparse-draft` (`POST`), `/api/orders/pricing-models` (`GET`, validado **antes** de leer `cachedData`), `/api/commercial/billing/liquidate-open-order` (`POST`), `/api/commercial/billing/assign-off-agreement-prices` (`GET`, `POST`), `/api/commercial/analyze-proposal` (`POST`), `/api/commercial/digest-agreement-file` (`POST`), `/api/commercial/cost-matrix/bulk-import` (`POST`), `/api/commercial/cost-matrix/sync-product` (`POST`), `/api/commercial/master-template` (`GET`, `POST`), `/api/commercial/master-template/apply` (`POST`), `/api/commercial/send-counter-offer` (`POST`), `/api/commercial/send-market-bulletin` (`POST`).
+     - **Cron + Staff (`2` endpoints con `verifyStaffOrCronRequest`):** `/api/orders/imap-watchdog` (`GET`, `POST`) y `/api/orders/sync-hostinger` (`GET`, `POST`).
+     - **Duales Staff / B2B Autenticado (`2` endpoints):** `/api/orders/resolve-agreement-pricing` (`GET`, `POST` — `verifyStaffRequest` o `verifyB2BClientAccess(req, clientId)` para clientes B2B; `useB2BDashboardData.ts` adjunta `authHeaders`) y `/api/orders/rebalance-staging-spaces` (`POST` — `verifyAuthenticatedRequest`, reservando `lockOrderIds.length > 0` estrictamente a `auth.isStaff`).
+     - **Público B2C con Anti-IDOR y Sanitización PostgREST (`1` endpoint):** `/api/orders/last-purchase` (`GET` — mantiene acceso público B2C por `email`/`phone`/`identification` sanitizados contra caracteres reservados `[(),."\\*%]`, y exige `verifyAuthenticatedRequest` + `auth.isStaff || auth.userId === profileId` cuando se consulta por `profile_id`).
+  3. **Sincronización Contractual (`SPEC.md` + `SYSTEM_ATLAS.md`):** Actualización de cabecera de `SPEC.md` a `v1.9.668` (`89` páginas, `128` `/api/**` + `/auth/callback` = `129` `route.ts`), corrección de rutas fantasma en `SYSTEM_ATLAS.md`, incorporación de Escenarios `654..668` y censo real OPS `19/19`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1:** Peticiones anónimas a cualquiera de los `14` endpoints Staff-Only, `2` Cron+Staff (sin secreto cron) o `2` Duales retornan HTTP `401`.
+  - **GC-2:** Un `b2b_client` autenticado recibe `403` en los `14` Staff-Only y en `rebalance-staging-spaces` con `lockOrderIds`, pero puede consultar su propio `client_id` en `resolve-agreement-pricing` (`403` si intenta otro `client_id`).
+  - **GC-3:** `/api/orders/last-purchase?email=...` sigue funcionando en Storefront B2C, sanitiza caracteres PostgREST y bloquea `profile_id` ajeno (`401`/`403`).
+  - **GC-4:** `npx.cmd tsc --noEmit` (`0`), `node scripts/audit-bogota-dates.mjs` (`0`), `node scripts/bdd-guard.mjs` (`EXIT 0`), `node scripts/run-unit-tests.mjs` (todos en verde) y dictamen `/goldfish` Modo 2 Post-Vuelo.

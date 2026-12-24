@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const dynamic = 'force-dynamic';
 
@@ -17,9 +18,13 @@ function getSupabaseAdmin() {
 const GENERAL_INSTITUCIONAL_MODEL_ID = 'd90a91e5-827c-473d-9d4f-3e28c7c91e15';
 
 // GET: Retorna el Modelo Institucional General activo con todos sus quote_items enriquecidos
-export async function GET() {
+export async function GET(req: NextRequest) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
         const { data: template, error: tErr } = await supabaseAdmin
             .from('quotes')
             .select('id, quote_number, client_name, model_id, model_snapshot_name, subtotal_amount, total_tax_amount, total_amount, status, created_at, updated_at')
@@ -54,6 +59,10 @@ export async function GET() {
 export async function POST(req: NextRequest) {
     try {
         const supabaseAdmin = getSupabaseAdmin();
+        const auth = await verifyStaffRequest(req, supabaseAdmin);
+        if (!auth.ok) {
+            return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
         const body = await req.json();
         const { name, items, author } = body;
 

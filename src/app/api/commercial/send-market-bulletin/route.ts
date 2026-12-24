@@ -6,10 +6,15 @@ import {
   HarvestOpportunityItem,
   ScarcityAlertItem 
 } from '@/lib/emailTemplates';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export async function POST(req: Request) {
   try {
     const supabaseAdmin = createAdminClient();
+    const auth = await verifyStaffRequest(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
     const body = await req.json();
 
     const {

@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { syncHostingerChannel3Orders } from '@/lib/orders/hostingerImapSync';
 import { isSandboxMode } from '@/lib/sandboxGuard';
+import { createAdminClient } from '@/lib/supabase';
+import { verifyStaffOrCronRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -12,6 +14,10 @@ export async function POST(req: Request) {
       { success: true, skipped: true, sandbox: true, reason: 'IMAP sync disabled in Sandbox mode' },
       { status: 200 }
     );
+  }
+  const auth = await verifyStaffOrCronRequest(req, createAdminClient());
+  if (!auth.ok) {
+    return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
   }
   try {
     const { searchParams } = new URL(req.url);

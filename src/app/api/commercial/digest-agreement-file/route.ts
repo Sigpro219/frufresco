@@ -6,6 +6,7 @@ import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import * as XLSX from 'xlsx';
 import { isSpreadsheetFile } from '@/lib/spreadsheets';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -13,6 +14,10 @@ export const dynamic = 'force-dynamic';
 export async function POST(req: Request) {
   try {
     const supabaseAdmin = createAdminClient();
+    const auth = await verifyStaffRequest(req, supabaseAdmin);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
     const formData = await req.formData();
     
     const file = formData.get('file') as File | null;

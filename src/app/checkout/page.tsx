@@ -1729,7 +1729,7 @@ export default function CheckoutPage() {
             const cleanPhone = (phone || '').replace(/\D/g, '');
             const cleanEmail = (email || '').trim();
             const cleanId = (identification || '').trim();
-            const targetProfileId = profile?.id || matchedProfileId || '';
+            const targetProfileId = profile?.id || '';
 
             if (!targetProfileId && !cleanEmail && !cleanPhone && !cleanId) {
                 notify(locale === 'es' 

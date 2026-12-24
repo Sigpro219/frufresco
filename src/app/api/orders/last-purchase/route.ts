@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import type { Product } from '@/lib/supabase';
 import { evaluateOrderWarranty } from '@/lib/pqrs/warrantyWindow';
+import { verifyAuthenticatedRequest } from '@/lib/auth/verifyStaffBearer';
 import {
     parseFrioganStorefrontMode,
     isFrioganProteinProduct,
@@ -11,6 +12,7 @@ import {
 } from '@/lib/storefront/storefrontEngine';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
+const sanitizePostgrestValue = (val: string) => val.replace(/[(),."\\*%]/g, '').trim();
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
 const supabaseKey = sanitize(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
@@ -25,13 +27,23 @@ export async function GET(request: Request) {
 
         const { searchParams } = new URL(request.url);
         const profileId = (searchParams.get('profile_id') || '').trim();
-        const email = (searchParams.get('email') || '').trim().toLowerCase();
+        const email = sanitizePostgrestValue((searchParams.get('email') || '').trim().toLowerCase());
         const phone = (searchParams.get('phone') || '').replace(/\D/g, '');
-        const identification = (searchParams.get('identification') || '').trim();
+        const identification = sanitizePostgrestValue((searchParams.get('identification') || '').trim());
         const targetOrderId = (searchParams.get('target_order_id') || '').trim();
 
         if (!profileId && !email && !phone && !identification) {
             return NextResponse.json({ error: 'Debes ingresar tu correo, teléfono o cédula/NIT para buscar tu compra anterior.' }, { status: 400 });
+        }
+
+        if (profileId) {
+            const auth = await verifyAuthenticatedRequest(request, supabase);
+            if (!auth.ok) {
+                return NextResponse.json({ error: auth.error }, { status: auth.status });
+            }
+            if (!auth.isStaff && auth.userId !== profileId) {
+                return NextResponse.json({ error: 'Acceso denegado a compras de otro perfil' }, { status: 403 });
+            }
         }
 
         const isValidUuid = (val: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);

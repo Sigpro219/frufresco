@@ -264,7 +264,8 @@ export function useB2BDashboardData() {
                 if (targetProfileId) {
                     try {
                         const res = await fetch(
-                            `/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`
+                            `/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`,
+                            { headers: authHeaders }
                         );
                         if (res.ok) {
                             const json = await res.json();

@@ -7,6 +7,7 @@ import { isSpreadsheetFile, parseSpreadsheetWorkbook } from '@/lib/spreadsheets'
 import { buildBogotaCalendarContext, hasExplicitNumericDate, resolveExplicitRelativeDeliveryDate, stripQuotedEmailHistory } from '@/lib/orders/bogotaDateParser';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
+import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
 
 const getSupabaseAdmin = () => {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -20,13 +21,17 @@ export const maxDuration = 60;
 
 export async function POST(req: Request) {
   try {
+    const supabase = getSupabaseAdmin();
+    const auth = await verifyStaffRequest(req, supabase);
+    if (!auth.ok) {
+      return NextResponse.json({ error: auth.error }, { status: auth.status });
+    }
+
     const body = await req.json();
     const { draftId, attachmentUrl: reqAttUrl, attachmentName: reqAttName, attachments: reqAtts } = body;
     if (!draftId) {
       return NextResponse.json({ error: "draftId is required" }, { status: 400 });
     }
-
-    const supabase = getSupabaseAdmin();
     const { data: draft, error: fetchErr } = await supabase
       .from('order_drafts')
       .select('*')
