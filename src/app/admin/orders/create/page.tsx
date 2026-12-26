@@ -12,6 +12,7 @@ import {
     normalizeDateOnly,
 } from '@/lib/orders/deliveryDatePrintGuard';
 import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
+import { findSameDayProductCollisions } from '@/lib/orderDuplicates';
 import { sanitizeDocText, resolveClientProfile, findBestProductMatch, findBestProductMatchDetails, recordLearningMemory } from '@/lib/orders/order-parser-engine';
 import { GENERAL_INSTITUCIONAL_ID, CLIENTES_HOGAR_ID } from '@/lib/pricingUtils';
 import { SplitOrderSpecialCloseModal, type SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
@@ -4442,6 +4443,33 @@ function CreateOrderContent() {
             const primaryDirectAdminNotes = hasMixedDirectSplit ? baseAdminNotes : finalAdminNotes;
             const resolvedDirectStatus = await resolveOrderInitialStatus(targetDeliveryDate, isSameDayExpress);
 
+            // Escenario 669: Alerta no bloqueante de colisión parcial por producto (mismo cliente + fecha + producto)
+            const directProdIds = Array.from(new Set(sortedItemsDataForInsert.map((it: any) => String(it.product_id || '')).filter(Boolean)));
+            if (finalProfileId && targetDeliveryDate && directProdIds.length > 0) {
+                const { data: sameDayOrders } = await supabase
+                    .from('orders')
+                    .select('id, sequence_id, profile_id, delivery_date, status, purchase_order_number, created_at, logistics_data, order_items(product_id, quantity, unit, nickname, products(name))')
+                    .eq('profile_id', finalProfileId)
+                    .eq('delivery_date', targetDeliveryDate)
+                    .not('status', 'in', '(cancelled,rejected)');
+                const collisions = findSameDayProductCollisions({
+                    orders: sameDayOrders || [],
+                    profileId: finalProfileId,
+                    deliveryDate: targetDeliveryDate,
+                    productIds: directProdIds,
+                });
+                if (collisions.length > 0) {
+                    const summary = collisions
+                        .slice(0, 6)
+                        .map(c => `• Pedido #${c.sequenceId ?? '?'} (${c.purchaseOrderNumber || 'Sin OC'}) — ${c.productName || 'Producto'}: ${c.quantity} ${c.unit || ''}`)
+                        .join('\n');
+                    const okDup = window.confirm(
+                        `ALERTA ANTI-DUPLICADO (mismo cliente, fecha y producto):\n\n${summary}\n\n¿Confirmas que es un pedido distinto y deseas crearlo?`
+                    );
+                    if (!okDup) return;
+                }
+            }
+
             const { data: newOrder, error: orderErr } = await supabase
                 .from('orders')
                 .insert({
@@ -5069,6 +5097,39 @@ function CreateOrderContent() {
             ]);
             const payload1 = buildOrderPayload(group1Items, multiOrderDate1, 'Entrega 1/2 - Principal', resolvedStatus1);
             const payload2 = buildOrderPayload(group2Items, multiOrderDate2, `Entrega 2/2 - ${secondarySchedule}`, resolvedStatus2);
+
+            // Escenario 669: Alerta no bloqueante de colisión parcial por producto para ambas entregas
+            const multiChecks = [
+                { date: multiOrderDate1, items: payload1.itemsData },
+                { date: multiOrderDate2, items: payload2.itemsData },
+            ];
+            for (const chk of multiChecks) {
+                const pIds = Array.from(new Set(chk.items.map((it: any) => String(it.product_id || '')).filter(Boolean)));
+                if (selectedClient && chk.date && pIds.length > 0) {
+                    const { data: sameDayOrders } = await supabase
+                        .from('orders')
+                        .select('id, sequence_id, profile_id, delivery_date, status, purchase_order_number, created_at, logistics_data, order_items(product_id, quantity, unit, nickname, products(name))')
+                        .eq('profile_id', selectedClient)
+                        .eq('delivery_date', chk.date)
+                        .not('status', 'in', '(cancelled,rejected)');
+                    const collisions = findSameDayProductCollisions({
+                        orders: sameDayOrders || [],
+                        profileId: selectedClient,
+                        deliveryDate: chk.date,
+                        productIds: pIds,
+                    });
+                    if (collisions.length > 0) {
+                        const summary = collisions
+                            .slice(0, 6)
+                            .map(c => `• Pedido #${c.sequenceId ?? '?'} (${c.purchaseOrderNumber || 'Sin OC'}) — ${c.productName || 'Producto'}: ${c.quantity} ${c.unit || ''}`)
+                            .join('\n');
+                        const okDup = window.confirm(
+                            `ALERTA ANTI-DUPLICADO (${chk.date} — mismo cliente y producto):\n\n${summary}\n\n¿Confirmas que es un pedido distinto y deseas continuar?`
+                        );
+                        if (!okDup) return;
+                    }
+                }
+            }
 
             // Insertar Pedido 1
             const { data: order1, error: err1 } = await supabase
@@ -5699,6 +5760,33 @@ ${primaryAdminNotes}`.trim();
             };
 
             const resolvedManualStatus = await resolveOrderInitialStatus(deliveryOnly, expressActive);
+
+            // Escenario 669: Alerta no bloqueante de colisión parcial por producto (mismo cliente + fecha + producto)
+            const manualProdIds = Array.from(new Set(primaryCartItems.map((it: any) => String(it?.product?.id || '')).filter(Boolean)));
+            if (finalProfileId && deliveryOnly && manualProdIds.length > 0 && orderNature !== 'replacement') {
+                const { data: sameDayOrders } = await supabase
+                    .from('orders')
+                    .select('id, sequence_id, profile_id, delivery_date, status, purchase_order_number, created_at, logistics_data, order_items(product_id, quantity, unit, nickname, products(name))')
+                    .eq('profile_id', finalProfileId)
+                    .eq('delivery_date', deliveryOnly)
+                    .not('status', 'in', '(cancelled,rejected)');
+                const collisions = findSameDayProductCollisions({
+                    orders: sameDayOrders || [],
+                    profileId: finalProfileId,
+                    deliveryDate: deliveryOnly,
+                    productIds: manualProdIds,
+                });
+                if (collisions.length > 0) {
+                    const summary = collisions
+                        .slice(0, 6)
+                        .map(c => `• Pedido #${c.sequenceId ?? '?'} (${c.purchaseOrderNumber || 'Sin OC'}) — ${c.productName || 'Producto'}: ${c.quantity} ${c.unit || ''}`)
+                        .join('\n');
+                    const okDup = window.confirm(
+                        `ALERTA ANTI-DUPLICADO (mismo cliente, fecha y producto):\n\n${summary}\n\n¿Confirmas que es un pedido distinto y deseas crearlo?`
+                    );
+                    if (!okDup) return;
+                }
+            }
 
             const baseOrderInsert: Record<string, any> = {
                 profile_id: finalProfileId,

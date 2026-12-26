@@ -275,16 +275,30 @@ export function projectOrderFromDispatchSnapshot<T extends RemissionProjectableO
     };
 }
 
+export interface PostCutoffEditHistoryItem {
+    adjustedAtIso: string | null;
+    eventTimeCot: string | null;
+    adjustedByName: string | null;
+    reason: string | null;
+    oldQty: number;
+    newQty: number;
+    delta: number;
+}
+
 export interface PostCutoffDetailForDedup {
     orderId: string;
     orderItemId: string | null;
     orderSeq: number | null;
     clientName: string;
     kg: number;
+    units?: number;
+    displayQty?: number;
+    displayUnit?: string;
     reason: 'order_post_cutoff' | 'post_launch_delta';
     adjustedByName?: string | null;
     adjustmentReason?: string | null;
     eventTimeCot?: string | null;
+    history?: PostCutoffEditHistoryItem[];
 }
 
 export interface PostCutoffSummaryForDedup {
@@ -330,7 +344,10 @@ export function computeDedupedPostCutoffKg(
                 (d.orderId && manualAdditionalRefIds.has(d.orderId)));
         if (isAlreadyRegisteredManual) {
             skippedDupDetails.push(d);
-            skippedKg += Number(d.kg) || 0;
+            // Escenario 669: En SKUs discretos se descuenta en unidades, jamás en kg
+            skippedKg += isBaseDiscreteUnit
+                ? (Number(d.units ?? d.kg) || 0)
+                : (Number(d.kg) || 0);
         } else {
             activeDetails.push(d);
         }
@@ -338,6 +355,54 @@ export function computeDedupedPostCutoffKg(
 
     const effectiveKg = Math.max(0, Number((rawTotalKg - skippedKg).toFixed(4)));
     return { effectiveKg, activeDetails, skippedDupDetails };
+}
+
+export const BLOCKED_GENERIC_LAUNCHED_EDIT_REASONS = new Set([
+    'edición manual en control tower',
+    'edicion manual en control tower',
+    'edición contable post-lanzamiento',
+    'edicion contable post-lanzamiento',
+    'edición posterior a impresión/corte',
+    'edicion posterior a impresion/corte',
+    'edición posterior a facturación',
+    'edicion posterior a facturacion',
+    'ajuste manual',
+    'manual',
+    'edición manual',
+    'edicion manual',
+]);
+
+export function validateLaunchedOrderEditReason(reason: unknown): { ok: true; reason: string } | { ok: false; error: string } {
+    const cleaned = typeof reason === 'string' ? reason.replace(/\s+/g, ' ').trim() : '';
+    if (cleaned.length < 8) {
+        return {
+            ok: false,
+            error: 'Debes indicar un motivo específico (mínimo 8 caracteres) para modificar ítems de un pedido ya lanzado o facturado.',
+        };
+    }
+    if (BLOCKED_GENERIC_LAUNCHED_EDIT_REASONS.has(cleaned.toLowerCase())) {
+        return {
+            ok: false,
+            error: `El motivo "${cleaned}" es genérico. Explica qué solicitó el cliente o por qué cambia la cantidad/precio.`,
+        };
+    }
+    return { ok: true, reason: cleaned };
+}
+
+export function isOrderLaunchedForEditGuard(order: {
+    created_at?: string | null;
+    invoice_id?: string | null;
+    billing_cut_id?: string | null;
+    logistics_data?: Record<string, unknown> | null;
+} | null | undefined): boolean {
+    if (!order) return false;
+    if (order.invoice_id || order.billing_cut_id) return true;
+    const ld = order.logistics_data;
+    if (ld && typeof ld === 'object') {
+        if (extractDispatchSnapshot(ld, order.created_at)) return true;
+        if (typeof ld.spaces_locked_at === 'string' && ld.spaces_locked_at.trim().length > 0) return true;
+    }
+    return false;
 }
 
 export function resolveInitialOrderStatusForDeliveryDate(params: {

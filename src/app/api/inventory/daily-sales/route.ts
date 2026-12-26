@@ -86,16 +86,31 @@ export async function GET(req: Request) {
 
         for (let i = 0; i < launchedOrderIds.length; i += batchSize) {
             const batch = launchedOrderIds.slice(i, i + batchSize);
-            const { data: batchItems, error: itemsErr } = await fetchAllRows<any>(
+            let { data: batchItems, error: itemsErr } = await fetchAllRows<any>(
                 (from, to) =>
                     supabaseAdmin
                         .from('order_items')
-                        .select('id, order_id, product_id, quantity, unit, variant_label, selected_options')
+                        .select('id, order_id, product_id, quantity, unit, variant_label, selected_options, products(unit_of_measure, weight_kg)')
                         .in('order_id', batch)
                         .order('id', { ascending: true })
                         .range(from, to),
                 1000
             );
+
+            if (itemsErr) {
+                const retry = await fetchAllRows<any>(
+                    (from, to) =>
+                        supabaseAdmin
+                            .from('order_items')
+                            .select('id, order_id, product_id, quantity, unit, variant_label, selected_options')
+                            .in('order_id', batch)
+                            .order('id', { ascending: true })
+                            .range(from, to),
+                    1000
+                );
+                batchItems = retry.data;
+                itemsErr = retry.error;
+            }
 
             if (itemsErr) {
                 const msg = itemsErr instanceof Error ? itemsErr.message : String((itemsErr as any)?.message || itemsErr);

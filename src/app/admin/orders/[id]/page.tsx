@@ -6,6 +6,7 @@ import { getFriendlyOrderId, formatStructuredSpecification, getOrderReplacementI
 import { useParams } from 'next/navigation';
 import { ADMIN_EDIT_CUTOFF_HOUR } from '@/lib/constants';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
+import { isOrderLaunchedForEditGuard, validateLaunchedOrderEditReason } from '@/lib/orders/dispatchSnapshot';
 import DeliveryDatePrintGuardModal from '@/components/orders/DeliveryDatePrintGuardModal';
 import {
     applyDeliveryDateChangeSpaceReset,
@@ -548,6 +549,28 @@ export default function OrderDetailPage() {
                 updatesPayload.total_weight_kg = editForm.total_weight_kg;
             }
 
+            // Escenario 669: Compuerta de fricción si se mutan ítems en un pedido ya lanzado o facturado
+            const hasItemMutation = !isPrepaidLocked && (toDelete.length > 0 || upsertPayload.length > 0);
+            let confirmLaunchedEdit = false;
+            let resolvedAuditReason = `Edición manual en detalle de orden por ${userEmail || 'Usuario'}`;
+            if (hasItemMutation && isOrderLaunchedForEditGuard(order)) {
+                const enteredReason = window.prompt(
+                    'PEDIDO YA LANZADO / FACTURADO\n\nEste cambio afectará "Vta. Adicional" (sin tocar Venta Inicial).\nIngresa un motivo específico (mín. 8 caracteres):'
+                );
+                if (enteredReason === null) {
+                    setSaving(false);
+                    return;
+                }
+                const reasonCheck = validateLaunchedOrderEditReason(enteredReason);
+                if ('error' in reasonCheck) {
+                    alert(reasonCheck.error);
+                    setSaving(false);
+                    return;
+                }
+                resolvedAuditReason = reasonCheck.reason;
+                confirmLaunchedEdit = true;
+            }
+
             // Llamada segura al backend para actualización atómica sin bloqueo de RLS
             const response = await fetch('/api/orders/update', {
                 method: 'POST',
@@ -560,9 +583,10 @@ export default function OrderDetailPage() {
                     updates: updatesPayload,
                     idsToDelete: isPrepaidLocked ? [] : toDelete,
                     itemsToUpsert: isPrepaidLocked ? [] : upsertPayload,
+                    confirmLaunchedEdit,
                     auditLog: {
                         changed_by: authUser?.id || null,
-                        reason: `Edición manual en detalle de orden por ${userEmail || 'Usuario'}`
+                        reason: resolvedAuditReason
                     }
                 })
             });

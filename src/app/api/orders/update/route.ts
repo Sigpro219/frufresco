@@ -9,9 +9,11 @@ import {
   computePostLaunchItemDiffs,
   extractDispatchSnapshot,
   getLaunchCutoffSettingKey,
+  isOrderLaunchedForEditGuard,
   isPendingReleaseStatus,
   PostLaunchAdjustmentEntry,
   resolveInitialOrderStatusForDeliveryDate,
+  validateLaunchedOrderEditReason,
 } from '@/lib/orders/dispatchSnapshot';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { validatePrepaidOrderUpdate } from '@/lib/orders/prepaidLock';
@@ -49,7 +51,8 @@ export async function POST(req: Request) {
       updates, 
       idsToDelete = [], 
       itemsToUpsert = [], 
-      auditLog 
+      auditLog,
+      confirmLaunchedEdit = false,
     } = body;
 
     if (!orderId) {
@@ -148,12 +151,45 @@ export async function POST(req: Request) {
       );
     }
 
+    // 0.7. Compuerta Pre-Mutación para pedidos ya lanzados o facturados (Escenario 669)
+    // Solo se activa cuando hay mutación real de ítems/cantidades/precios (no bloquea contingency-print ni DeliveryDatePrintGuardModal).
+    const hasRequestedItemMutation =
+      (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
+      (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0);
+    let validatedLaunchedReason: string | null = null;
+    if (hasRequestedItemMutation && isOrderLaunchedForEditGuard(previousOrder)) {
+      if (confirmLaunchedEdit !== true) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'LAUNCHED_ORDER_CONFIRMATION_REQUIRED',
+            error:
+              'Este pedido ya fue lanzado o facturado. Confirma explícitamente la modificación antes de alterar cantidades o ítems.',
+          },
+          { status: 409 }
+        );
+      }
+      const reasonCheck = validateLaunchedOrderEditReason(auditLog?.reason);
+      if ('error' in reasonCheck) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'LAUNCHED_ORDER_REASON_REQUIRED',
+            error: reasonCheck.error,
+          },
+          { status: 400 }
+        );
+      }
+      validatedLaunchedReason = reasonCheck.reason;
+    }
+
     // 1. Ejecutar eliminaciones de ítems si existen
     if (Array.isArray(idsToDelete) && idsToDelete.length > 0) {
       console.log(`[Order Update API] Eliminando ${idsToDelete.length} ítems de la orden ${orderId}...`);
       const { error: delErr } = await supabaseAdmin
         .from('order_items')
         .delete()
+        .eq('order_id', orderId)
         .in('id', idsToDelete);
 
       if (delErr) {
@@ -313,8 +349,14 @@ export async function POST(req: Request) {
       billing_cut_id: previousOrder?.billing_cut_id,
       logistics_data: existingLogistics,
     });
+    const normalizedPrevStatus = String(previousOrder?.status || '').trim().toLowerCase();
+    const isActiveOperationalOrder =
+      !isPendingReleaseStatus(previousOrder?.status) &&
+      normalizedPrevStatus !== 'cancelled' &&
+      normalizedPrevStatus !== 'rejected';
+    const shouldTrackPostAdjustments = Boolean(existingSnapshot || isAlreadyInvoiced || isActiveOperationalOrder);
     const postLaunchDiffs =
-      existingSnapshot || isAlreadyInvoiced
+      shouldTrackPostAdjustments
         ? computePostLaunchItemDiffs(
             ((previousOrder?.order_items as any[]) || []).map((pi: any) => ({
               id: pi.id,
@@ -352,7 +394,13 @@ export async function POST(req: Request) {
 
     let finalLogisticsData: Record<string, any> = { ...existingLogistics };
 
-    if ((existingSnapshot || isAlreadyInvoiced) && (effectiveUpdates || hasAnyItemMutation)) {
+    const existingPostLaunchAdjustments: PostLaunchAdjustmentEntry[] = Array.isArray(
+      existingLogistics.post_launch_adjustments
+    )
+      ? existingLogistics.post_launch_adjustments
+      : [];
+
+    if ((existingSnapshot || isAlreadyInvoiced || existingPostLaunchAdjustments.length > 0 || postLaunchDiffs.length > 0) && (effectiveUpdates || hasAnyItemMutation)) {
       const incomingLogistics =
         effectiveUpdates?.logistics_data && typeof effectiveUpdates.logistics_data === 'object'
           ? effectiveUpdates.logistics_data
@@ -361,6 +409,9 @@ export async function POST(req: Request) {
         ...existingLogistics,
         ...incomingLogistics,
         ...(existingSnapshot ? { dispatch_snapshot: existingSnapshot } : {}),
+        ...(existingPostLaunchAdjustments.length > 0
+          ? { post_launch_adjustments: existingPostLaunchAdjustments }
+          : {}),
         ...(existingLogistics.requires_remission_reprint !== undefined
           ? {
               requires_remission_reprint: existingLogistics.requires_remission_reprint,
@@ -371,20 +422,15 @@ export async function POST(req: Request) {
         ...preserveInvoiceAdjustmentFields(existingLogistics),
       };
 
-      if (existingSnapshot && postLaunchDiffs.length > 0) {
-        const prevAdjustments: PostLaunchAdjustmentEntry[] = Array.isArray(
-          existingLogistics.post_launch_adjustments
-        )
-          ? existingLogistics.post_launch_adjustments
-          : [];
+      if (shouldTrackPostAdjustments && postLaunchDiffs.length > 0) {
         const adjustmentEntry: PostLaunchAdjustmentEntry = {
           adjusted_at: new Date().toISOString(),
           adjusted_by_id: auth.userId,
           adjusted_by_name: auth.actorName,
-          reason: auditLog?.reason || 'Edición contable post-lanzamiento',
+          reason: validatedLaunchedReason || auditLog?.reason || 'Edición contable post-lanzamiento',
           diffs: postLaunchDiffs,
         };
-        mergedLogistics.post_launch_adjustments = [...prevAdjustments, adjustmentEntry];
+        mergedLogistics.post_launch_adjustments = [...existingPostLaunchAdjustments, adjustmentEntry];
       }
 
       const isFacImpExempt = isOrderInvoiceRequiredForPrint({
@@ -545,7 +591,7 @@ export async function POST(req: Request) {
         details: {
           order_id: orderId,
           sequence_id: previousOrder?.sequence_id ?? null,
-          reason: auditLog?.reason || 'Edición contable post-lanzamiento',
+          reason: validatedLaunchedReason || auditLog?.reason || 'Edición contable post-lanzamiento',
           diffs: postLaunchDiffs,
         },
       });

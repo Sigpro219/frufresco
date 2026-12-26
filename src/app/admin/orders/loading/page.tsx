@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabase';
 import Link from 'next/link';
 import { getFriendlyOrderId, resolvePhysicalInstruction, formatStructuredSpecification, buildDualUnitMetadata, getCoherentDualUnitMeta, getParsedWeight, cleanPhysicalInstruction, resolveProductCharacteristicsBadges, formatQuantity, getOrderReplacementInfo, getOrderProcurementReferences, isColsubsidioProfile } from '@/lib/orderUtils';
 import { computeLineWeightKg, isKgUnitName } from '@/lib/orders/unitConversionEngine';
-import { detectDuplicateOrders, DuplicateCollision } from '@/lib/orderDuplicates';
+import { detectDuplicateOrders, DuplicateCollision, findSameDayProductCollisions } from '@/lib/orderDuplicates';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
@@ -25,7 +25,7 @@ import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeli
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
-import { extractDispatchSnapshot, getLaunchCutoffSettingKey, OperationalLaunchCutoff } from '@/lib/orders/dispatchSnapshot';
+import { extractDispatchSnapshot, getLaunchCutoffSettingKey, isOrderLaunchedForEditGuard, OperationalLaunchCutoff, validateLaunchedOrderEditReason } from '@/lib/orders/dispatchSnapshot';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 import DeliveryDatePrintGuardModal, { type DeliveryDatePrintGuardOrder } from '@/components/orders/DeliveryDatePrintGuardModal';
 import {
@@ -1722,6 +1722,7 @@ function OrderLoadingContent() {
                         logistics_data: updatedLogistics
                     },
                     itemsToUpsert,
+                    confirmLaunchedEdit: true,
                     auditLog: {
                         changed_by: operatorName,
                         change_type: 'replacement_converted',
@@ -3203,12 +3204,13 @@ useEffect(() => {
         const prevOpts = currentItem.selected_options && typeof currentItem.selected_options === 'object'
             ? { ...currentItem.selected_options }
             : undefined;
-        if (prevOpts) {
-            delete prevOpts._original_qty;
-            delete prevOpts._original_unit;
-            delete prevOpts._conversion_factor;
-            delete prevOpts._unit_weight_gr;
-            delete prevOpts._physical_instruction;
+        if (prevOpts && prevOpts._original_qty !== undefined) {
+            const origUnit = String(prevOpts._original_unit || '').trim().toLowerCase();
+            const itemUnit = String(currentItem.unit || '').trim().toLowerCase();
+            const isMatchingUnit = !origUnit || origUnit === itemUnit;
+            if (isMatchingUnit && !isKgUnitName(itemUnit)) {
+                prevOpts._original_qty = newQty;
+            }
         }
         newOrderItems[idx] = {
             ...currentItem,
@@ -3409,12 +3411,76 @@ useEffect(() => {
                 return baseItem;
             });
 
-            // 4. Solicitar razón de modificación de auditoría
-            const auditReason = window.prompt("Razón de la modificación (opcional para justificar cambios de precios o cantidades al equipo Logístico):");
+            // 4. Solicitar razón de modificación de auditoría (Escenario 669: fricción obligatoria si está lanzado o facturado)
+            const isPrepaidLocked = isOrderMonetarilyLocked(selectedOrder);
+            const hasItemMutation = !isPrepaidLocked && (idsToDelete.length > 0 || itemsToUpsert.length > 0);
+            const isLaunchedGuarded = isOrderLaunchedForEditGuard(selectedOrder);
+            let confirmLaunchedEdit = false;
+            let resolvedAuditReason = 'Edición manual en Control Tower';
+
+            if (hasItemMutation && isLaunchedGuarded) {
+                const enteredReason = window.prompt(
+                    '⚠️ PEDIDO YA LANZADO / FACTURADO\n\nEste cambio afectará "Vta. Adicional" (sin tocar Venta Inicial).\nIngresa un motivo específico (mín. 8 caracteres, ej. "Cliente pidió 40 und extra por correo OC 4506..."):'
+                );
+                if (enteredReason === null) {
+                    setUpdateLoading(false);
+                    return;
+                }
+                const reasonCheck = validateLaunchedOrderEditReason(enteredReason);
+                if ('error' in reasonCheck) {
+                    alert(reasonCheck.error);
+                    setUpdateLoading(false);
+                    return;
+                }
+                resolvedAuditReason = reasonCheck.reason;
+                confirmLaunchedEdit = true;
+            } else {
+                const auditReason = window.prompt("Razón de la modificación (opcional para justificar cambios de precios o cantidades al equipo Logístico):");
+                if (auditReason === null) {
+                    setUpdateLoading(false);
+                    return;
+                }
+                resolvedAuditReason = auditReason.trim() || 'Edición manual en Control Tower';
+            }
+
+            // 4.5. Alerta no bloqueante de colisión parcial por producto (mismo cliente + fecha + producto)
+            if (hasItemMutation && selectedOrder.profile_id && editDeliveryDate) {
+                const addedOrIncreasedIds = itemsToUpsert
+                    .filter((up: any) => {
+                        if (!up.id) return true;
+                        const prev = (originalItems || []).find((o: any) => o.id === up.id);
+                        return !prev || Number(up.quantity) > Number(prev.quantity);
+                    })
+                    .map((up: any) => String(up.product_id || ''))
+                    .filter(Boolean);
+                if (addedOrIncreasedIds.length > 0) {
+                    const collisions = findSameDayProductCollisions({
+                        orders: orders || [],
+                        profileId: selectedOrder.profile_id,
+                        deliveryDate: editDeliveryDate,
+                        productIds: addedOrIncreasedIds,
+                        excludeOrderId: selectedOrder.id,
+                    });
+                    if (collisions.length > 0) {
+                        const summary = collisions
+                            .slice(0, 6)
+                            .map(c => `• Pedido #${c.sequenceId ?? '?'} (${c.purchaseOrderNumber || 'Sin OC'}) — ${c.productName || 'Producto'}: ${c.quantity} ${c.unit || ''}`)
+                            .join('\n');
+                        const proceed = window.confirm(
+                            `ALERTA ANTI-DUPLICADO (mismo cliente, fecha y producto):\n\n${summary}\n\n¿Confirmas que NO es una duplicación y deseas guardar el cambio?`
+                        );
+                        if (!proceed) {
+                            setUpdateLoading(false);
+                            return;
+                        }
+                    }
+                }
+            }
+
             const auditLog = {
                 changed_by: currentUser?.id || null,
                 change_type: 'modification',
-                reason: auditReason || 'Edición manual en Control Tower',
+                reason: resolvedAuditReason,
                 old_data: { 
                     status: selectedOrder.status, 
                     delivery_date: selectedOrder.delivery_date, 
@@ -3472,7 +3538,6 @@ useEffect(() => {
             const updatedLogisticsData = baseUpdatedLogistics;
 
             const { data: { session } } = await supabase.auth.getSession();
-            const isPrepaidLocked = isOrderMonetarilyLocked(selectedOrder);
             const logisticsUpdates: Record<string, any> = {
                 status: editStatus,
                 delivery_date: editDeliveryDate,
@@ -3501,7 +3566,8 @@ useEffect(() => {
                     updates: logisticsUpdates,
                     idsToDelete: isPrepaidLocked ? [] : idsToDelete,
                     itemsToUpsert: isPrepaidLocked ? [] : itemsToUpsert,
-                    auditLog
+                    auditLog,
+                    confirmLaunchedEdit,
                 })
             });
 

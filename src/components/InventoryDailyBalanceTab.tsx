@@ -2206,20 +2206,39 @@ interface CommittedSaleData {
                 );
                 m_additionalSales += postKg;
                 const postUnitLabel = isProductBaseUnit ? 'und' : 'kg';
+                const sanitizeInline = (v?: string | null) => String(v || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
                 if (activeDetails.length > 0) {
                     activeDetails.forEach(d => {
+                        const qtyToDisplay = isProductBaseUnit
+                            ? (d.units !== undefined ? Number(d.units) : Number(d.kg))
+                            : Number(d.kg);
                         let traceLabel = '';
                         if (d.reason === 'post_launch_delta') {
                             traceLabel = 'Modificado después del cierre';
-                            if (d.adjustedByName) traceLabel += ` por ${d.adjustedByName}`;
+                            if (d.adjustedByName) traceLabel += ` por ${sanitizeInline(d.adjustedByName)}`;
                             if (d.eventTimeCot) traceLabel += ` (${d.eventTimeCot})`;
-                            if (d.adjustmentReason) traceLabel += ` — Motivo: "${d.adjustmentReason}"`;
+                            if (d.adjustmentReason) traceLabel += ` — Motivo: "${sanitizeInline(d.adjustmentReason)}"`;
                         } else {
                             traceLabel = d.eventTimeCot
                                 ? `Pedido adicional después del corte (${d.eventTimeCot})`
                                 : 'Pedido adicional después del corte';
+                            if (d.adjustedByName && (!d.history || d.history.length === 0)) {
+                                traceLabel += ` · Editado por ${sanitizeInline(d.adjustedByName)}`;
+                                if (d.adjustmentReason) traceLabel += ` — Motivo: "${sanitizeInline(d.adjustmentReason)}"`;
+                            }
                         }
-                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${d.clientName}: ${formatNumber(d.kg, 2)} ${postUnitLabel} — ${traceLabel}`);
+                        if (Array.isArray(d.history) && d.history.length > 0) {
+                            const histText = d.history
+                                .map(h => {
+                                    const who = sanitizeInline(h.adjustedByName) || 'Operador';
+                                    const when = h.eventTimeCot ? ` ${h.eventTimeCot}` : '';
+                                    const why = h.reason ? ` "${sanitizeInline(h.reason)}"` : '';
+                                    return `${who}${when}: ${formatNumber(h.oldQty, 2)}→${formatNumber(h.newQty, 2)}${why}`;
+                                })
+                                .join(' | ');
+                            traceLabel += ` · Historial: [${histText}]`;
+                        }
+                        m_additionalDetails.push(`Pedido #${d.orderSeq ?? '?'} · ${sanitizeInline(d.clientName)}: ${formatNumber(qtyToDisplay, 2)} ${postUnitLabel} — ${traceLabel}`);
                     });
                 } else if (postKg > 0) {
                     m_additionalDetails.push(`Pedidos adicionales después del corte: ${formatNumber(postKg, 2)} ${postUnitLabel}`);
@@ -2408,8 +2427,17 @@ interface CommittedSaleData {
                 colJ_weightSalesUnits: row.colJ_weightSalesUnits + children.reduce((s, c) => s + c.colJ_weightSalesUnits, 0),
                 colK_shortage: row.colK_shortage + children.reduce((s, c) => s + c.colK_shortage, 0),
                 colL_unshipped: row.colL_unshipped + children.reduce((s, c) => s + c.colL_unshipped, 0),
-                colM_additionalSales: row.colM_additionalSales + children.reduce((s, c) => s + c.colM_additionalSales, 0),
-                colM_additionalTooltip: [row.colM_additionalTooltip, ...children.map(c => c.colM_additionalTooltip)].filter(Boolean).join('\n') || undefined,
+                colM_additionalSales: row.colM_additionalSales + children.reduce((s, c) => {
+                    const parentIsDiscrete = isBaseDiscreteInventoryUnit(row.unit_of_measure);
+                    const childIsDiscrete = isBaseDiscreteInventoryUnit(c.unit_of_measure);
+                    return parentIsDiscrete === childIsDiscrete ? s + c.colM_additionalSales : s;
+                }, 0),
+                colM_additionalTooltip: [
+                    row.colM_additionalTooltip,
+                    ...children
+                        .filter(c => isBaseDiscreteInventoryUnit(c.unit_of_measure) === isBaseDiscreteInventoryUnit(row.unit_of_measure))
+                        .map(c => c.colM_additionalTooltip),
+                ].filter(Boolean).join('\n') || undefined,
                 colSP_overweightSales: row.colSP_overweightSales + children.reduce((s, c) => s + c.colSP_overweightSales, 0),
                 colSP_overweightTooltip: [row.colSP_overweightTooltip, ...children.map(c => c.colSP_overweightTooltip)].filter(Boolean).join('\n') || undefined,
                 hasManualAdditionalSale: Boolean(row.hasManualAdditionalSale || children.some(c => c.hasManualAdditionalSale)),

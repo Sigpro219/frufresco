@@ -4,6 +4,7 @@ import {
     extractDispatchSnapshot,
     extractPostLaunchAdjustments,
     OrderDispatchSnapshot,
+    PostCutoffEditHistoryItem,
     PostLaunchAdjustmentEntry,
 } from '@/lib/orders/dispatchSnapshot';
 import { isDiscreteUnitName, normalizeCanonicalUnit } from '@/lib/orders/unitConversionEngine';
@@ -32,10 +33,14 @@ export interface SerializedPostCutoffSaleDetail {
     orderSeq: number | null;
     clientName: string;
     kg: number;
+    units?: number;
+    displayQty?: number;
+    displayUnit?: string;
     reason: 'order_post_cutoff' | 'post_launch_delta';
     adjustedByName?: string | null;
     adjustmentReason?: string | null;
     eventTimeCot?: string | null;
+    history?: PostCutoffEditHistoryItem[];
 }
 
 function normalizeInlineText(value?: string | null): string | null {
@@ -60,24 +65,49 @@ function formatBogotaTimeHHmm(iso?: string | null): string | null {
 function resolvePostLaunchTraceability(
     adjustments: PostLaunchAdjustmentEntry[],
     orderItemId: string | null,
-    productId: string
-): { adjustedByName: string | null; adjustmentReason: string | null; eventTimeCot: string | null } {
-    for (let i = adjustments.length - 1; i >= 0; i--) {
+    productId: string,
+    includeNonPositiveDiffs: boolean = false
+): {
+    adjustedByName: string | null;
+    adjustmentReason: string | null;
+    eventTimeCot: string | null;
+    history: PostCutoffEditHistoryItem[];
+} {
+    const history: PostCutoffEditHistoryItem[] = [];
+    for (let i = 0; i < adjustments.length; i++) {
         const entry = adjustments[i];
-        const matched = entry.diffs.some((diff) => {
-            if (!diff || Number(diff.delta) <= 0) return false;
-            if (orderItemId && diff.order_item_id && diff.order_item_id === orderItemId) return true;
+        const matchedDiff = entry.diffs.find((diff) => {
+            if (!diff) return false;
+            if (!includeNonPositiveDiffs && Number(diff.delta) <= 0) return false;
+            if (includeNonPositiveDiffs && Number(diff.delta) === 0) return false;
+            if (orderItemId && diff.order_item_id) {
+                return diff.order_item_id === orderItemId;
+            }
             return diff.product_id === productId;
         });
-        if (matched) {
-            return {
-                adjustedByName: normalizeInlineText(entry.adjusted_by_name),
-                adjustmentReason: normalizeInlineText(entry.reason),
+        if (matchedDiff) {
+            history.push({
+                adjustedAtIso: normalizeInlineText(entry.adjusted_at),
                 eventTimeCot: formatBogotaTimeHHmm(entry.adjusted_at),
-            };
+                adjustedByName: normalizeInlineText(entry.adjusted_by_name),
+                reason: normalizeInlineText(entry.reason),
+                oldQty: Number(matchedDiff.old_qty) || 0,
+                newQty: Number(matchedDiff.new_qty) || 0,
+                delta: Number(matchedDiff.delta) || 0,
+            });
         }
     }
-    return { adjustedByName: null, adjustmentReason: null, eventTimeCot: null };
+
+    if (history.length > 0) {
+        const latest = history[history.length - 1];
+        return {
+            adjustedByName: latest.adjustedByName,
+            adjustmentReason: latest.reason,
+            eventTimeCot: latest.eventTimeCot,
+            history,
+        };
+    }
+    return { adjustedByName: null, adjustmentReason: null, eventTimeCot: null, history: [] };
 }
 
 export interface SerializedPostCutoffSale {
@@ -110,6 +140,10 @@ interface AggregableOrderItem {
     unit?: string | null;
     variant_label?: string | null;
     selected_options?: Record<string, unknown> | null;
+    products?:
+        | { unit_of_measure?: string | null; weight_kg?: number | null }
+        | Array<{ unit_of_measure?: string | null; weight_kg?: number | null }>
+        | null;
 }
 
 interface ParsedItemUnit {
@@ -238,15 +272,22 @@ function accumulatePostCutoff(
         unit?: string | null;
         variant_label?: string | null;
         selected_options?: Record<string, unknown> | null;
+        products?:
+            | { unit_of_measure?: string | null; weight_kg?: number | null }
+            | Array<{ unit_of_measure?: string | null; weight_kg?: number | null }>
+            | null;
     },
     reason: 'order_post_cutoff' | 'post_launch_delta',
     trace?: {
         adjustedByName?: string | null;
         adjustmentReason?: string | null;
         eventTimeCot?: string | null;
+        history?: PostCutoffEditHistoryItem[];
     }
 ): void {
     const parsed = parseItemUnitMetadata(it);
+    const prodMeta = Array.isArray(it.products) ? it.products[0] : it.products;
+    const isSovereignDiscrete = isBaseDiscreteInventoryUnit(prodMeta?.unit_of_measure);
     const prevPost = postCutoffSales[productId] ?? {
         pureKg: 0,
         totalUnits: 0,
@@ -263,11 +304,19 @@ function accumulatePostCutoff(
     const treatDeltaAsPureKg =
         reason === 'post_launch_delta' &&
         (parsed.unitStr === 'kg' || parsed.unitStr === 'kilo' || parsed.unitStr === 'kilogramo') &&
-        !hasOriginalQtyMeta;
+        !hasOriginalQtyMeta &&
+        !isSovereignDiscrete;
 
     let addedKg = parsed.rawQty;
-    if (!treatDeltaAsPureKg && parsed.isUnit) {
-        const u = parsed.extractedUnits > 0 ? parsed.extractedUnits : parsed.rawQty;
+    let addedUnits: number | undefined = undefined;
+    if (!treatDeltaAsPureKg && (parsed.isUnit || isSovereignDiscrete)) {
+        const isIncomingKg = parsed.unitStr === 'kg' || parsed.unitStr === 'kilo' || parsed.unitStr === 'kilogramo';
+        const prodWeightKg = Number(prodMeta?.weight_kg) || 0;
+        const u = parsed.extractedUnits > 0
+            ? parsed.extractedUnits
+            : (isSovereignDiscrete && !parsed.isUnit && isIncomingKg && prodWeightKg > 0
+                ? Number((parsed.rawQty / prodWeightKg).toFixed(4))
+                : parsed.rawQty);
         let w = parsed.unitStr === 'kg' && parsed.rawQty > 0 ? parsed.rawQty : 0;
         if (w === 0 && parsed.grammageOrDesc) {
             const gMatch = parsed.grammageOrDesc.match(/([0-9.,]+)\s*(gr|g|kg)/i);
@@ -276,24 +325,36 @@ function accumulatePostCutoff(
                 w = gMatch[2].toLowerCase() === 'kg' ? gVal * u : (gVal / 1000) * u;
             }
         }
+        if (w === 0 && prodWeightKg > 0) {
+            w = Number((u * prodWeightKg).toFixed(4));
+        }
         prevPost.totalUnits += u;
         prevPost.totalUnitWeightKg += w;
         addedKg = w;
+        addedUnits = u;
     } else {
         prevPost.pureKg += parsed.rawQty;
     }
 
     if (meta) {
+        const displayUnit = addedUnits !== undefined
+            ? (isSovereignDiscrete ? (prodMeta?.unit_of_measure || 'und') : 'und')
+            : 'kg';
+        const displayQty = addedUnits !== undefined ? addedUnits : addedKg;
         prevPost.details.push({
             orderId,
             orderItemId,
             orderSeq: meta.seq,
             clientName: meta.client,
             kg: addedKg,
+            ...(addedUnits !== undefined ? { units: addedUnits } : {}),
+            displayQty,
+            displayUnit,
             reason,
             adjustedByName: trace?.adjustedByName ?? null,
             adjustmentReason: trace?.adjustmentReason ?? null,
             eventTimeCot: trace?.eventTimeCot ?? null,
+            ...(trace?.history && trace.history.length > 0 ? { history: trace.history } : {}),
         });
     }
 
@@ -396,8 +457,12 @@ export function aggregateDailyOrderSales(params: {
             const orderEventTimeCot = formatBogotaTimeHHmm(
                 Number.isFinite(promotedMs) ? rawPromotedAt : o.created_at
             );
+            const postLaunchAdjustmentsForPostCutoff = extractPostLaunchAdjustments(o.logistics_data);
             for (const it of liveItems) {
                 if (!it.product_id) continue;
+                const editTrace = postLaunchAdjustmentsForPostCutoff.length > 0
+                    ? resolvePostLaunchTraceability(postLaunchAdjustmentsForPostCutoff, it.id ?? null, it.product_id, true)
+                    : { adjustedByName: null, adjustmentReason: null, eventTimeCot: null, history: [] };
                 accumulatePostCutoff(
                     postCutoffSales,
                     it.product_id,
@@ -407,9 +472,10 @@ export function aggregateDailyOrderSales(params: {
                     it,
                     'order_post_cutoff',
                     {
-                        adjustedByName: null,
-                        adjustmentReason: null,
+                        adjustedByName: editTrace.adjustedByName,
+                        adjustmentReason: editTrace.adjustmentReason,
                         eventTimeCot: orderEventTimeCot,
+                        history: editTrace.history,
                     }
                 );
             }
@@ -448,7 +514,7 @@ export function aggregateDailyOrderSales(params: {
                 const snapQty = Number(snapItem.quantity) || 0;
                 if (currentQty > snapQty) {
                     const deltaQty = Number((currentQty - snapQty).toFixed(4));
-                    const trace = resolvePostLaunchTraceability(postLaunchAdjustments, it.id ?? null, it.product_id);
+                    const trace = resolvePostLaunchTraceability(postLaunchAdjustments, it.id ?? null, it.product_id, true);
                     accumulatePostCutoff(
                         postCutoffSales,
                         it.product_id,
@@ -460,6 +526,7 @@ export function aggregateDailyOrderSales(params: {
                             unit: it.unit ?? snapItem.unit,
                             variant_label: it.variant_label ?? snapItem.variant_label,
                             selected_options: it.selected_options ?? snapItem.selected_options,
+                            products: it.products,
                         },
                         'post_launch_delta',
                         trace
@@ -467,7 +534,7 @@ export function aggregateDailyOrderSales(params: {
                 }
             } else {
                 // Ítem agregado post-lanzamiento (snapQty = 0) -> 100% Col M
-                const trace = resolvePostLaunchTraceability(postLaunchAdjustments, it.id ?? null, it.product_id);
+                const trace = resolvePostLaunchTraceability(postLaunchAdjustments, it.id ?? null, it.product_id, true);
                 accumulatePostCutoff(
                     postCutoffSales,
                     it.product_id,

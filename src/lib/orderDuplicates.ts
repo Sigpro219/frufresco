@@ -402,3 +402,100 @@ export function detectDuplicateOrders(orders: any[]): Map<string, DuplicateColli
 
     return resultMap;
 }
+
+export interface SameDayProductCollision {
+    orderId: string;
+    sequenceId: number | null;
+    status: string;
+    purchaseOrderNumber: string | null;
+    productId: string;
+    quantity: number;
+    unit: string | null;
+    productName: string | null;
+    createdAt: string | null;
+}
+
+/**
+ * Escenario 669: Detector no bloqueante de colisiones parciales por producto
+ * (mismo profile_id + misma delivery_date + al menos un product_id en común).
+ * Excluye cancelados, rechazados, reposiciones y relaciones split padre/hijo.
+ */
+export function findSameDayProductCollisions(params: {
+    orders: Array<{
+        id: string;
+        sequence_id?: number | null;
+        profile_id?: string | null;
+        delivery_date?: string | null;
+        status?: string | null;
+        purchase_order_number?: string | null;
+        created_at?: string | null;
+        logistics_data?: Record<string, any> | null;
+        order_items?: Array<{
+            product_id?: string | null;
+            quantity?: number | string | null;
+            unit?: string | null;
+            nickname?: string | null;
+            products?: { name?: string | null } | Array<{ name?: string | null }> | null;
+        }> | null;
+    }>;
+    profileId: string | null | undefined;
+    deliveryDate: string | null | undefined;
+    productIds: string[];
+    excludeOrderId?: string | null;
+}): SameDayProductCollision[] {
+    const profileId = String(params.profileId || '').trim();
+    const deliveryDate = String(params.deliveryDate || '').trim().split('T')[0];
+    if (!profileId || !deliveryDate || !Array.isArray(params.productIds) || params.productIds.length === 0) {
+        return [];
+    }
+
+    const targetProducts = new Set(params.productIds.map(id => String(id || '').trim()).filter(Boolean));
+    if (targetProducts.size === 0) return [];
+
+    const collisions: SameDayProductCollision[] = [];
+    const excludeId = params.excludeOrderId ? String(params.excludeOrderId) : null;
+    const excludedOrderObj = excludeId
+        ? (params.orders || []).find(o => o?.id === excludeId)
+        : undefined;
+    const excludedParentId = excludedOrderObj ? getSplitParentOrderId(excludedOrderObj.logistics_data) : null;
+
+    for (const order of params.orders || []) {
+        if (!order?.id) continue;
+        if (excludeId && order.id === excludeId) continue;
+
+        const status = String(order.status || '').trim().toLowerCase();
+        if (status === 'cancelled' || status === 'rejected') continue;
+        if (order.logistics_data?.is_replacement === true) continue;
+
+        if (excludeId) {
+            const parentId = getSplitParentOrderId(order.logistics_data);
+            if (parentId && parentId === excludeId) continue;
+            if (excludedParentId && order.id === excludedParentId) continue;
+            if (excludedParentId && parentId && parentId === excludedParentId) continue;
+        }
+
+        const orderProfileId = String(order.profile_id || '').trim();
+        const orderDate = String(order.delivery_date || '').trim().split('T')[0];
+        if (orderProfileId !== profileId || orderDate !== deliveryDate) continue;
+
+        const items = Array.isArray(order.order_items) ? order.order_items : [];
+        for (const it of items) {
+            const pid = String(it?.product_id || '').trim();
+            if (!pid || !targetProducts.has(pid)) continue;
+            const prod = Array.isArray(it?.products) ? it.products[0] : it?.products;
+            collisions.push({
+                orderId: order.id,
+                sequenceId: order.sequence_id ?? null,
+                status: order.status || 'active',
+                purchaseOrderNumber: order.purchase_order_number ?? null,
+                productId: pid,
+                quantity: Number(it?.quantity) || 0,
+                unit: it?.unit ?? null,
+                productName: prod?.name || it?.nickname || null,
+                createdAt: order.created_at ?? null,
+            });
+        }
+    }
+
+    return collisions;
+}
