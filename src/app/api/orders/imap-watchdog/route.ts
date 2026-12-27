@@ -4,7 +4,7 @@ import { isSandboxMode } from '@/lib/sandboxGuard';
 import { createAdminClient } from '@/lib/supabase';
 import { verifyStaffOrCronRequest } from '@/lib/auth/verifyStaffBearer';
 
-export const maxDuration = 60;
+export const maxDuration = 180;
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
 

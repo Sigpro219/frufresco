@@ -16,10 +16,18 @@ import {
   resolveHostingerImapCredentials,
   splitHeadersAndBody,
 } from './hostingerImapSync';
+import {
+  extractDraftIdentifiers,
+  isEligibleDuplicateCandidate,
+  shouldWatchdogRecoverEmail,
+} from './emailDedup';
 
 const WATCHDOG_STATUS_KEY = 'hostinger_watchdog_status';
 const WATCHDOG_COOLDOWN_MS = 120_000;
 const MAX_RECOVER_PER_RUN = 5;
+const WATCHDOG_MAX_EXECUTION_BUDGET_MS = 60_000;
+const WATCHDOG_HARD_RUN_WINDOW_MS = 150_000;
+const WATCHDOG_MIN_REMAINING_MS = 25_000;
 
 export interface WatchdogMissingSample {
   uid: number;
@@ -354,6 +362,7 @@ export async function runHostingerImapWatchdog(options?: {
   }
 
   const supabaseAdmin = getSupabaseAdmin();
+  const startTime = Date.now();
   const force = Boolean(options?.force);
   const autoRecover = options?.autoRecover !== false;
 
@@ -435,17 +444,22 @@ export async function runHostingerImapWatchdog(options?: {
     const knownFingerprints = new Set<string>();
     const existingWatchdogAlertKeys = new Set<string>();
 
+    const nowMs = Date.now();
     for (const d of recentDrafts || []) {
-      const meta = Array.isArray(d.extracted_items) ? d.extracted_items[0] : d.extracted_items;
-      if (meta?.isWatchdogAlert === true) {
-        if (meta?.watchdogAlertDate && Array.isArray(meta?.unrecoveredUids)) {
-          const sortedUids = [...meta.unrecoveredUids].map(Number).sort((a, b) => a - b);
-          existingWatchdogAlertKeys.add(`${meta.watchdogAlertDate}:${sortedUids.join(',')}`);
+      const info = extractDraftIdentifiers(d);
+      const rawMeta = Array.isArray(d.extracted_items) ? d.extracted_items[0] : d.extracted_items;
+      if (info.isWatchdogAlert) {
+        if (rawMeta?.watchdogAlertDate && Array.isArray(rawMeta?.unrecoveredUids)) {
+          const sortedUids = [...rawMeta.unrecoveredUids].map(Number).sort((a, b) => a - b);
+          existingWatchdogAlertKeys.add(`${rawMeta.watchdogAlertDate}:${sortedUids.join(',')}`);
         }
         continue;
       }
-      if (meta?.messageId) knownMessageIds.add(String(meta.messageId).trim().toLowerCase());
-      if (meta?.hostingerUid) knownUids.add(Number(meta.hostingerUid));
+      // Escenario 671: Solo borradores sanos o `[RAW_WEBHOOK]` fresco (< 210s) bloquean el rescate;
+      // placeholders huérfanos vencidos jamás impiden que Watchdog recupere el correo.
+      if (!isEligibleDuplicateCandidate(d, nowMs)) continue;
+      if (info.messageId) knownMessageIds.add(info.messageId);
+      if (info.hostingerUid) knownUids.add(info.hostingerUid);
 
       const fp = `${extractBareEmail(d.source_email || '')}||${normalizeWatchdogSubject(d.email_subject || '')}`;
       if (fp !== '||') knownFingerprints.add(fp);
@@ -460,7 +474,9 @@ export async function runHostingerImapWatchdog(options?: {
         knownUids.has(item.uid) ||
         (fp !== '||' && knownFingerprints.has(fp));
 
-      if (!isMatched) missingItems.push(item);
+      if (shouldWatchdogRecoverEmail(item.internalDate, Boolean(isMatched), nowMs)) {
+        missingItems.push(item);
+      }
     }
 
     let recoveredCount = 0;
@@ -482,6 +498,12 @@ export async function runHostingerImapWatchdog(options?: {
         : 'http://localhost:3001/api/orders/email-ingest';
 
       for (const msg of rawMessages) {
+        const elapsedMs = Date.now() - startTime;
+        const remainingHardMs = WATCHDOG_HARD_RUN_WINDOW_MS - elapsedMs;
+        if (elapsedMs > WATCHDOG_MAX_EXECUTION_BUDGET_MS || remainingHardMs < WATCHDOG_MIN_REMAINING_MS) {
+          console.warn(`[Hostinger Watchdog] Presupuesto de ${WATCHDOG_MAX_EXECUTION_BUDGET_MS / 1000}s alcanzado (elapsed=${elapsedMs}ms, remaining=${remainingHardMs}ms). Deteniendo recuperación.`);
+          break;
+        }
         if ('oversizedBytes' in msg) {
           const metaItem = toRecover.find((x) => x.uid === msg.uid);
           const sizeMb = (msg.oversizedBytes / (1024 * 1024)).toFixed(2);
@@ -517,6 +539,7 @@ export async function runHostingerImapWatchdog(options?: {
           body: JSON.stringify({
             ingestChannel: 'channel_3_co',
             hostingerUid: msg.uid,
+            deadlineMs: Math.min(startTime + WATCHDOG_HARD_RUN_WINDOW_MS, Date.now() + 140_000),
             headers: {
               ...parsedMime.headers,
               'delivered-to': parsedMime.headers['delivered-to'] || activeUser,

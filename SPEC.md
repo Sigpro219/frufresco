@@ -24343,3 +24343,46 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Matches positivos reales y compuestos):** `"Verde - Kg"`, `"Pintón"`, `"Grande"`, `"Listo para tajar"` y `"Libra 500g|500"` sí matchean correctamente cuando no están negados (y `"Verde"` seguido de positivo luego de una cláusula negada `"NO PINTÓN, VERDE"` sí matchea `"Verde"`).
   - **GC-5 (`resolveProductCharacteristicsBadges`):** `"NO VERDE, MADURO"` y `"NO SOBREMADURADO, NO VERDE"` jamás emiten badge `"Verde"`; `selected_options: { Maduración: "Maduro" }` con `variant_label: "NO VERDE"` suprime badge `"Verde"`; `"Verde - Kg"` sin negación sí emite badge `"Verde"`.
   - **GC-6 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo (`pro` aislado).
+
+### Escenario 671 — Ingesta de Correos “Zero-Loss First”: Deduplicación Fail-Open, Lease CAS Monotónico, Watchdog Independiente y Cierre de Pérdidas Silenciosas (`2026-12-27`)
+- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Ronda 3 `pro` aislado, `2026-12-27`)
+- **Premisa Sagrada Innegociable (CTO):** *Prohibido que un pedido llegue al email sin reflejarse en la bandeja de FruFresco. Ante cualquier ambigüedad o error, es preferible duplicar que perder un correo.*
+- **Contexto / Origen (Gemba):** Reporte de correos duplicados (`#2621`, `#2622`, `#2577`, `#2578` con mismo `hostingerUid` y `Message-ID`, más reenvíos `B63C_5503.pdf × 4` y `A2-35546.PDF × 2`). Auditoría `/goldfish` (`pro` aislado) reveló además 4 vías reales de pérdida silenciosa preexistentes en `email-ingest/route.ts` y regresión no atómica de `lastSyncedUid` en `hostingerImapSync.ts`.
+- **Contratos y Reglas:**
+  1. **Desacoplar crons en `vercel.json` + Ventana Vercel Pro (`maxDuration = 180`):**
+     - `/api/orders/imap-watchdog` pasa de `*/15 * * * *` a **`4,19,34,49 * * * *`** para jamás solaparse con `/api/orders/sync-hostinger` (`*/5 * * * *` corriendo hasta `180 s`: `:15:00` termina `≤ :18:00`, antes de `:19:00`).
+     - `email-ingest/route.ts`, `sync-hostinger/route.ts` e `imap-watchdog/route.ts` exportan `export const maxDuration = 180;`.
+     - `email-ingest/route.ts` acota todas las llamadas `fetchGeminiExtraction` con `timeoutMs = 60_000` por modelo y **`deadlineMs` compartido** (`Math.min(Date.now() + 140_000, payload.deadlineMs)`), evitando cascadas de `270–540 s` y dejando `≥ 30–40 s` para Storage/DeepSeek/BD.
+  2. **Lease CAS Atómico + `lastSyncedUid` Monotónico (`supabase/migrations/20261227173500_escenario_671_hostinger_sync_cas_rpc.sql` + `hostingerImapSync.ts`):**
+     - Migración *Expand-Only* (cero DDL destructivo) que crea 2 RPCs `SECURITY DEFINER` con `FOR UPDATE` sobre `app_settings` (`key = 'hostinger_imap_sync_state'`): `acquire_hostinger_sync_lease` y `update_hostinger_sync_progress` (aplicadas y verificadas en vivo en Supabase).
+     - **Sin índice `UNIQUE` sobre `order_drafts` ni tabla `email_ingest_locks` bloqueante** (evita romper multi-adjuntos `[Adjunto 1/2] + [Adjunto 2/2]` y evita bloqueos permanentes ante kill).
+     - `MAX_EXECUTION_BUDGET_MS = 60_000` (y margen mínimo `25_000 ms` antes de `startTime + 150_000`), `LEASE_LOCK_MS = 195_000` (`180 s + 15 s`), pasando `deadlineMs` remanente hacia `emailIngestPost`.
+     - `lastSyncedUid` avanza exclusivamente con `GREATEST(actual, nuevo)` dentro de la misma `(account, uidValidity)`. El `owner_token` impide que una Lambda lenta libere el lease o pise el estado de otra Lambda.
+     - `hostingerImapSync.ts` captura `UIDVALIDITY` de `EXAMINE INBOX`, lo envía a `email-ingest` junto con `hostingerAccount` y mantiene fallback *fail-open* seguro si la RPC no existe aún en el entorno.
+  3. **Watchdog Independiente (`hostingerImapWatchdog.ts`):**
+     - **No** comparte el lease lock de `sync-hostinger`.
+     - Aplica **ventana de gracia de `5 min` (`WATCHDOG_GRACE_MS = 300_000 ms`)** sobre `internalDate` antes de rescatar un correo recién llegado; todo correo `>= 5 min` ausente se rescata siempre sin importar `inFlightUntil`.
+     - Aplica **`MAX_EXECUTION_BUDGET_MS = 60_000`** (margen mínimo `25_000 ms` antes de `startTime + 150_000`) y pasa `deadlineMs` remanente a `emailIngestPost`.
+     - Lee `messageId` y `hostingerUid` tanto de borradores completados (`Array` `extracted_items[0]`) como de `[RAW_WEBHOOK]` en vuelo (`Object` `extracted_items.debug_payload`), **excluyendo placeholders `[RAW_WEBHOOK]` vencidos (`>= 210 s`)** vía `isEligibleDuplicateCandidate` para que jamás oculten un correo huérfano.
+  4. **Helper Puro Fail-Open (`src/lib/orders/emailDedup.ts`) unificado en compuertas `15m` y `5m` de `email-ingest/route.ts`:**
+     - **Elegibilidad estricta del borrador candidato:** solo es elegible si `status IN ('pending', 'approved')`, no tiene `isWatchdogAlert: true`, no tiene `extracted_items.error`, y **o bien** es Array completado con al menos 1 ítem no-metadata (o `attachments` con URL), **o bien** es `[RAW_WEBHOOK]` en vuelo con antigüedad `< 210 s` (`RAW_WEBHOOK_ELIGIBLE_MAX_AGE_MS = 210_000`). Todo lo demás (`rejected`, `error`, `[RAW_WEBHOOK] >= 210 s`, `0` ítems) → **fail-open (`false`)**.
+     - Extrae `messageId` (trimmed/lowercase), `hostingerUid`, `hostingerAccount`, `uidValidity` desde **ambas** formas (`Array` metadata y `Object` `debug_payload`) en rama simple y multi-adjunto (`shouldSplitIntoSeparateDrafts`).
+     - Normaliza `source_email` (`<correo@dominio>`) al insertar `[RAW_WEBHOOK]` (guardando el valor original en `debug_payload.headers.from`) y al comparar.
+     - Elimina `\n\n[DEBUG] Attachments info:.*$` de `email_body` antes de comparar `prevBody300` vs `currBody300`.
+     - Calcula y persiste `sizeBytes` (bytes reales decodificados) y `sha256` por adjunto en `meta.attachments`. **Prohibido `size === 0` como wildcard:** si falta `sha256`/`sizeBytes` real → **fail-open (`false`)**, y requiere siempre `sameSender`.
+     - En correos con remitente corporativo sin `forwardedOriginalEmail`, se prohíbe dedup heurístico por cuerpo/nombre (solo `messageId` exacto o `sha256` exacto de adjunto + cuerpo + `sameSender`).
+     - Ventanas: `24h` para `messageId` exacto (o `hostingerUid` solo si coinciden `account` y `uidValidity` no nulos); `15m` para adjuntos (`sameSender + sha256 + sizeBytes + body300`) y texto plano sin adjuntos (`sameSender + asunto + body150`).
+  5. **Cierre de los 4 bugs de pérdida silenciosa en `email-ingest/route.ts`:**
+     - `L637`: `Boolean(recipientEmail) && cleanInboxCommercial.includes(recipientEmail)` (evita que `""` desvíe pedidos a `mail` y los borre de `order_drafts`).
+     - `L2119-2121`: lanzar `throw new Error(draftError.message)` en lugar de `return NextResponse.json(..., 500)` descartado dentro de `processMailAsync()` (impide falso `200 OK` y avance de `lastSyncedUid` sobre pedido perdido).
+     - `L2015`, `L2067`: comprobar `{ error }` del `.update()` en `target_draft_id` (`IGNORE_DUPLICATE` / `UPDATE_DELTA`) antes de borrar `mailId` (`L2099`); ante error → *fail-open* e insertar borrador nuevo.
+     - `L483-500` (`isAutoReply`): prohibido borrar con `.delete()` correos `noreply`/`no-reply` cuando traen adjuntos PDF/Excel (ERP/SAP de clientes).
+  6. **Pruebas y verificación:** suite `tests/orders/emailDedup671.test.ts` + `tsc --noEmit` + `run-unit-tests.mjs` + `bdd-guard.mjs` + certificación `/goldfish` `pro` aislado.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Multi-forma `messageId`/`hostingerUid`):** Detecta duplicado tanto contra `[RAW_WEBHOOK]` en vuelo (`<210s`) como contra Array completado (`extracted_items[0]`), pero hace *fail-open* contra `rejected`, `error`, `isWatchdogAlert` y `[RAW_WEBHOOK] >= 210s`.
+  - **GC-2 (`hostingerUid` seguro):** Solo deduce duplicado por `hostingerUid` cuando coinciden `account` y `uidValidity` no nulos; si cambia `uidValidity` o `account` → *fail-open*.
+  - **GC-3 (Anti-wildcard `size === 0` + `sameSender` + `[DEBUG]`):** Dos adjuntos llamados `pedido.pdf` con distinto `sha256`, distinto remitente o sin `sizeBytes`/`sha256` → **NO** son duplicados (*fail-open*); mismo remitente + `sha256` + `sizeBytes` + cuerpo limpio (ignorando `[DEBUG] Attachments info:...`) → **SÍ** es duplicado.
+  - **GC-4 (Corporativo sin reenvío):** Dos pedidos desde `pedidos@frufresco.co` sin `forwardedOriginalEmail` con distinto `sha256` → *fail-open*.
+  - **GC-5 (Watchdog `5 min` gracia + huérfanos):** `shouldWatchdogRecoverEmail` ignora correos con `< 300_000 ms`, rescata correos `>= 300_000 ms` ausentes, reconoce `[RAW_WEBHOOK]` fresco (`< 210 s`) y **no** bloquea el rescate por un `[RAW_WEBHOOK]` vencido (`>= 210 s`).
+  - **GC-6 (Zero-Loss routes):** `recipientEmail = ""` nunca coincide con `cleanInboxCommercial`; `isAutoReply` no borra `noreply` con PDF/Excel; `upsert` error lanza excepción (no `200 OK`); error en `update(target_draft_id)` no borra `mailId`.
+  - **GC-7 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 (`pro` aislado).

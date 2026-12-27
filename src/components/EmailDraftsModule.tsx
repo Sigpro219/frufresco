@@ -5005,7 +5005,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     fetchDraftsInFlightRef.current = true;
     if (!quiet) setLoading(true);
     try {
-      triggerHostingerDrain();
+      // Escenario 671: Evita tormenta multi-pestaña/Realtime (solo dispara sync en carga inicial o refresco manual)
+      if (!quiet) {
+        triggerHostingerDrain();
+      }
 
       const activeTab = selectedStatusRef.current;
       const [pendingRows, counts] = await Promise.all([

@@ -29,10 +29,29 @@ import {
   mergeSeenChannels,
   appendChannelToDraftRecord,
 } from '@/lib/orders/dualAgentReconciler';
+import {
+  computeAttachmentFingerprint,
+  extractBareEmailAddress,
+  isDuplicateEmailDraft,
+  MESSAGE_ID_WINDOW_MS,
+} from '@/lib/orders/emailDedup';
 
-async function fetchGemini(apiKey: string, prompt: string, base64Image?: string, mimeType?: string): Promise<string> {
+async function fetchGemini(
+  apiKey: string,
+  prompt: string,
+  base64Image?: string,
+  mimeType?: string,
+  deadlineMs?: number
+): Promise<string> {
   try {
-    const res = await fetchGeminiExtraction(apiKey, prompt, base64Image, mimeType || 'application/pdf');
+    const res = await fetchGeminiExtraction(
+      apiKey,
+      prompt,
+      base64Image,
+      mimeType || 'application/pdf',
+      60_000,
+      deadlineMs ? { deadlineMs } : undefined
+    );
     return typeof res === 'string' ? res : JSON.stringify(res);
   } catch (err: any) {
     console.error('[Gemini Inbound Ingest] Error con motor unificado:', err.message);
@@ -67,7 +86,7 @@ export function safeExtractJson(rawText: string): any {
   }
 }
 
-export const maxDuration = 60; // Increase Vercel timeout to 60s for Gemini
+export const maxDuration = 180; // Vercel Pro: accommodates Gemini 60s/model + shared 140s deadline + Storage/DeepSeek/DB
 export const dynamic = 'force-dynamic';
 export const fetchCache = 'force-no-store';
 
@@ -130,107 +149,54 @@ export async function POST(req: Request) {
       const ocMatch = cleanSubject.match(/\b(?:OC|OCC|SC|PEDIDO|ORDEN|SOLPED)?[#\s_-]*([0-9]{5,12})\b/i);
       const ocNumber = ocMatch ? ocMatch[1] : null;
 
-      // 2. IMMEDIATE DEDUPLICATION CHECK (Anti-rebote de 15 minutos previo a inserción / Gemini)
-      // Debe prevenir únicamente REINTENTOS DUPLICADOS IDÉNTICOS (mismo message-id, mismo archivo/OC),
-      // PERO NUNCA descartar correos distintos del mismo cliente que traen adjuntos u órdenes diferentes con asunto genérico ("Envio documentos", "Pedido", etc.).
-      const incomingAtts = (payload.attachments || []).map((att: any) => ({
-        name: (att.filename || att.file_name || '').toLowerCase().trim(),
-        size: att.content ? att.content.length : (att.size || 0)
-      })).filter((a: any) => a.name);
+      // 2. IMMEDIATE DEDUPLICATION CHECK (Escenario 671: Zero-Loss Fail-Open unificado)
+      // - 24h solo para `messageId` exacto o `(hostingerUid + hostingerAccount + uidValidity)`
+      // - 15m solo para `sha256 + sizeBytes` real (cero wildcard `size === 0`) o texto plano idéntico
+      // - Solo contra borradores sanos (`pending`/`approved`, con ítems o `[RAW_WEBHOOK] < 210s`).
+      const incomingAtts = (payload.attachments || [])
+        .map((att: any) => computeAttachmentFingerprint(att))
+        .filter((a: any): a is NonNullable<ReturnType<typeof computeAttachmentFingerprint>> => Boolean(a));
+      const incomingHostingerUid = payload.hostingerUid ?? null;
+      const incomingHostingerAccount = payload.hostingerAccount || null;
+      const incomingUidValidity = payload.uidValidity ?? null;
 
-      const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      const corpDomains15m = ['frufrescodigital@gmail.com', 'adminfrufrescodigital@gmail.com', 'pedidos@frufresco.com', 'pedidos@frufresco.co', 'copia.pedidos@frufresco.co', 'e.copia@frufresco.com', 'admin@frufresco.com', 'investcortes@gmail.com', 'contacto@investmentscortes.com'];
+      const isCorpUnforwarded15m =
+        (corpDomains15m.includes(senderEmail) || senderEmail.endsWith('@frufresco.com') || senderEmail.endsWith('@frufresco.co')) &&
+        !forwardedOriginalEmail;
+
+      const dedupWindowStart = new Date(Date.now() - MESSAGE_ID_WINDOW_MS).toISOString();
       const { data: recentDrafts } = await supabaseAdmin
         .from('order_drafts')
-        .select('id, email_subject, email_body, source_email, created_at, extracted_items')
-        .gte('created_at', fifteenMinutesAgo);
+        .select('id, status, email_subject, email_body, source_email, created_at, extracted_items')
+        .in('status', ['pending', 'approved'])
+        .gte('created_at', dedupWindowStart)
+        .limit(1000);
 
       if (recentDrafts && recentDrafts.length > 0) {
+        const dedupNowMs = Date.now();
         const matched15mDrafts = recentDrafts.filter((d: any) => {
-          const dSubject = d.email_subject || '';
-          const dSource = (d.source_email || '').toLowerCase();
-          const sameSender = dSource === senderEmail ||
-                             dSource === rawFrom.toLowerCase() ||
-                             (forwardedOriginalEmail && dSource === forwardedOriginalEmail);
-
-          // Si el remitente NO coincide en absoluto, no es un duplicado de este remitente
-          if (!sameSender) return false;
-
-          // 1. Verificación por Message-ID idéntico (reintentos exactos del webhook o servidor de correo)
-          const dDebugPayload = d.extracted_items?.debug_payload;
-          const dHeaders = dDebugPayload?.headers || {};
-          const dEnvelope = dDebugPayload?.envelope || {};
-          const dMsgId = dHeaders['message-id'] || dHeaders['Message-ID'] || dEnvelope?.id || null;
-          if (messageId && dMsgId && messageId === dMsgId) {
-            console.log(`[Email Inbound] Deduplicación: Message-ID idéntico (${messageId}) detectado.`);
-            return true;
+          const check = isDuplicateEmailDraft(
+            {
+              messageId,
+              hostingerUid: incomingHostingerUid,
+              hostingerAccount: incomingHostingerAccount,
+              uidValidity: incomingUidValidity,
+              senderEmail,
+              rawFrom,
+              forwardedOriginalEmail,
+              isCorporateSenderUnforwarded: isCorpUnforwarded15m,
+              cleanSubject,
+              plainText,
+              attachments: incomingAtts,
+              nowMs: dedupNowMs,
+            },
+            d
+          );
+          if (check.matched) {
+            console.log(`[Email Inbound] Deduplicación inmediata (${check.reason}): borrador sano ${d.id}.`);
           }
-
-          // 2 & 3. Verificación inteligente por archivos adjuntos (nombre + tamaño en bytes) y cuerpo de texto (Anti-Cortocircuito de Deltas)
-          let dAtts: Array<{ name: string; size: number }> = [];
-          if (dDebugPayload?.attachments && Array.isArray(dDebugPayload.attachments)) {
-            dAtts = dDebugPayload.attachments.map((a: any) => ({
-              name: (a.filename || a.file_name || '').toLowerCase().trim(),
-              size: a.content ? a.content.length : (a.size || 0)
-            })).filter((a: any) => a.name);
-          } else if (Array.isArray(d.extracted_items)) {
-            const meta = d.extracted_items.find((x: any) => x && x.isMetadata);
-            if (meta?.attachments && Array.isArray(meta.attachments)) {
-              dAtts = meta.attachments.map((a: any) => ({
-                name: (a.name || a.filename || '').toLowerCase().trim(),
-                size: a.size || 0
-              })).filter((a: any) => a.name);
-            } else if (meta?.attachmentName) {
-              dAtts = [{ name: meta.attachmentName.toLowerCase().trim(), size: 0 }];
-            }
-          }
-          const dAttNames = dAtts.map((a) => a.name);
-          const prevBody300 = (d.email_body || dDebugPayload?.plain || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-          const currBody300 = (plainText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-          const sameBody300 = prevBody300 === currBody300;
-
-          // Si AMBOS correos tienen adjuntos:
-          if (incomingAtts.length > 0 && dAtts.length > 0) {
-            const hasSameAttachmentsAndSizes =
-              incomingAtts.length === dAtts.length &&
-              incomingAtts.every((att: any) =>
-                dAtts.some((da) => da.name === att.name && (da.size === 0 || att.size === 0 || da.size === att.size))
-              );
-            if (hasSameAttachmentsAndSizes && sameBody300) {
-              console.log(`[Email Inbound] Deduplicación: Adjuntos y cuerpo idénticos (${dAttNames.join(', ')}) detectados para ${senderEmail}.`);
-              return true;
-            }
-            return false;
-          }
-
-          // Si uno tiene adjuntos y el otro no, no son duplicados
-          if ((incomingAtts.length > 0 && dAttNames.length === 0) || (incomingAtts.length === 0 && dAttNames.length > 0)) {
-            return false;
-          }
-
-          // 4. Si NINGUNO tiene adjuntos (correo de texto plano puro sin documento)
-          if (incomingAtts.length === 0 && dAttNames.length === 0) {
-            const prevSub = dSubject
-              .replace(/^\[EML-[A-Z0-9]+\]\s*/i, '')
-              .replace(/^\[RAW_WEBHOOK\]\s*/i, '')
-              .replace(/^\[Adjunto\s+\d+\/\d+\]\s*/i, '')
-              .replace(/^\[Pedido\s+\d+\/\d+\]\s*/i, '')
-              .replace(/^(?:RV|RE|VS|Fwd|FW):\s*/gi, '')
-              .trim()
-              .toLowerCase();
-            const currSub = cleanSubject.toLowerCase();
-
-            // Solo si tanto el asunto como el texto inicial del mensaje son idénticos
-            if (prevSub === currSub && cleanSubject.length > 3) {
-              const prevBody = (d.email_body || dDebugPayload?.plain || '').replace(/\s+/g, ' ').trim().slice(0, 150);
-              const currBody = (plainText || '').replace(/\s+/g, ' ').trim().slice(0, 150);
-              if (prevBody && currBody && prevBody === currBody) {
-                console.log(`[Email Inbound] Deduplicación: Correo de texto idéntico repetido de ${senderEmail}.`);
-                return true;
-              }
-            }
-          }
-
-          return false;
+          return check.matched;
         });
 
         if (matched15mDrafts.length > 0) {
@@ -243,21 +209,26 @@ export async function POST(req: Request) {
               senderEmail
             );
           }
-          console.log(`[Email Inbound] Deduplicación inmediata (15m): Se detectó correo duplicado reciente (OC: ${ocNumber || 'N/A'}, Asunto: "${cleanSubject}", Canal: ${incomingChannel}). Canal fusionado en ${matched15mDrafts.length} borrador(es).`);
+          console.log(`[Email Inbound] Deduplicación inmediata (Zero-Loss): Se detectó correo duplicado reciente (OC: ${ocNumber || 'N/A'}, Asunto: "${cleanSubject}", Canal: ${incomingChannel}). Canal fusionado en ${matched15mDrafts.length} borrador(es).`);
           return NextResponse.json({ success: true, message: 'Duplicate email ignored', channelMerged: incomingChannel }, { status: 200 });
         }
       }
 
       // Save email immediately to the 'order_drafts' table to ensure we have a record
       // Using extracted_items JSONB column to store the raw payload for debugging + channel seal
+      const normalizedPlaceholderEmail = senderEmail || extractBareEmailAddress(rawFrom) || 'desconocido';
       const { data: mailRecord, error: mailErr } = await supabaseAdmin
         .from('order_drafts')
         .insert([{
           email_subject: '[RAW_WEBHOOK] ' + (payload.headers?.subject || payload.headers?.Subject || 'Sin Asunto'),
-          source_email: payload.headers?.from || payload.headers?.From || payload.envelope?.from || 'desconocido',
+          source_email: normalizedPlaceholderEmail,
           status: 'pending',
           extracted_items: {
             debug_payload: payload,
+            messageId: messageId || null,
+            hostingerUid: incomingHostingerUid,
+            hostingerAccount: incomingHostingerAccount,
+            uidValidity: incomingUidValidity,
             ingestChannel: incomingChannel,
             seenInChannels: [incomingChannel],
           }
@@ -275,6 +246,11 @@ export async function POST(req: Request) {
       const processMailAsync = async () => {
         const mailId = mailRecord?.id;
         const draftUuid = mailRecord?.id || crypto.randomUUID();
+        const defaultAiDeadlineMs = Date.now() + 140_000;
+        const incomingDeadlineMs = Number(payload.deadlineMs);
+        const aiDeadlineMs = Number.isFinite(incomingDeadlineMs) && incomingDeadlineMs > 0
+          ? Math.min(defaultAiDeadlineMs, Math.floor(incomingDeadlineMs))
+          : defaultAiDeadlineMs;
         let fromField = '';
         let subject = '';
         console.log(`[Email Inbound] Asynchronously processing mail record: ${mailId}`);
@@ -472,6 +448,12 @@ export async function POST(req: Request) {
           }
 
           // 1. IGNORAR de inmediato si es un correo automático o notificación de sistema
+          // Escenario 671 (Zero-Loss): JAMÁS descartar correos `noreply`/`no-reply` con adjuntos PDF/Excel (ERPs/SAP de clientes).
+          const hasDocumentAttachment = attachments.some((a: any) => {
+            const fname = String(a?.filename || a?.file_name || '').toLowerCase();
+            const ctype = String(a?.content_type || '').toLowerCase();
+            return fname.endsWith('.pdf') || isSpreadsheetFile(fname, ctype) || ctype === 'application/pdf';
+          });
           const isAutoReply = 
             headers['auto-submitted'] || 
             headers['Auto-Submitted'] || 
@@ -483,8 +465,7 @@ export async function POST(req: Request) {
             subject.toLowerCase().includes('undelivered mail') || 
             subject.toLowerCase().includes('failure notice') ||
             senderEmail.includes('mailer-daemon') ||
-            senderEmail.includes('noreply') ||
-            senderEmail.includes('no-reply') ||
+            (!hasDocumentAttachment && (senderEmail.includes('noreply') || senderEmail.includes('no-reply'))) ||
             senderEmail.includes('github') ||
             senderEmail.includes('vercel') ||
             senderEmail.includes('supabase') ||
@@ -500,86 +481,42 @@ export async function POST(req: Request) {
             return;
           }
 
-          // 2. DEDUPLICACIÓN INTELIGENTE (Anti-rebote de 5 minutos)
-          // Si ya existe un borrador reciente para este mismo remitente y mismo archivo/OC, ignorar.
-          // Pero si trae adjuntos diferentes (ej. múltiples pedidos de Monserrate), NO borrar.
-          const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString();
+          // 2. DEDUPLICACIÓN INTELIGENTE UNIFICADA (Escenario 671: Zero-Loss Fail-Open)
           const cleanSubjectForDedupe = (cleanSubject || subject || '').trim();
+          const recheckWindowStart = new Date(Date.now() - MESSAGE_ID_WINDOW_MS).toISOString();
 
           const { data: existingRecentDrafts } = await supabaseAdmin
             .from('order_drafts')
-            .select('id, email_subject, email_body, created_at, extracted_items')
-            .eq('source_email', senderEmail)
-            .gte('created_at', fiveMinutesAgo)
-            .neq('id', mailId || '');
+            .select('id, status, email_subject, email_body, source_email, created_at, extracted_items')
+            .in('status', ['pending', 'approved'])
+            .gte('created_at', recheckWindowStart)
+            .neq('id', mailId || '')
+            .limit(1000);
 
           if (existingRecentDrafts && existingRecentDrafts.length > 0) {
-            const currentAttNames = attachments.map((a: any) => (a.filename || a.file_name || '').toLowerCase().trim()).filter(Boolean);
-
-            const currentAttsWithSize = attachments.map((a: any) => ({
-              name: (a.filename || a.file_name || '').toLowerCase().trim(),
-              size: a.content ? a.content.length : (a.size || 0)
-            })).filter((a: any) => a.name);
-
-            const matched5mDrafts = existingRecentDrafts.filter((d: any) => {
-              // Comprobar adjuntos (nombre + tamaño en bytes) y cuerpo limpio (300 chars)
-              let dAtts: Array<{ name: string; size: number }> = [];
-              if (d.extracted_items?.debug_payload?.attachments && Array.isArray(d.extracted_items.debug_payload.attachments)) {
-                dAtts = d.extracted_items.debug_payload.attachments.map((a: any) => ({
-                  name: (a.filename || a.file_name || '').toLowerCase().trim(),
-                  size: a.content ? a.content.length : (a.size || 0)
-                })).filter((a: any) => a.name);
-              } else if (Array.isArray(d.extracted_items)) {
-                const meta = d.extracted_items.find((x: any) => x && x.isMetadata);
-                if (meta?.attachments && Array.isArray(meta.attachments)) {
-                  dAtts = meta.attachments.map((a: any) => ({
-                    name: (a.name || a.filename || '').toLowerCase().trim(),
-                    size: a.size || 0
-                  })).filter((a: any) => a.name);
-                } else if (meta?.attachmentName) {
-                  dAtts = [{ name: meta.attachmentName.toLowerCase().trim(), size: 0 }];
-                }
-              }
-              const dAttNames = dAtts.map((a) => a.name);
-              const prevBody300 = (d.email_body || d.extracted_items?.debug_payload?.plain || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-              const currBody300 = (plainText || '').replace(/\s+/g, ' ').trim().slice(0, 300);
-              const sameBody300 = prevBody300 === currBody300;
-
-              // Si ambos tienen adjuntos:
-              if (currentAttNames.length > 0 && dAtts.length > 0) {
-                const sameAtts =
-                  currentAttsWithSize.length === dAtts.length &&
-                  currentAttsWithSize.every((att: any) =>
-                    dAtts.some((da) => da.name === att.name && (da.size === 0 || att.size === 0 || da.size === att.size))
-                  );
-                return sameAtts && sameBody300;
-              }
-
-              // Si uno tiene y otro no, no es duplicado
-              if (currentAttNames.length > 0 || dAttNames.length > 0) {
-                return false;
-              }
-
-              // 3. Si ninguno tiene adjuntos (texto plano puro), comparar asunto normalizado y cuerpo
-              const prevSub = (d.email_subject || '')
-                .replace(/^\[EML-[A-Z0-9]+\]\s*/i, '')
-                .replace(/^\[RAW_WEBHOOK\]\s*/i, '')
-                .replace(/^\[Adjunto\s+\d+\/\d+\]\s*/i, '')
-                .replace(/^\[Pedido\s+\d+\/\d+\]\s*/i, '')
-                .replace(/^(?:RV|RE|VS|Fwd|FW):\s*/gi, '')
-                .trim();
-              const currSub = cleanSubjectForDedupe
-                .replace(/^(?:RV|RE|VS|Fwd|FW):\s*/gi, '')
-                .trim();
-
-              if (prevSub.toLowerCase() === currSub.toLowerCase() && cleanSubjectForDedupe.length > 3) {
-                const prevBody = (d.email_body || d.extracted_items?.debug_payload?.plain || '').replace(/\s+/g, ' ').trim().slice(0, 150);
-                const currBody = (plainText || '').replace(/\s+/g, ' ').trim().slice(0, 150);
-                return prevBody && currBody && prevBody === currBody;
-              }
-
-              return false;
-            });
+            const currentAttFps = attachments
+              .map((a: any) => computeAttachmentFingerprint(a))
+              .filter((a: any): a is NonNullable<ReturnType<typeof computeAttachmentFingerprint>> => Boolean(a));
+            const recheckNowMs = Date.now();
+            const matched5mDrafts = existingRecentDrafts.filter((d: any) =>
+              isDuplicateEmailDraft(
+                {
+                  messageId,
+                  hostingerUid: incomingHostingerUid,
+                  hostingerAccount: incomingHostingerAccount,
+                  uidValidity: incomingUidValidity,
+                  senderEmail,
+                  rawFrom: fromField,
+                  forwardedOriginalEmail,
+                  isCorporateSenderUnforwarded: isCorporateSender && !forwardedOriginalEmail,
+                  cleanSubject: cleanSubjectForDedupe,
+                  plainText,
+                  attachments: currentAttFps,
+                  nowMs: recheckNowMs,
+                },
+                d
+              ).matched
+            );
 
             if (matched5mDrafts.length > 0) {
               for (const md of matched5mDrafts) {
@@ -591,7 +528,7 @@ export async function POST(req: Request) {
                   senderEmail
                 );
               }
-              console.log(`[Email Inbound] Deduplicación (5m): Se detectó correo duplicado reciente de ${senderEmail} con asunto "${cleanSubjectForDedupe}" (Canal: ${incomingChannel}). Canal fusionado y abortando duplicado.`);
+              console.log(`[Email Inbound] Deduplicación (Zero-Loss recheck): Se detectó correo duplicado reciente de ${senderEmail} con asunto "${cleanSubjectForDedupe}" (Canal: ${incomingChannel}). Canal fusionado y abortando duplicado.`);
               if (mailId) {
                 await supabaseAdmin.from('order_drafts').delete().eq('id', mailId);
               }
@@ -633,7 +570,8 @@ export async function POST(req: Request) {
           const cleanInboxCommercial = inboxCommercial.toLowerCase().trim();
 
           // Check if matches Commercial Inbox address (investcortes@gmail.com)
-          const isCommercialRecipient = recipientEmail === cleanInboxCommercial || recipientEmail === 'investcortes@gmail.com' || recipientEmail === 'adminfrufrescodigital@gmail.com' || recipientEmail === 'gestion.comercial@frufresco.com' || recipientEmail === 'facturacion.electronica@frufresco.com' || cleanInboxCommercial.includes(recipientEmail);
+          // Escenario 671 (Zero-Loss): `Boolean(recipientEmail)` impide que `""` haga match con `.includes("")` y borre pedidos reales.
+          const isCommercialRecipient = Boolean(recipientEmail) && (recipientEmail === cleanInboxCommercial || recipientEmail === 'investcortes@gmail.com' || recipientEmail === 'adminfrufrescodigital@gmail.com' || recipientEmail === 'gestion.comercial@frufresco.com' || recipientEmail === 'facturacion.electronica@frufresco.com' || cleanInboxCommercial.includes(recipientEmail));
           if (isCommercialRecipient) {
             console.log(`[Email Inbound] Route: COMMERCIAL inbox (${recipientEmail}). Processing attachments and saving to mail table.`);
             
@@ -983,7 +921,7 @@ export async function POST(req: Request) {
 
         if (!attIsExcel) {
           try {
-            let text = await fetchGemini(apiKey, genericPrompt, base64Data, mimeType);
+            let text = await fetchGemini(apiKey, genericPrompt, base64Data, mimeType, aiDeadlineMs);
             attExtractedData = safeExtractJson(text) || { items: [] };
             if (attExtractedData.items && !Array.isArray(attExtractedData.items)) {
               if (typeof attExtractedData.items === 'object') {
@@ -1036,7 +974,7 @@ export async function POST(req: Request) {
           }
           `;
           try {
-            let text = await fetchGemini(apiKey, excelPrompt);
+            let text = await fetchGemini(apiKey, excelPrompt, undefined, undefined, aiDeadlineMs);
             attExtractedData = safeExtractJson(text) || { items: [] };
             const filterExcelItems = (items: any[], clientName: string) => {
               if (!items || items.length === 0) return [];
@@ -1096,10 +1034,13 @@ export async function POST(req: Request) {
         }
 
         const detectedPoInAtt = attExtractedData.purchaseOrder || attExtractedData.poNumber || extractPurchaseOrderFromText(subject) || extractPurchaseOrderFromText(cleanedBodyText) || null;
+        const attFp = computeAttachmentFingerprint({ filename: attFileName, content: base64Data });
 
         return {
           name: attFileName,
           url: publicUrl,
+          sizeBytes: attFp?.sizeBytes ?? 0,
+          sha256: attFp?.sha256 ?? null,
           content_type: mimeType,
           content_id: cleanContentId || null,
           is_inline: !!cleanContentId || (attachment.disposition && attachment.disposition.toLowerCase() === 'inline'),
@@ -1221,7 +1162,7 @@ export async function POST(req: Request) {
       `;
 
       try {
-        let text = await fetchGemini(apiKey, prompt);
+        let text = await fetchGemini(apiKey, prompt, undefined, undefined, aiDeadlineMs);
         console.log('[Email Inbound] Raw Gemini plain text:', text);
         
         extractedData = safeExtractJson(text) || { items: [] };
@@ -1757,7 +1698,9 @@ export async function POST(req: Request) {
             {
               isMetadata: true,
               messageId: headers['message-id'] || headers['Message-ID'] || envelope.id || null,
-              hostingerUid: payload.hostingerUid || null,
+              hostingerUid: incomingHostingerUid,
+              hostingerAccount: incomingHostingerAccount,
+              uidValidity: incomingUidValidity,
               purchaseOrder: attPo,
               purchase_order: attPo,
               poNumber: attPo,
@@ -1830,7 +1773,9 @@ export async function POST(req: Request) {
           {
             isMetadata: true,
             messageId: headers['message-id'] || headers['Message-ID'] || envelope.id || null,
-            hostingerUid: payload.hostingerUid || null,
+            hostingerUid: incomingHostingerUid,
+            hostingerAccount: incomingHostingerAccount,
+            uidValidity: incomingUidValidity,
             purchaseOrder: primaryPo,
             purchase_order: primaryPo,
             poNumber: primaryPo,
@@ -1995,12 +1940,26 @@ export async function POST(req: Request) {
                     },
                   ],
                 };
-                await supabaseAdmin
+                const { error: dupUpdErr } = await supabaseAdmin
                   .from('order_drafts')
                   .update({ extracted_items: updatedItems })
                   .eq('id', reconcileResult.target_draft_id);
+                if (dupUpdErr) {
+                  console.error('[Instrumento 4 - IGNORE_DUPLICATE] Error actualizando borrador objetivo; fail-open insertando nuevo:', dupUpdErr);
+                  finalDraftsToUpsert.push(draft);
+                  if (mailId && draft.id === mailId) mailIdUsedInUpsert = true;
+                }
+              } else {
+                finalDraftsToUpsert.push(draft);
+                if (mailId && draft.id === mailId) mailIdUsedInUpsert = true;
               }
+            } else {
+              finalDraftsToUpsert.push(draft);
+              if (mailId && draft.id === mailId) mailIdUsedInUpsert = true;
             }
+          } else {
+            finalDraftsToUpsert.push(draft);
+            if (mailId && draft.id === mailId) mailIdUsedInUpsert = true;
           }
           continue;
         }
@@ -2049,7 +2008,7 @@ export async function POST(req: Request) {
             const baseSubj = (targetRecord.email_subject || draft.email_subject).replace(/^\[DELTA DETECTADO POR CENTINELA\]\s*/i, '');
             const updatedSubject = `[DELTA DETECTADO POR CENTINELA] ${baseSubj}`;
 
-            await supabaseAdmin
+            const { error: deltaUpdErr } = await supabaseAdmin
               .from('order_drafts')
               .update({
                 email_subject: updatedSubject,
@@ -2058,6 +2017,13 @@ export async function POST(req: Request) {
                 ...(draft.po_number ? { po_number: draft.po_number, client_po_number: draft.client_po_number || draft.po_number } : {}),
               })
               .eq('id', targetRecord.id);
+
+            if (deltaUpdErr) {
+              console.error('[Instrumento 4 - UPDATE_DELTA] Error actualizando borrador objetivo; fail-open insertando nuevo:', deltaUpdErr);
+              finalDraftsToUpsert.push(draft);
+              if (mailId && draft.id === mailId) mailIdUsedInUpsert = true;
+              continue;
+            }
 
             if (mailId && targetRecord.id === mailId) {
               mailIdUsedInUpsert = true;
@@ -2118,7 +2084,9 @@ export async function POST(req: Request) {
 
     if (draftError) {
       console.error('[Email Inbound] Error saving draft:', draftError);
-      return NextResponse.json({ error: draftError.message }, { status: 500 });
+      // Escenario 671 (Zero-Loss): lanzar excepción para que el endpoint devuelva HTTP 500
+      // y `hostingerImapSync` NO avance `lastSyncedUid` sobre un pedido perdido.
+      throw new Error(`Error guardando borrador en order_drafts: ${draftError.message}`);
     }
 
     const newDraft = insertedDrafts?.[0] || { id: draftsToInsert[0]?.id };

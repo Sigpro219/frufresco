@@ -11,6 +11,7 @@
  */
 
 import * as tls from 'tls';
+import crypto from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { POST as emailIngestPost } from '@/app/api/orders/email-ingest/route';
 import { isSandboxMode } from '@/lib/sandboxGuard';
@@ -20,6 +21,8 @@ export interface HostingerSyncState {
   lastSyncedUid: number;
   lastRunAt: string | null;
   inFlightUntil?: string | null;
+  ownerToken?: string | null;
+  uidValidity?: number | null;
   transitionEpochAt: string;
   totalIngested: number;
 }
@@ -43,9 +46,11 @@ export interface ParsedMimeEmail {
 
 const SYNC_SETTINGS_KEY = 'hostinger_imap_sync_state';
 const MAX_BATCH_SIZE = 8;
-const MAX_EXECUTION_BUDGET_MS = 40_000;
+const MAX_EXECUTION_BUDGET_MS = 60_000;
+const MIN_REMAINING_MS_TO_START_EMAIL = 25_000;
+const HARD_RUN_WINDOW_MS = 150_000;
 const COOLDOWN_MS = 20_000;
-const LEASE_LOCK_MS = 55_000;
+const LEASE_LOCK_MS = 195_000;
 const IMAP_CMD_TIMEOUT_MS = 15_000;
 const IMAP_HEAVY_CMD_TIMEOUT_MS = 35_000;
 const HEAVY_IMAP_MESSAGE_BYTES = 3_000_000;
@@ -427,6 +432,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
   maxBatch: number;
 }): Promise<{
   activeUser: string;
+  uidValidity: number | null;
   fetchedItems: HostingerFetchedItem[];
   skippedHistoricalToUid: number | null;
   remainingUids: number;
@@ -463,6 +469,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
       err?: Error,
       result?: {
         activeUser: string;
+        uidValidity: number | null;
         fetchedItems: HostingerFetchedItem[];
         skippedHistoricalToUid: number | null;
         remainingUids: number;
@@ -481,7 +488,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
         socket.destroy();
       } catch (_) {}
       if (err) reject(err);
-      else resolve(result || { activeUser: user, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
+      else resolve(result || { activeUser: user, uidValidity: null, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
     };
 
     const sendCommand = (tag: string, cmd: string, timeoutMs = IMAP_CMD_TIMEOUT_MS): Promise<string> => {
@@ -580,7 +587,9 @@ async function fetchNewMessagesFromHostingerImap(params: {
         }
       }
 
-      await sendCommand('A002', 'EXAMINE INBOX');
+      const examineResp = await sendCommand('A002', 'EXAMINE INBOX');
+      const uidValidityMatch = examineResp.match(/UIDVALIDITY\s+(\d+)/i);
+      const uidValidity = uidValidityMatch ? parseInt(uidValidityMatch[1], 10) : null;
 
       // Búsqueda incremental exacta sin ventana ciega cuando `lastSyncedUid > 0` (protege fines de semana largos y festivos)
       const sinceDate = new Date(Date.now() - 48 * 60 * 60 * 1000);
@@ -603,7 +612,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
       }
 
       if (allUids.length === 0) {
-        cleanupAndFinish(undefined, { activeUser, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
+        cleanupAndFinish(undefined, { activeUser, uidValidity, fetchedItems: [], skippedHistoricalToUid: null, remainingUids: 0 });
         return;
       }
 
@@ -708,7 +717,7 @@ async function fetchNewMessagesFromHostingerImap(params: {
       }
 
       const remainingUids = allUids.filter((u) => u > lastScannedUid).length;
-      cleanupAndFinish(undefined, { activeUser, fetchedItems, skippedHistoricalToUid, remainingUids });
+      cleanupAndFinish(undefined, { activeUser, uidValidity, fetchedItems, skippedHistoricalToUid, remainingUids });
     }
   });
 }
@@ -794,18 +803,70 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
 
   inFlightHostingerSync = true;
   const startTime = Date.now();
+  const ownerToken = crypto.randomUUID();
+  let useAtomicRpc = false;
 
   let state: HostingerSyncState = {
     account: user,
     lastSyncedUid: 0,
     lastRunAt: null,
     inFlightUntil: null,
+    ownerToken: null,
+    uidValidity: null,
     transitionEpochAt: defaultEpoch,
     totalIngested: 0,
   };
 
-  const persistState = async (patch: Partial<HostingerSyncState>) => {
-    state = { ...state, ...patch };
+  const persistProgress = async (opts: {
+    account?: string;
+    uidValidity?: number | null;
+    newUid?: number;
+    ingestedDelta?: number;
+    lastRunAt?: string | null;
+    release?: boolean;
+  }) => {
+    const nextAccount = opts.account ?? state.account;
+    const nextValidity = opts.uidValidity !== undefined ? opts.uidValidity : (state.uidValidity ?? null);
+    const nextUidCandidate = opts.newUid ?? state.lastSyncedUid;
+    const cursorChanged =
+      (Boolean(nextAccount) && Boolean(state.account) && nextAccount.toLowerCase() !== state.account.toLowerCase()) ||
+      (nextValidity !== null && state.uidValidity !== null && state.uidValidity !== undefined && nextValidity !== state.uidValidity);
+
+    if (useAtomicRpc) {
+      const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc('update_hostinger_sync_progress', {
+        p_key: SYNC_SETTINGS_KEY,
+        p_owner_token: ownerToken,
+        p_account: nextAccount,
+        p_uid_validity: nextValidity,
+        p_new_uid: Math.max(0, nextUidCandidate),
+        p_ingested_delta: Math.max(0, opts.ingestedDelta || 0),
+        p_last_run_iso: opts.lastRunAt ?? null,
+        p_release: Boolean(opts.release),
+      });
+      if (!rpcErr && rpcRes?.state) {
+        state = {
+          ...state,
+          ...rpcRes.state,
+          transitionEpochAt: rpcRes.state.transitionEpochAt || defaultEpoch,
+        };
+        return;
+      }
+      if (rpcErr) {
+        console.warn('[Hostinger Sync] Fallback desde update_hostinger_sync_progress:', rpcErr.message);
+      }
+    }
+
+    // Fallback seguro (solo si la RPC aún no está instalada en BD): avance monotónico
+    const resolvedUid = cursorChanged ? Math.max(0, nextUidCandidate) : Math.max(state.lastSyncedUid, nextUidCandidate);
+    state = {
+      ...state,
+      account: nextAccount,
+      uidValidity: nextValidity,
+      lastSyncedUid: resolvedUid,
+      totalIngested: (state.totalIngested || 0) + Math.max(0, opts.ingestedDelta || 0),
+      lastRunAt: opts.lastRunAt ?? state.lastRunAt,
+      ...(opts.release ? { inFlightUntil: null, ownerToken: null } : {}),
+    };
     await supabaseAdmin.from('app_settings').upsert(
       {
         key: SYNC_SETTINGS_KEY,
@@ -816,65 +877,107 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
   };
 
   try {
-    const { data: existingSetting } = await supabaseAdmin
-      .from('app_settings')
-      .select('value')
-      .eq('key', SYNC_SETTINGS_KEY)
-      .single();
-
-    if (existingSetting?.value) {
-      try {
-        const parsed =
-          typeof existingSetting.value === 'string'
-            ? JSON.parse(existingSetting.value)
-            : existingSetting.value;
-        state = {
-          ...state,
-          ...parsed,
-          transitionEpochAt: parsed.transitionEpochAt || defaultEpoch,
-        };
-      } catch (_) {}
-    }
-
     const nowMs = Date.now();
 
-    // Verificar Lease Lock Distribuido (`inFlightUntil`)
-    if (state.inFlightUntil) {
-      const leaseExp = new Date(state.inFlightUntil).getTime();
-      if (!isNaN(leaseExp) && leaseExp > nowMs) {
-        return {
-          success: true,
-          skipped: true,
-          reason: `Distributed lease lock active until ${state.inFlightUntil}`,
-          ingestedCount: 0,
-          lastSyncedUid: state.lastSyncedUid,
-          transitionEpochAt: state.transitionEpochAt,
-        };
-      }
-    }
-
-    // Verificar Cooldown de 20s salvo `?force=true`
-    if (!options?.force && state.lastRunAt) {
-      const lastRunMs = new Date(state.lastRunAt).getTime();
-      if (!isNaN(lastRunMs) && nowMs - lastRunMs < COOLDOWN_MS) {
-        return {
-          success: true,
-          skipped: true,
-          reason: 'Cooldown active (< 20s since last sync)',
-          ingestedCount: 0,
-          lastSyncedUid: state.lastSyncedUid,
-          transitionEpochAt: state.transitionEpochAt,
-        };
-      }
-    }
-
-    // Adquirir Lease Lock de 55s antes de abrir conexión TLS
-    await persistState({
-      inFlightUntil: new Date(nowMs + LEASE_LOCK_MS).toISOString(),
+    // Escenario 671: Adquirir lease CAS atómico con ownerToken (fallback fail-open si la RPC aún no existe)
+    const { data: leaseData, error: leaseErr } = await supabaseAdmin.rpc('acquire_hostinger_sync_lease', {
+      p_key: SYNC_SETTINGS_KEY,
+      p_owner_token: ownerToken,
+      p_now_ms: nowMs,
+      p_lease_ms: LEASE_LOCK_MS,
+      p_cooldown_ms: COOLDOWN_MS,
+      p_force: Boolean(options?.force),
+      p_default_account: user,
+      p_default_epoch: defaultEpoch,
     });
 
+    if (!leaseErr && leaseData && typeof leaseData === 'object') {
+      useAtomicRpc = true;
+      if (leaseData.state) {
+        state = {
+          ...state,
+          ...leaseData.state,
+          transitionEpochAt: leaseData.state.transitionEpochAt || defaultEpoch,
+        };
+      }
+      if (!leaseData.acquired) {
+        return {
+          success: true,
+          skipped: true,
+          reason: String(leaseData.reason || 'Distributed lease lock active'),
+          ingestedCount: 0,
+          lastSyncedUid: state.lastSyncedUid,
+          transitionEpochAt: state.transitionEpochAt,
+        };
+      }
+    } else {
+      if (leaseErr && leaseErr.code !== 'PGRST202' && leaseErr.code !== '42883') {
+        console.warn('[Hostinger Sync] Error en acquire_hostinger_sync_lease (usando fallback):', leaseErr.message);
+      }
+      const { data: existingSetting } = await supabaseAdmin
+        .from('app_settings')
+        .select('value')
+        .eq('key', SYNC_SETTINGS_KEY)
+        .single();
+
+      if (existingSetting?.value) {
+        try {
+          const parsed =
+            typeof existingSetting.value === 'string'
+              ? JSON.parse(existingSetting.value)
+              : existingSetting.value;
+          state = {
+            ...state,
+            ...parsed,
+            transitionEpochAt: parsed.transitionEpochAt || defaultEpoch,
+          };
+        } catch (_) {}
+      }
+
+      if (state.inFlightUntil) {
+        const leaseExp = new Date(state.inFlightUntil).getTime();
+        if (!isNaN(leaseExp) && leaseExp > nowMs) {
+          return {
+            success: true,
+            skipped: true,
+            reason: `Distributed lease lock active until ${state.inFlightUntil}`,
+            ingestedCount: 0,
+            lastSyncedUid: state.lastSyncedUid,
+            transitionEpochAt: state.transitionEpochAt,
+          };
+        }
+      }
+
+      if (!options?.force && state.lastRunAt) {
+        const lastRunMs = new Date(state.lastRunAt).getTime();
+        if (!isNaN(lastRunMs) && nowMs - lastRunMs < COOLDOWN_MS) {
+          return {
+            success: true,
+            skipped: true,
+            reason: 'Cooldown active (< 20s since last sync)',
+            ingestedCount: 0,
+            lastSyncedUid: state.lastSyncedUid,
+            transitionEpochAt: state.transitionEpochAt,
+          };
+        }
+      }
+
+      state = {
+        ...state,
+        inFlightUntil: new Date(nowMs + LEASE_LOCK_MS).toISOString(),
+        ownerToken,
+      };
+      await supabaseAdmin.from('app_settings').upsert(
+        {
+          key: SYNC_SETTINGS_KEY,
+          value: JSON.stringify(state),
+        },
+        { onConflict: 'key' }
+      );
+    }
+
     // 1. Descargar hasta `MAX_BATCH_SIZE` (5) mensajes y CERRAR el socket TLS inmediatamente
-    const { activeUser, fetchedItems, skippedHistoricalToUid, remainingUids } = await fetchNewMessagesFromHostingerImap({
+    const { activeUser, uidValidity, fetchedItems, skippedHistoricalToUid, remainingUids } = await fetchNewMessagesFromHostingerImap({
       host,
       port,
       user,
@@ -883,9 +986,13 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
       maxBatch: MAX_BATCH_SIZE,
     });
 
-    if (state.account !== activeUser) {
-      state.account = activeUser;
-      state.lastSyncedUid = 0;
+    const cursorResetNeeded =
+      state.account !== activeUser ||
+      (uidValidity !== null && state.uidValidity !== null && state.uidValidity !== undefined && state.uidValidity !== uidValidity);
+    if (cursorResetNeeded) {
+      await persistProgress({ account: activeUser, uidValidity, newUid: 0 });
+    } else if (uidValidity !== null && (state.uidValidity === null || state.uidValidity === undefined)) {
+      await persistProgress({ account: activeUser, uidValidity, newUid: state.lastSyncedUid });
     }
 
     // Avance pre-lote seguro: nunca saltar por encima del primer UID pendiente en `fetchedItems`
@@ -897,7 +1004,7 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
         : null;
 
     if (preBatchSafeUid !== null && preBatchSafeUid > state.lastSyncedUid) {
-      await persistState({ account: activeUser, lastSyncedUid: preBatchSafeUid });
+      await persistProgress({ account: activeUser, uidValidity, newUid: preBatchSafeUid });
     }
 
     let ingestedCount = 0;
@@ -905,8 +1012,10 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
 
     // 2. Con el socket TLS ya cerrado, procesar cada correo en orden ascendente de UID
     for (const item of fetchedItems) {
-      if (Date.now() - startTime > MAX_EXECUTION_BUDGET_MS) {
-        console.warn(`[Hostinger Sync] Presupuesto de 40s alcanzado. Deteniendo lote en UID ${state.lastSyncedUid}.`);
+      const elapsedMs = Date.now() - startTime;
+      const remainingHardMs = HARD_RUN_WINDOW_MS - elapsedMs;
+      if (elapsedMs > MAX_EXECUTION_BUDGET_MS || remainingHardMs < MIN_REMAINING_MS_TO_START_EMAIL) {
+        console.warn(`[Hostinger Sync] Presupuesto de ${MAX_EXECUTION_BUDGET_MS / 1000}s alcanzado (elapsed=${elapsedMs}ms, remaining=${remainingHardMs}ms). Deteniendo lote en UID ${state.lastSyncedUid}.`);
         batchAborted = true;
         break;
       }
@@ -934,10 +1043,11 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
             ],
           }]);
           ingestedCount++;
-          await persistState({
+          await persistProgress({
             account: activeUser,
-            lastSyncedUid: Math.max(state.lastSyncedUid, item.uid),
-            totalIngested: (state.totalIngested || 0) + 1,
+            uidValidity,
+            newUid: item.uid,
+            ingestedDelta: 1,
             lastRunAt: new Date().toISOString(),
           });
         } catch (oversizeErr) {
@@ -969,10 +1079,11 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
             ],
           }]);
           ingestedCount++;
-          await persistState({
+          await persistProgress({
             account: activeUser,
-            lastSyncedUid: Math.max(state.lastSyncedUid, item.uid),
-            totalIngested: (state.totalIngested || 0) + 1,
+            uidValidity,
+            newUid: item.uid,
+            ingestedDelta: 1,
             lastRunAt: new Date().toISOString(),
           });
         } catch (emptyErr) {
@@ -993,6 +1104,9 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
       const ingestPayload = {
         ingestChannel: 'channel_3_co' as const,
         hostingerUid: msg.uid,
+        hostingerAccount: activeUser,
+        uidValidity,
+        deadlineMs: Math.min(startTime + HARD_RUN_WINDOW_MS, Date.now() + 140_000),
         headers: {
           ...parsedMime.headers,
           'delivered-to': parsedMime.headers['delivered-to'] || activeUser,
@@ -1016,11 +1130,12 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
       const resp = await emailIngestPost(syntheticReq);
       if (resp.status >= 200 && resp.status < 300) {
         ingestedCount++;
-        // Avance incremental inmediato y monotónico por UID (Grieta #4)
-        await persistState({
+        // Avance incremental inmediato y monotónico por UID (Grieta #4 / Escenario 671)
+        await persistProgress({
           account: activeUser,
-          lastSyncedUid: Math.max(state.lastSyncedUid, msg.uid),
-          totalIngested: (state.totalIngested || 0) + 1,
+          uidValidity,
+          newUid: msg.uid,
+          ingestedDelta: 1,
           lastRunAt: new Date().toISOString(),
         });
       } else {
@@ -1039,13 +1154,16 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
                 isMetadata: true,
                 ingestChannel: 'channel_3_co',
                 hostingerUid: msg.uid,
+                hostingerAccount: activeUser,
+                uidValidity,
                 autoRejectedReason: `Error HTTP ${resp.status} al procesar correo desde Hostinger IMAP`,
               },
             ],
           }]);
-          await persistState({
+          await persistProgress({
             account: activeUser,
-            lastSyncedUid: Math.max(state.lastSyncedUid, msg.uid),
+            uidValidity,
+            newUid: msg.uid,
             lastRunAt: new Date().toISOString(),
           });
         } catch (quarantineErr) {
@@ -1062,11 +1180,12 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
         ? skippedHistoricalToUid
         : state.lastSyncedUid;
 
-    await persistState({
+    await persistProgress({
       account: activeUser,
-      lastSyncedUid: finalSyncedUid,
+      uidValidity,
+      newUid: finalSyncedUid,
       lastRunAt: new Date().toISOString(),
-      inFlightUntil: null,
+      release: true,
     });
 
     const hasMoreInMailbox = remainingUids > 0 || (fetchedItems.length >= MAX_BATCH_SIZE && !batchAborted);
@@ -1082,9 +1201,9 @@ export async function syncHostingerChannel3Orders(options?: { force?: boolean })
   } catch (err: any) {
     console.warn('[Hostinger Sync] Warning en sincronización IMAPS:', err?.message || err);
     try {
-      await persistState({
+      await persistProgress({
         lastRunAt: new Date().toISOString(),
-        inFlightUntil: null,
+        release: true,
       });
     } catch (_) {}
     return {
