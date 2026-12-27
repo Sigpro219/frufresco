@@ -12,7 +12,7 @@ import {
     canViewAuditCenter,
     parseSystemRolesSetting,
     type SystemRoleConfig,
-} from '@/lib/audit/governanceAuth';
+} from '@/lib/audit/governancePolicy';
 import { GovernanceTooltip } from '@/components/admin/audit/GovernanceTooltip';
 import { ActivityTab } from '@/components/admin/audit/ActivityTab';
 import { HealthAndAlertsTab } from '@/components/admin/audit/HealthAndAlertsTab';

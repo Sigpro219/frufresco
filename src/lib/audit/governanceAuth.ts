@@ -1,29 +1,28 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { checkUserPermission } from '@/lib/authContext';
 import { verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import {
+    GOVERNANCE_PERMISSION_KEY,
+    AUDIT_VIEW_PERMISSION_KEY,
+    JULISSA_GOVERNANCE_ALLOWLIST,
+    parseSystemRolesSetting,
+    isJulissaAllowlisted,
+    canManageSystemGovernance,
+    canViewAuditCenter,
+    type GovernanceProfileLike,
+    type SystemRoleConfig,
+} from '@/lib/audit/governancePolicy';
 
-export const GOVERNANCE_PERMISSION_KEY = 'admin.dashboard.governance';
-export const AUDIT_VIEW_PERMISSION_KEY = 'admin.dashboard.audit';
-
-export const JULISSA_GOVERNANCE_ALLOWLIST = {
-    id: '900c3fc2-1d9d-40b4-9506-d879a7a4147e',
-    email: 'e.julissaa@gmail.com',
-} as const;
-
-export interface GovernanceProfileLike {
-    id?: string | null;
-    email?: string | null;
-    role?: string | null;
-    custom_permissions?: string[] | null;
-    contact_name?: string | null;
-    company_name?: string | null;
-}
-
-export interface SystemRoleConfig {
-    value: string;
-    label?: string;
-    permissions?: string[];
-}
+export {
+    GOVERNANCE_PERMISSION_KEY,
+    AUDIT_VIEW_PERMISSION_KEY,
+    JULISSA_GOVERNANCE_ALLOWLIST,
+    parseSystemRolesSetting,
+    isJulissaAllowlisted,
+    canManageSystemGovernance,
+    canViewAuditCenter,
+    type GovernanceProfileLike,
+    type SystemRoleConfig,
+};
 
 export type GovernanceActorResult =
     | {
@@ -44,84 +43,6 @@ export type GovernanceActorResult =
           status: 401 | 403;
           error: string;
       };
-
-/**
- * Parses app_settings.system_roles safely whether stored as JSON string or parsed array.
- */
-export function parseSystemRolesSetting(raw: unknown): SystemRoleConfig[] {
-    if (!raw) return [];
-    if (Array.isArray(raw)) return raw as SystemRoleConfig[];
-    if (typeof raw === 'string') {
-        try {
-            const parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? (parsed as SystemRoleConfig[]) : [];
-        } catch {
-            return [];
-        }
-    }
-    return [];
-}
-
-function cleanPermRule(rule: string): string {
-    return String(rule || '')
-        .replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '')
-        .trim();
-}
-
-function isPermRuleExpired(rule: string): boolean {
-    const match = String(rule || '').match(/(?:#until:|#exp:|@until:|#expires:)([\w\-:.]+)/i);
-    if (!match?.[1]) return false;
-    const expMs = new Date(match[1]).getTime();
-    return !Number.isNaN(expMs) && Date.now() > expMs;
-}
-
-function hasExactGovernancePermission(rules: string[] | null | undefined): boolean {
-    if (!Array.isArray(rules) || rules.length === 0) return false;
-
-    const hasExplicitDeny = rules.some((rule) => {
-        if (!rule || !rule.startsWith('-') || isPermRuleExpired(rule)) return false;
-        const clean = cleanPermRule(rule).replace(/^[-+]/, '');
-        return clean === GOVERNANCE_PERMISSION_KEY;
-    });
-    if (hasExplicitDeny) return false;
-
-    return rules.some((rule) => {
-        if (!rule || rule.startsWith('-') || isPermRuleExpired(rule)) return false;
-        const clean = cleanPermRule(rule).replace(/^[+]/, '');
-        return clean === GOVERNANCE_PERMISSION_KEY;
-    });
-}
-
-export function isJulissaAllowlisted(profile: GovernanceProfileLike | null | undefined): boolean {
-    if (!profile?.id || !profile?.email) return false;
-    return (
-        String(profile.id).trim() === JULISSA_GOVERNANCE_ALLOWLIST.id &&
-        String(profile.email).trim().toLowerCase() === JULISSA_GOVERNANCE_ALLOWLIST.email
-    );
-}
-
-/**
- * Exact governance authority evaluation (Escenario 650):
- * - Restricted strictly to role === 'admin' || role === 'sys_admin'.
- */
-export function canManageSystemGovernance(
-    profile: GovernanceProfileLike | null | undefined,
-    _systemRoles?: SystemRoleConfig[]
-): boolean {
-    if (!profile) return false;
-    const normalizedRole = String(profile.role || '').trim().toLowerCase();
-    return normalizedRole === 'admin' || normalizedRole === 'sys_admin';
-}
-
-/**
- * Access to Centro de Control y Gobernanza (/admin/audit) — strict admin / sys_admin only.
- */
-export function canViewAuditCenter(
-    profile: GovernanceProfileLike | null | undefined,
-    _systemRoles?: SystemRoleConfig[]
-): boolean {
-    return canManageSystemGovernance(profile);
-}
 
 /**
  * Server-side actor resolver using Bearer token + profiles + app_settings.system_roles.
