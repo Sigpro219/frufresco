@@ -6,6 +6,8 @@ import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpa
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
+import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
+import { applyRipenessPreferenceGuard } from '@/lib/orders/variantTextMatcher';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -204,21 +206,12 @@ export async function POST(req: Request) {
 
       const exc = nicknamesMap.get(`${clientId}::${pId}`)
         || (profile.parent_id ? nicknamesMap.get(`${profile.parent_id}::${pId}`) : undefined);
-      const mergedSelectedOpts: Record<string, any> = {
-        ...(exc?.preferred_options && typeof exc.preferred_options === 'object' ? exc.preferred_options : {}),
-        ...(item.selected_options && typeof item.selected_options === 'object' ? item.selected_options : {})
-      };
-      if (exc?.picking_note && typeof exc.picking_note === 'string' && exc.picking_note.trim()) {
-        const hasPicking =
-          mergedSelectedOpts.nota_alistamiento ||
-          mergedSelectedOpts['Nota alistamiento'] ||
-          mergedSelectedOpts['Nota de alistamiento'] ||
-          mergedSelectedOpts.picking_note ||
-          mergedSelectedOpts.nota_picking;
-        if (!hasPicking) {
-          mergedSelectedOpts.nota_alistamiento = exc.picking_note.trim();
-        }
-      }
+      const guardedSelectedOpts = applyRipenessPreferenceGuard({
+        selectedOptions: item.selected_options,
+        searchText: `${item.originalName || ''} ${item.observations || ''} ${item.notes || ''} ${item.variant_label || ''}`,
+        preferredOptions: exc?.preferred_options,
+      });
+      const mergedSelectedOpts: Record<string, any> = resolveEffectiveSelectedOptions(guardedSelectedOpts, exc);
 
       return {
         product_id: pId,

@@ -1,5 +1,6 @@
 
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { extractRipenessDirective, normalizeCanonicalRipeness, removePositiveMatchSpan } from '@/lib/orders/variantTextMatcher';
 
 export const getFriendlyOrderId = (order: { created_at: string; sequence_id?: number; id?: string }) => {
     if (!order) return '...';
@@ -739,22 +740,16 @@ export function resolveProductCharacteristicsBadges(item: {
         textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${caliberMatch[0]}\\b`, 'gi'), ' ');
     }
 
-    // 3. Extraer Maduración / Punto Culinario (ej: "Listo para tajar", "Pintón", "Maduro", "Verde")
-    const ripenessRegex = /\b(listos?\s*para\s*tajar|maduro|madura|pint[oó]n|verde|biche)\b/i;
-    const ripenessMatch = textToAnalyze.match(ripenessRegex) ||
-                          (opts['Maduración'] || opts['Maduracion'] || opts['Punto'] ? String(opts['Maduración'] || opts['Maduracion'] || opts['Punto']).match(ripenessRegex) : null);
-    if (ripenessMatch) {
-        const rawRipeness = ripenessMatch[1].toLowerCase();
-        let normalizedRipeness = 'Maduro';
-        if (rawRipeness.includes('tajar')) normalizedRipeness = 'Listo para tajar';
-        else if (rawRipeness.includes('pinton') || rawRipeness.includes('pintón')) normalizedRipeness = 'Pintón';
-        else if (rawRipeness.includes('verde')) normalizedRipeness = 'Verde';
-        else if (rawRipeness.includes('biche')) normalizedRipeness = 'Biche';
-        
-        // POKA-YOKE SUPRESIÓN DE RUIDO (SDD v1.9.76):
+    // 3. Extraer Maduración / Punto Culinario (Escenario 670: precedencia de selected_options + negación-aware)
+    const explicitOptRipenessRaw = opts['Maduración'] || opts['Maduracion'] || opts['Punto'];
+    const explicitOptRipeness = explicitOptRipenessRaw ? normalizeCanonicalRipeness(String(explicitOptRipenessRaw)) : null;
+    const textRipenessDirective = explicitOptRipeness ? null : extractRipenessDirective(textToAnalyze);
+    const normalizedRipeness = explicitOptRipeness || textRipenessDirective?.positive?.value || null;
+
+    if (normalizedRipeness) {
+        // POKA-YOKE SUPRESIÓN DE RUIDO (SDD v1.9.76 / Escenario 324):
         // 1. "Maduro" es la norma biológica y estándar por defecto de cualquier producto en FruFresco.
         // 2. Si el nombre del producto ya contiene el término (ej. "Plátano maduro", "Plátano verde"), es redundante.
-        // Por tanto, SOLO generamos badge cuando sea una condición diferencial (Pintón, Verde, Biche, Listo para tajar) Y no esté en el nombre.
         const isDefaultMaduro = normalizedRipeness === 'Maduro';
         const isRedundantWithName = isRedundantAttribute(normalizedRipeness, prodName);
 
@@ -782,7 +777,22 @@ export function resolveProductCharacteristicsBadges(item: {
                 borderColor: badgeBorder
             });
         }
-        textToAnalyze = textToAnalyze.replace(new RegExp(`\\b${escapeRegExp(ripenessMatch[0])}\\b`, 'gi'), ' ');
+        if (textRipenessDirective?.positive) {
+            textToAnalyze = removePositiveMatchSpan(
+                textToAnalyze,
+                textRipenessDirective.positive.matchStart,
+                textRipenessDirective.positive.matchEnd
+            );
+        } else if (explicitOptRipeness) {
+            const explicitTextDirective = extractRipenessDirective(textToAnalyze);
+            if (explicitTextDirective.positive && explicitTextDirective.positive.value === explicitOptRipeness) {
+                textToAnalyze = removePositiveMatchSpan(
+                    textToAnalyze,
+                    explicitTextDirective.positive.matchStart,
+                    explicitTextDirective.positive.matchEnd
+                );
+            }
+        }
     }
 
     // 4. Extraer Corte (ej: "Juliana", "Cubos", "Tajado", "Desgranado")

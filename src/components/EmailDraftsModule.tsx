@@ -21,6 +21,13 @@ import PdfCanvasViewer from './PdfCanvasViewer';
 import { generateOrderConfirmationHtml, generateOrderConfirmationText } from '@/lib/emailTemplates';
 import { isValidPurchaseOrderCode } from '@/lib/orderDuplicates';
 import { getFriendlyOrderId, buildDualUnitMetadata, resolvePhysicalInstruction, resolveProductCharacteristicsBadges, isRedundantAttribute } from '@/lib/orderUtils';
+import {
+  matchVariantOption,
+  removePositiveMatchSpan,
+  dedupeObservationsPreservingNegations,
+  applyRipenessPreferenceGuard,
+  extractVariantOptionGroups,
+} from '@/lib/orders/variantTextMatcher';
 import { normalizeAliasKey, normalizeAliasesMap } from '@/lib/orders/productAliasUtils';
 import { isSpreadsheetFile, parseSpreadsheetWorkbook } from '@/lib/spreadsheets';
 import { isPlaceholderProfile } from '@/lib/orders/profilePlaceholderGuard';
@@ -124,37 +131,6 @@ const getOperationalDateFromDelivery = (deliveryDateStr: string): string => {
  */
 const getNextBogotaDateStr = (daysAhead: number = 1): string => {
   return addBogotaDays(getBogotaDateString(), daysAhead);
-};
-
-const getSpanishStem = (word: string) => {
-  const norm = word.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, '').trim();
-  if (norm.length <= 2) return norm;
-  if (norm.endsWith('as') || norm.endsWith('os') || norm.endsWith('es')) {
-    return norm.slice(0, -2);
-  }
-  if (norm.endsWith('a') || norm.endsWith('o') || norm.endsWith('e')) {
-    return norm.slice(0, -1);
-  }
-  return norm;
-};
-
-// Returns { matched: boolean, matchedTextInSearch: string | null }
-const matchVariantOption = (searchText: string, optionValue: string) => {
-  const optLower = String(optionValue).toLowerCase().trim();
-  if (!optLower) return { matched: false, matchedTextInSearch: null };
-  const optStem = getSpanishStem(optLower);
-  if (!optStem) return { matched: false, matchedTextInSearch: null };
-
-  const wordRegex = /[a-zA-Z0-9\u00C0-\u017F]+/g;
-  let match;
-  while ((match = wordRegex.exec(searchText)) !== null) {
-    const word = match[0];
-    const wordStem = getSpanishStem(word);
-    if (wordStem === optStem && wordStem.length >= 2) {
-      return { matched: true, matchedTextInSearch: word };
-    }
-  }
-  return { matched: false, matchedTextInSearch: null };
 };
 
 const getDeliverySlotFromLogistics = (logisticsData: any): string | null => {
@@ -2720,50 +2696,36 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     const baseObs = newEdits[resolvedIdx].initial_observations !== undefined 
       ? newEdits[resolvedIdx].initial_observations 
       : (newEdits[resolvedIdx].originalObservations || '');
-    let finalObservations = [baseObs, extraDescription].filter(Boolean).join(' ').trim();
-    const distinctWords = Array.from(new Set(finalObservations.split(/\s+/).filter(Boolean)));
-    finalObservations = distinctWords.join(' ');
-    
-    if (product.variants && product.variants.length > 0) {
-      const variantOptionNames = new Set<string>();
-      let isOldFormat = false;
-      product.variants.forEach((v: any) => {
-        if (v.name && Array.isArray(v.options)) {
-          isOldFormat = true;
-        } else if (v.options && typeof v.options === 'object' && !Array.isArray(v.options)) {
-          Object.keys(v.options).forEach(k => variantOptionNames.add(k));
-        }
-      });
-
-      let variantOptionsList = product.variants;
-      if (!isOldFormat) {
-        variantOptionsList = Array.from(variantOptionNames).map(name => {
-          const values = new Set<string>();
-          product.variants.forEach((v: any) => {
-            if (v.options && v.options[name]) values.add(v.options[name]);
-          });
-          return { name, options: Array.from(values) };
-        });
-      }
-      
-      const searchText = `${rawOriginalName} ${finalObservations}`.toLowerCase();
-      variantOptionsList.forEach((v: any) => {
+    let finalObservations = dedupeObservationsPreservingNegations(baseObs, extraDescription);
+    const variantOptionsList = extractVariantOptionGroups(product);
+    if (variantOptionsList.length > 0) {
+      const searchText = `${rawOriginalName} ${finalObservations}`;
+      variantOptionsList.forEach((v) => {
         if (Array.isArray(v.options)) {
           for (const optVal of v.options) {
             const matchResult = matchVariantOption(searchText, String(optVal));
-            if (matchResult.matched && matchResult.matchedTextInSearch) {
+            if (matchResult.matched) {
               autoSelectedOptions[v.name] = optVal;
-              const escapeRegex = (s: string) => s.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-              const regex = new RegExp(`\\b${escapeRegex(matchResult.matchedTextInSearch)}\\b`, 'gi');
-              finalObservations = finalObservations.replace(regex, '').replace(/\s+/g, ' ').trim();
+              // Remove ONLY the positive match span inside finalObservations (never touch negated words)
+              const obsMatch = matchVariantOption(finalObservations, String(optVal));
+              if (obsMatch.matched) {
+                finalObservations = removePositiveMatchSpan(finalObservations, obsMatch.matchStart, obsMatch.matchEnd);
+              }
               break;
             }
           }
         }
       });
     }
-    
-    newEdits[resolvedIdx].selected_options = autoSelectedOptions;
+
+    const excForRipeness = clientExceptions.find(e => e.product_id === product?.id);
+    const guardedOptions = applyRipenessPreferenceGuard({
+      selectedOptions: autoSelectedOptions,
+      searchText: `${rawOriginalName} ${baseObs}`,
+      preferredOptions: excForRipeness?.preferred_options,
+    });
+
+    newEdits[resolvedIdx].selected_options = guardedOptions;
     newEdits[resolvedIdx].observations = finalObservations;
     
     // Guardar preferencia inmediata para este cliente y término
@@ -3790,13 +3752,14 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     const finalOptions: Record<string, any> = dual
       ? {
           ...options,
+          _preferred_applied: true,
           _original_qty: dual.originalQty,
           _original_unit: dual.originalUnit,
           _unit_weight_gr: dual.unitWeightGr,
           _conversion_factor: dual.conversionFactor,
           _physical_instruction: dual.physicalInstruction
         }
-      : { ...options };
+      : { ...options, _preferred_applied: true };
 
     if (!dual) {
       delete finalOptions._original_qty;
@@ -5364,7 +5327,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             searchQuery: prod ? `${prod.name} (${getAccountingIdDisplay(prod)})` : '',
             skuQuery: prod?.sku || '',
             unit: conv.billingUnit,
-            observations: (() => {
+            ...(() => {
               let extraDescription = '';
               if (prod && prod.name) {
                 const origClean = rawOriginalName.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, "").trim();
@@ -5378,97 +5341,41 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
               if (conv.sanitizedPoisonedLibra) {
                 baseObs = baseObs.replace(/Solicitado en Libras\.?/gi, '').trim();
               }
-              let finalObservations = [baseObs, extraDescription].filter(Boolean).join(' ').trim();
-              const distinctWords = Array.from(new Set(finalObservations.split(/\s+/).filter(Boolean)));
-              finalObservations = distinctWords.join(' ');
+              const mergedObsRaw = dedupeObservationsPreservingNegations(baseObs, extraDescription);
+              let finalObservations = mergedObsRaw;
+              const unifiedSearchText = `${rawOriginalName} ${mergedObsRaw}`;
+              const autoSelectedOptions: Record<string, any> = { ...(item.selected_options || {}) };
+              const variantOptionsList = extractVariantOptionGroups(prod);
 
-              if (prod && prod.variants && prod.variants.length > 0) {
-                const variantOptionNames = new Set<string>();
-                let isOldFormat = false;
-                prod.variants.forEach((v: any) => {
-                  if (v.name && Array.isArray(v.options)) {
-                    isOldFormat = true;
-                  } else if (v.options && typeof v.options === 'object' && !Array.isArray(v.options)) {
-                    Object.keys(v.options).forEach(k => variantOptionNames.add(k));
-                  }
-                });
-
-                let variantOptionsList = prod.variants;
-                if (!isOldFormat) {
-                  variantOptionsList = Array.from(variantOptionNames).map(name => {
-                    const values = new Set<string>();
-                    prod.variants.forEach((v: any) => {
-                      if (v.options && v.options[name]) values.add(v.options[name]);
-                    });
-                    return { name, options: Array.from(values) };
-                  });
-                }
-
-                const searchText = `${rawOriginalName} ${finalObservations}`.toLowerCase();
-                variantOptionsList.forEach((v: any) => {
+              if (variantOptionsList.length > 0) {
+                variantOptionsList.forEach((v) => {
                   if (Array.isArray(v.options)) {
                     for (const optVal of v.options) {
-                      const matchResult = matchVariantOption(searchText, String(optVal));
-                      if (matchResult.matched && matchResult.matchedTextInSearch) {
-                        const escapeRegex = (s: string) => s.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
-                        const regex = new RegExp(`\\b${escapeRegex(matchResult.matchedTextInSearch)}\\b`, 'gi');
-                        finalObservations = finalObservations.replace(regex, '').replace(/\s+/g, ' ').trim();
-                        break;
-                      }
-                    }
-                  }
-                });
-              }
-              return finalObservations;
-            })(),
-            selected_options: (() => {
-              const autoSelectedOptions: Record<string, string> = { ...(item.selected_options || {}) };
-              if (prod && prod.variants && prod.variants.length > 0) {
-                const variantOptionNames = new Set<string>();
-                let isOldFormat = false;
-                prod.variants.forEach((v: any) => {
-                  if (v.name && Array.isArray(v.options)) {
-                    isOldFormat = true;
-                  } else if (v.options && typeof v.options === 'object' && !Array.isArray(v.options)) {
-                    Object.keys(v.options).forEach(k => variantOptionNames.add(k));
-                  }
-                });
-
-                let variantOptionsList = prod.variants;
-                if (!isOldFormat) {
-                  variantOptionsList = Array.from(variantOptionNames).map(name => {
-                    const values = new Set<string>();
-                    prod.variants.forEach((v: any) => {
-                      if (v.options && v.options[name]) values.add(v.options[name]);
-                    });
-                    return { name, options: Array.from(values) };
-                  });
-                }
-
-                let extraDescription = '';
-                if (prod && prod.name) {
-                  const origClean = rawOriginalName.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, "").trim();
-                  const prodClean = prod.name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9\s]/g, "").trim();
-                  const origWords = origClean.split(/\s+/).filter(w => w.length > 0);
-                  const prodWords = prodClean.split(/\s+/).filter(w => w.length > 0);
-                  const extraWords = origWords.filter(w => !prodWords.includes(w) && !['de', 'para', 'con', 'el', 'la', 'los', 'las', 'un', 'una', 'en'].includes(w));
-                  extraDescription = extraWords.join(' ');
-                }
-                const searchText = `${rawOriginalName} ${(item.observations || '')} ${extraDescription}`.toLowerCase();
-
-                variantOptionsList.forEach((v: any) => {
-                  if (!autoSelectedOptions[v.name] && Array.isArray(v.options)) {
-                    for (const optVal of v.options) {
-                      const matchResult = matchVariantOption(searchText, String(optVal));
+                      const matchResult = matchVariantOption(unifiedSearchText, String(optVal));
                       if (matchResult.matched) {
-                        autoSelectedOptions[v.name] = optVal;
+                        if (!autoSelectedOptions[v.name]) {
+                          autoSelectedOptions[v.name] = optVal;
+                        }
+                        const obsMatch = matchVariantOption(finalObservations, String(optVal));
+                        if (obsMatch.matched) {
+                          finalObservations = removePositiveMatchSpan(finalObservations, obsMatch.matchStart, obsMatch.matchEnd);
+                        }
                         break;
                       }
                     }
                   }
                 });
               }
-              return autoSelectedOptions;
+
+              const guardedOptions = applyRipenessPreferenceGuard({
+                selectedOptions: autoSelectedOptions,
+                searchText: unifiedSearchText,
+              });
+
+              return {
+                observations: finalObservations,
+                selected_options: guardedOptions,
+              };
             })()
         };
       });
@@ -6399,7 +6306,12 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                 });
 
                 const exc = clientExceptions.find(e => e.product_id === prod.id);
-                const enrichedOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
+                const guardedOpts = applyRipenessPreferenceGuard({
+                  selectedOptions: item.selected_options,
+                  searchText: `${item.originalName || ''} ${item.observations || ''}`,
+                  preferredOptions: exc?.preferred_options,
+                });
+                const enrichedOptions = resolveEffectiveSelectedOptions(guardedOpts, exc);
                 if (!enrichedOptions._physical_instruction) {
                   const resolvedInst = resolvePhysicalInstruction({
                     quantity: qtyNum,
@@ -6950,7 +6862,12 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             totalWeight += lineWeightKg;
 
             const exc = clientExceptions.find(e => e.product_id === prod.id);
-            const enrichedOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
+            const guardedOpts = applyRipenessPreferenceGuard({
+              selectedOptions: item.selected_options,
+              searchText: `${item.originalName || ''} ${item.observations || ''} ${item.variant_label || ''}`,
+              preferredOptions: exc?.preferred_options,
+            });
+            const enrichedOptions = resolveEffectiveSelectedOptions(guardedOpts, exc);
             const effectiveVariantLabel = item.variant_label || item.observations || null;
             if (!enrichedOptions._physical_instruction) {
               const resolvedInst = resolvePhysicalInstruction({

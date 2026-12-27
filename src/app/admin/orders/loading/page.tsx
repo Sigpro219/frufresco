@@ -26,6 +26,7 @@ import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } 
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
 import { extractDispatchSnapshot, getLaunchCutoffSettingKey, isOrderLaunchedForEditGuard, OperationalLaunchCutoff, validateLaunchedOrderEditReason } from '@/lib/orders/dispatchSnapshot';
+import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 import DeliveryDatePrintGuardModal, { type DeliveryDatePrintGuardOrder } from '@/components/orders/DeliveryDatePrintGuardModal';
 import {
@@ -8132,10 +8133,7 @@ useEffect(() => {
                                                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', marginTop: '2px', alignItems: 'center' }}>
                                                              {(() => {
                                                                  const exc = clientExceptions.find(e => e.product_id === (item.product_id || item.products?.id));
-                                                                 const mergedOptions = {
-                                                                     ...(exc?.preferred_options || {}),
-                                                                     ...(item.selected_options || {})
-                                                                 };
+                                                                 const mergedOptions = resolveEffectiveSelectedOptions(item.selected_options, exc);
                                                                  const badges = resolveProductCharacteristicsBadges({
                                                                      variant_label: item.variant_label,
                                                                      nickname: item.nickname,
