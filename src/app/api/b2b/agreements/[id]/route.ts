@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import {
     authenticateRequestUser,
     getB2BSupabaseAdmin,
@@ -119,6 +120,13 @@ export async function GET(
         });
     } catch (err: any) {
         console.error('Error en GET /api/b2b/agreements/[id]:', err);
-        return NextResponse.json({ error: err.message || 'Error interno' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/agreements/detail',
+            route: '/api/b2b/agreements/[id]',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno', traceCode }, { status: 500 });
     }
 }

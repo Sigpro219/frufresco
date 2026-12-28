@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
@@ -321,6 +322,13 @@ export async function POST(request: Request) {
         }, { status: 201 });
     } catch (err: any) {
         console.error('Error en POST /api/b2b/orders/create:', err);
-        return NextResponse.json({ error: err.message || 'Error interno al radicar pedido' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/orders/create',
+            route: '/api/b2b/orders/create',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno al radicar pedido', traceCode }, { status: 500 });
     }
 }

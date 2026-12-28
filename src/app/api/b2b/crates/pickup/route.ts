@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 
 export const dynamic = 'force-dynamic';
@@ -47,6 +48,13 @@ export async function POST(request: Request) {
         return NextResponse.json({ success: true, id: data.id }, { status: 201 });
     } catch (err: any) {
         console.error('Error inesperado en POST /api/b2b/crates/pickup:', err);
-        return NextResponse.json({ error: err.message || 'Error interno' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/crates/pickup',
+            route: '/api/b2b/crates/pickup',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno', traceCode }, { status: 500 });
     }
 }

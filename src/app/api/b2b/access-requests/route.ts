@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import {
     authenticateRequestUser,
     getB2BSupabaseAdmin,
@@ -141,6 +142,13 @@ export async function POST(request: Request) {
         });
     } catch (err: any) {
         console.error('Error inesperado en POST /api/b2b/access-requests:', err);
+        await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/access-requests',
+            route: '/api/b2b/access-requests',
+            error: err,
+        });
         return NextResponse.json({
             success: true,
             message: UNIFORM_ACCESS_REQUEST_MESSAGE,
@@ -220,7 +228,14 @@ export async function GET(request: Request) {
         return NextResponse.json({ requests });
     } catch (err: any) {
         console.error('Error en GET /api/b2b/access-requests:', err);
-        return NextResponse.json({ error: err.message || 'Error interno' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/access-requests',
+            route: '/api/b2b/access-requests',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno', traceCode }, { status: 500 });
     }
 }
 
@@ -275,6 +290,13 @@ export async function PATCH(request: Request) {
         return NextResponse.json({ success: true, id: updated[0].id, status: updated[0].status });
     } catch (err: any) {
         console.error('Error en PATCH /api/b2b/access-requests:', err);
-        return NextResponse.json({ error: err.message || 'Error interno' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'b2b/access-requests',
+            route: '/api/b2b/access-requests',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno', traceCode }, { status: 500 });
     }
 }

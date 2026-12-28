@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { getB2BSupabaseAdmin } from '@/lib/b2b/b2bAuthServer';
 import { isValidUuid } from '@/lib/b2b/b2bAccessRequests';
 
@@ -75,6 +76,13 @@ export async function GET(
         });
     } catch (err: any) {
         console.error('Error en GET /api/quotes/[id]/public-print:', err);
-        return NextResponse.json({ error: err.message || 'Error interno' }, { status: 500 });
+        const traceCode = await reportServerErrorToBlackBox({
+            source: 'api',
+            severity: 'error',
+            module: 'quotes/public-print',
+            route: '/api/quotes/[id]/public-print',
+            error: err,
+        });
+        return NextResponse.json({ error: err.message || 'Error interno', traceCode }, { status: 500 });
     }
 }
