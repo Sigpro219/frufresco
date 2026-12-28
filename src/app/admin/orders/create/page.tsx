@@ -16,6 +16,7 @@ import { findSameDayProductCollisions } from '@/lib/orderDuplicates';
 import { sanitizeDocText, resolveClientProfile, findBestProductMatch, findBestProductMatchDetails, recordLearningMemory } from '@/lib/orders/order-parser-engine';
 import { GENERAL_INSTITUCIONAL_ID, CLIENTES_HOGAR_ID } from '@/lib/pricingUtils';
 import { SplitOrderSpecialCloseModal, type SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
+import ImageZoomViewer, { isImageFileLike } from '@/components/ui/ImageZoomViewer';
 import { formatTimeWindow, LogisticsData } from '@/lib/logistics-parser';
 import Link from 'next/link';
 import { resolvePhysicalInstruction, buildDualUnitMetadata, cleanPhysicalInstruction, getStructuredSpecKey, isColsubsidioProfile } from '@/lib/orderUtils';
@@ -8975,9 +8976,8 @@ ${primaryAdminNotes}`.trim();
                                     <div style={{ display: 'flex', gap: '0', padding: '0', alignItems: 'stretch', maxHeight: '650px', overflow: 'hidden' }}>
                                         {/* Left Side: Document Preview */}
                                         {uploadedFileUrl && showSideDocPreview && (() => {
-                                            const fileName = uploadedFile?.name?.toLowerCase() || '';
                                             const isExcel = isSpreadsheetFile(uploadedFile?.name);
-                                            const isImg = fileName.endsWith('.png') || fileName.endsWith('.jpg') || fileName.endsWith('.jpeg') || fileName.endsWith('.webp');
+                                            const isImg = isImageFileLike(uploadedFile);
 
                                             return (
                                                 <div style={{ 
@@ -9042,8 +9042,8 @@ ${primaryAdminNotes}`.trim();
                                                                 onSelectItemKey={focusRightStagedRowByKey}
                                                             />
                                                         ) : isImg ? (
-                                                            <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'auto', padding: '10px' }}>
-                                                                <img src={uploadedFileUrl} alt="Documento Original" style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: '8px' }} />
+                                                            <div style={{ flex: 1, minHeight: 0, position: 'relative', overflow: 'hidden', display: 'flex' }}>
+                                                                <ImageZoomViewer src={uploadedFileUrl} alt={uploadedFile?.name || 'Documento Original'} />
                                                             </div>
                                                         ) : (
                                                             <PdfCanvasViewer file={uploadedFile} fileUrl={uploadedFileUrl} />
@@ -14370,12 +14370,16 @@ ${primaryAdminNotes}`.trim();
                     </div>
 
                     {/* Visor del Documento */}
-                    <div style={{ flex: 1, position: 'relative', overflow: 'hidden', backgroundColor: '#F1F5F9' }}>
-                        <iframe 
-                            src={uploadedFileUrl} 
-                            style={{ width: '100%', height: '100%', border: 'none' }}
-                            title="Visor de Documento Original"
-                        />
+                    <div style={{ flex: 1, position: 'relative', overflow: 'hidden', backgroundColor: '#F1F5F9', display: 'flex' }}>
+                        {isImageFileLike(uploadedFile) ? (
+                            <ImageZoomViewer src={uploadedFileUrl} alt={uploadedFile?.name || 'Visor de Documento Original'} />
+                        ) : (
+                            <iframe 
+                                src={uploadedFileUrl} 
+                                style={{ width: '100%', height: '100%', border: 'none' }}
+                                title="Visor de Documento Original"
+                            />
+                        )}
                     </div>
                 </div>
             )}

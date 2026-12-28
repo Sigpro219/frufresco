@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.673 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..673)  
+> **Versión:** 1.9.674 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..674)  
 > **Fecha:** 27 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 673 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 674 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..673 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..674 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -24422,7 +24422,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-3 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` verde), `node scripts/bdd-guard.mjs` (`0` violaciones), `node scripts/audit-bogota-dates.mjs` (`0` regresiones), `npm.cmd run build` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
 
 ### Escenario 673 — Aislamiento Estricto Sucursal → Casa Matriz de Excepciones (`product_nicknames`) en Bandeja de Correos, Blindaje de Escritura y Sanitización de Preferencias (`2026-12-27`)
-- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Modo 2 Post-Vuelo, `2026-12-27`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commit 3b04fc98`, `/goldfish` Modo 2 Post-Vuelo, `2026-12-27`)
 - **Contexto / Origen (Gemba):** Reporte operativo: *"Buen día, por favor quitar la caracteritica fija de catering de la fresa Jumbo, aparace pintona y generalmente la pide madura"*. En Supabase (`product_nicknames`), `COLSUBSIDIO - CATERING` (`ed010ed8`) y `COLSUBSIDIO` Casa Matriz (`54b72961`) tienen **0** registros para `Fresa jumbo` (`#236`); la regla `{"Maduración":"Pintón"}` pertenece únicamente a sucursales hermanas (`PEÑALISA` y `EL CUBO`), pero `EmailDraftsModule.tsx` (`fetchClientFrequentProducts`) consultaba `relevantCustomerIds` incluyendo todas las sucursales hermanas, contaminando `clientExceptions` en 10 familias multi-sede y exponiendo a mutación cruzada al pulsar `Desfijar` / `Actualizar regla fija`.
 - **Enmienda Acotada a `Escenario 477 §1` (`READ-ONLY LOCK`):** Autoriza exclusivamente las ediciones quirúrgicas en `src/components/EmailDraftsModule.tsx` acotadas a: (1) carga aislada de `product_nicknames` en `fetchClientFrequentProducts` + eliminación del `useEffect` redundante `loadClientExceptions` y guards anti-race; (2) blindaje de `handleSaveCustomerOptionPreference` (consulta de fila propia viva, preservación de metadatos heredados, sanitización de `preferred_options`, bloqueo de guardado vacío y limpieza de `customizingModalItem.options` al desfijar); (3) normalización `'Gramaje frutas' ↔ 'Gramaje'` en `openCustomizingModal`; y (4) etiqueta visual sutil `(Casa Matriz)` en el banner del modal (texto/Lucide, cero emojis).
 - **Contratos y Reglas:**
@@ -24445,3 +24445,15 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Escritura segura & Modal):** Nunca muta `parent_id` ni hermanas, preserva metadatos heredados al insertar override y limpia `customizingModalItem.options` al desfijar.
   - **GC-5 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` verde con `tests/orders/branchExceptions673.test.ts`), `node scripts/bdd-guard.mjs` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y smoke check en `http://localhost:3001`.
   - **GC-6 (Certificación):** Veredicto `/goldfish` Modo 2 Post-Vuelo `🟢 CERTIFICADO CONFORME AL SPEC`.
+
+### Escenario 674 — Visor Interactivo de Imágenes con Zoom (`ImageZoomViewer`) en Creación de Pedidos (Lateral + Flotante PIP) (`2026-12-27`)
+- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO (listo para producción, `2026-12-27`)
+- **Contexto / Origen (Gemba):** Reporte operativo *"Hay pedidos que n da la opcion de zoom par ampliar la imagen"* sobre capturas/fotos subidas en `/admin/orders/create`, donde el visor lateral (`IMAGEN ORIGINAL`) renderizaba un `<img>` plano y el visor flotante PIP un `<iframe>` sin zoom interactivo.
+- **Enmienda Acotada a `Escenario 477 §1` (`READ-ONLY LOCK`):** Autoriza exclusivamente la incisión UI (`+14/-10` líneas) en `src/app/admin/orders/create/page.tsx` para reemplazar el `<img>` plano del visor lateral y el `<iframe>` de imagen del visor flotante por `<ImageZoomViewer />` y `isImageFileLike`.
+- **Contratos y Reglas:**
+  1. **`src/components/ui/ImageZoomViewer.tsx` (`'use client';` L1, 100% `lucide-react`, cero emojis):**
+     - Exporta `isImageFileLike(file?)` (`type.startsWith('image/')` o extensión `.png/.jpg/.jpeg/.webp/.gif/.bmp`).
+     - Exporta `ImageZoomViewer` con zoom `50%–400%` (botones `+/-`, rueda del mouse, doble clic rápido `100% ↔ 200%`), arrastre (`grab`/`grabbing`), rotación `90°`, reset automático al cambiar `src` y pantalla completa (`zIndex: 99999`, salida con `Esc`).
+  2. **`src/app/admin/orders/create/page.tsx`:**
+     - Usa `isImageFileLike(uploadedFile)` y `<ImageZoomViewer />` en el visor lateral (`minHeight: 0` en contenedor flex) y en el visor flotante PIP (`showFloatingDoc`), preservando `<ExcelTableViewer />`, `<PdfCanvasViewer />` e `<iframe>` para documentos no-imagen.
+- **Criterios de Aceptación:** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`), `npm.cmd run build` (`EXIT 0`) y `/admin/orders/create` (`200 OK`).
