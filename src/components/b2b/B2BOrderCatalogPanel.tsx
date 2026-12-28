@@ -125,7 +125,7 @@ export default function B2BOrderCatalogPanel({
                 boxShadow: THEME.shadow.md,
                 border: `1px solid ${THEME.colors.border}`,
                 position: 'relative',
-                zIndex: 10,
+                zIndex: 50,
             }}
         >
             <B2BCatalogSearchBar

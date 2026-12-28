@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.681 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..681)  
+> **Versión:** 1.9.684 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..684)  
 > **Fecha:** 28 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 681 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 684 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..681 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..684 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -9903,11 +9903,11 @@ La pestaña de facturación y despachos corporativos (`/b2b/dashboard?tab=invoic
 
 #### B. Arquitectura de Custodia Documental & Tramitación de Novedades
 1. **Historial de Despachos y Consecutivos Amigables:**
-   - Despliegue de órdenes asociadas al cliente corporativo con numeración amigable `#PED-XXXX`, fecha de entrega pactada y estado logístico (`pending_approval`, `approved`, `picking`, `in_route`, `delivered`).
-   - Resumen financiero de cada despacho con valor total en COP y botón directo para visualizar e imprimir el comprobante de remisión.
-2. **Visualizador de Remisión Oficial (`InvoiceDocumentModal`):**
-   - Modal de alta fidelidad que reproduce la remisión oficial de despacho con membrete de Investments Cortés S.A.S. (NIT 901.393.217).
-   - Desglose línea por línea de productos entregados, cantidades despachadas, precio unitario de acuerdo, tasa de IVA y subtotal liquidado, con botón integrado de impresión rápida (`window.print()`).
+   - Despliegue de órdenes asociadas al cliente corporativo con consecutivo operativo canónico `DDMM_XXXX` (`getFriendlyOrderId()` en `src/lib/orderUtils.ts`) junto al número fiscal `FV-XXXXX` cuando exista factura en `billing_invoices`, fecha efectiva (`delivery_date` prioritario, fallback `created_at` en `America/Bogota`) y estado humano B2B (`Recibido`, `En alistamiento`, `En ruta`, `Entregado` — evolución desde `#PED-XXXX` y enums internos crudos conforme a **Escenario 684**).
+   - Resumen financiero de cada despacho con valor total en COP, notas crédito aplicadas (`billing_returns` / `billing_invoices.is_credit_note`), neto a pagar y acceso directo para visualizar e imprimir el comprobante.
+2. **Visualizador de Remisión / Factura Oficial (`InvoiceDocumentModal`):**
+   - Modal de alta fidelidad que reproduce la factura o remisión oficial de despacho con membrete de Investments Cortés S.A.S. (NIT 901.393.217) y título dinámico (`FACTURA DE VENTA FV-XXXXX` vs `REMISIÓN DE ENTREGA` vs `REMISIÓN $0 (PENDIENTE DE VALORIZACIÓN)`).
+   - Desglose línea por línea de productos entregados identificados por `#ID` (`accounting_id`, prohibido `SKU`), `shipping_address`, cantidades despachadas, precio unitario de acuerdo, `order.tax` real (IVA), resumen de notas crédito aplicadas y total neto liquidado, con botón integrado de impresión rápida (`printViaNewWindow`).
 3. **Módulo de Novedades de Calidad y Reclamos (`B2BReportNoveltyModal`):**
    - Canal Poka-Yoke para que el cliente corporativo radique novedades en un plazo máximo de 12 horas pos-entrega.
    - Tipificación dual: Novedad sobre producto específico (`product`) vs Novedad general del servicio (`general`).
@@ -24826,3 +24826,177 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-2`: En la píldora de usuario (`Navbar.tsx` desktop y móvil), un cliente B2B ve el `contact_name` de la sede (si existe y difiere de `company_name`) o el usuario del correo (`user.email.split('@')[0]`), evitando duplicar el nombre de la empresa arriba y abajo.
   - `GC-3`: En modo Staff Inspector (`/b2b/dashboard?inspectClientId=...`) también se resuelve `parent_company_name` desde `simulatedProfiles`.
   - `GC-4`: `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/bdd-guard.mjs` en verde.
+
+---
+
+### Escenario 682 — Renovación de Cinta B2B (`GlobalBanner.tsx`): Rotador Fade Positivo con Hora de Corte Dinámica (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Gemba):** Los mensajes anteriores en la cinta verde B2B usaban marquee continuo estilo noticiero, corchetes `[...]`, hora fija y tono negativo/burocrático (*reclamos e inconvenientes con el conductor*).
+- **Archivos en Alcance:**
+  - `src/components/GlobalBanner.tsx`: reemplazo del marquee continuo por un rotador suave con fade cada `6s` (y clic para avanzar), 4 mensajes cortos y positivos (ES/EN) con hora de corte dinámica desde `cutoffHourPublic` (`app_settings`), sin corchetes `[...]` y conservando `ref={setB2bBannerEl}` para `--b2b-banner-height`.
+- **Criterios de Aceptación (`GC-1` a `GC-2`):**
+  - `GC-1`: La cinta B2B muestra 1 mensaje centrado a la vez con transición fade, tono positivo y hora de corte real.
+  - `GC-2`: `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/bdd-guard.mjs` en verde.
+
+---
+
+### Escenario 683 — Selector Dropdown Inteligente "Repetir Pedido" por Día de la Semana y Consolidación del Encabezado del Carrito B2B (/b2b/dashboard) (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Gemba):** En el panel derecho (`Pedido Sugerido`) de `/b2b/dashboard`, la tira horizontal de `Repetir Pedido` (`overflowX: 'auto'`) mostraba píldoras crudas `#3792 (28 de dic)` con barra de desplazamiento horizontal y sin contexto operativo. En compras institucionales B2B (economatos, hoteles, casinos), los compradores operan por ciclos semanales (día de la semana de entrega), necesitan diferenciar pedidos principales de reposiciones menores (cantidad de insumos y valor total) y reconocer rápidamente el contenido antes de sobrescribir la canasta. Adicionalmente, las 3 franjas apiladas en la cabecera del carrito (`Pedido Sugerido` + `Repetir Pedido` + `Ordenar insumos`) consumían ~120px verticales.
+- **Sin cambios de Backend ni BD:** `GET /api/b2b/orders` (`src/app/api/b2b/orders/route.ts`) ya retorna hasta `20` pedidos con `id`, `sequence_id`, `created_at`, `delivery_date`, `subtotal`, `total`, `status` y `order_items(id, product_id, quantity, unit_price, unit, nickname, products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url))`. Tampoco se requieren cambios en las props de `B2BOrderCartPanel` desde `src/app/b2b/dashboard/page.tsx`.
+- **Contratos de Datos y Módulos en Alcance:**
+  1. **Nuevo módulo puro `src/lib/b2b/b2bHistoricalOrders.ts`** (100% libre de side effects, soberanía horaria estricta `America/Bogota` importando `../dateUtils`, sin emojis, sin `SKU`, sin llamadas directas a `toLocaleDateString`):
+     - `export type WeekdayFilterKey = 'ALL' | 1 | 2 | 3 | 4 | 5 | 6 | 0;` (`0=Dom, 1=Lun, 2=Mar, 3=Mié, 4=Jue, 5=Vie, 6=Sáb`).
+     - `export const BOGOTA_WEEKDAYS`: arreglo ordenado en ciclo operativo colombiano **`[1, 2, 3, 4, 5, 6, 0]`** (`Lun`..`Dom` / `Mon`..`Sun`).
+     - `export interface HistoricalOrderProductRaw { id?: string; accounting_id?: string | number | null; name?: string | null; name_en?: string | null; unit_of_measure?: string | null; weight_kg?: number | null; image_url?: string | null; }`
+     - `export interface HistoricalOrderItemRaw { id?: string; product_id?: string | null; quantity?: number | string | null; unit_price?: number | string | null; unit?: string | null; nickname?: string | null; product_name?: string | null; product_name_en?: string | null; products?: HistoricalOrderProductRaw | HistoricalOrderProductRaw[] | null; }`
+     - `export interface HistoricalOrderRaw { id: string; sequence_id?: number | string | null; sequence_number?: number | string | null; profile_id?: string | null; created_at?: string | null; delivery_date?: string | null; subtotal?: number | string | null; total?: number | string | null; status?: string | null; order_items?: HistoricalOrderItemRaw[] | null; }` (alineado con `useB2BCartAndSearch.ts:128-130` y `route.ts:21-39`, tolerando `products` como objeto único o arreglo).
+     - `export interface HistoricalOrderSummary`:
+       - `id: string`
+       - `orderNumberLabel: string` (ej. `#3792`, usando `ord.sequence_id || ord.sequence_number || fallbackIndex`)
+       - `effectiveDateIso: string` (`const rawDate = (typeof ord.delivery_date === 'string' ? ord.delivery_date.trim() : '') || (typeof ord.created_at === 'string' ? ord.created_at.trim() : ''); getBogotaDateString(rawDate)` — evita que `"   "` bloquee el fallback a `created_at`; si `delivery_date` es una cadena con formato `YYYY-MM-DD` inválido como `'2026-02-31'`, `effectiveDateIso` conserva `'2026-02-31'` sin caer a `created_at` para que la compuerta round-trip de `weekday` la rechace limpiamente)
+       - `weekday: Exclude<WeekdayFilterKey, 'ALL'> | null` — calculado de forma invariante entre `TZ=UTC` y `TZ=America/Bogota` mediante `parseBogotaDate(effectiveDateIso)`, validando **ambos**: `!Number.isNaN(parsed.getTime())` **y** coincidencia round-trip `getBogotaDateString(parsed) === effectiveDateIso` (rechazando fechas inválidas como `2026-02-31` o `2026-13-45`) antes de retornar `parsed.getUTCDay()`.
+       - `weekdayShort: string` (`Lun`..`Dom` en `es`, `Mon`..`Sun` en `en`, o `''` si `weekday === null`)
+       - `dateShort: string` (si `weekday === null`, retorna `''` en ambos idiomas para impedir rollover silencioso; si `weekday !== null`: en `es` usa `formatBogotaDate(effectiveDateIso, { day: 'numeric', month: 'short' }, '')`, y en `en` usa tabla pura `MONTH_SHORT_EN` + día extraídos de `effectiveDateIso`, ej. `28 Dec`, evitando mezclar inglés con `es-CO`)
+       - `itemCount: number` (cantidad de ítems con `Number(quantity || 0) > 0`; fallback a longitud del arreglo si todos son `0`)
+       - `totalCop: number` (prioriza `Number(ord.total ?? ord.subtotal ?? 0)` validado con `Number.isFinite`; si es `<= 0` o no finito y existen ítems con precio, suma `Number(qty || 0) * Number(unit_price || 0)` validando `Number.isFinite`)
+       - `previewNames: string[]` (prioriza ítems con `Number(quantity || 0) > 0` si existen; toma hasta `3` nombres únicos no vacíos deduplicados por `trim().toLowerCase()`, respetando `locale`: en `en` prioriza `p?.name_en || p?.name || item.product_name_en || item.product_name || item.nickname`; en `es` prioriza `p?.name || item.product_name || item.nickname`)
+       - `remainingNamesCount: number` (`Math.max(0, totalUniqueNames - previewNames.length)`)
+       - `isZeroTotal: boolean` (`totalCop <= 0`)
+       - `order: HistoricalOrderRaw`
+     - `export function buildHistoricalOrderSummaries(orders: HistoricalOrderRaw[], locale?: string): HistoricalOrderSummary[]` (filtra fuera pedidos con `String(ord.status || '').toLowerCase() === 'cancelled'` y mapea cada pedido con `fallbackIndex = filtered.length - idx`).
+     - `export function summarizeHistoricalOrder(ord: HistoricalOrderRaw, fallbackIndex: number, locale?: string): HistoricalOrderSummary`
+     - `export function getAvailableWeekdays(summaries: HistoricalOrderSummary[], locale?: string): Array<{ key: Exclude<WeekdayFilterKey, 'ALL'>; label: string; count: number }>` (retorna únicamente los días con `count > 0`, en orden `Lun`..`Dom`).
+     - `export function filterHistoricalOrdersByWeekday(summaries: HistoricalOrderSummary[], weekdayFilter: WeekdayFilterKey): HistoricalOrderSummary[]`
+  2. **`src/components/b2b/B2BOrderCartPanel.tsx`:**
+     - **Cabecera del título:** Agregar píldora discreta de conteo de insumos activos (`activeItemsCount`) junto a `Pedido Sugerido` (cuando `activeItemsCount > 0`) y aligerar visualmente el botón `¿Cómo funciona?` a un botón compacto estilo ghost con icono `HelpCircle` (Lucide) y texto discreto/tooltip.
+     - **Consolidación de barra de utilidades (1 fila adaptable):** Fusionar el control `Repetir Pedido` (solo si `orderSummaries.length > 0`) y los controles de `Ordenar insumos` (`Reciente | Original | A-Z`, solo si `orderItems.length > 1`) en **una sola barra de utilidades** debajo del título con `display: 'flex'`, `flexWrap: 'wrap'`, `alignItems: 'center'`, `justifyContent: 'space-between'`, `gap: '0.4rem'`. La barra completa **se oculta** cuando `!(orderSummaries.length > 0 || orderItems.length > 1)`. En `60/40` (`1280px`+) y `Canasta` queda en 1 sola línea usando `flex: '1 1 160px', minWidth: 0` en el trigger y `flexShrink: 0` en el grupo `Reciente | Original | A-Z`; en `Catálogo` (`340px–360px`) o móvil envuelve ordenadamente a 2 líneas sin desborde ni scrollbar horizontal.
+     - **Anclaje y Stacking Context del encabezado (`.b2b-sticky-cart-header`, `L95`):** Declarar `position: 'relative'` y `zIndex: 30` directamente inline en `.b2b-sticky-cart-header` (cubriendo todos los breakpoints: móvil, tablet y desktop `>= 1024px`). El contenedor `repeatDropdownRef` envuelve trigger + popover sin declarar `position: relative` propio, de modo que el popover (`left: 0, right: 0`) tome el **ancho completo de `.b2b-sticky-cart-header`**.
+     - **Trigger del Dropdown `Repetir Pedido` (solo visible si `orderSummaries.length > 0`):**
+       - Botón limpio con icono `CalendarDays` + etiqueta contextual + `ChevronDown` (rotado 180° al abrir), `aria-expanded={isRepeatDropdownOpen}`, `aria-haspopup="dialog"`.
+       - Si `Boolean(selectedHistoricalOrderId)` coincide con un `selectedOrderSummary` **y** `activeItemsCount > 0`: construye `const dateLabel = [selectedOrderSummary.weekdayShort, selectedOrderSummary.dateShort].filter(Boolean).join(' ');` y muestra `Repetir: ${dateLabel ? `${dateLabel} · ` : ''}${selectedOrderSummary.orderNumberLabel} (${selectedOrderSummary.itemCount})` en `es` (y `Repeat: ...` en `en`), truncado con `textOverflow: 'ellipsis'`, `minWidth: 0`.
+       - Si el carrito está vacío (`activeItemsCount === 0`) o no hay coincidencia: muestra en `es` `Repetir pedido anterior (${orderSummaries.length})` (en `en`: `Repeat previous order (${orderSummaries.length})`).
+     - **Popover vertical del Dropdown (`role="dialog"`, `aria-label`, `position: 'absolute'`, `top: 'calc(100% + 6px)'`, `left: 0`, `right: 0`, `zIndex: 40`):**
+       - Cero scroll horizontal; ancho exacto del encabezado del carrito.
+       - Cierre automático al hacer clic fuera (`mousedown` contra `repeatDropdownRef`), al presionar `Escape` (`keydown` con limpieza estricta en `useEffect`), al seleccionar un pedido, o cuando `orderSummaries.length === 0`.
+       - Resetear `weekdayFilter` a `'ALL'` si el filtro activo deja de existir al cambiar de cuenta (`orderSummaries` cambia).
+       - **Franja superior del popover:** Píldoras de filtro por día de la semana (`Todos (${orderSummaries.length})` / `All (${orderSummaries.length})` + los días retornados por `getAvailableWeekdays` en orden `Lun..Dom`, solo cuando existan `>= 2` días distintos en `orderSummaries`).
+       - **Lista vertical scrolleable (`maxHeight: 'min(340px, 50dvh)'`, `overflowY: 'auto'`):** Cada fila es un `<button type="button">` con fila superior flexible (`display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem', minWidth: 0`, evitando desborde a `340px` en `focusMode === 'catalog'`) que muestra:
+         - Badge de día de la semana en mayúsculas (`LUN`, `JUE`, `MIÉ`, cuando exista) + fecha corta + `#3792` (monospace).
+         - Métricas a la derecha: `${itemCount} insumos` (o `items` en `en`) + `$${formatB2BPrice(totalCop)}` (o badge literal `$0` si `isZeroTotal`).
+         - Segunda línea sutil: preview de hasta 3 productos (`Papa pastusa, Plátano maduro, Aguacate +14 más`).
+         - Estado activo (`Check` de Lucide + borde/fondo verde suave) cuando `Boolean(selectedHistoricalOrderId) && summary.id === selectedHistoricalOrderId && activeItemsCount > 0`.
+       - Al hacer clic en una fila: ejecuta `setSelectedHistoricalOrderId(summary.id); applyHistoricalOrderToCart(summary.order); setIsRepeatDropdownOpen(false);`.
+     - **Contenedor raíz de la tarjeta del carrito (`B2BOrderCartPanel.tsx:94`):** Cambiar `overflow: 'hidden'` a `overflow: 'visible'` para evitar que el popover quede recortado cuando el carrito esté vacío o en viewports cortos; agregar `borderRadius: `0 0 ${THEME.radius.lg} ${THEME.radius.lg}`` en el estado vacío (`orderItems.length === 0`, `L347`) para preservar esquinas redondeadas inferiores.
+  3. **`src/components/b2b/B2BOrderCatalogPanel.tsx`:**
+     - En `.b2b-catalog-container` (`L128`): subir `zIndex: 10` a `zIndex: 50` para que el stacking context del catálogo (incluyendo `.b2b-search-dropdown`) quede **siempre por encima** de `.b2b-sticky-cart-header` (`zIndex: 30`) y del popover `Repetir Pedido` (`zIndex: 40`), y **por debajo** de la barra sticky superior (`zIndex: 90`), `Navbar` (`100`), `FloatingCartBar` (`990`), `B2BProductModal` (`1000`), `GlobalBanner` (`1100`) y `B2BOrderSummaryModal` (`2000`).
+  4. **`src/app/b2b/dashboard/b2bDashboard.css`:**
+     - En `@media (max-width: 768px)` (`L77-L82`, específicamente `L81`): cambiar `.b2b-cart-sidebar > div:first-child` de `overflow: hidden` a `overflow: visible` (sin tocar `L83-L88` / `L85` `.b2b-cart-items-wrapper`, que conserva `overflow: hidden`).
+     - En `@media (min-width: 1024px)` (`L152-L160`, específicamente `L157`): cambiar `.b2b-cart-sidebar > div:first-child` de `overflow: hidden` a `overflow: visible` (manteniendo `min-height: 0`, `display: flex`, `flex-direction: column`, `position: relative`).
+     - En `@media (min-width: 1024px)` (`L176-L182`, específicamente `L178`): subir `z-index` de `.b2b-sticky-cart-header` de `10` a `30` (sin tocar `L169-L175` `.b2b-sticky-catalog-header`).
+  5. **`src/hooks/useB2BDashboardData.ts` (`L336-L352`):**
+     - Cuando `fetchInitialOrdersAndAgreement` se re-ejecuta al cambiar de cuenta (`activeProfile?.id`, deps `L364` `[user, activeProfile?.id, b2bContextLoaded]`): si `recentOrders` vuelve vacío, limpiar `setHistoricalOrders([])` y `setSelectedHistoricalOrderId('')`; asimismo, en la rama `else` cuando `!firstActiveOrder` (ej. si todos los pedidos recientes están `cancelled`), limpiar `setSelectedHistoricalOrderId('')`. *(Nota: `selectedBranchId` no forma parte de `L364` para no re-disparar `fetchPricing` ni sobrescribir el carrito en vivo; queda fuera del alcance de 683).*
+  6. **Pruebas Unitarias `tests/b2b/b2bHistoricalOrders683.test.ts`:**
+     - Cubrir `buildHistoricalOrderSummaries` (exclusión de `status === 'cancelled'` y `fallbackIndex`), `summarizeHistoricalOrder` (prioridad `delivery_date` con `trim()` vs fallback `created_at` a las `23:59-05:00` / `04:59Z` en `America/Bogota`, rechazo de fechas inválidas tipo `2026-02-31` dejando `weekday: null` y `dateShort: ''` tanto en `es` como en `en`, `products` objeto vs array, cálculo de `totalCop` con fallback por ítems y `Number.isFinite`, `previewNames` ES/EN deduplicados + `remainingNamesCount`, `isZeroTotal`), `getAvailableWeekdays` (orden `Lun..Dom` y exclusión de días vacíos) y `filterHistoricalOrdersByWeekday`.
+- **Criterios de Aceptación (`GC-1` a `GC-5`):**
+  - `GC-1` *(Cero Scrollbar Horizontal y Filtro por Día)*: El selector `Repetir Pedido` elimina la tira horizontal scrolleable, excluye pedidos `cancelled`, muestra un trigger compacto de 1 línea y abre un popover vertical con filtro `Todos` + días de la semana (`Lun..Dom`) basado en `delivery_date` (fallback `created_at`) en `America/Bogota`.
+  - `GC-2` *(Legibilidad Operativa Completa)*: Cada fila del popover muestra badge de día de la semana, fecha corta, `#pedido`, cantidad de insumos, total COP formateado (o `$0`) y preview de hasta 3 productos, sin mostrar `SKU` ni emojis (100% `lucide-react`).
+  - `GC-3` *(Jerarquía de Capas y Cero Recortes)*: El popover está anclado a `.b2b-sticky-cart-header` (`position: relative, zIndex: 30`, popover `40`) en desktop, tablet y móvil, no se recorta cuando el carrito está vacío, queda debajo de `.b2b-catalog-container` (`zIndex: 50`) y de la barra sticky (`90`), y se cierra con clic fuera, `Escape`, selección o historial vacío.
+  - `GC-4` *(Ganancia Vertical y Responsividad)*: En `60/40` (`1280px`+) y `Canasta` (`>= 1024px`), `Repetir Pedido` y `Ordenar insumos` conviven en 1 sola barra de utilidades; en `Catálogo` (`340–360px`) y móvil envuelven sin desborde horizontal.
+  - `GC-5` *(Verificación Automática)*: `npx.cmd tsc --noEmit` (`0` errores), `node scripts/run-unit-tests.mjs` (`100%` verde incluyendo `tests/b2b/b2bHistoricalOrders683.test.ts`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y `npm.cmd run bdd-guard` en verde.
+
+---
+
+### Escenario 684 — Centro Documental & Financiero B2B ("Mis Facturas"): Facturas/Remisiones/NC Reales, Blindaje N:M, Arquitectura Master-Detail y Rediseño Editorial (/b2b/dashboard?tab=invoices) (2026-12-28)
+- **Estado:** `🟢 APROBADO PRE-CÓDIGO (/goldfish)`
+- **Contexto / Origen (Gemba):** En `/b2b/dashboard?tab=invoices`, la pestaña *"Historial de Facturas"* consultaba `orders.select('*')` con `.limit(30)` sin cruzar `billing_invoices`, `billing_returns` ni `customer_service_pqrs`, mostraba `#PED-XXXX` y enums internos crudos (`PARA_COMPRA`, `PICKING`), presentaba un crash P0 por Rules of Hooks en `InvoiceDocumentModal.tsx` (`useRef` después de `return null`), columna `SKU` (`"N/A"`), dirección inexistente `delivery_address`, IVA fijo en `$0`, y falla silenciosa por RLS para usuarios N:M en `B2BReportNoveltyModal.tsx` al insertar directo en `order_items` / `billing_returns` desde el navegador. Adicionalmente transfería 200–600 KB en cada cambio de pestaña sin SWR ni paginación y ejecutaba un bucle $O(n^2)$ en `B2BOrderSummaryModal.tsx`.
+- **Fases de Entrega:**
+  - **Fase 1 (`684-A` — Datos Reales, Seguridad N:M, P0/P1 & Rendimiento):** Migración SQL + módulo puro `b2bInvoiceStatus.ts` + singleton/paralelización en `b2bAuthServer.ts` + Master-Detail (`/api/b2b/invoices` y `/api/b2b/invoices/[id]`) + `POST /api/b2b/novelties` + SWR 60s y `AbortController` + fix $O(1)$ en `B2BOrderSummaryModal.tsx` + fixes P0/P1 en `InvoiceDocumentModal.tsx`, `B2BReportNoveltyModal.tsx` y flujo `Re-pedir`. *(Nota: los 2 nuevos `route.ts` elevarán el conteo en disco de `128` a `130` endpoints `/api/**` al implementarse).*
+  - **Fase 2 (`684-B` — Rediseño Editorial UI/UX & Exportación Contable):** 4 KPI Cards, búsqueda debounced + filtros por tipo documental y rango de fechas (`America/Bogota`), exportación `.xlsx` contable, tabla editorial con fila clicable + hover prefetch + `Ver` + menú `•••`, columna condicional `Sede` multi-sucursal, paginación real, tarjetas `< 768px` (tap targets `>= 44px`), contraste WCAG `>= 4.5:1` y 100% `lucide-react`.
+- **Arquitectura y Archivos en Alcance:**
+  1. **Migración SQL Expand-Only (`supabase/migrations/20261228190000_b2b_invoices_composite_idx.sql`):**
+     ```sql
+     CREATE INDEX IF NOT EXISTS idx_orders_profile_created_active
+     ON public.orders (profile_id, created_at DESC)
+     WHERE status <> 'cancelled';
+     ```
+  2. **Módulo Puro Compartido `src/lib/b2b/b2bInvoiceStatus.ts` (nuevo):**
+     - Contratos TypeScript exportados:
+       - `export type B2BDocumentKind = 'invoice' | 'remission' | 'remission_zero' | 'credit_note' | 'replacement' | 'gift';`
+       - `export interface B2BHumanStatus { code: string; labelEs: string; labelEn: string; bg: string; color: string; border: string; canReportNovelty: boolean; step: 0 | 1 | 2 | 3 | 4; }`
+       - `export interface B2BInvoiceCreditNoteSummary { number: string | null; amount: number; status: string; }`
+       - `export interface B2BInvoiceListRow { id: string; sequence_id: number | null; friendly_id: string; profile_id: string; branch_name: string | null; created_at: string; delivery_date: string | null; effective_date: string; status: string; payment_status: string | null; purchase_order_number: string | null; shipping_address: string | null; subtotal: number; tax: number; total: number; document_kind: B2BDocumentKind; invoice_number: string | null; invoice_id: string | null; is_consolidated_invoice: boolean; credit_notes: B2BInvoiceCreditNoteSummary[]; credit_note_total: number; net_total: number; pqr_count: number; pqr_open_count: number; is_unpriced_off_agreement: boolean; items_count: number; document_url: string | null; }`
+       - `export interface B2BInvoicesSummaryKpis { totalBilledCop: number; totalCreditNotesCop: number; netTotalCop: number; totalCount: number; invoicedCount: number; pendingInvoiceCount: number; openNoveltiesCount: number; }`
+     - `resolveB2BHumanStatus(rawStatus: string | null | undefined): B2BHumanStatus` cubriendo todos los estados reales de `orders.status` en `src/lib/constants.ts`:
+       - `pending` | `pending_approval` -> `Recibido` (`Received`, `canReportNovelty: false`, `step: 1`)
+       - `approved` | `para_compra` | `picking` | `in_preparation` | `packed` | `ready_for_dispatch` -> `En alistamiento` (`In preparation`, `canReportNovelty: false`, `step: 2`)
+       - `shipped` | `in_transit` | `in_route` -> `En ruta` (`In transit`, `canReportNovelty: true`, `step: 3`)
+       - `delivered` | `billing_only` -> `Entregado` (`Delivered`, `canReportNovelty: true`, `step: 4`)
+       - `cancelled` -> `Cancelado` (`Cancelled`, `canReportNovelty: false`, `step: 0`)
+       - Fallback -> `En proceso` (`In progress`, `canReportNovelty: false`, `step: 1`)
+       - Todas las combinaciones `color`/`bg` deben cumplir contraste WCAG `>= 4.5:1`.
+     - `classifyB2BDocumentKind(order, invoiceNumber)` apoyado en `isOrderUnpricedOffAgreement` (`src/lib/commercial/billingOrderUtils.ts`) y `getOrderReplacementInfo` (`src/lib/orderUtils.ts`).
+  3. **Singleton & Paralelización en `src/lib/b2b/b2bAuthServer.ts`:**
+     - Cachear instancia singleton de `SupabaseClient` a nivel de módulo en `getB2BSupabaseAdmin()` (`L75-L83`) para eliminar instanciación por request.
+     - En `resolveUserB2BMemberships` (`L160-L210`), ejecutar en paralelo (`Promise.all`) las consultas independientes `parentProfiles` y `children` cuando ambas apliquen, manteniendo intactas las firmas exportadas y el aislamiento `branch_buyer` vs `corporate_admin`.
+  4. **API Maestro Paginada `GET /api/b2b/invoices` (`src/app/api/b2b/invoices/route.ts`):**
+     - Auth: `verifyB2BClientAccess(request, clientId, { branchId })`.
+     - Query params: `clientId` (requerido), `branchId?`, `page` (default `1`, min `1`), `pageSize` (default `25`, max `50`), `q?`, `docType?` (`'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note'`), `from?` (`YYYY-MM-DD`, `America/Bogota`), `to?` (`YYYY-MM-DD`, `America/Bogota`).
+     - Reemplazar `select('*')` y el embed pesado de `order_items(...)` por columnas explícitas: `id, sequence_id, profile_id, created_at, delivery_date, status, type, origin_source, payment_status, purchase_order_number, shipping_address, subtotal, tax, total, invoice_id, admin_notes, logistics_data, document_url, profile:profiles(id, company_name, nit, address, role, document_type, parent_id, is_corporate_parent), order_items(count)`.
+     - **Flujo en 2 pasos (Universo Filtrado -> Cruces Batch -> KPIs -> Paginación):**
+       1. Consultar hasta `1000` cabeceras livianas de `orders` ordenadas por `created_at DESC` filtradas por `profile_id IN access.targetProfileIds`, `status <> 'cancelled'` y ventana de fechas (`from`/`to` en `America/Bogota` vía `getBogotaDayRangeUtcIso`).
+       2. Ejecutar los cruces batch en `Promise.all` (en chunks de hasta `200` IDs) sobre todo ese universo (`orderIds` y `linkedInvoiceIds` no nulos):
+          - `billing_invoices` por `order_id IN orderIds` (`id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at`).
+          - `billing_invoices` por `id IN linkedInvoiceIds` (soporte N:1 factura consolidada vía `orders.invoice_id`).
+          - `billing_returns` por `order_id IN orderIds` (`id, order_id, status, credit_note_number, calculated_amount`).
+          - `customer_service_pqrs` por `order_id IN orderIds` (`id, order_id, status`).
+       3. **Adaptación para clasificación (`billingOrderUtils`):** Pasar `{ ...order, profiles: order.profile }` a `isOrderUnpricedOffAgreement` (evitando desajuste singular `profile` vs plural `profiles`); como la consulta maestra usa `order_items(count)` sin `unit_price`, considerar también `remission_zero` cuando `isOrderUnpricedOffAgreement` sea `true` o `Number(order.total ?? 0) <= 0` en orden B2B no obsequio/no reposición.
+       4. **Deduplicación y cálculo de Notas Crédito (`credit_notes`, `credit_note_total`, `net_total`):**
+          - Fuente primaria: filas de `billing_invoices` con `is_credit_note === true`, tomando `Math.abs(Number(inv.total_final || 0))` y deduplicando por `invoice_number` normalizado (o `id` si es nulo).
+          - Fuente complementaria: filas de `billing_returns` con `status !== 'rejected'` y `Number(ret.calculated_amount || 0) > 0` cuyo `credit_note_number` normalizado (si existe) no esté ya incluido en los `invoice_number` de `billing_invoices` con `is_credit_note === true`.
+          - Fórmulas exactas: `credit_note_total = credit_notes.reduce((s, c) => s + Math.abs(c.amount), 0)` y `net_total = Math.max(0, Number(order.total || 0) - credit_note_total)`.
+       5. **Filtro en memoria & KPIs:** Filtrar el universo clasificado por `q` (`friendly_id`, `sequence_id`, `invoice_number`, `purchase_order_number`, `branch_name`) y `docType` (donde `docType === 'credit_note'` evalúa `row.credit_notes.length > 0 || row.document_kind === 'credit_note'`), calcular `summary: B2BInvoicesSummaryKpis` sobre el universo filtrado y paginar con `.slice((page - 1) * pageSize, page * pageSize)`.
+     - Respuesta JSON: `{ invoices: B2BInvoiceListRow[], totalCount: number, page: number, pageSize: number, hasMore: boolean, summary: B2BInvoicesSummaryKpis, isMultiBranchScope: boolean }`.
+  5. **API Detalle Bajo Demanda `GET /api/b2b/invoices/[id]` (`src/app/api/b2b/invoices/[id]/route.ts`, NUEVO):**
+     - Auth: `verifyB2BClientAccess(request, clientId, { branchId })` + verificación anti-IDOR `access.targetProfileIds.includes(order.profile_id)` (`403`/`404`).
+     - Retorna la orden completa + `order_items` (`id, product_id, quantity, picked_quantity, unit_price, unit, nickname, variant_label, selected_options, products(id, accounting_id, name, name_en, unit_of_measure, iva_rate, image_url)` — prohibido leer `base_price` o exponer `sku`) + `billing_invoices` (1:1 y N:1) + `billing_returns` + `customer_service_pqrs`.
+  6. **API Radicación Segura N:M `POST /api/b2b/novelties` (`src/app/api/b2b/novelties/route.ts`, NUEVO):**
+     - Auth: `verifyB2BClientAccess(request, clientId, { branchId, requireOrderPermission: true })` (habilita usuarios N:M `branch_buyer` con `can_order: true`; responde `403` para staff inspector y `corporate_admin` solo lectura).
+     - Validación Zod: `clientId` (uuid), `orderId` (uuid), `reportType` (`'product' | 'general'`), `category` (`'producto' | 'entrega' | 'facturacion'`), `orderItemId?` (uuid, requerido si `reportType === 'product'`), `affectedQty?` (number > 0, requerido si `reportType === 'product'`), `reason` (string 3..200), `description` (string 5..2000), `photoUrl?` (url nullable validada contra el host Supabase del proyecto).
+     - Poka-Yokes servidor: validar tenencia `access.targetProfileIds.includes(order.profile_id)`, validar `resolveB2BHumanStatus(order.status).canReportNovelty === true` (`409` si el pedido aún no ha salido a ruta/entrega), validar `affectedQty <= Number(item.picked_quantity || item.quantity)` (`400` si excede), insertar primero en `customer_service_pqrs` (con `buildRcaMetadataTag`), y si `reportType === 'product'` insertar en `billing_returns` vinculando `pqr_id` con fallback tolerante a `42703` (mismo patrón de `FinancialAdjustmentModal.tsx:546`) y lanzando error si falla.
+     - Respuesta `201`: `{ ok: true, pqrId: string, returnId: string | null }`.
+  7. **Hook `src/hooks/useB2BDashboardData.ts` & Contratos de Estado/Props (`page.tsx`, `B2BAuxModals.tsx`, `InvoiceDocumentModal.tsx`, `B2BInvoicesTab.tsx`):**
+     - En `L213`: comparar `rawScarcity` contra `lastRawScarcityRef` antes de llamar `setScarcityLockedMap`.
+     - Exportar `B2BInvoicesQueryParams = { page: number; pageSize: number; q: string; docType: 'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note'; from: string; to: string }`.
+     - En `L368-L392`: reemplazar `fetchInvoices` por estado maestro paginado/filtrado con caché SWR en memoria (`60_000 ms`), `AbortController`, caché de detalles por `orderId`, e invalidación. Retornar en `useB2BDashboardData()`: `invoices: B2BInvoiceListRow[]`, `invoicesTotalCount: number`, `invoicesHasMore: boolean`, `invoicesSummary: B2BInvoicesSummaryKpis`, `invoicesIsMultiBranchScope: boolean`, `invoicesQuery: B2BInvoicesQueryParams`, `setInvoicesQuery`, `isLoadingInvoices: boolean`, `isLoadingInvoiceDetail: boolean`, `fetchInvoiceDetail: (orderId: string) => Promise<any | null>`, `prefetchInvoiceDetail: (orderId: string) => void`, `invalidateInvoicesCache: () => void`. *(Sin tocar `L336-L352` reservado a Escenario 683).*
+     - En `src/app/b2b/dashboard/page.tsx`: al pulsar `onViewInvoice(inv)` o `onReportNovelty(inv)`, abrir el modal y resolver `await data.fetchInvoiceDetail(inv.id)` actualizando `selectedInvoiceOrder` / `selectedOrderForNovelty` con el detalle completo; conectar `onNoveltySuccess` a `data.invalidateInvoicesCache`.
+     - En `InvoiceDocumentModalProps`: agregar `isLoadingDetail?: boolean` para renderizar estado de carga dentro del modal mientras llega `fetchInvoiceDetail`.
+     - En `B2BAuxModalsProps`: agregar `isLoadingInvoiceDetail?: boolean` y `onNoveltySuccess?: () => void` (llamándolo en `B2BReportNoveltyModal.onSuccess` junto con `showToast`).
+     - En `B2BInvoicesTabProps`: agregar `query: B2BInvoicesQueryParams`, `onQueryChange: (next: Partial<B2BInvoicesQueryParams>) => void`, `totalCount: number`, `hasMore: boolean`, `summary: B2BInvoicesSummaryKpis`, `isMultiBranchScope: boolean`, `isUnpricedNoAgreement: boolean`, `onPrefetchInvoice?: (orderId: string) => void`, y `onReorder: (inv: B2BInvoiceListRow) => Promise<void>` (obteniendo detalle vía `fetchInvoiceDetail` si el row maestro no trae `order_items`).
+  8. **Corrección $O(n^2) \rightarrow O(1)$ en `src/components/b2b/B2BOrderSummaryModal.tsx`:**
+     - Precomputar `historicalStatsMap` con `useMemo` ANTES de `if (!isOpen) return null;` (respetando Rules of Hooks), eliminando los 3 bucles `flatMap(...).filter(...)` en `L48-L58`, `L166-L173` y `L196-L207`.
+  9. **Correcciones P0/P1 en `src/components/InvoiceDocumentModal.tsx`:**
+     - Mover `useRef<HTMLDivElement>(null)` antes de `if (!isOpen || !order) return null;` (fix P0 crash Rules of Hooks).
+     - Reemplazar columna `SKU` (`item.products?.sku || 'N/A'`) por `#ID` (`item.products?.accounting_id != null ? '#' + item.products.accounting_id : '—'`).
+     - Leer `order.shipping_address || order.profile?.address || clientProfile?.address` (jamás `order.delivery_address`).
+     - Mostrar título dinámico (`FACTURA DE VENTA FV-XXXXX` / `REMISIÓN DE ENTREGA` / `REMISIÓN $0 (PENDIENTE DE VALORIZACIÓN)`), consecutivo canónico `getFriendlyOrderId(order)`, `#OC` (`purchase_order_number`), `IVA` real (`order.tax`), resumen de Notas Crédito aplicadas y Total Neto, estado humano (`resolveB2BHumanStatus`), y estado de carga cuando `isLoadingDetail` es `true`.
+  10. **Correcciones P0/P1 en `src/components/B2BReportNoveltyModal.tsx` & `src/components/b2b/B2BAuxModals.tsx`:**
+      - Cargar ítems desde `order.order_items` / `GET /api/b2b/invoices/[id]` (jamás consulta directa browser-side a `order_items` bloqueada por RLS N:M) y radicar vía `POST /api/b2b/novelties`.
+      - Exponer selector visual de `category` cuando `reportType === 'general'`.
+      - Resetear estado del formulario al cerrar o cambiar `order?.id`, revocar `URL.revokeObjectURL(photoPreview)`, eliminar carácter invisible `U+FE0F` (`'️ '`) en `showToast`, y mostrar `getFriendlyOrderId(order)`.
+  11. **Protección de "Re-pedir" en `src/hooks/useB2BCartAndSearch.ts`, `src/app/b2b/dashboard/page.tsx` y `src/components/b2b/B2BInvoicesTab.tsx`:**
+      - Preservar `variant_label: item.variant_label || undefined` en `applyHistoricalOrderToCart` (`L136-L147`).
+      - Deshabilitar/ocultar `Re-pedir` si `!canOrder || isUnpricedNoAgreement`. Si el carrito ya tiene ítems con `quantity > 0`, exigir confirmación inline de 2 pasos (Zero-Alert Dogma, sin `window.confirm`) antes de reemplazar, obteniendo el detalle vía `fetchInvoiceDetail(inv.id)` cuando el row maestro no trae `order_items`.
+  12. **Rediseño Editorial Fase 2 (`src/components/b2b/B2BInvoicesTab.tsx`, `src/app/b2b/dashboard/b2bDashboard.css`, `src/lib/translations.ts`):**
+      - 4 KPI Cards (`Facturado`, `Notas Crédito`, `Por Facturar`, `Novedades Abiertas`), barra de búsqueda debounced + filtros (`Todos / Facturas / Remisiones / Remisión $0 / Con NC` + rango de fechas `America/Bogota`), exportación `.xlsx` contable usando `xlsx` ya instalado en `package.json`, banner de garantía compacto, tabla editorial con fila clicable + hover prefetch + 1 acción primaria `Ver` + menú `•••`, columna condicional `Sede` si `isMultiBranchScope`, paginación real, vista de tarjetas `< 768px` (tap targets `>= 44px`, sin tocar selectores de Escenario 683 en `b2bDashboard.css`), contraste WCAG `>= 4.5:1`, 100% `lucide-react` (cero emojis), `'use client';` en línea 1 y fechas vía `formatBogotaDate`.
+  13. **Pruebas Unitarias `tests/b2b/b2bInvoices684.test.ts`:**
+      - Validar `resolveB2BHumanStatus`, `classifyB2BDocumentKind` y cálculo de `net_total` con notas crédito.
+- **Criterios de Aceptación (`GC-1` a `GC-8`):**
+  - `GC-1` *(Datos Reales Fiscales & Operativos)*: La vista cruza `billing_invoices` (1:1 `order_id` y N:1 `orders.invoice_id`), `billing_returns` y `customer_service_pqrs`; muestra `FV-XXXXX`, `getFriendlyOrderId` (`DDMM_XXXX`), `#OC`, notas crédito y total neto real sin mocks.
+  - `GC-2` *(Blindaje N:M & Anti-IDOR)*: Usuarios N:M `branch_buyer` con `can_order = true` pueden consultar detalle (`GET /api/b2b/invoices/[id]`) y radicar novedades (`POST /api/b2b/novelties`) sin fallos silenciosos de RLS; usuarios sin permiso o de otra empresa reciben `403`, y pedidos previos a despacho (`!canReportNovelty`) retornan `409`.
+  - `GC-3` *(Cero Crash & Reglas FruFresco en Modales)*: `InvoiceDocumentModal` no rompe Rules of Hooks (`useRef` antes de `return null`), muestra `#ID` (`accounting_id`, cero `SKU`), `shipping_address`, `order.tax` real y notas crédito; `B2BReportNoveltyModal` resetea estado y revoca `ObjectURL` al cambiar de orden.
+  - `GC-4` *(Protección Re-pedir)*: `Re-pedir` respeta `canOrder && !isUnpricedNoAgreement`, exige confirmación inline cuando el carrito tiene ítems activos y preserva `variant_label`.
+  - `GC-5` *(Rendimiento Master-Detail & $O(1)$)*: `GET /api/b2b/invoices` no usa `select('*')` ni embebe `order_items(*)`; `useB2BDashboardData` implementa SWR 60s + `AbortController` + hover prefetch; `B2BOrderSummaryModal` opera en $O(1)$; migración SQL `20261228190000_b2b_invoices_composite_idx.sql` creada.
+  - `GC-6` *(Rediseño Editorial, Exportación & Móvil)*: 4 KPI Cards, filtros por tipo y fecha (`America/Bogota`), exportación `.xlsx`, columna condicional `Sede`, paginación real, tarjetas `< 768px` con tap targets `>= 44px`, contraste WCAG `>= 4.5:1`, 100% `lucide-react` y `formatBogotaDate`.
+  - `GC-7` *(Compatibilidad Estricta)*: Mantiene intactos los cambios de `Escenario 683` en `b2bDashboard.css` y `useB2BDashboardData.ts`.
+  - `GC-8` *(Verificación Automática)*: `npx.cmd tsc --noEmit` (`0` errores), `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` (`0` violaciones) y `npm.cmd test` en verde (`tests/b2b/b2bInvoices684.test.ts` incluido).

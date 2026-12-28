@@ -333,14 +333,17 @@ export function useB2BDashboardData() {
                         ? recentOrders.find((o: any) => String(o?.status || '').toLowerCase() !== 'cancelled')
                         : undefined;
 
-                if (recentOrders && recentOrders.length > 0 && isMounted.current) {
-                    setHistoricalOrders(recentOrders);
+                if (isMounted.current) {
+                    setHistoricalOrders(Array.isArray(recentOrders) ? recentOrders : []);
                 }
 
                 if (firstActiveOrder && isMounted.current) {
                     setSelectedHistoricalOrderId(firstActiveOrder.id);
                     setInitialCartSeed({ order: firstActiveOrder, pricesMap, fallbackProducts: [] });
                 } else {
+                    if (isMounted.current) {
+                        setSelectedHistoricalOrderId('');
+                    }
                     const { data: topProducts } = await supabase
                         .from('products')
                         .select('id, name, name_en, unit_of_measure, image_url')

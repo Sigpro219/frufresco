@@ -142,7 +142,7 @@ export default function GlobalBanner() {
     const interval = setInterval(() => {
       setFadeState(false);
       setTimeout(() => {
-        setMessageIndex(prev => (prev + 1) % (isB2B ? 3 : 2));
+        setMessageIndex(prev => (prev + 1) % (isB2B ? 4 : 2));
         setFadeState(true);
       }, 300);
     }, 6000);
@@ -279,79 +279,75 @@ export default function GlobalBanner() {
     }
   }
 
-  // MODE B2B INSTITUCIONAL (HEADER FIJO SUPERIOR CON MARQUEE CONTINUO)
+  // MODE B2B INSTITUCIONAL (ROTADOR FADE POSITIVO CON HORA DE CORTE DINÁMICA)
   if (isB2B) {
     const isEn = locale === 'en';
+    const formatCutoffHour = (hour: number, english: boolean): string => {
+      const normalized = Number.isFinite(hour) ? Math.max(0, Math.min(23, Math.floor(hour))) : 17;
+      if (normalized === 0) return english ? '12:00 a.m.' : '12:00 a. m.';
+      if (normalized < 12) return `${normalized}:00 ${english ? 'a.m.' : 'a. m.'}`;
+      if (normalized === 12) return english ? '12:00 p.m.' : '12:00 p. m.';
+      return `${normalized - 12}:00 ${english ? 'p.m.' : 'p. m.'}`;
+    };
+    const cutoffLabel = formatCutoffHour(cutoffHourPublic, isEn);
+
     const messages = isEn ? [
       {
-        tag: 'QUALITY & CLAIMS REPORT',
-        color: '#FEF08A',
-        icon: <ClipboardList size={15} strokeWidth={2.2} style={{ color: '#FEF08A' }} />,
-        text: 'In case of any discrepancy in product quality or quantity, please record it physically on the delivery receipt and notify B2B Customer Service immediately.'
-      },
-      {
-        tag: 'CARRIER ASSISTANCE',
-        color: '#6EE7B7',
-        icon: <Truck size={15} strokeWidth={2.2} style={{ color: '#6EE7B7' }} />,
-        text: 'If you experience any issue with the driver during reception, please contact our priority support line directly.'
-      },
-      {
-        tag: 'B2B CUTOFF SCHEDULE',
+        tag: 'Order cutoff',
         color: '#FDE047',
-        icon: <Clock size={15} strokeWidth={2.2} style={{ color: '#FDE047' }} />,
-        text: 'Submit your orders before 5:00 p.m. to guarantee scheduling on the next day’s logistics route.'
+        icon: <Clock size={14} strokeWidth={2.2} style={{ color: '#FDE047', flexShrink: 0 }} />,
+        text: `Confirm before ${cutoffLabel} to schedule your delivery for tomorrow morning.`
       },
       {
-        tag: 'DIRECT SUPPORT CHANNEL',
+        tag: 'Time saver',
+        color: '#6EE7B7',
+        icon: <Sparkles size={14} strokeWidth={2.2} style={{ color: '#6EE7B7', flexShrink: 0 }} />,
+        text: 'Load your last order in one click with Repeat Order and adjust only what you need.'
+      },
+      {
+        tag: 'Guaranteed quality',
+        color: '#FEF08A',
+        icon: <BookmarkCheck size={14} strokeWidth={2.2} style={{ color: '#FEF08A', flexShrink: 0 }} />,
+        text: 'Early-morning selected harvest with weight and quality inspection at the dock.'
+      },
+      {
+        tag: 'Direct support',
         color: '#93C5FD',
-        icon: <Headphones size={15} strokeWidth={2.2} style={{ color: '#93C5FD' }} />,
-        text: 'Preferential support line and PBX available Monday through Saturday for institutional clients.'
+        icon: <Headphones size={14} strokeWidth={2.2} style={{ color: '#93C5FD', flexShrink: 0 }} />,
+        text: 'Need an off-agreement item or branch assistance? Reach out via B2B Support.'
       }
     ] : [
       {
-        tag: 'REPORTE DE NOVEDADES',
-        color: '#FEF08A',
-        icon: <ClipboardList size={15} strokeWidth={2.2} style={{ color: '#FEF08A' }} />,
-        text: 'Ante cualquier diferencia en características o cantidad de producto, por favor regístrela físicamente en la remisión de entrega y notifique inmediatamente a Servicio al Cliente B2B.'
-      },
-      {
-        tag: 'ATENCIÓN AL TRANSPORTISTA',
-        color: '#6EE7B7',
-        icon: <Truck size={15} strokeWidth={2.2} style={{ color: '#6EE7B7' }} />,
-        text: 'Si se presenta algún inconveniente con el conductor durante la recepción, contacte directamente a nuestra línea de atención prioritaria.'
-      },
-      {
-        tag: 'HORARIO DE CORTE B2B',
+        tag: 'Corte de ruta',
         color: '#FDE047',
-        icon: <Clock size={15} strokeWidth={2.2} style={{ color: '#FDE047' }} />,
-        text: 'Transmita sus pedidos antes de las 5:00 p.m. para garantizar su programación en la ruta logística del día siguiente.'
+        icon: <Clock size={14} strokeWidth={2.2} style={{ color: '#FDE047', flexShrink: 0 }} />,
+        text: `Confirma antes de las ${cutoffLabel} para programar tu entrega mañana a primera hora.`
       },
       {
-        tag: 'CANAL DE ATENCIÓN DIRECTA',
+        tag: 'Ahorro de tiempo',
+        color: '#6EE7B7',
+        icon: <Sparkles size={14} strokeWidth={2.2} style={{ color: '#6EE7B7', flexShrink: 0 }} />,
+        text: 'Carga tu último pedido en un clic con Repetir Pedido y ajusta solo lo necesario.'
+      },
+      {
+        tag: 'Calidad garantizada',
+        color: '#FEF08A',
+        icon: <BookmarkCheck size={14} strokeWidth={2.2} style={{ color: '#FEF08A', flexShrink: 0 }} />,
+        text: 'Cosecha seleccionada de madrugada con verificación de peso y calidad en muelle.'
+      },
+      {
+        tag: 'Atención directa',
         color: '#93C5FD',
-        icon: <Headphones size={15} strokeWidth={2.2} style={{ color: '#93C5FD' }} />,
-        text: 'Línea de soporte y PBX preferencial disponible de lunes a sábado para clientes institucionales.'
+        icon: <Headphones size={14} strokeWidth={2.2} style={{ color: '#93C5FD', flexShrink: 0 }} />,
+        text: '¿Necesitas un producto fuera de convenio o soporte en tu sede? Usa Soporte B2B.'
       }
     ];
 
-    const marqueeList = [...messages, ...messages];
+    const activeMessage = messages[messageIndex % messages.length];
 
     return (
       <>
         <style dangerouslySetInnerHTML={{ __html: `
-          @keyframes b2bMarqueeScroll {
-            0% { transform: translateX(0%); }
-            100% { transform: translateX(-50%); }
-          }
-          .b2b-marquee-track {
-            display: inline-flex;
-            align-items: center;
-            white-space: nowrap;
-            animation: b2bMarqueeScroll 65s linear infinite;
-          }
-          .b2b-marquee-container:hover .b2b-marquee-track {
-            animation-play-state: paused;
-          }
           @media (max-width: 640px) {
             .b2b-banner-badge-text {
               display: none;
@@ -404,23 +400,53 @@ export default function GlobalBanner() {
             </span>
           </div>
 
-          {/* Center Continuous Infinite Marquee Track */}
-          <div className="b2b-marquee-container" style={{ flex: 1, minWidth: 0, overflow: 'hidden', position: 'relative', cursor: 'pointer' }}>
-            <div className="b2b-marquee-track">
-              {marqueeList.map((item, idx) => (
-                <div key={idx} style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', paddingRight: '3.5rem' }}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center' }}>{item.icon}</span>
-                  <span style={{ color: item.color, fontWeight: '800', fontSize: '0.78rem', letterSpacing: '0.03em' }}>
-                    [{item.tag}]
-                  </span>
-                  <span style={{ color: '#F8FAFC', fontWeight: '500' }}>
-                    {item.text}
-                  </span>
-                  <span style={{ color: '#10B981', opacity: 0.6, fontSize: '0.8rem', paddingLeft: '1.75rem' }}>◆</span>
-                </div>
-              ))}
-            </div>
-          </div>
+          {/* Center Soft-Fade Rotator */}
+          <button
+            type="button"
+            onClick={() => {
+              setFadeState(false);
+              setTimeout(() => {
+                setMessageIndex(prev => (prev + 1) % messages.length);
+                setFadeState(true);
+              }, 150);
+            }}
+            title={isEn ? 'Click to view next tip' : 'Clic para ver el siguiente aviso'}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              background: 'transparent',
+              border: 'none',
+              padding: '0 0.5rem',
+              color: 'inherit',
+              fontFamily: 'inherit',
+              fontSize: 'inherit',
+              cursor: 'pointer',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '8px',
+              opacity: fadeState ? 1 : 0,
+              transition: 'opacity 0.3s ease',
+              textAlign: 'center',
+              overflow: 'hidden',
+            }}
+          >
+            {activeMessage.icon}
+            <span
+              style={{
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+              }}
+            >
+              <strong style={{ color: activeMessage.color, fontWeight: 800 }}>
+                {activeMessage.tag} ·{' '}
+              </strong>
+              <span style={{ color: '#F8FAFC', fontWeight: 500 }}>
+                {activeMessage.text}
+              </span>
+            </span>
+          </button>
 
           {/* Right Static Action Chip */}
           <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, zIndex: 2 }}>

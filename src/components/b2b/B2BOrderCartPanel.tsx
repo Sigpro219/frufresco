@@ -1,12 +1,14 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
     Package,
     Trash2,
     ShoppingCart,
     Smile,
-    Clock,
+    CalendarDays,
+    ChevronDown,
+    Check,
     HelpCircle,
     Layers,
     AlertTriangle,
@@ -18,8 +20,13 @@ import {
     BookmarkCheck,
 } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
-import { formatBogotaDate } from '@/lib/dateUtils';
 import { B2BOrderItem, formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
+import {
+    buildHistoricalOrderSummaries,
+    filterHistoricalOrdersByWeekday,
+    getAvailableWeekdays,
+    type WeekdayFilterKey,
+} from '@/lib/b2b/b2bHistoricalOrders';
 
 interface B2BOrderCartPanelProps {
     t: any;
@@ -82,34 +89,121 @@ export default function B2BOrderCartPanel({
     activeProfile,
     profile,
 }: B2BOrderCartPanelProps) {
+    const isEn = locale === 'en';
+    const [isRepeatDropdownOpen, setIsRepeatDropdownOpen] = useState(false);
+    const [weekdayFilter, setWeekdayFilter] = useState<WeekdayFilterKey>('ALL');
+    const repeatDropdownRef = useRef<HTMLDivElement>(null);
+
+    const orderSummaries = useMemo(
+        () => buildHistoricalOrderSummaries(historicalOrders, locale),
+        [historicalOrders, locale]
+    );
+    const availableWeekdays = useMemo(
+        () => getAvailableWeekdays(orderSummaries, locale),
+        [orderSummaries, locale]
+    );
+    const filteredSummaries = useMemo(
+        () => filterHistoricalOrdersByWeekday(orderSummaries, weekdayFilter),
+        [orderSummaries, weekdayFilter]
+    );
+    const selectedOrderSummary = useMemo(
+        () => (selectedHistoricalOrderId ? orderSummaries.find((s) => s.id === selectedHistoricalOrderId) || null : null),
+        [orderSummaries, selectedHistoricalOrderId]
+    );
+
+    useEffect(() => {
+        if (orderSummaries.length === 0) {
+            setIsRepeatDropdownOpen(false);
+        }
+    }, [orderSummaries.length]);
+
+    useEffect(() => {
+        if (weekdayFilter !== 'ALL' && !availableWeekdays.some((w) => w.key === weekdayFilter)) {
+            setWeekdayFilter('ALL');
+        }
+    }, [availableWeekdays, weekdayFilter]);
+
+    useEffect(() => {
+        if (!isRepeatDropdownOpen) return;
+
+        const handleMouseDown = (event: MouseEvent) => {
+            if (repeatDropdownRef.current && !repeatDropdownRef.current.contains(event.target as Node)) {
+                setIsRepeatDropdownOpen(false);
+            }
+        };
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsRepeatDropdownOpen(false);
+            }
+        };
+
+        document.addEventListener('mousedown', handleMouseDown);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleMouseDown);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isRepeatDropdownOpen]);
+
     const activeItemsCount = orderItems.filter((i) => i.quantity > 0).length;
     const totalSubtotal = orderItems.reduce(
         (acc, i) => acc + Number(i.quantity || 0) * Number(i.unit_price ?? agreementPricesMap[i.product_id] ?? 0),
         0
     );
     const isSubmitDisabled = !canOrder || isUnpricedNoAgreement || submitting || activeItemsCount === 0;
+    const showUtilityBar = orderSummaries.length > 0 || orderItems.length > 1;
+    const selectedDateLabel = selectedOrderSummary
+        ? [selectedOrderSummary.weekdayShort, selectedOrderSummary.dateShort].filter(Boolean).join(' ')
+        : '';
+    const repeatTriggerLabel =
+        selectedOrderSummary && activeItemsCount > 0
+            ? isEn
+                ? `Repeat: ${selectedDateLabel ? `${selectedDateLabel} · ` : ''}${selectedOrderSummary.orderNumberLabel} (${selectedOrderSummary.itemCount})`
+                : `Repetir: ${selectedDateLabel ? `${selectedDateLabel} · ` : ''}${selectedOrderSummary.orderNumberLabel} (${selectedOrderSummary.itemCount})`
+            : isEn
+              ? `Repeat previous order (${orderSummaries.length})`
+              : `Repetir pedido anterior (${orderSummaries.length})`;
 
     return (
         <div className="b2b-cart-sidebar">
-            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, boxShadow: THEME.shadow.md, border: `1px solid ${THEME.colors.border}`, overflow: 'hidden' }}>
-                <div className="b2b-sticky-cart-header" style={{ backgroundColor: '#F8FAFC', padding: '0.55rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`, flexShrink: 0 }}>
+            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, boxShadow: THEME.shadow.md, border: `1px solid ${THEME.colors.border}`, overflow: 'visible' }}>
+                <div className="b2b-sticky-cart-header" style={{ position: 'relative', zIndex: 30, backgroundColor: '#F8FAFC', padding: '0.55rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`, flexShrink: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
                         <h3 style={{ fontFamily: THEME.typography.fontFamilyMain, fontSize: '0.98rem', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '6px', color: THEME.colors.textMain }}>
-                            <ShoppingCart size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} /> {t.b2b.dashboard.cardTitle}
+                            <ShoppingCart size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} />
+                            <span>{t.b2b.dashboard.cardTitle}</span>
+                            {activeItemsCount > 0 && (
+                                <span
+                                    style={{
+                                        fontSize: '0.7rem',
+                                        fontWeight: '800',
+                                        color: 'var(--primary)',
+                                        backgroundColor: '#ECFDF5',
+                                        border: '1px solid #A7F3D0',
+                                        padding: '1px 7px',
+                                        borderRadius: '999px',
+                                        fontVariantNumeric: 'tabular-nums',
+                                    }}
+                                >
+                                    {activeItemsCount}
+                                </span>
+                            )}
                         </h3>
 
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <button
+                                type="button"
                                 onClick={() => setIsHelpModalOpen(true)}
-                                title="¿Cómo funciona la autogestión de pedidos recurrentes?"
-                                style={{ padding: '0.35rem 0.55rem', borderRadius: THEME.radius.md, border: '1px solid #CBD5E1', background: '#F1F5F9', color: 'var(--primary)', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: '800', transition: 'all 0.2s' }}
+                                title={isEn ? 'How does recurring order self-service work?' : '¿Cómo funciona la autogestión de pedidos recurrentes?'}
+                                style={{ padding: '0.3rem 0.45rem', borderRadius: THEME.radius.md, border: '1px solid transparent', background: 'transparent', color: '#64748B', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.71rem', fontWeight: '700', transition: 'all 0.2s' }}
                             >
-                                <HelpCircle size={15} strokeWidth={2.2} />
-                                <span>¿Cómo funciona?</span>
+                                <HelpCircle size={15} strokeWidth={2} />
+                                <span>{isEn ? 'Help' : '¿Cómo funciona?'}</span>
                             </button>
 
                             {orderItems.length > 0 && (
                                 <button
+                                    type="button"
                                     onClick={handleClearOrder}
                                     title={confirmClearCart ? 'Haz clic de nuevo para confirmar' : 'Borrar todo el pedido y empezar de cero'}
                                     style={{ padding: confirmClearCart ? '0.35rem 0.65rem' : '0.35rem 0.45rem', borderRadius: THEME.radius.md, border: confirmClearCart ? '1.5px solid #DC2626' : '1px solid #FCA5A5', background: confirmClearCart ? '#DC2626' : '#FEF2F2', color: confirmClearCart ? '#FFFFFF' : '#DC2626', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: '800', transition: 'all 0.2s' }}
@@ -127,61 +221,239 @@ export default function B2BOrderCartPanel({
                         </div>
                     </div>
 
-                    {historicalOrders.length > 0 && (
-                        <div style={{ marginTop: '0.4rem', paddingTop: '0.4rem', borderTop: '1px solid #E2E8F0' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                                <span style={{ fontSize: '0.7rem', fontWeight: '800', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
-                                    <Clock size={12} strokeWidth={2} /> Repetir Pedido:
-                                </span>
-                                <div className="custom-scrollbar" style={{ display: 'flex', gap: '0.3rem', flex: 1, minWidth: 0, overflowX: 'auto', paddingBottom: '2px' }}>
-                                    {historicalOrders.map((ord, idx) => {
-                                        const isSelected = selectedHistoricalOrderId === ord.id;
-                                        const dateStr = ord.created_at ? formatBogotaDate(ord.created_at, { day: 'numeric', month: 'short' }, '') : '';
-                                        return (
-                                            <button
-                                                key={ord.id}
-                                                onClick={() => {
-                                                    setSelectedHistoricalOrderId(ord.id);
-                                                    applyHistoricalOrderToCart(ord);
-                                                }}
-                                                style={{ flex: '1 0 auto', padding: '0.2rem 0.5rem', borderRadius: THEME.radius.md, border: isSelected ? '1.5px solid var(--primary)' : '1px solid #CBD5E1', backgroundColor: isSelected ? '#ECFDF5' : 'white', color: isSelected ? 'var(--primary)' : '#334155', cursor: 'pointer', textAlign: 'center', transition: 'all 0.2s', fontSize: '0.72rem', fontWeight: isSelected ? '800' : '600', display: 'flex', alignItems: 'center', gap: '4px' }}
-                                            >
-                                                <span style={{ fontFamily: 'monospace', fontWeight: '800' }}>
-                                                    #{ord.sequence_id || ord.sequence_number || historicalOrders.length - idx}
-                                                </span>
-                                                {dateStr && <span style={{ fontSize: '0.65rem', color: isSelected ? 'var(--primary)' : '#64748B' }}>({dateStr})</span>}
-                                            </button>
-                                        );
-                                    })}
+                    {showUtilityBar && (
+                        <div style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid #E2E8F0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
+                            {orderSummaries.length > 0 && (
+                                <div ref={repeatDropdownRef} style={{ flex: '1 1 160px', minWidth: 0 }}>
+                                    <button
+                                        type="button"
+                                        aria-expanded={isRepeatDropdownOpen}
+                                        aria-haspopup="dialog"
+                                        onClick={() => setIsRepeatDropdownOpen((prev) => !prev)}
+                                        style={{
+                                            width: '100%',
+                                            maxWidth: '100%',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            gap: '0.35rem',
+                                            padding: '0.32rem 0.55rem',
+                                            borderRadius: THEME.radius.md,
+                                            border: isRepeatDropdownOpen ? '1.5px solid var(--primary)' : '1px solid #CBD5E1',
+                                            backgroundColor: isRepeatDropdownOpen ? '#ECFDF5' : '#FFFFFF',
+                                            color: isRepeatDropdownOpen ? 'var(--primary)' : '#1E293B',
+                                            fontSize: '0.72rem',
+                                            fontWeight: '700',
+                                            cursor: 'pointer',
+                                            transition: 'all 0.15s ease',
+                                        }}
+                                    >
+                                        <span style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
+                                            <CalendarDays size={13} strokeWidth={2.2} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                                {repeatTriggerLabel}
+                                            </span>
+                                        </span>
+                                        <ChevronDown
+                                            size={13}
+                                            strokeWidth={2.2}
+                                            style={{
+                                                flexShrink: 0,
+                                                color: '#64748B',
+                                                transform: isRepeatDropdownOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                                transition: 'transform 0.15s ease',
+                                            }}
+                                        />
+                                    </button>
+
+                                    {isRepeatDropdownOpen && (
+                                        <div
+                                            role="dialog"
+                                            aria-label={isEn ? 'Repeat previous order' : 'Repetir pedido anterior'}
+                                            style={{
+                                                position: 'absolute',
+                                                top: 'calc(100% + 6px)',
+                                                left: 0,
+                                                right: 0,
+                                                zIndex: 40,
+                                                backgroundColor: '#FFFFFF',
+                                                borderRadius: THEME.radius.lg,
+                                                border: '1px solid #CBD5E1',
+                                                boxShadow: '0 14px 32px rgba(15, 23, 42, 0.16)',
+                                                overflow: 'hidden',
+                                            }}
+                                        >
+                                            {availableWeekdays.length >= 2 && (
+                                                <div
+                                                    style={{
+                                                        padding: '0.5rem 0.65rem',
+                                                        backgroundColor: '#F8FAFC',
+                                                        borderBottom: '1px solid #E2E8F0',
+                                                        display: 'flex',
+                                                        flexWrap: 'wrap',
+                                                        gap: '0.3rem',
+                                                        alignItems: 'center',
+                                                    }}
+                                                >
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setWeekdayFilter('ALL')}
+                                                        style={{
+                                                            padding: '0.2rem 0.5rem',
+                                                            borderRadius: '999px',
+                                                            border: weekdayFilter === 'ALL' ? '1.5px solid var(--primary)' : '1px solid #CBD5E1',
+                                                            backgroundColor: weekdayFilter === 'ALL' ? 'var(--primary)' : '#FFFFFF',
+                                                            color: weekdayFilter === 'ALL' ? '#FFFFFF' : '#475569',
+                                                            fontSize: '0.68rem',
+                                                            fontWeight: '800',
+                                                            cursor: 'pointer',
+                                                        }}
+                                                    >
+                                                        {isEn ? `All (${orderSummaries.length})` : `Todos (${orderSummaries.length})`}
+                                                    </button>
+                                                    {availableWeekdays.map((day) => {
+                                                        const active = weekdayFilter === day.key;
+                                                        return (
+                                                            <button
+                                                                key={day.key}
+                                                                type="button"
+                                                                onClick={() => setWeekdayFilter(day.key)}
+                                                                style={{
+                                                                    padding: '0.2rem 0.5rem',
+                                                                    borderRadius: '999px',
+                                                                    border: active ? '1.5px solid var(--primary)' : '1px solid #CBD5E1',
+                                                                    backgroundColor: active ? 'var(--primary)' : '#FFFFFF',
+                                                                    color: active ? '#FFFFFF' : '#475569',
+                                                                    fontSize: '0.68rem',
+                                                                    fontWeight: '800',
+                                                                    cursor: 'pointer',
+                                                                }}
+                                                            >
+                                                                {day.label} ({day.count})
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+
+                                            <div className="custom-scrollbar" style={{ maxHeight: 'min(340px, 50dvh)', overflowY: 'auto' }}>
+                                                {filteredSummaries.map((summary) => {
+                                                    const isActive =
+                                                        Boolean(selectedHistoricalOrderId) &&
+                                                        summary.id === selectedHistoricalOrderId &&
+                                                        activeItemsCount > 0;
+                                                    return (
+                                                        <button
+                                                            key={summary.id}
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setSelectedHistoricalOrderId(summary.id);
+                                                                applyHistoricalOrderToCart(summary.order);
+                                                                setIsRepeatDropdownOpen(false);
+                                                            }}
+                                                            style={{
+                                                                width: '100%',
+                                                                textAlign: 'left',
+                                                                padding: '0.55rem 0.75rem',
+                                                                border: 'none',
+                                                                borderBottom: '1px solid #F1F5F9',
+                                                                backgroundColor: isActive ? '#ECFDF5' : '#FFFFFF',
+                                                                cursor: 'pointer',
+                                                                display: 'flex',
+                                                                flexDirection: 'column',
+                                                                gap: '0.2rem',
+                                                                transition: 'background-color 0.12s ease',
+                                                            }}
+                                                        >
+                                                            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.35rem', minWidth: 0 }}>
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', minWidth: 0 }}>
+                                                                    {isActive && <Check size={13} strokeWidth={2.8} style={{ color: 'var(--primary)', flexShrink: 0 }} />}
+                                                                    {summary.weekdayShort && (
+                                                                        <span
+                                                                            style={{
+                                                                                fontSize: '0.64rem',
+                                                                                fontWeight: '900',
+                                                                                padding: '1px 6px',
+                                                                                borderRadius: '5px',
+                                                                                backgroundColor: isActive ? 'var(--primary)' : '#E2E8F0',
+                                                                                color: isActive ? '#FFFFFF' : '#334155',
+                                                                                letterSpacing: '0.03em',
+                                                                            }}
+                                                                        >
+                                                                            {summary.weekdayShort.toUpperCase()}
+                                                                        </span>
+                                                                    )}
+                                                                    {summary.dateShort && (
+                                                                        <span style={{ fontSize: '0.73rem', fontWeight: '700', color: '#1E293B' }}>
+                                                                            {summary.dateShort}
+                                                                        </span>
+                                                                    )}
+                                                                    <span style={{ fontFamily: 'monospace', fontSize: '0.72rem', fontWeight: '800', color: isActive ? 'var(--primary)' : '#475569' }}>
+                                                                        {summary.orderNumberLabel}
+                                                                    </span>
+                                                                </div>
+
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontVariantNumeric: 'tabular-nums', flexShrink: 0 }}>
+                                                                    <span style={{ fontSize: '0.69rem', fontWeight: '700', color: '#64748B' }}>
+                                                                        {summary.itemCount}{' '}
+                                                                        {isEn
+                                                                            ? summary.itemCount === 1
+                                                                                ? 'item'
+                                                                                : 'items'
+                                                                            : summary.itemCount === 1
+                                                                              ? 'producto'
+                                                                              : 'productos'}
+                                                                    </span>
+                                                                    {summary.isZeroTotal ? (
+                                                                        <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '1px 6px', borderRadius: '5px', border: '1px solid #FDE68A' }}>
+                                                                            $0
+                                                                        </span>
+                                                                    ) : (
+                                                                        <span style={{ fontSize: '0.74rem', fontWeight: '900', color: 'var(--primary)' }}>
+                                                                            ${formatB2BPrice(summary.totalCop)}
+                                                                        </span>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+
+                                                            {summary.previewNames.length > 0 && (
+                                                                <div style={{ fontSize: '0.68rem', color: '#64748B', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', width: '100%' }}>
+                                                                    {summary.previewNames.join(', ')}
+                                                                    {summary.remainingNamesCount > 0 ? ` +${summary.remainingNamesCount} ${isEn ? 'more' : 'más'}` : ''}
+                                                                </div>
+                                                            )}
+                                                        </button>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    )}
                                 </div>
-                            </div>
+                            )}
+
+                            {orderItems.length > 1 && (
+                                <div style={{ display: 'flex', gap: '3px', flexShrink: 0, alignItems: 'center', marginLeft: orderSummaries.length === 0 ? 'auto' : undefined }}>
+                                    <Layers size={12} style={{ color: 'var(--primary)', marginRight: '2px' }} />
+                                    {[
+                                        { id: 'newest' as const, label: 'Reciente', title: 'Mostrar al inicio los productos recién agregados al pedido', icon: <Zap size={11} strokeWidth={2.2} /> },
+                                        { id: 'oldest' as const, label: 'Original', title: 'Mostrar al inicio los primeros productos agregados', icon: <History size={11} strokeWidth={2.2} /> },
+                                        { id: 'alpha' as const, label: 'A-Z', title: 'Ordenar alfabéticamente de la A a la Z', icon: <ArrowDownAZ size={11} strokeWidth={2.2} /> },
+                                    ].map((opt) => (
+                                        <button
+                                            key={opt.id}
+                                            type="button"
+                                            onClick={() => setCartSortOrder(opt.id)}
+                                            title={opt.title}
+                                            style={{ padding: '0.22rem 0.48rem', borderRadius: '6px', border: cartSortOrder === opt.id ? '1.5px solid var(--primary)' : '1px solid #CBD5E1', backgroundColor: cartSortOrder === opt.id ? 'var(--primary)' : 'white', color: cartSortOrder === opt.id ? 'white' : '#475569', fontSize: '0.67rem', fontWeight: cartSortOrder === opt.id ? '900' : '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '3px', transition: 'all 0.15s ease' }}
+                                        >
+                                            {opt.icon} {opt.label}
+                                        </button>
+                                    ))}
+                                </div>
+                            )}
                         </div>
                     )}
                 </div>
-
-                {orderItems.length > 1 && (
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', padding: '0.25rem 0.85rem', backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0', fontSize: '0.7rem', flexShrink: 0 }}>
-                        <span style={{ fontWeight: '800', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            <Layers size={13} style={{ color: 'var(--primary)' }} /> Ordenar insumos:
-                        </span>
-                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
-                            {[
-                                { id: 'newest' as const, label: 'Reciente', title: 'Mostrar al inicio los insumos recién agregados al pedido', icon: <Zap size={11} strokeWidth={2.2} /> },
-                                { id: 'oldest' as const, label: 'Original', title: 'Mostrar al inicio los primeros insumos agregados', icon: <History size={11} strokeWidth={2.2} /> },
-                                { id: 'alpha' as const, label: 'A-Z', title: 'Ordenar alfabéticamente de la A a la Z', icon: <ArrowDownAZ size={11} strokeWidth={2.2} /> },
-                            ].map((opt) => (
-                                <button
-                                    key={opt.id}
-                                    onClick={() => setCartSortOrder(opt.id)}
-                                    title={opt.title}
-                                    style={{ padding: '0.2rem 0.55rem', borderRadius: '6px', border: cartSortOrder === opt.id ? '1.5px solid var(--primary)' : '1px solid #CBD5E1', backgroundColor: cartSortOrder === opt.id ? 'var(--primary)' : 'white', color: cartSortOrder === opt.id ? 'white' : '#475569', fontSize: '0.68rem', fontWeight: cartSortOrder === opt.id ? '900' : '700', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', transition: 'all 0.15s ease' }}
-                                >
-                                    {opt.icon} {opt.label}
-                                </button>
-                            ))}
-                        </div>
-                    </div>
-                )}
 
                 {orderItems.length > 0 ? (
                     <div className="b2b-cart-items-wrapper" style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
@@ -300,7 +572,18 @@ export default function B2BOrderCartPanel({
 
                         <div style={{ flexShrink: 0, padding: '0.6rem 1rem', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                             <span style={{ fontSize: '0.85rem', fontWeight: '800', color: 'var(--text-main)' }}>
-                                Total Subtotal <span style={{ fontSize: '0.74rem', fontWeight: '700', color: '#64748B' }}>({activeItemsCount} insumos)</span>:
+                                Total Subtotal{' '}
+                                <span style={{ fontSize: '0.74rem', fontWeight: '700', color: '#64748B' }}>
+                                    ({activeItemsCount}{' '}
+                                    {isEn
+                                        ? activeItemsCount === 1
+                                            ? 'item'
+                                            : 'items'
+                                        : activeItemsCount === 1
+                                          ? 'producto'
+                                          : 'productos'}
+                                    )
+                                </span>:
                             </span>
                             <span style={{ fontSize: '1.08rem', fontWeight: '900', color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
                                 ${formatB2BPrice(totalSubtotal)}
@@ -346,7 +629,7 @@ export default function B2BOrderCartPanel({
                         </div>
                     </div>
                 ) : (
-                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '2.25rem 1.5rem', textAlign: 'center' }}>
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '2.25rem 1.5rem', textAlign: 'center', borderRadius: `0 0 ${THEME.radius.lg} ${THEME.radius.lg}` }}>
                         <div style={{ backgroundColor: '#F3F4F6', width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
                             <Package size={32} color="#94A3B8" />
                         </div>
