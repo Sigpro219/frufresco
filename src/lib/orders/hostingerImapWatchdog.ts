@@ -784,9 +784,9 @@ export async function runHostingerImapWatchdog(options?: {
           .join('\n');
 
         await supabaseAdmin.from('order_drafts').insert([{
-          email_subject: `[ALERTA DE BUZÓN] ${unrecoveredItems.length} correo(s) sin recuperar (${alertDate})`.slice(0, 240),
+          email_subject: `[AUDITORÍA DE BUZÓN] ${unrecoveredItems.length} correo(s) sin recuperar (${alertDate})`.slice(0, 240),
           source_email: user,
-          email_body: `ALERTA AUTOMÁTICA DE AUDITORÍA DE BUZÓN (${alertDate}): Se detectaron ${unrecoveredItems.length} correo(s) en ${user} que no han podido recuperarse automáticamente en order_drafts.\n\n${summaryLines}\n\nAcción requerida: Revisar directamente en Webmail (${user}).`,
+          email_body: `AUDITORÍA DE BUZÓN (${alertDate}): Se detectaron ${unrecoveredItems.length} correo(s) en ${user} que no han podido recuperarse automáticamente en order_drafts.\n\n${summaryLines}\n\nAcción requerida: Revisar directamente en Webmail (${user}).`,
           status: 'pending',
           extracted_items: [
             {

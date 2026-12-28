@@ -7731,10 +7731,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             <ShieldAlert size={18} color={watchdogStatus.error || watchdogStatus.missingCount > 0 ? '#DC2626' : '#059669'} />
             <div style={{ fontSize: '0.8rem', color: watchdogStatus.error || watchdogStatus.missingCount > 0 ? '#7F1D1D' : '#065F46', fontWeight: '700' }}>
               {watchdogStatus.error ? (
-                <span>Alerta de Buzón: {watchdogStatus.error}</span>
+                <span>Auditoría de Buzón: {watchdogStatus.error}</span>
               ) : watchdogStatus.missingCount > 0 ? (
                 <span>
-                  Alerta de Buzón: {watchdogStatus.missingCount} correo(s) en Hostinger aún pendientes de sincronizar
+                  Auditoría de Buzón: {watchdogStatus.missingCount} correo(s) en Hostinger aún pendientes de sincronizar
                   {Array.isArray(watchdogStatus.missingSamples) && watchdogStatus.missingSamples.length > 0
                     ? ` (${watchdogStatus.missingSamples.slice(0, 2).map((s: any) => s.subject).join(' · ')})`
                     : ''}
