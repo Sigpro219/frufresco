@@ -184,7 +184,8 @@ export default function AdminClientsPage() {
             // 5. Órdenes para ventas
             const { data: orderData } = await supabase
                 .from('orders')
-                .select('id, total, is_b2b');
+                .select('id, total, is_b2b')
+                .neq('status', 'cancelled');
             
             setClientsB2B(b2bData || []);
             setLeads(leadData || []);

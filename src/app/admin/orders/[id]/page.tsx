@@ -12,7 +12,8 @@ import {
     applyDeliveryDateChangeSpaceReset,
     shouldPromptDeliveryDateRatificationOnPrint,
 } from '@/lib/orders/deliveryDatePrintGuard';
-import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
+import { formatBogotaDate, addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
+import { extractOrderCancellationInfo } from '@/lib/orders/orderCancellation';
 import Link from 'next/link';
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { 
@@ -1287,7 +1288,7 @@ export default function OrderDetailPage() {
                                 </a>
                             )}
 
-                            {!isEditing && (
+                            {!isEditing && order.status !== 'cancelled' && (
                                 <button
                                     id="btn-order-overweight"
                                     onClick={() => setShowOverweightModal(true)}
@@ -1312,7 +1313,7 @@ export default function OrderDetailPage() {
                                 </button>
                             )}
 
-                            {!isEditing && (
+                            {!isEditing && order.status !== 'cancelled' && (
                                 <Link
                                     href={`/admin/orders/contingency-print?mode=remissions&orderIds=${order.id}${order?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
                                     target="_blank"
@@ -1411,11 +1412,45 @@ export default function OrderDetailPage() {
                                     <option value="para_compra">PARA COMPRA</option>
                                     <option value="shipped">EN TRANSPORTE</option>
                                     <option value="delivered">ENTREGADO</option>
-                                    <option value="cancelled" disabled={isOrderMonetarilyLocked(order)}>CANCELADO</option>
                                 </select>
                             )}
                         </div>
                     </div>
+
+                    {order.status === 'cancelled' && (() => {
+                        const cancelInfo = extractOrderCancellationInfo(order.logistics_data);
+                        return (
+                            <div style={{
+                                marginTop: '0.9rem',
+                                backgroundColor: '#FEF2F2',
+                                border: '1.5px solid #FCA5A5',
+                                borderRadius: '12px',
+                                padding: '10px 14px',
+                                display: 'flex',
+                                alignItems: 'flex-start',
+                                gap: '10px',
+                                color: '#991B1B'
+                            }}>
+                                <AlertTriangle size={18} color="#DC2626" style={{ flexShrink: 0, marginTop: '2px' }} />
+                                <div style={{ fontSize: '0.82rem', lineHeight: 1.4 }}>
+                                    <div style={{ fontWeight: '900' }}>
+                                        PEDIDO CANCELADO {cancelInfo ? `· ${cancelInfo.reason_label}` : ''}
+                                    </div>
+                                    {cancelInfo?.note && (
+                                        <div style={{ marginTop: '2px', fontWeight: '600', color: '#7F1D1D' }}>
+                                            Observación: {cancelInfo.note}
+                                        </div>
+                                    )}
+                                    {(cancelInfo?.cancelled_by_name || cancelInfo?.cancelled_at) && (
+                                        <div style={{ marginTop: '2px', fontSize: '0.72rem', color: '#B91C1C', fontWeight: '700' }}>
+                                            {cancelInfo.cancelled_by_name ? `Por: ${cancelInfo.cancelled_by_name}` : ''}
+                                            {cancelInfo.cancelled_at ? ` · ${formatBogotaDate(cancelInfo.cancelled_at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })()}
 
                     {/* KPI Strip inside Header Card */}
                     <div style={{

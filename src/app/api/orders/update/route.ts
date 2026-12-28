@@ -11,10 +11,17 @@ import {
   getLaunchCutoffSettingKey,
   isOrderLaunchedForEditGuard,
   isPendingReleaseStatus,
+  PENDING_RELEASE_STATUSES,
   PostLaunchAdjustmentEntry,
   resolveInitialOrderStatusForDeliveryDate,
   validateLaunchedOrderEditReason,
 } from '@/lib/orders/dispatchSnapshot';
+import {
+  canCancelOrder,
+  matchesOrderAdminTask,
+  matchesOrderPendingMail,
+  validateOrderCancellationInput,
+} from '@/lib/orders/orderCancellation';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { validatePrepaidOrderUpdate } from '@/lib/orders/prepaidLock';
 import {
@@ -53,6 +60,8 @@ export async function POST(req: Request) {
       itemsToUpsert = [], 
       auditLog,
       confirmLaunchedEdit = false,
+      confirmCancelOrder = false,
+      cancellation = null,
     } = body;
 
     if (!orderId) {
@@ -122,6 +131,255 @@ export async function POST(req: Request) {
         { success: false, code: prepaidCheck.code, error: prepaidCheck.error },
         { status: 409 }
       );
+    }
+
+    // 0.55. Rama dedicada pre-mutación para Cancelación Lógica Tipificada (Escenario 672)
+    const isCancelRequest =
+      typeof updates?.status === 'string' && updates.status.trim().toLowerCase() === 'cancelled';
+
+    if (isCancelRequest) {
+      const updateKeys = updates && typeof updates === 'object' ? Object.keys(updates) : [];
+      const hasConcurrentFieldOrItemMutation =
+        (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
+        (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0) ||
+        updateKeys.some((k) => k !== 'status');
+
+      if (hasConcurrentFieldOrItemMutation) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'CANCEL_CONCURRENT_MUTATION_FORBIDDEN',
+            error: 'No se pueden modificar ítems ni otros campos del pedido simultáneamente al cancelarlo.',
+          },
+          { status: 400 }
+        );
+      }
+
+      const cancelEligibility = canCancelOrder(previousOrder);
+      if ('error' in cancelEligibility) {
+        return NextResponse.json(
+          { success: false, code: cancelEligibility.code, error: cancelEligibility.error },
+          { status: 409 }
+        );
+      }
+
+      const cancelValidation = validateOrderCancellationInput({
+        reasonCode: cancellation?.reason_code,
+        note: cancellation?.note,
+        confirmed: confirmCancelOrder === true,
+      });
+      if ('error' in cancelValidation) {
+        return NextResponse.json(
+          { success: false, code: cancelValidation.code, error: cancelValidation.error },
+          { status: 400 }
+        );
+      }
+
+      const baseLogistics: Record<string, any> =
+        previousOrder?.logistics_data && typeof previousOrder.logistics_data === 'object'
+          ? { ...(previousOrder.logistics_data as Record<string, any>) }
+          : {};
+      delete baseLogistics.assigned_space_label;
+
+      const cancelledAtIso = new Date().toISOString();
+      const cancellationRecord = {
+        reason_code: cancelValidation.reasonCode,
+        reason_label: cancelValidation.reasonLabel,
+        short_label: cancelValidation.shortLabel,
+        note: cancelValidation.note,
+        cancelled_by_id: auth.userId,
+        cancelled_by_name: auth.actorName,
+        cancelled_at: cancelledAtIso,
+        previous_status: previousOrder?.status ?? null,
+      };
+      const nextLogistics: Record<string, any> = {
+        ...baseLogistics,
+        cancellation: cancellationRecord,
+      };
+
+      const { data: cancelledRows, error: cancelUpdateErr } = await supabaseAdmin
+        .from('orders')
+        .update({
+          status: 'cancelled',
+          warehouse_spaces: null,
+          logistics_data: nextLogistics,
+        })
+        .eq('id', orderId)
+        .in('status', [...PENDING_RELEASE_STATUSES])
+        .select('id');
+
+      if (cancelUpdateErr) {
+        console.error('[Order Update API] Error cancelando pedido:', cancelUpdateErr);
+        return NextResponse.json(
+          { success: false, error: `Error cancelando pedido: ${cancelUpdateErr.message}` },
+          { status: 500 }
+        );
+      }
+
+      if (!cancelledRows || cancelledRows.length === 0) {
+        return NextResponse.json(
+          {
+            success: false,
+            code: 'ORDER_STATUS_CONFLICT',
+            error: 'El pedido cambió de estado concurrentemente y ya no puede cancelarse.',
+          },
+          { status: 409 }
+        );
+      }
+
+      // Auditoría única
+      try {
+        await supabaseAdmin.from('order_audit_logs').insert([
+          {
+            order_id: orderId,
+            action: 'cancellation',
+            old_data: {
+              status: previousOrder?.status ?? null,
+              delivery_date: previousOrder?.delivery_date ?? null,
+              total: previousOrder?.total ?? null,
+            },
+            new_data: {
+              status: 'cancelled',
+              cancellation: cancellationRecord,
+            },
+          },
+        ]);
+      } catch (orderAuditErr) {
+        console.warn('[Order Update API] Advertencia en order_audit_logs al cancelar:', orderAuditErr);
+      }
+
+      try {
+        await insertAuditLogSafe(supabaseAdmin, {
+          action: 'CANCEL_ORDER',
+          module: 'ORDERS',
+          collaboratorId: auth.userId,
+          collaboratorName: auth.actorName,
+          details: {
+            order_id: orderId,
+            sequence_id: previousOrder?.sequence_id ?? null,
+            created_at: previousOrder?.created_at ?? null,
+            reason: cancelValidation.note
+              ? `${cancelValidation.reasonLabel} — ${cancelValidation.note}`
+              : cancelValidation.reasonLabel,
+            reason_code: cancelValidation.reasonCode,
+            reason_label: cancelValidation.reasonLabel,
+            note: cancelValidation.note,
+            previous_status: previousOrder?.status ?? null,
+          },
+        });
+      } catch (auditSafeErr) {
+        console.warn('[Order Update API] Advertencia en insertAuditLogSafe al cancelar:', auditSafeErr);
+      }
+
+      // Rebalancear bahías de bodega
+      try {
+        await rebalanceStagingSpacesForDates(supabaseAdmin, [previousOrder?.delivery_date]);
+      } catch (rebErr) {
+        console.warn('[Order Update API] Advertencia rebalanceando espacios tras cancelar:', rebErr);
+      }
+
+      // Reversar employee_sale si aplica
+      try {
+        if (previousOrder?.payment_method === 'payroll_deduction') {
+          await supabaseAdmin
+            .from('inventory_movements')
+            .delete()
+            .eq('reference_type', 'employee_sale')
+            .eq('reference_id', orderId);
+        }
+      } catch (empCancelErr) {
+        console.warn('[Order Update API] Advertencia reversando employee_sale tras cancelar:', empCancelErr);
+      }
+
+      // Cerrar tareas urgentes abiertas en admin_tasks (ej. Pedido B $0)
+      try {
+        let tasksRes: any = await supabaseAdmin
+          .from('admin_tasks')
+          .select('id, title, description, related_entity_id')
+          .neq('status', 'completed');
+
+        if (tasksRes.error && tasksRes.error.code === '42703') {
+          tasksRes = await supabaseAdmin
+            .from('admin_tasks')
+            .select('id, title, description')
+            .neq('status', 'completed');
+        }
+
+        if (!tasksRes.error && Array.isArray(tasksRes.data)) {
+          const matchingTaskIds = tasksRes.data
+            .filter((t: any) =>
+              matchesOrderAdminTask(t, { orderId, sequenceId: previousOrder?.sequence_id })
+            )
+            .map((t: any) => t.id)
+            .filter(Boolean);
+
+          if (matchingTaskIds.length > 0) {
+            await supabaseAdmin
+              .from('admin_tasks')
+              .update({ status: 'completed' })
+              .in('id', matchingTaskIds);
+          }
+        }
+      } catch (tasksErr) {
+        console.warn('[Order Update API] Advertencia cerrando admin_tasks al cancelar:', tasksErr);
+      }
+
+      // Marcar como 'ignored' únicamente los correos pendientes de ESTE pedido en public.mail
+      try {
+        const profileObj: any = Array.isArray(previousOrder?.profiles)
+          ? previousOrder.profiles[0] || {}
+          : previousOrder?.profiles || {};
+        const targetEmail = String(profileObj?.email || '').trim().toLowerCase();
+        if (targetEmail) {
+          const friendlyId = getFriendlyOrderId({
+            id: previousOrder?.id || orderId,
+            sequence_id: previousOrder?.sequence_id,
+            created_at: previousOrder?.created_at,
+          });
+          const { data: pendingMails, error: mailFetchErr } = await supabaseAdmin
+            .from('mail')
+            .select('id, subject, template')
+            .eq('to_email', targetEmail)
+            .eq('status', 'pending');
+
+          if (mailFetchErr) {
+            console.warn('[Order Update API] Error consultando cola mail al cancelar:', mailFetchErr);
+          } else if (Array.isArray(pendingMails) && pendingMails.length > 0) {
+            const matchingMailIds = pendingMails
+              .filter((row: any) =>
+                matchesOrderPendingMail(row, {
+                  sequenceId: previousOrder?.sequence_id,
+                  friendlyId,
+                })
+              )
+              .map((row: any) => row.id)
+              .filter(Boolean);
+
+            if (matchingMailIds.length > 0) {
+              const { error: mailUpdErr } = await supabaseAdmin
+                .from('mail')
+                .update({
+                  status: 'ignored',
+                  error_message: 'Pedido cancelado antes de envío',
+                })
+                .in('id', matchingMailIds);
+              if (mailUpdErr) {
+                console.warn('[Order Update API] Error marcando mail como ignored al cancelar:', mailUpdErr);
+              }
+            }
+          }
+        }
+      } catch (mailCancelErr) {
+        console.warn('[Order Update API] Advertencia cancelando correos pendientes en mail:', mailCancelErr);
+      }
+
+      return NextResponse.json({
+        success: true,
+        orderId,
+        status: 'cancelled',
+        logistics_data: nextLogistics,
+        cancellation: cancellationRecord,
+      });
     }
 
     // 0.6. Candado Transaccional de Fecha de Entrega (Escenario 587 — antes de mutar order_items)

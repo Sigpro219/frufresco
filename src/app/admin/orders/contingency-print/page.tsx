@@ -718,6 +718,7 @@ function ContingencyPrintContent() {
                             query = query.in('id', ids);
                         }
                     }
+                    query = query.neq('status', 'cancelled');
                 } else if (selectedDate) {
                     const OPERATIONAL_STATUSES = ['pending_approval', 'pending', 'recibido', 'para_compra', 'approved', 'picking', 'shipped', 'delivered', 'completed'];
                     query = query.eq('delivery_date', selectedDate).in('status', OPERATIONAL_STATUSES);

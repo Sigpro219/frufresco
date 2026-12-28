@@ -475,6 +475,7 @@ function CreateOrderContent() {
                     .from('orders')
                     .select('id')
                     .eq('profile_id', activeCustomerId)
+                    .neq('status', 'cancelled')
                     .order('created_at', { ascending: false })
                     .limit(50);
                 
@@ -526,6 +527,7 @@ function CreateOrderContent() {
                     .from('orders')
                     .select('id, sequence_id, created_at, delivery_date, total, status, admin_notes, order_items(id, product_id, quantity, unit, unit_price, nickname, variant_label, products(id, name, unit_of_measure, weight_kg))')
                     .eq('profile_id', activeCustomerId)
+                    .neq('status', 'cancelled')
                     .order('created_at', { ascending: false })
                     .limit(20);
                 if (!error && data && isMounted) {

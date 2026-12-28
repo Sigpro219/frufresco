@@ -9,7 +9,7 @@ import { detectDuplicateOrders, DuplicateCollision, findSameDayProductCollisions
 import { THEME, formatNumber, formatMoney } from '@/lib/adminTheme';
 import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
-import { ShieldAlert, Loader2, Link2 } from 'lucide-react';
+import { ShieldAlert, Loader2, Link2, XCircle } from 'lucide-react';
 import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
 import EmailDraftsModule from '@/components/EmailDraftsModule';
 import EmailOutboxModule from '@/components/EmailOutboxModule';
@@ -25,7 +25,13 @@ import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeli
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import { ensureUniversalStagingSpaces, formatSpaceLabel } from '@/lib/stagingSpaceAllocator';
 import { evaluateInventoryGateStatus, isPartialClosingNote, type InventoryGateStatus } from '@/lib/inventory/resolveInitialInventory';
-import { extractDispatchSnapshot, getLaunchCutoffSettingKey, isOrderLaunchedForEditGuard, OperationalLaunchCutoff, validateLaunchedOrderEditReason } from '@/lib/orders/dispatchSnapshot';
+import { extractDispatchSnapshot, getLaunchCutoffSettingKey, isOrderLaunchedForEditGuard, isPendingReleaseStatus, OperationalLaunchCutoff, validateLaunchedOrderEditReason } from '@/lib/orders/dispatchSnapshot';
+import {
+    ORDER_CANCELLATION_REASONS,
+    canCancelOrder,
+    extractOrderCancellationInfo,
+    validateOrderCancellationInput,
+} from '@/lib/orders/orderCancellation';
 import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
 import DeliveryDatePrintGuardModal, { type DeliveryDatePrintGuardOrder } from '@/components/orders/DeliveryDatePrintGuardModal';
@@ -614,6 +620,17 @@ function OrderLoadingContent() {
     const [editMode, setEditMode] = useState(false);
     const [selectedOrderLaunchCutoffIso, setSelectedOrderLaunchCutoffIso] = useState<string | null>(null);
     const [updateLoading, setUpdateLoading] = useState(false);
+
+    // Estado aislado para pedidos cancelados (Escenario 672 — cero contaminación de KPIs/Realtime)
+    const [cancelledOrders, setCancelledOrders] = useState<any[]>([]);
+    const [loadingCancelled, setLoadingCancelled] = useState(false);
+    const [cancelledRefreshTick, setCancelledRefreshTick] = useState(0);
+    const [showCancelOrderModal, setShowCancelOrderModal] = useState(false);
+    const [cancelReasonCode, setCancelReasonCode] = useState<string>('');
+    const [cancelNote, setCancelNote] = useState<string>('');
+    const [cancelConfirmedCheck, setCancelConfirmedCheck] = useState<boolean>(false);
+    const [isCancellingOrder, setIsCancellingOrder] = useState<boolean>(false);
+    const [cancelOrderError, setCancelOrderError] = useState<string | null>(null);
 
     useEffect(() => {
         let active = true;
@@ -2245,6 +2262,86 @@ useEffect(() => {
         };
     }, [selectedDate, refreshTrigger, fetchDateCounts, refreshInventoryClosingAndGate]);
 
+    // Consulta aislada para filtro Estado = Cancelado (Escenario 672 — sin contaminar KPIs ni Realtime)
+    useEffect(() => {
+        if (filterStatus !== 'cancelled') {
+            setCancelledOrders([]);
+            setLoadingCancelled(false);
+            return;
+        }
+        let active = true;
+        setLoadingCancelled(true);
+        (async () => {
+            try {
+                let query = supabase
+                    .from('orders')
+                    .select('*, billing_invoices!orders_invoice_id_fkey(invoice_number, status), profiles:profiles(id, created_at, role, contact_phone, latitude, longitude, company_name, contact_name, nit, email, address, pricing_model_id, parent_id, payment_days, logistics_data, delivery_restrictions, document_type, remission_with_prices, print_invoice), order_items(id, product_id, quantity, unit, unit_price, nickname, products(id, name, sku, weight_kg, unit_of_measure, accounting_id, category, purchase_sublist, inventory_group, requires_label))')
+                    .eq('status', 'cancelled');
+
+                if (selectedDate === 'history15') {
+                    const endStr = getBogotaDateString();
+                    const startStr = addBogotaDays(endStr, -15);
+                    query = query.gte('delivery_date', startStr).lte('delivery_date', endStr).limit(100);
+                } else if (selectedDate && selectedDate !== 'all') {
+                    query = query.eq('delivery_date', selectedDate);
+                } else {
+                    query = query.limit(50);
+                }
+
+                const { data, error } = await query.order('created_at', { ascending: false });
+                if (error) {
+                    console.error('Error fetching cancelled orders:', error);
+                    return;
+                }
+                if (!active) return;
+
+                const normalized = (data || []).map((order: any) => {
+                    const isB2B = order.type?.startsWith('b2b') || order.profiles?.role === 'b2b_client';
+                    const customerName = order.profiles
+                        ? (isB2B
+                            ? (order.profiles.company_name || order.profiles.contact_name || order.customer_name || 'Cliente B2B')
+                            : (order.profiles.contact_name || order.profiles.company_name || order.customer_name || 'Cliente B2C'))
+                        : (order.customer_name || 'Cliente Desconocido');
+                    const items = order.order_items || [];
+                    const totalWeight = items.reduce((sum: number, item: any) => {
+                        return sum + computeLineWeightKg({
+                            quantity: item.quantity,
+                            billingUnit: item.unit,
+                            productUnitOfMeasure: item.products?.unit_of_measure,
+                            productWeightKg: item.products?.weight_kg
+                        });
+                    }, 0) || order.total_weight_kg || 0;
+                    const phone = order.profiles?.contact_phone || order.customer_phone || 'Sin Teléfono';
+                    const nit = order.profiles?.nit || null;
+                    const originSource = (isB2B && (order.origin_source === 'web_b2c' || !order.origin_source))
+                        ? 'web_b2b'
+                        : order.origin_source;
+                    const addressToUse = order.shipping_address || order.profiles?.address || 'Dirección Registrada';
+
+                    return {
+                        ...order,
+                        customer_name: customerName,
+                        customer_phone: phone,
+                        customer_nit: nit,
+                        shipping_address: addressToUse,
+                        total_weight_kg: totalWeight,
+                        item_count: items.length,
+                        origin_source: originSource,
+                        isComplete: true,
+                    };
+                });
+                setCancelledOrders(normalized);
+            } catch (err) {
+                console.error('Exception fetching cancelled orders:', err);
+            } finally {
+                if (active) setLoadingCancelled(false);
+            }
+        })();
+        return () => {
+            active = false;
+        };
+    }, [filterStatus, selectedDate, cancelledRefreshTick]);
+
     // Buscador Global en Vivo (todas las fechas y todos los estados) aislado de `orders` y KPIs (Escenario 473)
     useEffect(() => {
         const raw = searchTerm.trim();
@@ -2361,16 +2458,17 @@ useEffect(() => {
     }, [duplicatesMap]);
 
     const filteredOrders = useMemo(() => {
+        const baseList = filterStatus === 'cancelled' ? cancelledOrders : orders;
         const sourceOrders = globalSearchOrders !== null
             ? (() => {
                 const merged = new Map<string, any>();
-                orders.forEach(o => merged.set(o.id, o));
+                baseList.forEach(o => merged.set(o.id, o));
                 globalSearchOrders.forEach(o => {
                     if (!merged.has(o.id)) merged.set(o.id, o);
                 });
                 return Array.from(merged.values());
             })()
-            : orders;
+            : baseList;
         const filtered = sourceOrders.filter(order => {
             const hasGPS = (order.latitude && order.longitude) || (order.profiles?.latitude && order.profiles?.longitude);
             const isB2B = order.type?.startsWith('b2b') || order.profiles?.role === 'b2b_client';
@@ -3644,80 +3742,85 @@ useEffect(() => {
         }
     };
 
-    const handleDeleteOrder = async () => {
+    const openCancelOrderModal = () => {
         if (!selectedOrder) return;
-        if (isOrderMonetarilyLocked(selectedOrder)) {
-            alert('Pedido prepagado bloqueado: no se puede eliminar un pedido ya pagado. Gestiona la anulación mediante PQR / Nota Crédito / Reembolso.');
+        const eligibility = canCancelOrder(selectedOrder);
+        if ('error' in eligibility) {
+            alert(eligibility.error);
+            return;
+        }
+        setCancelReasonCode('');
+        setCancelNote('');
+        setCancelConfirmedCheck(false);
+        setCancelOrderError(null);
+        setShowCancelOrderModal(true);
+    };
+
+    const handleConfirmCancelOrder = async () => {
+        if (!selectedOrder) return;
+        const eligibility = canCancelOrder(selectedOrder);
+        if ('error' in eligibility) {
+            setCancelOrderError(eligibility.error);
             return;
         }
 
-        const friendlyId = getFriendlyOrderId(selectedOrder);
-        const confirmDelete = window.confirm(
-            `¿Estás seguro de que deseas ELIMINAR COMPLETAMENTE el pedido ${friendlyId}?\n\n` +
-            `Cliente: ${selectedOrder.customer_name}\n` +
-            `Total: ${formatMoney(selectedOrder.total)}\n\n` +
-            `Esta acción es permanente, borrará los productos vinculados y liberará el pedido de la mesa de despacho.`
-        );
+        const validation = validateOrderCancellationInput({
+            reasonCode: cancelReasonCode,
+            note: cancelNote,
+            confirmed: cancelConfirmedCheck,
+        });
+        if ('error' in validation) {
+            setCancelOrderError(validation.error);
+            return;
+        }
 
-        if (!confirmDelete) return;
-
-        setUpdateLoading(true);
+        setIsCancellingOrder(true);
+        setCancelOrderError(null);
         try {
-            const nowTimeStr = new Date().toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit', hour12: false });
-            const userTag = profile?.contact_name || (profile as any)?.email || 'Mesa de Control';
-            const deleteReason = `Eliminación completa del pedido por ${userTag} a las ${nowTimeStr}`;
-
-            // 1. Registro de auditoría
-            try {
-                await supabase.from('order_audit_logs').insert([{
-                    order_id: selectedOrder.id,
-                    changed_by: currentUser?.id || null,
-                    change_type: 'deletion',
-                    reason: deleteReason,
-                    old_data: {
-                        id: selectedOrder.id,
-                        sequence_id: selectedOrder.sequence_id,
-                        customer_name: selectedOrder.customer_name,
-                        total: selectedOrder.total,
-                        delivery_date: selectedOrder.delivery_date,
-                        status: selectedOrder.status
-                    }
-                }]);
-            } catch (auditErr) {
-                console.warn('No se pudo registrar log de eliminación:', auditErr);
-            }
-
-            // 2. Llamada segura al backend para eliminación atómica (sin bloqueo RLS de cliente)
-            const { data: { session: delSession } } = await supabase.auth.getSession();
-            const response = await fetch('/api/orders/delete', {
+            const { data: { session } } = await supabase.auth.getSession();
+            const res = await fetch('/api/orders/update', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
-                    ...(delSession?.access_token ? { Authorization: `Bearer ${delSession.access_token}` } : {})
+                    ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
                 },
                 body: JSON.stringify({
                     orderId: selectedOrder.id,
-                    reason: deleteReason,
-                    deletedBy: currentUser?.id || null,
-                    friendlyId
-                })
+                    updates: { status: 'cancelled' },
+                    confirmCancelOrder: true,
+                    cancellation: {
+                        reason_code: validation.reasonCode,
+                        note: validation.note || undefined,
+                    },
+                }),
             });
 
-            const result = await response.json();
-            if (!response.ok || !result.success) {
-                throw new Error(result.error || 'Error al eliminar el pedido en el servidor');
+            const result = await res.json().catch(() => null);
+            if (!res.ok || !result?.success) {
+                throw new Error(result?.error || `Error ${res.status} al cancelar el pedido`);
             }
 
-            // 3. Actualizar estado local y cerrar modal
-            setOrders(prev => prev.filter(o => o.id !== selectedOrder.id));
+            const cancelledId = selectedOrder.id;
+            const friendlyId = getFriendlyOrderId(selectedOrder);
+
+            setOrders(prev => prev.filter(o => o.id !== cancelledId));
+            setSelectedOrders(prev => {
+                if (!prev.has(cancelledId)) return prev;
+                const next = new Set(prev);
+                next.delete(cancelledId);
+                return next;
+            });
+            setCancelledRefreshTick(t => t + 1);
+            fetchDateCounts();
+            setShowCancelOrderModal(false);
             setSelectedOrder(null);
             setEditMode(false);
-            alert(`Pedido ${friendlyId} eliminado completamente.`);
+            alert(`Pedido #${friendlyId} cancelado (${validation.reasonLabel}).`);
         } catch (err: any) {
-            console.error('Error eliminando pedido:', err);
-            alert(`Error al eliminar el pedido: ${err.message || 'Error desconocido'}`);
+            console.error('Error cancelando pedido:', err);
+            setCancelOrderError(err?.message || 'Error desconocido al cancelar el pedido.');
         } finally {
-            setUpdateLoading(false);
+            setIsCancellingOrder(false);
         }
     };
 
@@ -3914,20 +4017,24 @@ useEffect(() => {
         setUpdateLoading(true);
         try {
             const targetIds = Array.from(selectedOrders);
-            const { data: updatedRows, error } = await supabase
+            let updateQuery = supabase
                 .from('orders')
-                .update({ status: targetStatus }) 
-                .in('id', targetIds)
-                .select('id');
+                .update({ status: targetStatus })
+                .in('id', targetIds);
+            if (targetStatus === 'para_compra') {
+                updateQuery = updateQuery.in('status', ['pending_approval', 'pending', 'recibido']);
+            }
+            const { data: updatedRows, error } = await updateQuery.select('id');
 
             if (error) throw error;
-            const updatedCount = Array.isArray(updatedRows) ? updatedRows.length : 0;
+            const updatedIds = Array.isArray(updatedRows) ? updatedRows.map((r: any) => r.id).filter(Boolean) : [];
+            const updatedCount = updatedIds.length;
             if (targetStatus === 'para_compra' && updatedCount === 0) {
                 alert('No se actualizó ningún pedido en base de datos. Verifica los permisos o el estado actual.');
                 return null;
             }
 
-            if (targetStatus === 'para_compra' && targetIds.length > 0) {
+            if (targetStatus === 'para_compra' && updatedIds.length > 0) {
                 const { data: { session: freezeSession } } = await supabase.auth.getSession();
                 const freezeRes = await fetch('/api/orders/launch-freeze', {
                     method: 'POST',
@@ -3936,7 +4043,7 @@ useEffect(() => {
                         ...(freezeSession?.access_token ? { Authorization: `Bearer ${freezeSession.access_token}` } : {})
                     },
                     body: JSON.stringify({
-                        orderIds: targetIds,
+                        orderIds: updatedIds,
                         deliveryDate: /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : undefined,
                         reason: 'launch_operation'
                     })
@@ -4033,7 +4140,7 @@ useEffect(() => {
     const totalOrders = orders.length;
     const totalSales = orders.reduce((sum, o) => sum + (o.total || 0), 0);
     const totalWeightTons = (orders.reduce((sum, o) => sum + (o.total_weight_kg || 0), 0) / 1000);
-    const pendingProcessCount = orders.filter(o => ['pending_approval', 'pending'].includes(o.status)).length;
+    const pendingProcessCount = orders.filter(o => isPendingReleaseStatus(o.status)).length;
     const incompleteCount = orders.filter(o => !o.isComplete).length;
     const zeroPriceAlertCount = orders.filter(isZeroPriceAlert).length;
     const realAlertsCount = new Set(
@@ -5386,7 +5493,7 @@ useEffect(() => {
 
 
                 {/* Loading */}
-                {loading && (
+                {(loading || (filterStatus === 'cancelled' && loadingCancelled)) && (
                     <div style={{ textAlign: 'center', padding: '3rem', backgroundColor: 'white', borderRadius: '12px' }}>
                         <div style={{ color: THEME.colors.primary, marginBottom: '1rem', display: 'flex', justifyContent: 'center' }}><RefreshCw size={48} strokeWidth={1.5} className="animate-spin" /></div>
                         <div style={{ color: '#64748B' }}>Cargando pedidos...</div>
@@ -5394,7 +5501,7 @@ useEffect(() => {
                 )}
 
                 {/* Empty */}
-                {!loading && filteredOrders.length === 0 && (
+                {!loading && !(filterStatus === 'cancelled' && loadingCancelled) && filteredOrders.length === 0 && (
                     <div style={{ textAlign: 'center', padding: '3.5rem 2rem', backgroundColor: 'white', borderRadius: '16px', border: '1px solid #E2E8F0', boxShadow: '0 4px 12px rgba(0,0,0,0.02)', margin: '1rem 0' }}>
                         <div style={{ color: '#94A3B8', marginBottom: '1rem', display: 'flex', justifyContent: 'center' }}>
                             <PackageOpen size={54} strokeWidth={1.2} />
@@ -5494,7 +5601,7 @@ useEffect(() => {
                 )}
 
                 {/* List View (Conditional) */}
-                {!loading && filteredOrders.length > 0 && (
+                {!loading && !(filterStatus === 'cancelled' && loadingCancelled) && filteredOrders.length > 0 && (
                     <>
                         {viewMode === 'table' ? (
                             <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, overflow: 'visible', boxShadow: THEME.shadow.sm, border: `1px solid ${THEME.colors.border}` }}>
@@ -6011,15 +6118,36 @@ useEffect(() => {
                                                                     <div style={{ fontWeight: '900', color: rep.isReplacement ? '#047857' : isSingleSkuGift ? '#7C3AED' : '#059669', fontSize: '0.94rem', fontVariantNumeric: 'tabular-nums', fontFamily: 'var(--font-outfit), sans-serif' }}>
                                                                         {rep.isReplacement ? '$0 COP' : formatMoney(order.total)}
                                                                     </div>
-                                                                    <div style={{ marginTop: '4px', display: 'flex', justifyContent: 'flex-end' }}>
+                                                                    <div style={{ marginTop: '4px', display: 'flex', justifyContent: 'flex-end', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
                                                                         <div style={{
                                                                             padding: '2px 8px', borderRadius: '5px', fontSize: '0.65rem', fontWeight: '900',
-                                                                            backgroundColor: order.status === 'pending_approval' ? '#FEF3C7' : order.status === 'approved' ? '#DCFCE7' : order.status === 'delivered' ? '#ECFDF5' : '#F3F4F6',
-                                                                            color: order.status === 'pending_approval' ? '#92400E' : order.status === 'approved' ? '#15803D' : order.status === 'delivered' ? '#059669' : '#4B5563',
+                                                                            backgroundColor: order.status === 'cancelled' ? '#FEF2F2' : order.status === 'pending_approval' ? '#FEF3C7' : order.status === 'approved' ? '#DCFCE7' : order.status === 'delivered' ? '#ECFDF5' : '#F3F4F6',
+                                                                            color: order.status === 'cancelled' ? '#991B1B' : order.status === 'pending_approval' ? '#92400E' : order.status === 'approved' ? '#15803D' : order.status === 'delivered' ? '#059669' : '#4B5563',
+                                                                            border: order.status === 'cancelled' ? '1px solid #FCA5A5' : 'none',
                                                                             display: 'inline-block'
                                                                         }}>
                                                                             {getStatusLabel(order.status)}
                                                                         </div>
+                                                                        {order.status === 'cancelled' && (() => {
+                                                                            const cInfo = extractOrderCancellationInfo(order.logistics_data);
+                                                                            if (!cInfo) return null;
+                                                                            return (
+                                                                                <span
+                                                                                    title={cInfo.note ? `${cInfo.reason_label}: ${cInfo.note}` : cInfo.reason_label}
+                                                                                    style={{
+                                                                                        fontSize: '0.60rem',
+                                                                                        fontWeight: '800',
+                                                                                        color: '#B91C1C',
+                                                                                        maxWidth: '175px',
+                                                                                        overflow: 'hidden',
+                                                                                        textOverflow: 'ellipsis',
+                                                                                        whiteSpace: 'nowrap',
+                                                                                    }}
+                                                                                >
+                                                                                    {cInfo.short_label || cInfo.reason_label}
+                                                                                </span>
+                                                                            );
+                                                                        })()}
                                                                     </div>
                                                                 </div>
                                                             );
@@ -6038,7 +6166,7 @@ useEffect(() => {
                                                             />
                                                         ) : (
                                                             <div 
-                                                                title="Pedido bloqueado: ya se encuentra en el flujo de Compras / Logística" 
+                                                                title={order.status === 'cancelled' ? 'Pedido cancelado (solo lectura)' : 'Pedido bloqueado: ya se encuentra en el flujo de Compras / Logística'} 
                                                                 style={{ 
                                                                     display: 'inline-flex', 
                                                                     alignItems: 'center', 
@@ -7054,15 +7182,18 @@ useEffect(() => {
                                             fontSize: '0.72rem',
                                             fontWeight: '800',
                                             backgroundColor: 
+                                                selectedOrder.status === 'cancelled' ? '#FEF2F2' :
                                                 selectedOrder.status === 'pending_approval' ? '#FEF3C7' : 
                                                 selectedOrder.status === 'approved' ? '#D1FAE5' :
                                                 selectedOrder.status === 'picking' ? '#FEF08A' :
                                                 selectedOrder.status === 'shipped' ? '#DBEAFE' : '#F1F5F9',
                                             color: 
+                                                selectedOrder.status === 'cancelled' ? '#991B1B' :
                                                 selectedOrder.status === 'pending_approval' ? '#92400E' : 
                                                 selectedOrder.status === 'approved' ? '#065F46' :
                                                 selectedOrder.status === 'picking' ? '#854D0E' :
-                                                selectedOrder.status === 'shipped' ? '#1E40AF' : '#475569'
+                                                selectedOrder.status === 'shipped' ? '#1E40AF' : '#475569',
+                                            border: selectedOrder.status === 'cancelled' ? '1px solid #FCA5A5' : 'none'
                                         }}>
                                             {getStatusLabel(selectedOrder.status)}
                                         </span>
@@ -7238,89 +7369,66 @@ useEffect(() => {
 
                                     {/* Right Actions & Close */}
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                                        <a
-                                            href={`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}${selectedOrder?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
-                                            target="_blank"
-                                            rel="noreferrer"
-                                            onClick={(e) => {
-                                                if (
-                                                    shouldPromptDeliveryDateRatificationOnPrint(
-                                                        selectedOrder?.delivery_date,
-                                                        undefined,
-                                                        selectedOrder
-                                                    )
-                                                ) {
-                                                    e.preventDefault();
-                                                    handlePrintSingleRemission(selectedOrder);
-                                                }
-                                            }}
-                                            style={{
-                                                backgroundColor: '#F0FDF4',
-                                                color: '#166534',
-                                                border: '1px solid #BBF7D0',
-                                                padding: '5px 10px',
-                                                borderRadius: '8px',
-                                                fontSize: '0.78rem',
-                                                fontWeight: '800',
-                                                textDecoration: 'none',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '4px',
-                                                boxShadow: '0 1px 2px rgba(16, 185, 129, 0.1)',
-                                                cursor: 'pointer'
-                                            }}
-                                            title="Abrir e imprimir el juego de Remisión Duplex (Cliente + Contabilidad) con QR de PQR para este pedido"
-                                        >
-                                            <Printer size={13} strokeWidth={2.2} style={{ color: '#059669' }} />
-                                            <span>Imprimir Remisión</span>
-                                        </a>
+                                        {selectedOrder.status !== 'cancelled' && (
+                                            <a
+                                                href={`/admin/orders/contingency-print?mode=remissions&orderIds=${selectedOrder.id}${selectedOrder?.logistics_data?.requires_remission_reprint ? '&useLiveNet=1' : ''}`}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                onClick={(e) => {
+                                                    if (
+                                                        shouldPromptDeliveryDateRatificationOnPrint(
+                                                            selectedOrder?.delivery_date,
+                                                            undefined,
+                                                            selectedOrder
+                                                        )
+                                                    ) {
+                                                        e.preventDefault();
+                                                        handlePrintSingleRemission(selectedOrder);
+                                                    }
+                                                }}
+                                                style={{
+                                                    backgroundColor: '#F0FDF4',
+                                                    color: '#166534',
+                                                    border: '1px solid #BBF7D0',
+                                                    padding: '5px 10px',
+                                                    borderRadius: '8px',
+                                                    fontSize: '0.78rem',
+                                                    fontWeight: '800',
+                                                    textDecoration: 'none',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '4px',
+                                                    boxShadow: '0 1px 2px rgba(16, 185, 129, 0.1)',
+                                                    cursor: 'pointer'
+                                                }}
+                                                title="Abrir e imprimir el juego de Remisión Duplex (Cliente + Contabilidad) con QR de PQR para este pedido"
+                                            >
+                                                <Printer size={13} strokeWidth={2.2} style={{ color: '#059669' }} />
+                                                <span>Imprimir Remisión</span>
+                                            </a>
+                                        )}
                                         {isOrderLocked() ? (
                                             <div style={{
                                                 display: 'inline-flex',
                                                 alignItems: 'center',
                                                 gap: '4px',
-                                                backgroundColor: '#F1F5F9',
-                                                color: '#64748B',
+                                                backgroundColor: selectedOrder.status === 'cancelled' ? '#FEF2F2' : '#F1F5F9',
+                                                color: selectedOrder.status === 'cancelled' ? '#991B1B' : '#64748B',
                                                 padding: '4px 10px',
                                                 borderRadius: '8px',
                                                 fontSize: '0.78rem',
                                                 fontWeight: '700',
-                                                border: '1px solid #CBD5E1'
+                                                border: selectedOrder.status === 'cancelled' ? '1px solid #FCA5A5' : '1px solid #CBD5E1'
                                             }}>
-                                                <Lock size={12} style={{ color: '#EF4444' }} /> Edición Cerrada
+                                                <Lock size={12} style={{ color: '#EF4444' }} /> {selectedOrder.status === 'cancelled' ? 'Cancelado' : 'Edición Cerrada'}
                                             </div>
                                         ) : !editMode ? (
-                                            <button 
-                                                onClick={() => {
-                                                    const proc = getOrderProcurementReferences(selectedOrder);
-                                                    setEditPurchaseOrder(proc.purchaseOrderNumber || '');
-                                                    setEditSolped(proc.solpedNumber || '');
-                                                    setEditMode(true);
-                                                }}
-                                                style={{
-                                                    backgroundColor: '#0891B2',
-                                                    color: 'white',
-                                                    border: 'none',
-                                                    padding: '5px 12px',
-                                                    borderRadius: '8px',
-                                                    fontSize: '0.8rem',
-                                                    fontWeight: '700',
-                                                    cursor: 'pointer',
-                                                    boxShadow: '0 2px 4px -1px rgba(8, 145, 178, 0.4)',
-                                                    display: 'inline-flex',
-                                                    alignItems: 'center',
-                                                    gap: '4px'
-                                                }}
-                                            >
-                                                <Edit2 size={11} strokeWidth={2} /> Modificar
-                                            </button>
-                                        ) : (
                                             <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                                                {!isOrderMonetarilyLocked(selectedOrder) && (
-                                                    <button 
+                                                {canCancelOrder(selectedOrder).allowed && (
+                                                    <button
                                                         type="button"
-                                                        onClick={handleDeleteOrder}
-                                                        disabled={updateLoading}
+                                                        onClick={openCancelOrderModal}
+                                                        disabled={isCancellingOrder}
                                                         style={{
                                                             backgroundColor: '#FEF2F2',
                                                             color: '#DC2626',
@@ -7329,8 +7437,7 @@ useEffect(() => {
                                                             borderRadius: '8px',
                                                             fontSize: '0.78rem',
                                                             fontWeight: '800',
-                                                            cursor: updateLoading ? 'not-allowed' : 'pointer',
-                                                            opacity: updateLoading ? 0.7 : 1,
+                                                            cursor: isCancellingOrder ? 'not-allowed' : 'pointer',
                                                             display: 'inline-flex',
                                                             alignItems: 'center',
                                                             gap: '4px',
@@ -7338,12 +7445,39 @@ useEffect(() => {
                                                         }}
                                                         onMouseEnter={(e) => { e.currentTarget.style.backgroundColor = '#FEE2E2'; }}
                                                         onMouseLeave={(e) => { e.currentTarget.style.backgroundColor = '#FEF2F2'; }}
-                                                        title="Eliminar completamente este pedido y sus ítems vinculados"
+                                                        title="Cancelar pedido (requiere tipificación obligatoria y doble confirmación)"
                                                     >
-                                                        <Trash2 size={13} strokeWidth={2} />
-                                                        <span>Eliminar</span>
+                                                        <XCircle size={13} strokeWidth={2.2} />
+                                                        <span>Cancelar Pedido</span>
                                                     </button>
                                                 )}
+                                                <button 
+                                                    onClick={() => {
+                                                        const proc = getOrderProcurementReferences(selectedOrder);
+                                                        setEditPurchaseOrder(proc.purchaseOrderNumber || '');
+                                                        setEditSolped(proc.solpedNumber || '');
+                                                        setEditMode(true);
+                                                    }}
+                                                    style={{
+                                                        backgroundColor: '#0891B2',
+                                                        color: 'white',
+                                                        border: 'none',
+                                                        padding: '5px 12px',
+                                                        borderRadius: '8px',
+                                                        fontSize: '0.8rem',
+                                                        fontWeight: '700',
+                                                        cursor: 'pointer',
+                                                        boxShadow: '0 2px 4px -1px rgba(8, 145, 178, 0.4)',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '4px'
+                                                    }}
+                                                >
+                                                    <Edit2 size={11} strokeWidth={2} /> Modificar
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
                                                 <button 
                                                     onClick={handleUpdateOrder}
                                                     disabled={updateLoading}
@@ -7388,6 +7522,29 @@ useEffect(() => {
                                         </button>
                                     </div>
                                 </div>
+
+                                {selectedOrder.status === 'cancelled' && (() => {
+                                    const cancelInfo = extractOrderCancellationInfo(selectedOrder.logistics_data);
+                                    return (
+                                        <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #FCA5A5', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.76rem', fontWeight: '700', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                                            <XCircle size={15} style={{ color: '#DC2626', flexShrink: 0, marginTop: '2px' }} />
+                                            <div>
+                                                <div style={{ fontWeight: '900' }}>
+                                                    PEDIDO CANCELADO {cancelInfo ? `· ${cancelInfo.reason_label}` : ''}
+                                                </div>
+                                                {cancelInfo?.note && (
+                                                    <div style={{ color: '#7F1D1D', marginTop: '2px' }}>Observación: {cancelInfo.note}</div>
+                                                )}
+                                                {(cancelInfo?.cancelled_by_name || cancelInfo?.cancelled_at) && (
+                                                    <div style={{ color: '#B91C1C', fontSize: '0.70rem', marginTop: '2px' }}>
+                                                        {cancelInfo.cancelled_by_name ? `Por: ${cancelInfo.cancelled_by_name}` : ''}
+                                                        {cancelInfo.cancelled_at ? ` · ${formatBogotaDate(cancelInfo.cancelled_at, { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })}` : ''}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
 
                                 {selectedOrder.billing_cut_id && (
                                     <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '6px 12px', borderRadius: '8px', fontSize: '0.74rem', fontWeight: '800', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -8410,10 +8567,10 @@ useEffect(() => {
                                                             <tr key={cItem.id || cIdx} style={{ borderBottom: '1px dashed #FECACA', color: '#991B1B' }}>
                                                                 <td style={{ padding: '6px' }}>
                                                                     <div style={{ fontWeight: '700', textDecoration: 'line-through', color: '#991B1B' }}>
-                                                                        {cItem.product_name}
+                                                                        {cItem.product_name || cItem.name || cItem.products?.name || 'Producto'}
                                                                     </div>
                                                                     <div style={{ fontSize: '0.68rem', color: '#B91C1C' }}>
-                                                                        SKU: {cItem.products?.accounting_id || 'N/A'} {cItem.variant_label ? `· ${cItem.variant_label}` : ''}
+                                                                        #{cItem.products?.accounting_id || 'S/N'} {cItem.variant_label ? `· ${cItem.variant_label}` : ''}
                                                                     </div>
                                                                 </td>
                                                                 <td style={{ padding: '6px', textAlign: 'center', fontWeight: '600' }}>
@@ -8427,17 +8584,17 @@ useEffect(() => {
                                                                 </td>
                                                                 <td style={{ padding: '6px' }}>
                                                                     <div style={{ fontSize: '0.72rem', fontWeight: '700', color: '#7F1D1D' }}>
-                                                                        {cItem.cancellation_reason || 'Sin motivo especificado'}
+                                                                        {cItem.cancellation_reason || cItem.reason || 'Sin motivo especificado'}
                                                                     </div>
                                                                     <div style={{ fontSize: '0.66rem', color: '#B91C1C', marginTop: '1px' }}>
-                                                                        {cItem.cancelled_by ? `Por: ${cItem.cancelled_by}` : ''} {cItem.cancelled_at ? `· ${formatBogotaDate(cItem.cancelled_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
+                                                                        {(cItem.cancelled_by || cItem.cancelled_by_name) ? `Por: ${cItem.cancelled_by || cItem.cancelled_by_name}` : ''} {cItem.cancelled_at ? `· ${formatBogotaDate(cItem.cancelled_at, { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}` : ''}
                                                                     </div>
                                                                 </td>
                                                                 {editMode && (
                                                                     <td style={{ padding: '6px', textAlign: 'center' }}>
                                                                         <button
                                                                             type="button"
-                                                                            onClick={() => restoreCancelledItem(cItem)}
+                                                                            onClick={() => restoreCancelledItem(cIdx)}
                                                                             style={{
                                                                                 backgroundColor: '#ECFDF5',
                                                                                 color: '#047857',
@@ -10439,6 +10596,223 @@ useEffect(() => {
                         </div>
                     </div>
                 )}
+
+                {/* Modal de Cancelación Tipificada con Doble Confirmación (Escenario 672) */}
+                {showCancelOrderModal && selectedOrder && (() => {
+                    const friendlyCancelId = getFriendlyOrderId(selectedOrder);
+                    const hasSplitSibling =
+                        (splitChildrenByParentId.get(String(selectedOrder.id)) || []).length > 0 ||
+                        Boolean(splitParentByOrderId.get(String(selectedOrder.id)));
+                    const cancelInputState = validateOrderCancellationInput({
+                        reasonCode: cancelReasonCode,
+                        note: cancelNote,
+                        confirmed: cancelConfirmedCheck,
+                    });
+
+                    return (
+                        <div
+                            onClick={() => { if (!isCancellingOrder) setShowCancelOrderModal(false); }}
+                            style={{
+                                position: 'fixed',
+                                inset: 0,
+                                backgroundColor: 'rgba(15, 23, 42, 0.72)',
+                                backdropFilter: 'blur(4px)',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: '16px',
+                                zIndex: 10050,
+                            }}
+                        >
+                            <div
+                                role="dialog"
+                                aria-modal="true"
+                                aria-labelledby="cancel-order-modal-title"
+                                onClick={(e) => e.stopPropagation()}
+                                style={{
+                                    width: '100%',
+                                    maxWidth: '520px',
+                                    backgroundColor: '#FFFFFF',
+                                    borderRadius: '18px',
+                                    border: '2px solid #FCA5A5',
+                                    boxShadow: '0 25px 50px -12px rgba(15, 23, 42, 0.45)',
+                                    overflow: 'hidden',
+                                }}
+                            >
+                                <div style={{ background: 'linear-gradient(135deg, #FEF2F2 0%, #FEE2E2 100%)', padding: '16px 20px', borderBottom: '1px solid #FECACA', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                                        <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#DC2626', color: '#FFFFFF', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                                            <XCircle size={20} />
+                                        </div>
+                                        <div>
+                                            <div style={{ fontSize: '0.68rem', fontWeight: '800', color: '#991B1B', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                                                Cancelación Lógica Tipificada
+                                            </div>
+                                            <h3 id="cancel-order-modal-title" style={{ margin: 0, fontSize: '1.05rem', fontWeight: '900', color: '#0F172A' }}>
+                                                Cancelar Pedido #{friendlyCancelId}
+                                            </h3>
+                                        </div>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        disabled={isCancellingOrder}
+                                        onClick={() => setShowCancelOrderModal(false)}
+                                        style={{ background: '#FFFFFF', border: '1px solid #FECACA', width: '30px', height: '30px', borderRadius: '8px', cursor: 'pointer', color: '#991B1B', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                                    >
+                                        <X size={16} />
+                                    </button>
+                                </div>
+
+                                <div style={{ padding: '18px 20px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                                    <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '10px 14px', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                                            <span style={{ fontWeight: '900', color: '#0F172A' }}>{selectedOrder.customer_name}</span>
+                                            <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.66rem', fontWeight: '900', backgroundColor: '#FEF3C7', color: '#92400E' }}>
+                                                POR PROCESAR
+                                            </span>
+                                        </div>
+                                        <div style={{ display: 'flex', justifyContent: 'space-between', color: '#475569', fontSize: '0.76rem', fontWeight: '600' }}>
+                                            <span>Entrega: {selectedOrder.delivery_date}</span>
+                                            <span style={{ fontWeight: '900', color: '#059669' }}>{formatMoney(selectedOrder.total)}</span>
+                                        </div>
+                                    </div>
+
+                                    {hasSplitSibling && (
+                                        <div style={{ backgroundColor: '#FFFBEB', border: '1px solid #FCD34D', borderRadius: '10px', padding: '10px 12px', fontSize: '0.76rem', fontWeight: '700', color: '#92400E', display: 'flex', alignItems: 'flex-start', gap: '8px' }}>
+                                            <AlertTriangle size={16} color="#D97706" style={{ flexShrink: 0, marginTop: '1px' }} />
+                                            <span>
+                                                Este pedido tiene un pedido hermano vinculado (Split Acuerdo / Remisión $0). El pedido hermano permanecerá activo salvo que lo canceles aparte.
+                                            </span>
+                                        </div>
+                                    )}
+
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: '#334155', marginBottom: '5px' }}>
+                                            Tipificación de Cancelación <span style={{ color: '#DC2626' }}>*</span>
+                                        </label>
+                                        <select
+                                            value={cancelReasonCode}
+                                            onChange={(e) => {
+                                                setCancelReasonCode(e.target.value);
+                                                setCancelOrderError(null);
+                                            }}
+                                            disabled={isCancellingOrder}
+                                            style={{
+                                                width: '100%',
+                                                padding: '9px 12px',
+                                                borderRadius: '10px',
+                                                border: cancelReasonCode ? '1.5px solid #0D7A57' : '1.5px solid #CBD5E1',
+                                                fontSize: '0.84rem',
+                                                fontWeight: '700',
+                                                color: '#0F172A',
+                                                backgroundColor: '#FFFFFF',
+                                                outline: 'none',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <option value="">-- Selecciona la causal de cancelación --</option>
+                                            {ORDER_CANCELLATION_REASONS.map((r) => (
+                                                <option key={r.code} value={r.code}>
+                                                    {r.label}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </div>
+
+                                    <div>
+                                        <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: '800', color: '#334155', marginBottom: '5px' }}>
+                                            Observación {cancelReasonCode === 'otro' ? <span style={{ color: '#DC2626' }}>* (mín. 8 caracteres)</span> : '(Opcional)'}
+                                        </label>
+                                        <textarea
+                                            rows={3}
+                                            value={cancelNote}
+                                            onChange={(e) => {
+                                                setCancelNote(e.target.value);
+                                                setCancelOrderError(null);
+                                            }}
+                                            disabled={isCancellingOrder}
+                                            placeholder={cancelReasonCode === 'otro' ? 'Describe el motivo exacto de la cancelación...' : 'Ej: Cliente confirmó cancelación por WhatsApp a las 7:15 AM...'}
+                                            maxLength={500}
+                                            style={{
+                                                width: '100%',
+                                                padding: '9px 12px',
+                                                borderRadius: '10px',
+                                                border: '1px solid #CBD5E1',
+                                                fontSize: '0.82rem',
+                                                fontFamily: 'inherit',
+                                                resize: 'vertical',
+                                                outline: 'none',
+                                            }}
+                                        />
+                                    </div>
+
+                                    <label style={{
+                                        display: 'flex',
+                                        alignItems: 'flex-start',
+                                        gap: '10px',
+                                        cursor: isCancellingOrder ? 'not-allowed' : 'pointer',
+                                        padding: '10px 12px',
+                                        backgroundColor: cancelConfirmedCheck ? '#FEF2F2' : '#FFFBEB',
+                                        borderRadius: '10px',
+                                        border: cancelConfirmedCheck ? '1.5px solid #FCA5A5' : '1.5px solid #FCD34D',
+                                    }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={cancelConfirmedCheck}
+                                            disabled={isCancellingOrder}
+                                            onChange={(e) => {
+                                                setCancelConfirmedCheck(e.target.checked);
+                                                setCancelOrderError(null);
+                                            }}
+                                            style={{ width: '18px', height: '18px', marginTop: '1px', cursor: 'pointer', flexShrink: 0, accentColor: '#DC2626' }}
+                                        />
+                                        <span style={{ fontSize: '0.76rem', color: '#1E293B', fontWeight: '700', lineHeight: 1.35 }}>
+                                            Confirmo cancelar definitivamente el pedido <strong>#{friendlyCancelId}</strong> de <strong>{selectedOrder.customer_name}</strong>. Esta acción cierra el pedido (sin edición posterior) y queda registrada en auditoría. <span style={{ color: '#DC2626' }}>*</span>
+                                        </span>
+                                    </label>
+
+                                    {cancelOrderError && (
+                                        <div style={{ backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem', fontWeight: '700' }}>
+                                            {cancelOrderError}
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div style={{ padding: '12px 20px', borderTop: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                                    <button
+                                        type="button"
+                                        disabled={isCancellingOrder}
+                                        onClick={() => setShowCancelOrderModal(false)}
+                                        style={{ padding: '8px 16px', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontWeight: '700', fontSize: '0.82rem', cursor: 'pointer' }}
+                                    >
+                                        Volver
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={!cancelInputState.ok || isCancellingOrder}
+                                        onClick={handleConfirmCancelOrder}
+                                        style={{
+                                            padding: '8px 18px',
+                                            borderRadius: '10px',
+                                            border: 'none',
+                                            backgroundColor: cancelInputState.ok ? '#DC2626' : '#CBD5E1',
+                                            color: '#FFFFFF',
+                                            fontWeight: '800',
+                                            fontSize: '0.82rem',
+                                            cursor: cancelInputState.ok && !isCancellingOrder ? 'pointer' : 'not-allowed',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '6px',
+                                        }}
+                                    >
+                                        {isCancellingOrder ? <Loader2 size={15} className="animate-spin" /> : <XCircle size={15} />}
+                                        <span>{isCancellingOrder ? 'Cancelando...' : 'Confirmar Cancelación'}</span>
+                                    </button>
+                                </div>
+                            </div>
+                        </div>
+                    );
+                })()}
                     </>
                 ) : activeTab === 'emails' ? (
                     <div style={{ marginTop: '0.35rem' }}>
@@ -10803,13 +11177,25 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                                 )}
                             </div>
                         </div>
-                        <div style={{
-                            padding: '4px 10px', borderRadius: '20px', fontSize: '0.65rem', fontWeight: '900',
-                            backgroundColor: order.status === 'pending_approval' ? '#FEF3C7' : '#DCFCE7',
-                            color: order.status === 'pending_approval' ? '#92400E' : '#15803D',
-                            height: 'fit-content'
-                        }}>
-                            {getStatusLabel(order.status)}
+                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '3px' }}>
+                            <div style={{
+                                padding: '4px 10px', borderRadius: '20px', fontSize: '0.65rem', fontWeight: '900',
+                                backgroundColor: order.status === 'cancelled' ? '#FEF2F2' : order.status === 'pending_approval' ? '#FEF3C7' : '#DCFCE7',
+                                color: order.status === 'cancelled' ? '#991B1B' : order.status === 'pending_approval' ? '#92400E' : '#15803D',
+                                border: order.status === 'cancelled' ? '1px solid #FCA5A5' : 'none',
+                                height: 'fit-content'
+                            }}>
+                                {getStatusLabel(order.status)}
+                            </div>
+                            {order.status === 'cancelled' && (() => {
+                                const cInfo = extractOrderCancellationInfo(order.logistics_data);
+                                if (!cInfo) return null;
+                                return (
+                                    <span style={{ fontSize: '0.60rem', fontWeight: '800', color: '#B91C1C' }} title={cInfo.reason_label}>
+                                        {cInfo.short_label || cInfo.reason_label}
+                                    </span>
+                                );
+                            })()}
                         </div>
                     </div>
 
@@ -10842,7 +11228,7 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                         <div style={{ fontSize: '0.85rem', fontWeight: '900', color: '#10B981' }}>{formatMoney(order.total)}</div>
                         <div style={{ fontSize: '0.75rem', fontWeight: '800', color: '#94A3B8' }}>{formatNumber(order.total_weight_kg, 1)} kg</div>
                     </div>
-                    {isSameDay && (
+                    {isSameDay && order.status !== 'cancelled' && (
                         <div style={{ marginTop: '0.6rem', borderTop: '1px dashed #FDE68A', paddingTop: '0.5rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                             <span style={{ fontSize: '0.65rem', fontWeight: '800', color: '#B45309', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                                 <Zap size={11} /> Desacoplado de ruta masiva
@@ -10904,7 +11290,7 @@ function OrderCard({ order, isSelected, onToggleSelect, onClick, duplicateInfo, 
                 </div>
             ) : (
                 <div 
-                    title="Pedido ya procesado en logística (Bloqueado)"
+                    title={order.status === 'cancelled' ? 'Pedido cancelado (solo lectura)' : 'Pedido ya procesado en logística (Bloqueado)'}
                     style={{
                         position: 'absolute', top: duplicateInfo ? '46px' : '12px', right: '12px',
                         width: '24px', height: '24px', borderRadius: '50%',

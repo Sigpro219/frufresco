@@ -799,6 +799,7 @@ export default function CommercialUnifiedDashboard({
                     supabase
                         .from('orders')
                         .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
+                        .neq('status', 'cancelled')
                         .gte('created_at', startIso)
                         .order('id', { ascending: true })
                         .range(from, to)
@@ -807,6 +808,7 @@ export default function CommercialUnifiedDashboard({
                     supabase
                         .from('orders')
                         .select('id, profile_id, total, status, delivery_date, created_at, latitude, longitude, billing_cut_id, invoice_id')
+                        .neq('status', 'cancelled')
                         .gte('created_at', prevStartIso)
                         .lte('created_at', prevEndIso)
                         .order('id', { ascending: true })

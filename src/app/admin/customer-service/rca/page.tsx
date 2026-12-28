@@ -54,7 +54,8 @@ export default function RootCauseAnalysisDashboardPage() {
             // 3. Count total orders delivered
             const { count: ordCount } = await supabase
                 .from('orders')
-                .select('*', { count: 'exact', head: true });
+                .select('*', { count: 'exact', head: true })
+                .neq('status', 'cancelled');
 
             setPqrs(pqrData || []);
             setReturns(retData || []);

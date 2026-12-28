@@ -5476,6 +5476,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                     .from('orders')
                     .select('id, sequence_id, total, payment_method, payment_status, status, created_at, delivery_date, admin_notes')
                     .eq('profile_id', editData.id)
+                    .neq('status', 'cancelled')
                     .order('created_at', { ascending: false });
 
                 // 2. Obtener pagos directos si la tabla client_payments existe

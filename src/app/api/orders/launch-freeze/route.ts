@@ -76,6 +76,7 @@ export async function POST(req: Request) {
                 `
             )
             .in('id', orderIds)
+            .neq('status', 'cancelled')
             .returns<FreezeOrderRow[]>();
 
         if (ordersErr) {
@@ -141,8 +142,8 @@ export async function POST(req: Request) {
                     ? body.deliveryDate.trim()
                     : null;
 
-            if (ordersByDate.size === 0 && fallbackDate) {
-                ordersByDate.set(fallbackDate, orderIds);
+            if (orders.length > 0 && ordersByDate.size === 0 && fallbackDate) {
+                ordersByDate.set(fallbackDate, orders.map((o) => o.id));
             }
 
             for (const [deliveryDate, dateOrderIds] of ordersByDate.entries()) {

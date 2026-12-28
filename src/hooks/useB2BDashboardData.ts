@@ -306,11 +306,18 @@ export function useB2BDashboardData() {
                     }
                 }
 
+                const firstActiveOrder =
+                    recentOrders && recentOrders.length > 0
+                        ? recentOrders.find((o: any) => String(o?.status || '').toLowerCase() !== 'cancelled')
+                        : undefined;
+
                 if (recentOrders && recentOrders.length > 0 && isMounted.current) {
                     setHistoricalOrders(recentOrders);
-                    const firstOrder = recentOrders[0];
-                    setSelectedHistoricalOrderId(firstOrder.id);
-                    setInitialCartSeed({ order: firstOrder, pricesMap, fallbackProducts: [] });
+                }
+
+                if (firstActiveOrder && isMounted.current) {
+                    setSelectedHistoricalOrderId(firstActiveOrder.id);
+                    setInitialCartSeed({ order: firstActiveOrder, pricesMap, fallbackProducts: [] });
                 } else {
                     const { data: topProducts } = await supabase
                         .from('products')

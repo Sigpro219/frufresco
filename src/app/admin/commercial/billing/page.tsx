@@ -1835,6 +1835,7 @@ export default function BillingDashboard() {
                     .from('orders')
                     .select('id')
                     .is('billing_cut_id', null)
+                    .neq('status', 'cancelled')
                     .eq('delivery_date', getBogotaDate(1))
                     .limit(1);
                 if (tomorrowOrders && tomorrowOrders.length > 0) {
@@ -1846,6 +1847,7 @@ export default function BillingDashboard() {
                     .from('orders')
                     .select('id')
                     .is('billing_cut_id', null)
+                    .neq('status', 'cancelled')
                     .eq('delivery_date', getBogotaDate(-1))
                     .limit(1);
                 if (!yErr && yesterdayOrders && yesterdayOrders.length > 0) {

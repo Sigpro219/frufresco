@@ -30,6 +30,7 @@ export async function GET(request: Request) {
                 )
             `)
             .in('profile_id', access.targetProfileIds)
+            .neq('status', 'cancelled')
             .order('created_at', { ascending: false })
             .limit(30);
 

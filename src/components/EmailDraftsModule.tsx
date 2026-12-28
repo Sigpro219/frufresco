@@ -3257,6 +3257,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         .from('orders')
         .select('id')
         .in('profile_id', relevantCustomerIds)
+        .neq('status', 'cancelled')
         .order('created_at', { ascending: false })
         .limit(60);
 
@@ -4092,6 +4093,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   const REJECT_REASON_LABELS: Record<string, string> = {
     no_es_pedido: 'NO ES PEDIDO',
     spam: 'NO ES PEDIDO',
+    cliente_solicita_cancelacion: 'CANCELADO POR CLIENTE',
+    cancelado_por_cliente: 'CANCELADO POR CLIENTE',
     pedido_duplicado: 'DUPLICADO',
     cobertura: 'SIN COBERTURA',
     monto_minimo: 'MONTO MÍNIMO',
@@ -9089,9 +9092,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                             fontWeight: '800',
                             padding: '1px 5px',
                             borderRadius: '4px',
-                            backgroundColor: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam') ? '#F1F5F9' : '#FFF1F2',
-                            color: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam') ? '#475569' : '#BE123C',
-                            border: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam') ? '1px solid #CBD5E1' : '1px solid #FECDD3',
+                            backgroundColor: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam' || meta.rejectReason === 'cliente_solicita_cancelacion' || meta.rejectReason === 'cancelado_por_cliente') ? '#F1F5F9' : '#FFF1F2',
+                            color: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam' || meta.rejectReason === 'cliente_solicita_cancelacion' || meta.rejectReason === 'cancelado_por_cliente') ? '#475569' : '#BE123C',
+                            border: (meta.rejectReason === 'no_es_pedido' || meta.rejectReason === 'spam' || meta.rejectReason === 'cliente_solicita_cancelacion' || meta.rejectReason === 'cancelado_por_cliente') ? '1px solid #CBD5E1' : '1px solid #FECDD3',
                             whiteSpace: 'nowrap'
                           }}>
                             {REJECT_REASON_LABELS[meta.rejectReason] || meta.rejectReason.toUpperCase()}
@@ -12846,6 +12849,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                 >
                   <option value="">-- Selecciona una causa --</option>
                   <option value="no_es_pedido">No es un pedido (Boletín / Spam / Notificación externa)</option>
+                  <option value="cliente_solicita_cancelacion">Pedido cancelado por solicitud del cliente</option>
                   <option value="pedido_duplicado">Solicitud ya procesada (Pedido duplicado)</option>
                   <option value="cobertura">Falta de cobertura geográfica</option>
                   <option value="monto_minimo">Monto menor al mínimo ($100.000)</option>
@@ -12876,6 +12880,27 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                     {targetItemsCount > 0
                       ? `Atención: Este correo tiene ${targetItemsCount} producto(s) detectado(s). Confirma que realmente se trata de un correo informativo/spam y no de un pedido. No se enviará respuesta por correo al remitente.`
                       : 'Se archivará como "NO ES PEDIDO" sin enviar ningún correo de respuesta al remitente y sin borrar el registro de trazabilidad.'}
+                  </span>
+                </div>
+              )}
+
+              {rejectReason === 'cliente_solicita_cancelacion' && (
+                <div style={{
+                  backgroundColor: '#FFFBEB',
+                  borderLeft: '4px solid #F59E0B',
+                  padding: '0.75rem 1rem',
+                  borderRadius: '8px',
+                  fontSize: '0.78rem',
+                  fontWeight: 700,
+                  color: '#92400E',
+                  marginBottom: '1.25rem',
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: '8px'
+                }}>
+                  <Info size={15} color="#D97706" style={{ flexShrink: 0, marginTop: '2px' }} />
+                  <span>
+                    Se archivará como &quot;Pedido cancelado por solicitud del cliente&quot; sin enviar correo automático al remitente y conservando el registro de trazabilidad.
                   </span>
                 </div>
               )}
@@ -13077,6 +13102,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         showToast(data.warning, 'info');
                       } else if (rejectReason === 'no_es_pedido' || rejectReason === 'spam') {
                         showToast('Correo descartado como "No es un pedido" (sin enviar correo al remitente).', 'success');
+                      } else if (rejectReason === 'cliente_solicita_cancelacion' || rejectReason === 'cancelado_por_cliente') {
+                        showToast('Solicitud archivada como "Pedido cancelado por solicitud del cliente" (sin enviar correo al remitente).', 'success');
                       } else {
                         showToast(`Solicitud rechazada (${REJECT_REASON_LABELS[rejectReason] || rejectReason}). Se ha notificado al cliente.`, 'success');
                       }
@@ -13104,7 +13131,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                     opacity: (isRejectionInvalid || saving) ? 0.5 : 1
                   }}
                 >
-                  {saving ? 'Procesando...' : (rejectReason === 'no_es_pedido' ? 'Descartar Correo' : 'Confirmar Rechazo')}
+                  {saving ? 'Procesando...' : (rejectReason === 'no_es_pedido' ? 'Descartar Correo' : rejectReason === 'cliente_solicita_cancelacion' ? 'Confirmar Cancelación' : 'Confirmar Rechazo')}
                 </button>
               </div>
             </div>

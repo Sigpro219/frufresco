@@ -317,6 +317,7 @@ export function detectDraftDateDiscrepancies(params: {
     const meta = getDraftMeta(d);
     const linkedOrderId = resolveDraftOrderId(d, meta);
     const linkedOrder = linkedOrderId ? ordersById.get(linkedOrderId) : undefined;
+    if (String(linkedOrder?.status || '').toLowerCase() === 'cancelled') continue;
     const savedDate = linkedOrder?.delivery_date
       ? String(linkedOrder.delivery_date).slice(0, 10)
       : meta.deliveryDate

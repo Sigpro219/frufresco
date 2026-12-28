@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
 import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { isOrderMonetarilyLocked } from '@/lib/orders/prepaidLock';
+import { canCancelOrder } from '@/lib/orders/orderCancellation';
 
 function getSupabaseAdmin() {
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
@@ -52,12 +53,31 @@ export async function POST(req: Request) {
       );
     }
 
+    if (!currentOrder) {
+      return NextResponse.json(
+        { success: false, code: 'ORDER_NOT_FOUND', error: 'Pedido no encontrado.' },
+        { status: 404 }
+      );
+    }
+
     if (isOrderMonetarilyLocked(currentOrder)) {
       return NextResponse.json(
         {
           success: false,
           code: 'PREPAID_DELETE_LOCKED',
           error: 'No se puede eliminar un pedido prepagado/pagado. Gestiona la anulación mediante PQR / Nota Crédito / Reembolso.',
+        },
+        { status: 409 }
+      );
+    }
+
+    const cancelCheck = canCancelOrder(currentOrder);
+    if ('error' in cancelCheck) {
+      return NextResponse.json(
+        {
+          success: false,
+          code: cancelCheck.code,
+          error: cancelCheck.error,
         },
         { status: 409 }
       );
