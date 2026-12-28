@@ -639,7 +639,7 @@ export async function runHostingerImapWatchdog(options?: {
           const { error: insErr } = await supabaseAdmin.from('order_drafts').insert([{
             email_subject: `[CORREO > 20MB - REVISAR EN WEBMAIL] ${origSubject}`.slice(0, 240),
             source_email: origFrom,
-            email_body: `ADVERTENCIA AUTOMÁTICA DE WATCHDOG IMAP: Este correo (${sizeMb} MB) supera el límite de 20 MB del conector automático/IA y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${msg.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
+            email_body: `ADVERTENCIA AUTOMÁTICA DE AUDITORÍA DE BUZÓN: Este correo (${sizeMb} MB) supera el límite de 20 MB del conector automático/IA y fue omitido para no bloquear la cola de ${activeUser}.\n\n• Remitente: ${origFrom}\n• Asunto: ${origSubject}\n• UID Hostinger: ${msg.uid}\n• Acción requerida: Descargar y revisar el adjunto directamente desde Webmail (${activeUser}) y digitarlo manualmente.`,
             status: 'pending',
             extracted_items: [
               {
@@ -784,9 +784,9 @@ export async function runHostingerImapWatchdog(options?: {
           .join('\n');
 
         await supabaseAdmin.from('order_drafts').insert([{
-          email_subject: `[ALERTA WATCHDOG IMAP] ${unrecoveredItems.length} correo(s) sin recuperar (${alertDate})`.slice(0, 240),
+          email_subject: `[ALERTA DE BUZÓN] ${unrecoveredItems.length} correo(s) sin recuperar (${alertDate})`.slice(0, 240),
           source_email: user,
-          email_body: `ALERTA AUTOMÁTICA WATCHDOG IMAP (${alertDate}): Se detectaron ${unrecoveredItems.length} correo(s) en ${user} que no han podido recuperarse automáticamente en order_drafts.\n\n${summaryLines}\n\nAcción requerida: Revisar directamente en Webmail (${user}).`,
+          email_body: `ALERTA AUTOMÁTICA DE AUDITORÍA DE BUZÓN (${alertDate}): Se detectaron ${unrecoveredItems.length} correo(s) en ${user} que no han podido recuperarse automáticamente en order_drafts.\n\n${summaryLines}\n\nAcción requerida: Revisar directamente en Webmail (${user}).`,
           status: 'pending',
           extracted_items: [
             {
@@ -822,7 +822,7 @@ export async function runHostingerImapWatchdog(options?: {
     await persistStatus(status);
     return status;
   } catch (err: unknown) {
-    const errMsg = err instanceof Error ? err.message : 'Error ejecutando Watchdog Hostinger';
+    const errMsg = err instanceof Error ? err.message : 'Error ejecutando la auditoría de buzón Hostinger';
     const errStatus: HostingerWatchdogStatus = {
       lastCheckedAt: new Date().toISOString(),
       mailboxCount7d: 0,

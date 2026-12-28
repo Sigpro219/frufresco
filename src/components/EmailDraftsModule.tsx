@@ -2038,7 +2038,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       const data = await res.json();
       setWatchdogStatus(data);
       if (data?.recoveredCount > 0) {
-        showToast(`Watchdog recuperó ${data.recoveredCount} correo(s) faltante(s) desde Hostinger.`, 'success');
+        showToast(`La auditoría de buzón recuperó ${data.recoveredCount} correo(s) faltante(s) desde Hostinger.`, 'success');
         fetchDrafts(true);
       } else if (force && !data?.error && data?.missingCount === 0) {
         showToast(`Buzón auditado (${data.mailboxCount7d || 0} correos últimos 7d): 0 faltantes.`, 'success');
@@ -7731,17 +7731,17 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
             <ShieldAlert size={18} color={watchdogStatus.error || watchdogStatus.missingCount > 0 ? '#DC2626' : '#059669'} />
             <div style={{ fontSize: '0.8rem', color: watchdogStatus.error || watchdogStatus.missingCount > 0 ? '#7F1D1D' : '#065F46', fontWeight: '700' }}>
               {watchdogStatus.error ? (
-                <span>Alerta Watchdog Hostinger: {watchdogStatus.error}</span>
+                <span>Alerta de Buzón: {watchdogStatus.error}</span>
               ) : watchdogStatus.missingCount > 0 ? (
                 <span>
-                  Alerta Watchdog: {watchdogStatus.missingCount} correo(s) en Hostinger aún pendientes de sincronizar
+                  Alerta de Buzón: {watchdogStatus.missingCount} correo(s) en Hostinger aún pendientes de sincronizar
                   {Array.isArray(watchdogStatus.missingSamples) && watchdogStatus.missingSamples.length > 0
                     ? ` (${watchdogStatus.missingSamples.slice(0, 2).map((s: any) => s.subject).join(' · ')})`
                     : ''}
                 </span>
               ) : (
                 <span>
-                  Watchdog Hostinger: se rescataron automáticamente {watchdogStatus.recoveredCount} correo(s) faltante(s) hacia esta bandeja.
+                  Auditoría de Buzón: se recuperaron automáticamente {watchdogStatus.recoveredCount} correo(s) faltante(s) hacia esta bandeja.
                 </span>
               )}
             </div>
