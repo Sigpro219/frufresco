@@ -63,7 +63,7 @@ export default function B2BReportNoveltyModal({
             try {
                 const { data, error } = await supabase
                     .from('order_items')
-                    .select('id, product_id, quantity, unit_price, nickname, variant_label, products(id, name, sku, unit_of_measure)')
+                    .select('id, product_id, quantity, unit_price, nickname, variant_label, products(id, accounting_id, name, unit_of_measure)')
                     .eq('order_id', order.id);
                 if (error) throw error;
                 setOrderItems(data || []);

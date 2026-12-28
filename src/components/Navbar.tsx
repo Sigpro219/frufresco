@@ -442,14 +442,12 @@ export default function Navbar() {
                         </>
                     )}
 
-                    {/* Clientes (B2B o B2C Institucional) */}
-                    {mounted && user && (profile?.role === 'b2b_client' || profile?.role === 'b2c_client' || profile?.role === 'client') && (
+                    {/* Clientes (B2B Institucional) */}
+                    {mounted && user && (profile?.role === 'b2b_client' || profile?.role === 'client') && (
                         <>
                             <Link href="/b2b/dashboard" className="premium-nav-link" style={{ fontWeight: '700', color: 'var(--primary)', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                 <Building2 size={18} strokeWidth={2} /> Mi Portal Institucional
                             </Link>
-                            <Link href="/b2b/orders" className="premium-nav-link" style={{ fontWeight: '600', fontSize: '1.05rem' }}>Mis Pedidos</Link>
-                            <Link href="/b2b/catalog" className="premium-nav-link" style={{ fontWeight: '600', fontSize: '1.05rem' }}>Catálogo Institucional</Link>
                         </>
                     )}
 
@@ -1265,10 +1263,7 @@ export default function Navbar() {
                     {mounted && user && profile?.role === 'b2b_client' && (
                         <>
                             <Link href="/b2b/dashboard" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
-                                <Home size={16} strokeWidth={1.5} color={THEME.colors.primary} /> Mi Portal
-                            </Link>
-                            <Link href="/b2b/orders" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
-                                <ShoppingCart size={16} strokeWidth={1.5} color={THEME.colors.primary} /> Mis Pedidos
+                                <Home size={16} strokeWidth={1.5} color={THEME.colors.primary} /> Mi Portal Institucional
                             </Link>
                         </>
                     )}

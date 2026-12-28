@@ -1,5 +1,5 @@
 import { cookies } from 'next/headers';
-import { supabase, type Product } from '../lib/supabase';
+import { supabase, createAdminClient, type Product } from '../lib/supabase';
 import { getAppSettings, getVisibleProducts, getTranslationCache, getProductSalesRanking } from '../lib/data';
 import { expandSearchQuery } from '@/lib/ai_search';
 import { CATEGORY_MAP } from '../lib/constants';
@@ -104,7 +104,7 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
             }
         }
 
-        if (targetAgreementId) {
+        if (targetAgreementId && String(profile?.role || '').toLowerCase() === 'b2b_client') {
             const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(new Date());
             const start = agreementStartDate?.split('T')[0];
             const end = agreementValidUntil?.split('T')[0];
@@ -114,12 +114,18 @@ export default async function ProductGridContainer({ q, category, locale }: Prop
 
             if (isVigente) {
                 hasActiveAgreement = true;
-                const { data: qItems } = await serverSupabase
-                    .from('quote_items')
-                    .select('product_id, unit_price')
-                    .eq('quote_id', targetAgreementId);
-                if (qItems) {
-                    agreementItems = qItems;
+                try {
+                    const adminDb = createAdminClient();
+                    const { data: qItems } = await adminDb
+                        .from('quote_items')
+                        .select('product_id, unit_price')
+                        .eq('quote_id', targetAgreementId);
+                    if (qItems) {
+                        agreementItems = qItems;
+                    }
+                } catch (adminErr) {
+                    console.warn('No se pudo leer quote_items vía createAdminClient en ProductGridContainer:', adminErr);
+                    agreementItems = [];
                 }
             }
         }

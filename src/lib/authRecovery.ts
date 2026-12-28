@@ -260,9 +260,10 @@ export async function performOtpPasswordReset({
             }
         }
 
-        // 2. Actualizar contraseña mediante updateUser
+        // 2. Actualizar contraseña y limpiar needs_password_change en user_metadata mediante updateUser
         const { data: updateData, error: updateError } = await supabaseClient.auth.updateUser({
             password: cleanPassword,
+            data: { needs_password_change: false },
         });
 
         if (updateError) {

@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import { supabase } from '@/lib/supabase';
+import { useAuth } from '@/lib/authContext';
 import { useParams } from 'next/navigation';
 import Letterhead from '@/components/Letterhead';
 import { formatBogotaDate } from '@/lib/dateUtils';
@@ -9,10 +10,12 @@ import { CheckCircle2, Building2, Calendar, Tag, ShieldCheck } from 'lucide-reac
 
 export default function PrintAgreementPage() {
     const params = useParams();
+    const { loading: authLoading } = useAuth();
     const [agreement, setAgreement] = useState<any>(null);
     const [clientProfile, setClientProfile] = useState<any>(null);
     const [items, setItems] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
+    const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [logoLoaded, setLogoLoaded] = useState(false);
 
     const formatPrice = (val: number | string | null | undefined): string => {
@@ -21,51 +24,32 @@ export default function PrintAgreementPage() {
     };
 
     useEffect(() => {
-        if (params.id) {
+        if (!authLoading && params.id) {
             loadAgreementData();
         }
-    }, [params.id]);
+    }, [authLoading, params.id]);
 
     const loadAgreementData = async () => {
         setLoading(true);
+        setErrorMsg(null);
         try {
-            // 1. App Settings
-            const { data: sData } = await supabase.from('app_settings').select('*');
-            const settingsMap: Record<string, string> = {};
-            if (sData) {
-                sData.forEach((s: any) => { settingsMap[s.key] = s.value; });
+            const { data: { session } } = await supabase.auth.getSession();
+            const token = session?.access_token;
+
+            const res = await fetch(`/api/b2b/agreements/${params.id}`, {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+            const json = await res.json().catch(() => ({}));
+
+            if (!res.ok) {
+                throw new Error(json.error || 'No tienes autorización para ver este acuerdo comercial.');
             }
 
-            // 2. Agreement Record
-            const { data: qData, error: qErr } = await supabase
-                .from('quotes')
-                .select('*, pricing_models(*)')
-                .eq('id', params.id)
-                .single();
+            setAgreement(json.agreement || null);
+            setClientProfile(json.clientProfile || null);
+            setItems(Array.isArray(json.items) ? json.items : []);
 
-            if (qErr) throw qErr;
-            setAgreement(qData);
-
-            // 3. Client Profile Info
-            if (qData.client_id) {
-                const { data: cData } = await supabase
-                    .from('profiles')
-                    .select('company_name, contact_name, nit, phone, address')
-                    .eq('id', qData.client_id)
-                    .single();
-                if (cData) setClientProfile(cData);
-            }
-
-            // 4. Agreement Items
-            const { data: iData } = await supabase
-                .from('quote_items')
-                .select('*, products(name, name_en, unit_of_measure)')
-                .eq('quote_id', params.id);
-
-            if (iData) setItems(iData);
-
-            // 5. Preload Logo Image for Vector Print
-            const logoUrl = settingsMap.provider_logo_url || settingsMap.app_logo_url || '/logo-investments.png';
+            const logoUrl = json.branding?.providerLogoUrl || json.branding?.appLogoUrl || '/logo-investments.png';
             if (logoUrl) {
                 const img = new Image();
                 img.onload = () => setLogoLoaded(true);
@@ -74,17 +58,18 @@ export default function PrintAgreementPage() {
             } else {
                 setLogoLoaded(true);
             }
-        } catch (err) {
+        } catch (err: any) {
             console.error('Error cargando documento de acuerdo:', err);
+            setErrorMsg(err.message || 'No se pudo cargar el documento del acuerdo comercial.');
             setLogoLoaded(true);
         } finally {
             setLoading(false);
         }
     };
 
-    // Auto-trigger window.print() once data and images are fully loaded
+    // Auto-trigger window.print() once data and images are fully loaded without errors
     useEffect(() => {
-        if (!loading && agreement && logoLoaded) {
+        if (!loading && !errorMsg && agreement && logoLoaded) {
             const refCode = agreement.quote_number
                 ? `ACU-${agreement.quote_number}`
                 : `ACU-${String(agreement.id).substring(0, 8).toUpperCase()}`;
@@ -104,10 +89,10 @@ export default function PrintAgreementPage() {
         );
     }
 
-    if (!agreement) {
+    if (errorMsg || !agreement) {
         return (
             <div style={{ padding: '2rem', textAlign: 'center', fontFamily: 'system-ui, sans-serif', color: '#EF4444' }}>
-                Error: No se pudo cargar el documento del acuerdo comercial.
+                {errorMsg || 'Error: No se pudo cargar el documento del acuerdo comercial.'}
             </div>
         );
     }

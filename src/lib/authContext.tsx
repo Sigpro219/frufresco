@@ -29,9 +29,11 @@ interface AuthContextType {
     profile: Profile | null;
     availableProfiles: Profile[];
     loading: boolean;
-    signIn: (email: string, password: string) => Promise<{ error: AuthError | null }>;
+    needsPasswordChange: boolean;
+    signIn: (email: string, password: string) => Promise<{ error: AuthError | null; user?: User | null; needsPasswordChange?: boolean }>;
     signOut: () => Promise<void>;
     switchProfile: (newProfileId: string) => Promise<void>;
+    refreshAuthSession: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -353,17 +355,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         };
     }, []);
 
+    const refreshAuthSession = async () => {
+        try {
+            const { data, error } = await supabase.auth.refreshSession();
+            if (!error) {
+                const refreshedUser = data?.session?.user ?? data?.user ?? null;
+                if (refreshedUser) {
+                    setUser(refreshedUser);
+                }
+            }
+        } catch (err) {
+            console.warn('Error refrescando sesión Auth:', err);
+        }
+    };
+
     const signIn = async (email: string, password: string) => {
         console.log('Iniciando sign-in para:', email);
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) {
             console.warn('Error en supabase.auth.signIn:', error.message);
-        } else {
-            console.log('Sign-in de Supabase completado con éxito');
-            const loggedUser = data?.user;
-            logAuthEvent('LOGIN', email, loggedUser?.id);
+            return { error, user: null, needsPasswordChange: false };
         }
-        return { error };
+        console.log('Sign-in de Supabase completado con éxito');
+        const loggedUser = data?.user ?? null;
+        if (loggedUser) {
+            setUser(loggedUser);
+        }
+        let flag = Boolean(loggedUser?.user_metadata?.needs_password_change === true);
+        if (!flag && loggedUser?.id) {
+            try {
+                const { data: legacyProf } = await supabase
+                    .from('profiles')
+                    .select('needs_password_change')
+                    .eq('id', loggedUser.id)
+                    .maybeSingle();
+                if (legacyProf?.needs_password_change === true) {
+                    flag = true;
+                }
+            } catch {
+                // ignore legacy lookup error
+            }
+        }
+        logAuthEvent('LOGIN', email, loggedUser?.id);
+        return { error: null, user: loggedUser, needsPasswordChange: flag };
     };
 
     const switchProfile = async (newProfileId: string) => {
@@ -397,8 +431,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setAvailableProfiles([]);
     };
 
+    const needsPasswordChange = Boolean(
+        user?.user_metadata?.needs_password_change === true ||
+        (profile && user && profile.id === user.id && profile.needs_password_change === true)
+    );
+
     return (
-        <AuthContext.Provider value={{ user, profile, availableProfiles, loading, signIn, signOut, switchProfile }}>
+        <AuthContext.Provider value={{ user, profile, availableProfiles, loading, needsPasswordChange, signIn, signOut, switchProfile, refreshAuthSession }}>
             {children}
         </AuthContext.Provider>
     );

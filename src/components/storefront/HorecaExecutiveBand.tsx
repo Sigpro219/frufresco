@@ -132,14 +132,26 @@ export default function HorecaExecutiveBand({ config, locale }: HorecaExecutiveB
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <Link
-              href={hydrated && user ? '/b2b/dashboard' : (locale === 'en' ? '/login?lang=en' : '/login')}
-              className="sf-horeca-cta"
-              style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minHeight: '44px', backgroundColor: '#10B981', padding: '10px 16px', borderRadius: '9999px', color: '#051610', fontWeight: 800, fontSize: '0.86rem' }}
-            >
-              <span>{locale === 'en' ? 'Enter Institutional Portal' : 'Ingresar al Portal Institucional'}</span>
-              <ArrowRight size={15} />
-            </Link>
+            {hydrated && user ? (
+              <Link
+                href="/b2b/dashboard"
+                className="sf-horeca-cta"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minHeight: '44px', backgroundColor: '#10B981', padding: '10px 16px', borderRadius: '9999px', color: '#051610', fontWeight: 800, fontSize: '0.86rem' }}
+              >
+                <span>{locale === 'en' ? 'Enter Institutional Portal' : 'Ingresar al Portal Institucional'}</span>
+                <ArrowRight size={15} />
+              </Link>
+            ) : (
+              <button
+                type="button"
+                onClick={() => window.dispatchEvent(new CustomEvent('frufresco:open-b2b-auth'))}
+                className="sf-horeca-cta"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '7px', minHeight: '44px', backgroundColor: '#10B981', padding: '10px 16px', borderRadius: '9999px', border: 'none', color: '#051610', fontWeight: 800, fontSize: '0.86rem', cursor: 'pointer' }}
+              >
+                <span>{locale === 'en' ? 'Enter Institutional Portal' : 'Ingresar al Portal Institucional'}</span>
+                <ArrowRight size={15} />
+              </button>
+            )}
             <Link
               href={locale === 'en' ? '/b2b/register?lang=en' : '/b2b/register'}
               onClick={savePrefill}

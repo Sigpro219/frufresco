@@ -11,6 +11,7 @@ interface B2BInvoicesTabProps {
     locale: string;
     invoices: any[];
     isLoadingInvoices: boolean;
+    canOrder?: boolean;
     onViewInvoice: (inv: any) => void;
     onReportNovelty: (inv: any) => void;
     onReorder: (inv: any) => void;
@@ -22,6 +23,7 @@ export default function B2BInvoicesTab({
     locale,
     invoices,
     isLoadingInvoices,
+    canOrder = true,
     onViewInvoice,
     onReportNovelty,
     onReorder,
@@ -177,28 +179,30 @@ export default function B2BInvoicesTab({
                                             <Eye size={14} strokeWidth={2.2} /> Ver / Imprimir
                                         </button>
 
-                                        <button
-                                            onClick={() => onReportNovelty(inv)}
-                                            style={{
-                                                padding: '0.4rem 0.85rem',
-                                                borderRadius: THEME.radius.md,
-                                                border: '1px solid #FDE68A',
-                                                backgroundColor: '#FFFBEB',
-                                                color: '#B45309',
-                                                fontWeight: '800',
-                                                cursor: 'pointer',
-                                                fontSize: '0.78rem',
-                                                display: 'inline-flex',
-                                                alignItems: 'center',
-                                                gap: '5px',
-                                                marginRight: '0.5rem',
-                                                transition: 'all 0.2s',
-                                                boxShadow: '0 1px 3px rgba(217, 119, 6, 0.1)',
-                                            }}
-                                            title="Reportar avería, producto en mal estado o faltante de entrega"
-                                        >
-                                            <ShieldCheck size={14} strokeWidth={2.2} /> Garantía / Novedad
-                                        </button>
+                                        {canOrder && (
+                                            <button
+                                                onClick={() => onReportNovelty(inv)}
+                                                style={{
+                                                    padding: '0.4rem 0.85rem',
+                                                    borderRadius: THEME.radius.md,
+                                                    border: '1px solid #FDE68A',
+                                                    backgroundColor: '#FFFBEB',
+                                                    color: '#B45309',
+                                                    fontWeight: '800',
+                                                    cursor: 'pointer',
+                                                    fontSize: '0.78rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '5px',
+                                                    marginRight: '0.5rem',
+                                                    transition: 'all 0.2s',
+                                                    boxShadow: '0 1px 3px rgba(217, 119, 6, 0.1)',
+                                                }}
+                                                title="Reportar avería, producto en mal estado o faltante de entrega"
+                                            >
+                                                <ShieldCheck size={14} strokeWidth={2.2} /> Garantía / Novedad
+                                            </button>
+                                        )}
 
                                         <button
                                             onClick={() => {

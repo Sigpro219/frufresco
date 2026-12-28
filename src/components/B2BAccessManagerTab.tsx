@@ -5,6 +5,8 @@ import Link from 'next/link';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { formatBogotaDate } from '@/lib/dateUtils';
+import B2BAccessRequestsPanel from '@/components/b2b/B2BAccessRequestsPanel';
+import type { B2BAccessRequestRow } from '@/lib/b2b/b2bAccessRequests';
 import {
     KeyRound,
     Plus,
@@ -52,6 +54,9 @@ export default function B2BAccessManagerTab() {
     const [loading, setLoading] = useState(true);
     const [clients, setClients] = useState<B2BClientSummary[]>([]);
     const [memberships, setMemberships] = useState<B2BMembershipRow[]>([]);
+    const [accessRequests, setAccessRequests] = useState<B2BAccessRequestRow[]>([]);
+    const [loadingRequests, setLoadingRequests] = useState(true);
+    const [pendingAccessRequestId, setPendingAccessRequestId] = useState<string | null>(null);
     const [searchTerm, setSearchTerm] = useState('');
     const [roleFilter, setRoleFilter] = useState<'all' | 'corporate_admin' | 'branch_buyer'>('all');
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -77,6 +82,7 @@ export default function B2BAccessManagerTab() {
         setFormEmail('');
         setFormPassword('');
         setModalError(null);
+        setPendingAccessRequestId(null);
     };
 
     // Reset password modal
@@ -94,21 +100,30 @@ export default function B2BAccessManagerTab() {
 
     const loadData = async () => {
         setLoading(true);
+        setLoadingRequests(true);
         setErrorMsg(null);
         try {
             const headers = await getAuthHeaders();
-            const res = await fetch('/api/b2b/memberships', { headers });
-            const json = await res.json();
-            if (!res.ok) {
+            const [memRes, reqRes] = await Promise.all([
+                fetch('/api/b2b/memberships', { headers }),
+                fetch('/api/b2b/access-requests', { headers }).catch(() => null),
+            ]);
+            const json = await memRes.json();
+            if (!memRes.ok) {
                 setErrorMsg(json.error || 'No tienes permisos para administrar accesos B2B');
             } else {
                 setClients(json.clients || []);
                 setMemberships(json.memberships || []);
             }
+            if (reqRes && reqRes.ok) {
+                const reqJson = await reqRes.json().catch(() => ({}));
+                setAccessRequests(Array.isArray(reqJson.requests) ? reqJson.requests : []);
+            }
         } catch (err: any) {
             setErrorMsg(err.message || 'Error de red cargando accesos');
         } finally {
             setLoading(false);
+            setLoadingRequests(false);
         }
     };
 
@@ -199,6 +214,7 @@ export default function B2BAccessManagerTab() {
                     email: formEmail,
                     password: formPassword,
                     b2bRole: formRole,
+                    ...(pendingAccessRequestId ? { accessRequestId: pendingAccessRequestId } : {}),
                 }),
             });
             const json = await res.json();
@@ -255,6 +271,32 @@ export default function B2BAccessManagerTab() {
         } else {
             await loadData();
         }
+    };
+
+    const handleApproveAndCreateFromRequest = (req: B2BAccessRequestRow) => {
+        resetCreateModalState();
+        setFormRole('branch_buyer');
+        setFormProfileId(req.matched_profile_id);
+        setFormEmail(req.email);
+        setPendingAccessRequestId(req.id);
+        setShowCreateModal(true);
+    };
+
+    const handleRejectAccessRequest = async (requestId: string) => {
+        setErrorMsg(null);
+        const headers = await getAuthHeaders();
+        const res = await fetch('/api/b2b/access-requests', {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify({ requestId, action: 'reject' }),
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            setErrorMsg(json.error || 'Error rechazando solicitud de acceso');
+            return;
+        }
+        setSuccessMsg('Solicitud marcada como rechazada.');
+        await loadData();
     };
 
     const handleResetPassword = async (e: React.FormEvent) => {
@@ -333,6 +375,13 @@ export default function B2BAccessManagerTab() {
                     <CheckCircle2 size={16} /> {successMsg}
                 </div>
             )}
+
+            <B2BAccessRequestsPanel
+                requests={accessRequests}
+                loading={loadingRequests}
+                onApproveAndCreate={handleApproveAndCreateFromRequest}
+                onReject={handleRejectAccessRequest}
+            />
 
             {/* Barra de Búsqueda & Filtros */}
             <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '1.25rem', background: 'white', padding: '0.85rem 1rem', borderRadius: '14px', border: `1px solid ${THEME.colors.border}` }}>

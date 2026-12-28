@@ -4,6 +4,12 @@ import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPric
 import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import {
+    calculateStandardMinDeliveryDate,
+    isValidDeliveryDate,
+    parseStoreVacationConfig,
+    resolveEffectiveStoreStatus,
+} from '@/lib/colombianHolidays';
+import {
     fetchNicknamesMap,
     lookupNicknameException,
     resolveEffectiveSelectedOptions,
@@ -16,6 +22,7 @@ interface B2BOrderCreateItem {
     quantity: number;
     unit?: string;
     variant_label?: string | null;
+    selected_options?: Record<string, string>;
 }
 
 export async function POST(request: Request) {
@@ -34,12 +41,91 @@ export async function POST(request: Request) {
         }
 
         const items = rawItems.filter(it => it && it.product_id && Number(it.quantity) > 0);
-        if (!deliveryDate || items.length === 0) {
-            return NextResponse.json({ error: 'Debes seleccionar fecha de entrega y al menos un producto con cantidad válida' }, { status: 400 });
+        if (!deliveryDate || !/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate) || items.length === 0) {
+            return NextResponse.json({ error: 'Debes seleccionar una fecha de entrega válida (YYYY-MM-DD) y al menos un producto con cantidad válida' }, { status: 400 });
         }
 
         const supabaseAdmin = access.supabaseAdmin;
         const targetProfileId = access.effectiveProfileId;
+
+        // 1b. Validar estado operativo de tienda, fecha mínima/hábil de entrega y escasez en servidor
+        const { data: settingsRows } = await supabaseAdmin
+            .from('app_settings')
+            .select('key, value')
+            .in('key', [
+                'enable_cutoff_rules',
+                'cutoff_hour_public',
+                'allow_sunday_deliveries',
+                'allow_holiday_deliveries',
+                'store_status',
+                'store_vacation_config',
+                'scarcity_locked_skus',
+            ]);
+
+        const settingsMap: Record<string, string> = {};
+        (settingsRows || []).forEach((r: any) => {
+            settingsMap[r.key] = r.value;
+        });
+
+        const vacationConfig = parseStoreVacationConfig(settingsMap.store_vacation_config);
+        const { effectiveStatus } = resolveEffectiveStoreStatus(
+            settingsMap.store_status,
+            vacationConfig,
+            getBogotaDateString()
+        );
+
+        if (effectiveStatus === 'closed') {
+            return NextResponse.json({
+                error: 'La operación de pedidos está temporalmente pausada. Intenta nuevamente cuando reabra la tienda.',
+                code: 'STORE_CLOSED',
+            }, { status: 422 });
+        }
+
+        const cutoffEnabled = settingsMap.enable_cutoff_rules !== 'false';
+        const cutoffHour = Number(settingsMap.cutoff_hour_public ?? 17) || 17;
+        const allowSundays = settingsMap.allow_sunday_deliveries === 'true';
+        const allowHolidays = settingsMap.allow_holiday_deliveries === 'true';
+
+        const minDeliveryDate = calculateStandardMinDeliveryDate(
+            cutoffEnabled,
+            cutoffHour,
+            allowSundays,
+            allowHolidays,
+            vacationConfig
+        );
+
+        const dateCheck = isValidDeliveryDate(deliveryDate, allowSundays, allowHolidays, vacationConfig);
+        if (deliveryDate < minDeliveryDate || !dateCheck.valid) {
+            return NextResponse.json({
+                error: dateCheck.reason || `La fecha de entrega (${deliveryDate}) no está habilitada para despacho (mínima permitida: ${minDeliveryDate}).`,
+                code: 'INVALID_DELIVERY_DATE',
+                minDeliveryDate,
+            }, { status: 422 });
+        }
+
+        let scarcityMap: Record<string, any> = {};
+        if (settingsMap.scarcity_locked_skus) {
+            try {
+                const parsed = JSON.parse(settingsMap.scarcity_locked_skus);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    scarcityMap = parsed;
+                }
+            } catch (scarcityErr) {
+                console.warn('Malformed scarcity_locked_skus JSON in /api/b2b/orders/create:', scarcityErr);
+                scarcityMap = {};
+            }
+        }
+
+        const lockedProductIds = Array.from(
+            new Set(items.filter(it => Boolean(scarcityMap[it.product_id])).map(it => it.product_id))
+        );
+        if (lockedProductIds.length > 0) {
+            return NextResponse.json({
+                error: 'Algunos productos seleccionados están temporalmente bloqueados por escasez de cosecha.',
+                code: 'SCARCITY_LOCKED',
+                lockedProductIds,
+            }, { status: 422 });
+        }
 
         // 2. Resolver tarifas oficiales y reglas de acuerdo en servidor
         const pricingRes = await resolveAgreementPricingServer(

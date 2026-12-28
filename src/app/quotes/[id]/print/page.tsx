@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
-import { supabase } from '@/lib/supabase';
 import { useParams } from 'next/navigation';
 import { Printer, FileText, ShieldCheck } from 'lucide-react';
 import Letterhead from '@/components/Letterhead';
@@ -87,50 +86,18 @@ export default function PublicPrintQuotePage() {
     const loadQuoteData = async () => {
         setLoading(true);
         try {
-            const { data: qData, error: qErr } = await supabase
-                .from('quotes')
-                .select('*')
-                .eq('id', params.id)
-                .single();
-
-            if (qErr) throw qErr;
-            const { data: ptSetting } = await supabase
-                .from('app_settings')
-                .select('value')
-                .eq('key', `quote_payment_days:${params.id}`)
-                .maybeSingle();
-            setQuote({
-                ...qData,
-                payment_terms_days: qData.payment_terms_days ?? (ptSetting?.value !== undefined && !isNaN(Number(ptSetting.value)) ? Number(ptSetting.value) : undefined)
-            });
-
-            if (qData.lead_id) {
-                const { data: lData } = await supabase
-                    .from('leads')
-                    .select('*')
-                    .eq('id', qData.lead_id)
-                    .single();
-                if (lData) setLead(lData);
+            const res = await fetch(`/api/quotes/${params.id}/public-print`);
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(json.error || 'No se pudo cargar la cotización.');
             }
-
-            if (qData.client_id) {
-                const { data: cData } = await supabase
-                    .from('profiles')
-                    .select('company_name, razon_social, contact_name, nit, phone, contact_phone, email, address, payment_days')
-                    .eq('id', qData.client_id)
-                    .single();
-                if (cData) setClientInfo(cData);
-            }
-
-            const { data: iData, error: iErr } = await supabase
-                .from('quote_items')
-                .select('*, products(name, unit_of_measure, sku, category, web_conversion_factor, web_unit, iva_rate)')
-                .eq('quote_id', params.id);
-
-            if (iErr) throw iErr;
-            if (iData) setItems(iData);
+            setQuote(json.quote || null);
+            setLead(json.lead || null);
+            setClientInfo(json.clientInfo || null);
+            setItems(Array.isArray(json.items) ? json.items : []);
         } catch (error) {
             console.error('Error cargando cotización pública:', error);
+            setQuote(null);
         } finally {
             setLoading(false);
         }

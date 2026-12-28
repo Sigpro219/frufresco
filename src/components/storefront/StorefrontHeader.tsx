@@ -33,6 +33,7 @@ import { translations, type Locale } from '@/lib/translations';
 import type { StorefrontRuntimeConfig } from '@/lib/storefront/storefrontContracts';
 import SearchBar from '../SearchBar';
 import ReorderHeroBanner from '../ReorderHeroBanner';
+import B2BPortalAuthModal from './B2BPortalAuthModal';
 
 interface StorefrontHeaderProps {
   config: StorefrontRuntimeConfig;
@@ -114,9 +115,13 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
   const { user, profile, signOut } = useAuth();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
+  const [b2bModalOpen, setB2bModalOpen] = useState(false);
 
   useEffect(() => {
     setHydrated(true);
+    const onOpenModal = () => setB2bModalOpen(true);
+    window.addEventListener('frufresco:open-b2b-auth', onOpenModal);
+    return () => window.removeEventListener('frufresco:open-b2b-auth', onOpenModal);
   }, []);
 
   const displayLineCount = hydrated ? lineCount : 0;
@@ -190,11 +195,21 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-              <Link href={portalHref} style={{ color: '#D1FAE5', fontWeight: 700, fontSize: '0.8125rem', whiteSpace: 'nowrap' }}>
-                {locale === 'en'
-                  ? (isB2bUser ? 'My Institutional Portal' : 'Institutional Portal')
-                  : (isB2bUser ? 'Mi Portal Institucional' : 'Portal Institucional')}
-              </Link>
+              {hydrated && user ? (
+                <Link href="/b2b/dashboard" style={{ color: '#D1FAE5', fontWeight: 700, fontSize: '0.8125rem', whiteSpace: 'nowrap' }}>
+                  {locale === 'en'
+                    ? (isB2bUser ? 'My Institutional Portal' : 'Institutional Portal')
+                    : (isB2bUser ? 'Mi Portal Institucional' : 'Portal Institucional')}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('frufresco:open-b2b-auth'))}
+                  style={{ border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', color: '#D1FAE5', fontWeight: 700, fontSize: '0.8125rem', whiteSpace: 'nowrap' }}
+                >
+                  {locale === 'en' ? 'Institutional Portal' : 'Portal Institucional'}
+                </button>
+              )}
               {config.contactPhone && (
                 <a href={`tel:${config.contactPhone.replace(/\s+/g, '')}`} className="sf-hide-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: '#E2E8F0', fontSize: '0.8125rem', fontVariantNumeric: 'tabular-nums' }}>
                   <Phone size={14} aria-hidden="true" />
@@ -406,13 +421,32 @@ export default function StorefrontHeader({ config }: StorefrontHeaderProps) {
               <Link href={hydrated && user ? dashboardHref : '/login'} onClick={() => setMobileMenuOpen(false)} style={{ flex: 1, textAlign: 'center', padding: '9px 12px', borderRadius: '10px', backgroundColor: '#F4F1EA', color: '#081C15', fontWeight: 700, fontSize: '0.875rem' }}>
                 {hydrated && user ? profile?.company_name || 'Mi Cuenta' : 'Ingresar'}
               </Link>
-              <Link href={portalHref} onClick={() => setMobileMenuOpen(false)} style={{ flex: 1, textAlign: 'center', padding: '9px 12px', borderRadius: '10px', backgroundColor: '#ECFDF5', color: '#0D7A57', fontWeight: 700, fontSize: '0.875rem' }}>
-                {isB2bUser ? 'Mi Portal Institucional' : 'Portal Institucional'}
-              </Link>
+              {hydrated && user ? (
+                <Link href={portalHref} onClick={() => setMobileMenuOpen(false)} style={{ flex: 1, textAlign: 'center', padding: '9px 12px', borderRadius: '10px', backgroundColor: '#ECFDF5', color: '#0D7A57', fontWeight: 700, fontSize: '0.875rem' }}>
+                  {isB2bUser ? 'Mi Portal Institucional' : 'Portal Institucional'}
+                </Link>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    window.dispatchEvent(new CustomEvent('frufresco:open-b2b-auth'));
+                  }}
+                  style={{ flex: 1, textAlign: 'center', padding: '9px 12px', borderRadius: '10px', border: 'none', backgroundColor: '#ECFDF5', color: '#0D7A57', fontWeight: 700, fontSize: '0.875rem', cursor: 'pointer' }}
+                >
+                  Portal Institucional
+                </button>
+              )}
             </div>
           </div>
         )}
       </header>
+
+      <B2BPortalAuthModal
+        isOpen={b2bModalOpen}
+        onClose={() => setB2bModalOpen(false)}
+        locale={locale}
+      />
     </>
   );
 }

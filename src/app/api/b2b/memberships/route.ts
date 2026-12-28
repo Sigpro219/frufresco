@@ -6,6 +6,7 @@ import {
     resolveUserB2BMemberships,
     B2BRole,
 } from '@/lib/b2b/b2bAuthServer';
+import { isValidUuid } from '@/lib/b2b/b2bAccessRequests';
 
 export const dynamic = 'force-dynamic';
 
@@ -142,6 +143,11 @@ export async function POST(request: Request) {
         const email = String(body.email || '').trim().toLowerCase();
         const password = body.password ? String(body.password) : '';
         const b2bRole = body.b2bRole as B2BRole;
+        const accessRequestId = body.accessRequestId ? String(body.accessRequestId).trim() : '';
+
+        if (accessRequestId && !isValidUuid(accessRequestId)) {
+            return NextResponse.json({ error: 'accessRequestId inválido' }, { status: 400 });
+        }
 
         if (!profileId || !email || !['corporate_admin', 'branch_buyer'].includes(b2bRole)) {
             return NextResponse.json({ error: 'Faltan campos obligatorios (profileId, email, b2bRole)' }, { status: 400 });
@@ -188,7 +194,7 @@ export async function POST(request: Request) {
                 email,
                 password,
                 email_confirm: true,
-                user_metadata: { role: 'b2b_client', b2b_role: b2bRole },
+                user_metadata: { role: 'b2b_client', b2b_role: b2bRole, needs_password_change: true },
             });
             if (createErr || !created.user) {
                 return NextResponse.json({ error: `Falla en Supabase Auth: ${createErr?.message || 'Error al crear usuario'}` }, { status: 500 });
@@ -198,7 +204,15 @@ export async function POST(request: Request) {
             if (password.length < 6) {
                 return NextResponse.json({ error: 'La contraseña temporal debe tener al menos 6 caracteres' }, { status: 400 });
             }
-            const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, { password });
+            const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(targetUserId, {
+                password,
+                user_metadata: {
+                    ...(existingAuthUser?.user_metadata || {}),
+                    role: 'b2b_client',
+                    b2b_role: b2bRole,
+                    needs_password_change: true,
+                },
+            });
             if (pwdErr) {
                 return NextResponse.json({ error: `Error actualizando contraseña: ${pwdErr.message}` }, { status: 500 });
             }
@@ -227,17 +241,32 @@ export async function POST(request: Request) {
             return NextResponse.json({ error: `Error guardando membresía: ${upsertErr.message}` }, { status: 500 });
         }
 
-        if (!existingAuthUser) {
-            await supabaseAdmin
-                .from('profiles')
-                .update({ needs_password_change: true })
-                .eq('id', profileId);
+        let accessRequestUpdated = false;
+        if (accessRequestId) {
+            try {
+                const { data: updatedReqs, error: reqErr } = await supabaseAdmin
+                    .from('b2b_access_requests')
+                    .update({
+                        status: 'approved',
+                        resolved_by: user.id,
+                        resolved_at: new Date().toISOString(),
+                    })
+                    .eq('id', accessRequestId)
+                    .eq('status', 'pending')
+                    .select('id');
+                if (!reqErr && Array.isArray(updatedReqs) && updatedReqs.length > 0) {
+                    accessRequestUpdated = true;
+                }
+            } catch (reqUpdateErr) {
+                console.warn('No se pudo actualizar b2b_access_requests tras crear membresía:', reqUpdateErr);
+            }
         }
 
         return NextResponse.json({
             success: true,
             membership: upserted,
             linkedExistingUser: Boolean(existingAuthUser),
+            accessRequestUpdated,
         }, { status: 201 });
     } catch (err: any) {
         console.error('Error en POST /api/b2b/memberships:', err);
@@ -326,8 +355,12 @@ export async function PATCH(request: Request) {
             return NextResponse.json({ error: 'La nueva contraseña debe tener al menos 6 caracteres' }, { status: 400 });
         }
 
+        const { data: targetUserData } = await supabaseAdmin.auth.admin.getUserById(membership.user_id);
+        const existingMeta = targetUserData?.user?.user_metadata || {};
+
         const { error: pwdErr } = await supabaseAdmin.auth.admin.updateUserById(membership.user_id, {
             password: newPassword,
+            user_metadata: { ...existingMeta, needs_password_change: true },
         });
         if (pwdErr) {
             return NextResponse.json({ error: pwdErr.message }, { status: 500 });

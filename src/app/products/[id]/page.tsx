@@ -70,14 +70,20 @@ export default async function ProductPage(props: { params: Promise<{ id: string 
             }
         }
 
-        if (targetAgreementId) {
+        if (targetAgreementId && userRole === 'b2b_client') {
             hasActiveAgreement = true;
-            const { data: qItems } = await serverSupabase
-                .from('quote_items')
-                .select('product_id, unit_price')
-                .eq('quote_id', targetAgreementId);
-            if (qItems) {
-                agreementItems = qItems;
+            try {
+                const agreementAdminDb = createAdminClient();
+                const { data: qItems } = await agreementAdminDb
+                    .from('quote_items')
+                    .select('product_id, unit_price')
+                    .eq('quote_id', targetAgreementId);
+                if (qItems) {
+                    agreementItems = qItems;
+                }
+            } catch (adminErr) {
+                console.warn('No se pudo leer quote_items vía createAdminClient en ProductPage:', adminErr);
+                agreementItems = [];
             }
         }
     }

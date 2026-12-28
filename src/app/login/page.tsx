@@ -14,7 +14,7 @@ export default function LoginPage() {
     const [showPassword, setShowPassword] = useState(false);
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
-    const { signIn, profile, user, signOut, switchProfile } = useAuth();
+    const { signIn, profile, user, signOut, switchProfile, needsPasswordChange, refreshAuthSession } = useAuth();
     const router = useRouter();
 
     // Forced password change / Recovery states
@@ -170,7 +170,7 @@ export default function LoginPage() {
     // Redirección inteligente al cargar perfil
     useEffect(() => {
         if (profile && !showWorkspaceSelector && !showForceChangePassword && !showForgotPassword) {
-            if (profile.needs_password_change) {
+            if (needsPasswordChange) {
                 console.log('El usuario requiere cambio de contraseña obligatorio antes de ingresar');
                 setShowForceChangePassword(true);
                 return;
@@ -184,7 +184,7 @@ export default function LoginPage() {
                 routeUserByProfile(profile);
             }
         }
-    }, [profile, showWorkspaceSelector, showForceChangePassword, showForgotPassword, discoveredProfiles]);
+    }, [profile, needsPasswordChange, showWorkspaceSelector, showForceChangePassword, showForgotPassword, discoveredProfiles]);
 
     const handlePasswordUpdate = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -204,16 +204,23 @@ export default function LoginPage() {
         }
 
         try {
-            // 1. Intentar actualización vía Server API Route con sesión de cookies y admin client
+            const { data: { session } } = await supabase.auth.getSession();
+            const token = session?.access_token;
+
+            // 1. Intentar actualización vía Server API Route con Bearer token o cookies SSR
             const res = await fetch('/api/auth/update-password', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
                 body: JSON.stringify({ password: newPassword })
             });
 
             const data = await res.json().catch(() => ({}));
 
             if (res.ok && data.success) {
+                await refreshAuthSession();
                 console.log('Contraseña restablecida exitosamente vía API de Servidor');
                 setChangeSuccess(true);
                 setTimeout(() => {
@@ -223,9 +230,11 @@ export default function LoginPage() {
             }
 
             // 2. Fallback: Intentar actualización directa vía Supabase Client si hay sesión
-            const { data: { session } } = await supabase.auth.getSession();
             if (session) {
-                const { error: authError } = await supabase.auth.updateUser({ password: newPassword });
+                const { error: authError } = await supabase.auth.updateUser({
+                    password: newPassword,
+                    data: { needs_password_change: false },
+                });
                 if (!authError) {
                     if (session.user?.id) {
                         await supabase
@@ -233,6 +242,7 @@ export default function LoginPage() {
                             .update({ needs_password_change: false })
                             .eq('id', session.user.id);
                     }
+                    await refreshAuthSession();
                     console.log('Contraseña restablecida con éxito vía Supabase Client');
                     setChangeSuccess(true);
                     setTimeout(() => {
@@ -366,13 +376,23 @@ export default function LoginPage() {
                 return;
             }
 
-            // Refuerzo de sesión de cookies en servidor si está disponible
+            // Refuerzo de sesión en servidor y actualización de user_metadata
             try {
-                await fetch('/api/auth/update-password', {
+                const { data: { session } } = await supabase.auth.getSession();
+                const token = session?.access_token;
+                const serverRes = await fetch('/api/auth/update-password', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                    },
                     body: JSON.stringify({ password: recoveryPassword.trim() }),
                 });
+                if (!serverRes.ok) {
+                    const errJson = await serverRes.json().catch(() => ({}));
+                    console.warn('Refuerzo server update-password tras OTP:', errJson?.error || serverRes.status);
+                }
+                await refreshAuthSession();
             } catch (_) {}
 
             setForgotLoading(false);
@@ -396,6 +416,11 @@ export default function LoginPage() {
         }
         await switchProfile(selectedProfile.id);
         setShowWorkspaceSelector(false);
+        if (needsPasswordChange) {
+            setShowForceChangePassword(true);
+            setLoading(false);
+            return;
+        }
         routeUserByProfile(selectedProfile);
     };
 

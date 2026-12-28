@@ -24522,3 +24522,143 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-4 (Conteos por fecha en `America/Bogota` y anti-race):** `fetchDraftTabCounts(supabase, getBogotaDayRangeUtcIso(hoy))` usa `{ startUtcIso, endUtcIso }`, propaga errores sin ceros silenciosos, y `EmailDraftsModule.tsx` valida `YYYY-MM-DD`, evita mezclar alcances vía `scopeKey` + `tabCountsReqIdRef` + `selectedDateRef`, y refresca al cambiar `selectedDate` o al aprobar/rechazar/restaurar.
   - **GC-5 (UI limpia y Enmienda `477 §1`):** Sin barra `.co vs .com` (`L7643–L7887`), sin `showChannelLaserTooltip`/`channelTransitionTelemetry` huérfanos, sin micro-badges `.co`/`.com` (`L8892–L8970`), `ingestChannel`/`seenInChannels` preservados en BD/metadata, cero emojis nuevos y `'use client';` en línea 1.
   - **GC-6 (Saneamiento seguro, regresión y certificación):** El script de saneamiento valida columnas reales (`order_id`/`processed_order_id` IS NULL + sin `meta.orderId`), corre `--dry-run` y guarda backup JSON antes de `--apply`; compilan y pasan `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%`), `node scripts/bdd-guard.mjs` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0`) y certificación `/goldfish`.
+
+---
+
+### Escenario 676 — Portal Institucional B2B Editorial (Modal Split de Acceso, Recuperación OTP, Solicitud Zero-Leak de Usuario, Fix Bucle `needs_password_change` N:M y Blindaje RLS/Servidor) (`2026-12-28`)
+- **Estado:** `🟢 EN PRODUCCIÓN (Certificado /goldfish Post-Vuelo + Migración SQL aplicada + Push main/liard, 2026-12-28)`
+- **Contexto / Origen (Gemba):** Preparación de salida a producción con el primer cliente institucional B2B real en `frufresco.co`. Auditoría forense sobre `Escenarios 594 y 595` detectó:
+  1. Bucle infinito de cambio obligatorio de contraseña para usuarios N:M porque `POST /api/b2b/memberships` escribe `needs_password_change = true` en `profiles.id = profileId` mientras `POST /api/auth/update-password` limpia `.eq('id', user.id)` (`0` filas afectadas cuando `user.id !== profileId`).
+  2. Políticas RLS abiertas en `quotes` / `quote_items` (`20260709_create_quotes_and_templates.sql`: `FOR SELECT USING (true)` y `FOR ALL TO authenticated USING (true)`) y `customer_service_pqrs` (`20260610_pqrs_and_novelties.sql`: `FOR ALL TO authenticated USING (true)`), que permiten a cualquier cliente B2B autenticado leer/modificar precios de acuerdos o PQRS ajenos directo vía PostgREST, además de exponer `cost_basis` y `margin_percent` de `quote_items`.
+  3. Falta de validación server-side de hora de corte (`cutoff`), festivos/domingos/vacaciones, `store_status === 'closed'` y `scarcity_locked_skus` en `POST /api/b2b/orders/create`, y riesgo de violación CHECK (`23514`) en `customer_service_pqrs` desde `onSubmitCratePickup`.
+  4. Necesidad de reemplazar el salto frío a `/login` desde el botón `"Portal Institucional"` de la vitrina por un **Modal Editorial Split** alineado a la landing (`/frontend-design`) con recuerdo local de correo, recuperación OTP de 6 dígitos y botón `"¿Eres cliente, pero no tienes usuario?"` conectado a la pestaña `Accesos & Permisos Portal B2B`.
+
+- **Archivos en Alcance:**
+  1. `supabase/migrations/20261228103000_b2b_access_requests_and_rls_hardening.sql` *(nueva migración Expand-Only)*
+  2. `src/lib/b2b/b2bAccessRequests.ts` *(nuevo helper puro: normalización de email/teléfono colombiano, validación de campos, matching determinista por perfil y tipos compartidos)*
+  3. `src/app/api/b2b/access-requests/route.ts` *(nuevo endpoint: `POST` público Zero-Leak con honeypot + rate-limit best-effort + dedup 24h; `GET` y `PATCH` exclusivos para Staff vía `isStaffB2BAuthorized`)*
+  4. `src/app/api/b2b/memberships/route.ts` *(fix `needs_password_change` por usuario vía `auth.users.user_metadata.needs_password_change = true` en creación, actualización con nueva clave y `reset_password`; soporte opcional de `accessRequestId` con transición atómica `pending -> approved`)*
+  5. `src/app/api/auth/update-password/route.ts` *(autenticación por `Authorization: Bearer <token>` o cookies SSR; limpiar `user_metadata.needs_password_change = false` vía `auth.admin.updateUserById` además del fallback legacy `profiles.id = user.id`)*
+  6. `src/lib/authRecovery.ts` *(actualizar `performOtpPasswordReset` para enviar `data: { needs_password_change: false }` en `supabaseClient.auth.updateUser`)*
+  7. `src/lib/authContext.tsx` *(exponer `needsPasswordChange: boolean`, `refreshAuthSession: () => Promise<void>` y retornar `{ error, user, needsPasswordChange }` en `signIn`)*
+  8. `src/app/login/page.tsx` *(leer `needsPasswordChange` consistente con N:M, enviar `Authorization: Bearer <access_token>` en `handlePasswordUpdate` y `handleVerifyOtpAndResetPassword` verificando `res.ok`, llamar `refreshAuthSession()`/`refreshSession()`, y limpiar `data: { needs_password_change: false }` en fallback cliente)*
+  9. `src/app/api/b2b/orders/create/route.ts` *(validar regex `YYYY-MM-DD` de `deliveryDate`, tipar `selected_options`, y validar server-side `store_status === 'closed'`, `minDeliveryDate`/`isValidDeliveryDate` y `scarcity_locked_skus`)*
+  10. `src/app/api/b2b/crates/pickup/route.ts` *(nuevo endpoint `POST` protegido por `verifyB2BClientAccess(..., { requireOrderPermission: true })` para radicar recogida de canastillas en `customer_service_pqrs` vía `service_role` con valores CHECK válidos)*
+  11. `src/hooks/useB2BDashboardData.ts` *(reemplazar el `.insert()` directo en `customer_service_pqrs` de `onSubmitCratePickup` por `POST /api/b2b/crates/pickup` con `Authorization: Bearer <token>`)*
+  12. `src/app/api/b2b/agreements/[id]/route.ts` *(nuevo endpoint `GET` protegido por `authenticateRequestUser` + Staff o membresía B2B resuelta por `agreementId`)*
+  13. `src/app/b2b/agreements/[id]/print/page.tsx` *(esperar `authLoading === false`, consumir `GET /api/b2b/agreements/[id]` con Bearer token y mostrar error sin imprimir ante `401`/`403`/`404`)*
+  14. `src/app/api/quotes/[id]/public-print/route.ts` *(nuevo endpoint `GET` público seguro para `/quotes/[id]/print` cuando `status <> 'agreement'`, omitiendo `cost_basis`, `margin_percent` y `sku`)*
+  15. `src/app/quotes/[id]/print/page.tsx` *(consumir `GET /api/quotes/[id]/public-print` en vez de consultar `quotes`/`quote_items`/`profiles`/`leads` directo con cliente `anon`)*
+  16. `src/components/ProductGridContainer.tsx` y `src/app/products/[id]/page.tsx` *(React Server Components: reemplazar únicamente la lectura `.from('quote_items')` hecha con `serverSupabase` (sesión del usuario) por una lectura server-side vía `createAdminClient()` de `@/lib/supabase`, para permitir cerrar `quote_items` al 100% solo a Staff sin romper precios en vitrina — ver Contrato 8)*
+  17. `src/components/storefront/B2BPortalAuthModal.tsx` *(nuevo modal editorial split `/frontend-design`, `'use client';` L1, `<= 600` líneas, montado vía `createPortal(..., document.body)` con subvistas `login | force_password_change | recovery | request_access`)*
+  18. `src/components/storefront/StorefrontHeader.tsx` y `src/components/storefront/HorecaExecutiveBand.tsx` *(montar `B2BPortalAuthModal` una sola vez en `StorefrontHeader.tsx` escuchando evento `frufresco:open-b2b-auth` disparado por CTAs desktop/móvil de `StorefrontHeader` y `HorecaExecutiveBand` cuando `!user`; mantener navegación directa a `/b2b/dashboard` cuando `hydrated && user`)*
+  19. `src/components/b2b/B2BAccessRequestsPanel.tsx` *(nuevo subcomponente `<= 300` líneas para la bandeja `"Solicitudes de Acceso Pendientes"`)* y `src/components/B2BAccessManagerTab.tsx` *(integrar `B2BAccessRequestsPanel`, precarga 1-clic `"Aprobar y Crear Acceso"` sin marcar `approved` si se cancela el modal)*
+  20. `src/components/b2b/B2BInvoicesTab.tsx`, `src/app/b2b/dashboard/page.tsx` y `src/components/B2BReportNoveltyModal.tsx` *(ocultar/bloquear `"Garantía / Novedad"` cuando `!canOrder` para prevenir filas huérfanas en `billing_returns` por RLS de `corporate_admin`, y eliminar `sku` de `B2BReportNoveltyModal.tsx:L66`)*
+  21. `src/components/Navbar.tsx` *(eliminar enlaces rotos `/b2b/orders` y `/b2b/catalog` tanto en desktop `L450–L451` como en menú móvil `mobile-nav-link`, y excluir `b2c_client` de `"Mi Portal Institucional"`)*
+  22. `tests/b2b/b2bAccess676.test.ts` *(pruebas unitarias headless para `node scripts/run-unit-tests.mjs`)*
+
+- **Contratos Exactos:**
+  1. **Migración SQL Expand-Only (`20261228103000_b2b_access_requests_and_rls_hardening.sql`):**
+     - **Tabla `public.b2b_access_requests`:**
+       - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+       - `requester_name TEXT NOT NULL`
+       - `company_hint TEXT` *(opcional: nombre de empresa o sede indicado por el solicitante)*
+       - `email TEXT NOT NULL` *(normalizado en minúsculas)*
+       - `phone TEXT NOT NULL` *(dígitos normalizados)*
+       - `matched_profile_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE`
+       - `match_type TEXT NOT NULL CHECK (match_type IN ('email', 'phone', 'both'))`
+       - `status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected'))`
+       - `resolved_by UUID REFERENCES auth.users(id) ON DELETE SET NULL`
+       - `resolved_at TIMESTAMPTZ`
+       - `resolution_notes TEXT`
+       - `created_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+       - Índices: `idx_b2b_access_requests_status_created` `(status, created_at DESC)`, `idx_b2b_access_requests_email_pending` `(email)` `WHERE status = 'pending'`, `idx_b2b_access_requests_phone_pending` `(phone)` `WHERE status = 'pending'`.
+       - RLS habilitada (`ENABLE ROW LEVEL SECURITY`); sin políticas públicas ni `authenticated` — acceso exclusivo vía `SUPABASE_SERVICE_ROLE_KEY` en `/api/b2b/access-requests`.
+     - **Función auxiliar `public.is_internal_staff(p_uid UUID) RETURNS BOOLEAN` (`SECURITY DEFINER`, `SET search_path = public`):**
+       - Retorna `true` si existe fila en `public.profiles` con `id = p_uid`, `COALESCE(is_active, true) = true` y `LOWER(COALESCE(role, '')) NOT IN ('', 'b2b_client', 'b2c_client', 'client')`.
+     - **Función auxiliar `public.can_read_b2b_quote(p_uid UUID, p_quote_id UUID, p_client_id UUID) RETURNS BOOLEAN` (`SECURITY DEFINER`, `SET search_path = public`):**
+       - Retorna `true` si `public.is_internal_staff(p_uid)` es `true`.
+       - Si no es Staff, construye el conjunto de perfiles autorizados de `p_uid`: (a) filas activas en `b2b_client_memberships` (`user_id = p_uid AND is_active = true`) incluyendo `m.profile_id`, su `profiles.parent_id`, y sus sucursales hijas (`profiles.parent_id = m.profile_id AND COALESCE(profiles.is_active, true) = true`) cuando `m.scope = 'parent_and_branches'`; o (b) perfil legacy 1:1 (`profiles.id = p_uid AND role = 'b2b_client' AND COALESCE(is_active, true) = true`, más su `parent_id`).
+       - Retorna `true` si `p_client_id` pertenece a ese conjunto O si `p_quote_id` coincide con `special_agreement_models.master_quote_id` vinculado vía `special_agreement_model_clients.client_id` a cualquiera de esos IDs. *(El respaldo legacy `app_settings['agreement_clients:*']` se resuelve únicamente en servidor vía `service_role` en `/api/b2b/agreements` y `/api/b2b/agreements/[id]`.)*
+     - **Endurecimiento RLS `public.quotes`:**
+       - `DROP POLICY IF EXISTS "Allow read to quotes" ON public.quotes;`
+       - `DROP POLICY IF EXISTS "Allow authenticated manage to quotes" ON public.quotes;`
+       - `quotes_staff_all`: `FOR ALL TO authenticated USING (public.is_internal_staff(auth.uid())) WITH CHECK (public.is_internal_staff(auth.uid()))`
+       - `quotes_client_select_own`: `FOR SELECT TO authenticated USING (public.can_read_b2b_quote(auth.uid(), id, client_id))`
+       - *(Cero política `anon` en `quotes`: `/quotes/[id]/print` consume `GET /api/quotes/[id]/public-print`.)*
+     - **Endurecimiento RLS `public.quote_items` (Cero exposición de `cost_basis` y `margin_percent`):**
+       - `DROP POLICY IF EXISTS "Allow read to quote items" ON public.quote_items;`
+       - `DROP POLICY IF EXISTS "Allow authenticated manage to quote items" ON public.quote_items;`
+       - `quote_items_staff_all`: `FOR ALL TO authenticated USING (public.is_internal_staff(auth.uid())) WITH CHECK (public.is_internal_staff(auth.uid()))`
+       - *(Cero política `anon` ni cliente B2B en `quote_items`: clientes B2B y vistas de impresión consumen exclusivamente endpoints server-side que omiten `cost_basis` y `margin_percent`.)*
+     - **Endurecimiento RLS `public.customer_service_pqrs`:**
+       - `DROP POLICY IF EXISTS "Enable all for authenticated on pqrs" ON public.customer_service_pqrs;`
+       - `pqrs_staff_all`: `FOR ALL TO authenticated USING (public.is_internal_staff(auth.uid())) WITH CHECK (public.is_internal_staff(auth.uid()))`
+       - `pqrs_client_select_own`: `FOR SELECT TO authenticated USING (client_id = auth.uid() OR EXISTS (SELECT 1 FROM public.b2b_client_memberships m WHERE m.user_id = auth.uid() AND m.is_active = true AND (m.profile_id = customer_service_pqrs.client_id OR (m.scope = 'parent_and_branches' AND EXISTS (SELECT 1 FROM public.profiles ch WHERE ch.id = customer_service_pqrs.client_id AND ch.parent_id = m.profile_id)))))`
+       - `pqrs_client_insert_own`: `FOR INSERT TO authenticated WITH CHECK (client_id = auth.uid() OR EXISTS (SELECT 1 FROM public.b2b_client_memberships m WHERE m.user_id = auth.uid() AND m.is_active = true AND m.can_order = true AND m.profile_id = customer_service_pqrs.client_id))`
+       - *(Cero `UPDATE`/`DELETE` para clientes B2B/B2C en `customer_service_pqrs`.)*
+
+  2. **Fix Definitivo del Bucle `needs_password_change` (N:M + 1:1) & Flujo OTP:**
+     - `POST /api/b2b/memberships`: al crear usuario nuevo (`createUser`) o actualizar clave temporal de usuario existente (`updateUserById` cuando `password.length > 0`), fija `user_metadata: { ...(existingUserMetadata), role: 'b2b_client', b2b_role: b2bRole, needs_password_change: true }` y **NO** muta `profiles.needs_password_change`.
+     - `PATCH /api/b2b/memberships` (`action: 'reset_password'`): lee `user_metadata` actual vía `getUserById(membership.user_id)` y actualiza `{ password: newPassword, user_metadata: { ...existingMeta, needs_password_change: true } }`.
+     - `POST /api/auth/update-password`: autentica por `Authorization: Bearer <token>` (preferente) o cookies SSR; actualiza `{ password, user_metadata: { ...(user.user_metadata || {}), needs_password_change: false } }` vía `auth.admin.updateUserById`; limpia además `profiles.needs_password_change = false` donde `id = user.id` (compatibilidad legacy 1:1).
+     - `src/lib/authRecovery.ts` (`performOtpPasswordReset`): actualiza `supabaseClient.auth.updateUser({ password: cleanPassword, data: { needs_password_change: false } })`.
+     - `src/lib/authContext.tsx`:
+       - Expone `needsPasswordChange: boolean` (`Boolean(user?.user_metadata?.needs_password_change === true || (profile && user && profile.id === user.id && profile.needs_password_change === true))`) y `refreshAuthSession: () => Promise<void>` (`await supabase.auth.refreshSession()` actualizando `user`).
+       - `signIn(email, password)` retorna `Promise<{ error: AuthError | null; user?: User | null; needsPasswordChange?: boolean }>` evaluando la bandera inmediatamente tras `signInWithPassword`.
+     - `src/app/login/page.tsx`: `handlePasswordUpdate` y `handleVerifyOtpAndResetPassword` envían `Authorization: Bearer <access_token>` a `POST /api/auth/update-password`, verifican `res.ok`, ejecutan `await refreshAuthSession()` (o `supabase.auth.refreshSession()`), y en fallback cliente invocan `supabase.auth.updateUser({ password: newPassword, data: { needs_password_change: false } })`.
+
+  3. **Endpoint `POST / GET / PATCH /api/b2b/access-requests` (Zero-Leak) & Vínculo `accessRequestId`:**
+     - Columnas reales consultadas en `profiles` (paginadas por lotes de `1000` vía helper compartido `fetchAllB2BProfiles`): `id, company_name, contact_name, nit, email, phone, contact_phone, additional_billing_emails, is_corporate_parent, is_active, role` filtrando `role = 'b2b_client'` y `is_active <> false`.
+     - Normalización y matching determinista en `src/lib/b2b/b2bAccessRequests.ts`:
+       - `normalizeEmail(v)`: `trim().toLowerCase()`; se compara contra `profile.email` y contra cada correo extraído de `additional_billing_emails` (soportando `string[]` o `string` separado por `,`, `;` o espacios).
+       - `normalizeCoPhone(v)`: remueve caracteres no numéricos; remueve prefijo `57` únicamente cuando `digits.length === 12 && (digits.startsWith('573') || digits.startsWith('5760'))`; exige longitud resultante de `7` a `10` dígitos; compara por **igualdad exacta** contra `normalizeCoPhone(profile.phone)` y `normalizeCoPhone(profile.contact_phone)` (sin coincidencias parciales).
+       - Evaluación **por cada fila de `profiles`**: calcula `emailMatched` y `phoneMatched` sobre el mismo `profile.id` (jamás produce `'both'` cruzando sedes distintas).
+       - Desempate determinista cuando múltiples perfiles coinciden: `(1) matchScore (both=3 > email=2 > phone=1)`, `(2) tokenOverlap(companyHint, company_name/contact_name)`, `(3) is_corporate_parent DESC`, `(4) id ASC`.
+     - `POST` (público):
+       - Body: `{ name: string, companyHint?: string, email: string, phone: string, website?: string }` (`website` = honeypot invisible; si viene no vacío retorna `200 { success: true, message: UNIFORM_MESSAGE }` sin consultar BD).
+       - Rate-limit best-effort en memoria (serverless-aware): extrae IP con `request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || request.headers.get('x-real-ip') || 'unknown'`, máximo `5` envíos cada `15 min` (`429`).
+       - Valida `name.trim().length >= 2`, formato de `email` válido y `normalizeCoPhone(phone)` válido (`400` solo por formato inválido del formulario).
+       - Deduplicación `24h`: si ya existe fila `status = 'pending'` en las últimas 24h para `matched_profile_id` con el mismo `email` o `phone`, omite insertar duplicado.
+       - **Invariante Zero-Leak:** Coincida o no coincida en BD, retorna siempre `HTTP 200 { success: true, message: 'Recibimos tu solicitud. Nuestro equipo comercial validará tus datos y te enviará tus credenciales de acceso.' }`.
+     - `GET` (solo Staff `isStaffB2BAuthorized`, `401`/`403` en caso contrario): retorna `{ requests: B2BAccessRequestRow[] }` ordenadas por `pending` primero y `created_at DESC`. Tipo explícito `B2BAccessRequestRow`: `{ id, requester_name, company_hint, email, phone, matched_profile_id, match_type, status, resolved_by, resolved_at, resolution_notes, created_at, company_name, nit, is_corporate_parent, profile_email, profile_phone }` donde `profile_phone = profile.phone || profile.contact_phone || null`.
+     - `PATCH` (solo Staff `isStaffB2BAuthorized`): Body `{ requestId: string, action: 'approve' | 'reject', resolutionNotes?: string }`; ejecuta `UPDATE ... SET status = ..., resolved_by = user.id, resolved_at = now(), resolution_notes = ... WHERE id = requestId AND status = 'pending'` y retorna `409 Conflict` si no había fila `pending`.
+     - `POST /api/b2b/memberships` (`accessRequestId?: string`): valida `accessRequestId` con regex UUID `/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i` **antes** de cualquier `UPDATE` (si viene presente y no cumple, retorna `400 { error: 'accessRequestId inválido' }` sin crear membresía, previniendo Postgres `22P02`); si viene `accessRequestId` válido y la membresía se crea/vincula con éxito, ejecuta transición atómica `UPDATE b2b_access_requests SET status = 'approved', resolved_by = user.id, resolved_at = now() WHERE id = accessRequestId AND status = 'pending'` y retorna `accessRequestUpdated: boolean` (si falla este update secundario, no revierte la membresía creada).
+     - `B2BAccessRequestsPanel.tsx` + `B2BAccessManagerTab.tsx`: al pulsar `"Aprobar y Crear Acceso"`, precarga el modal `"Otorgar Acceso al Portal B2B"` con `email`, `profileId`, rol default `'branch_buyer'` (`'corporate_admin'` habilitado solo si `is_corporate_parent === true`) y `pendingAccessRequestId`; si Staff cancela el modal, limpia `pendingAccessRequestId` y la solicitud queda `pending`.
+
+  4. **Endpoint `POST /api/b2b/crates/pickup` (Cierre de CHECK `23514`):**
+     - Request: `{ clientId: string, quantity: number, notes?: string }` (`quantity` entero `1..500`, `400` si inválido).
+     - Auth: `verifyB2BClientAccess(request, clientId, { requireOrderPermission: true })` (`401`/`403` para Staff Inspector o `corporate_admin`).
+     - Insert vía `supabaseAdmin` en `customer_service_pqrs` respetando estrictamente `20260610_pqrs_and_novelties.sql`: `client_id: access.effectiveProfileId`, `type: 'peticion'`, `category: 'entrega'`, `priority: quantity > 20 ? 'urgent' : 'normal'`, `status: 'pending'`, `subject`, `description`.
+     - Verifica `{ data, error }`: retorna `500` si falla el insert, `201 { success: true, id: data.id }` si tiene éxito.
+
+  5. **Endpoints `GET /api/b2b/agreements/[id]` y `GET /api/quotes/[id]/public-print`:**
+     - `GET /api/b2b/agreements/[id]`: valida UUID (`400`), autentica usuario (`401`), autoriza Staff (`isStaffB2BAuthorized`) o cliente B2B cuyas membresías/legacy (`profile_id`, `parent_id`, sucursales si `scope = 'parent_and_branches'`) coincidan con `quote.client_id` o estén vinculadas al `master_quote_id = id` vía `buildUnifiedMasterClientLinks` (`403`/`404`). Consulta `quotes` con `.select('*, pricing_models(*)')` (requerido por `agreement.pricing_models?.name` en `print/page.tsx:L232`), `profiles` (`company_name, contact_name, nit, phone, address`) y `quote_items` con `.select('id, quote_id, product_id, quantity, unit_price, products(name, name_en, unit_of_measure)')`. Retorna `{ agreement, clientProfile, items, branding: { providerLogoUrl, appLogoUrl } }` **sin `cost_basis`, `margin_percent` ni `sku`**. `src/app/b2b/agreements/[id]/print/page.tsx` espera `authLoading === false`, envía `Authorization: Bearer <token>` y ante error muestra mensaje claro sin imprimir.
+     - `GET /api/quotes/[id]/public-print`: valida UUID (`400`), consulta `quotes` donde `id = id AND status <> 'agreement'` (`404` si no existe o es acuerdo), `leads`, `profiles` (campos públicos), `app_settings` (`quote_payment_days:${id}`) y `quote_items` (solo campos de precio público + `products(id, accounting_id, name, unit_of_measure, category, web_conversion_factor, web_unit, iva_rate)` — **cero `cost_basis`, `margin_percent` ni `sku`**). `src/app/quotes/[id]/print/page.tsx` consume este endpoint.
+
+  6. **Validación Server-Side en `POST /api/b2b/orders/create`:**
+     - Validar `/^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)` (`400` si inválido) y tipar `selected_options?: Record<string, string>` en `B2BOrderCreateItem`.
+     - Leer `app_settings` (`enable_cutoff_rules`, `cutoff_hour_public`, `allow_sunday_deliveries`, `allow_holiday_deliveries`, `store_status`, `store_vacation_config`, `scarcity_locked_skus`), parseando `scarcity_locked_skus` en `try/catch` (fallback `{}` + `console.warn`).
+     - Validar `resolveEffectiveStoreStatus` !== `'closed'` (`422 STORE_CLOSED`), `deliveryDate >= minDeliveryDate && isValidDeliveryDate(...)` (`422 INVALID_DELIVERY_DATE`) y `Boolean(scarcityMap[item.product_id]) === false` (`422 SCARCITY_LOCKED`).
+
+  7. **UI Editorial `/frontend-design` — `B2BPortalAuthModal.tsx` + Limpieza `Navbar.tsx` y `B2BInvoicesTab.tsx`:**
+     - Estética *Editorial Botánico-Institucional* (`#081C15` verde bosque, `#FAF9F6`/`#FFFFFF` lienzo cálido, `#0D7A57` acento esmeralda, `#F59E0B` oro cosecha, `Outfit` + `tabular-nums`, cero emojis, 100% `lucide-react`, `'use client';` L1, `<= 600` líneas).
+     - Split asimétrico `42% / 58%` en desktop (`< 768px` cabecera compacta + formulario protagonista).
+     - Montado una sola vez en `StorefrontHeader.tsx` mediante `createPortal(..., document.body)` (`zIndex: 9999`), escuchando `window.addEventListener('frufresco:open-b2b-auth', ...)` disparado por los botones desktop y móvil `"Portal Institucional"` de `StorefrontHeader.tsx` y por `"Ingresar al Portal Institucional"` de `HorecaExecutiveBand.tsx` cuando `!user`.
+     - Recuerdo local de correo (`frufresco_b2b_remembered_email` en `localStorage`), 4 subvistas (`login | force_password_change | recovery | request_access`), enlace a `/b2b/register`, `role="dialog"`, `aria-modal="true"`, cierre con `Escape` y click-outside.
+     - En `B2BInvoicesTab.tsx`, `b2b/dashboard/page.tsx` y `B2BReportNoveltyModal.tsx`: ocultar/bloquear `"Garantía / Novedad"` cuando `!canOrder` y eliminar `sku` de `B2BReportNoveltyModal.tsx:L66`.
+     - En `Navbar.tsx`: eliminar `/b2b/orders` y `/b2b/catalog` en desktop (`L450–L451`) y menú móvil (`mobile-nav-link`), y excluir `b2c_client` de `"Mi Portal Institucional"`.
+
+  8. **Precios de Acuerdo en Vitrina RSC (`ProductGridContainer.tsx` y `products/[id]/page.tsx`) tras cerrar `quote_items`:**
+     - Ambos archivos son React Server Components (sin `'use client'`); **prohibido** usar `fetch('/api/orders/resolve-agreement-pricing')` relativo (no resoluble en RSC) y **prohibido** HTTP loopback.
+     - Se conserva intacta la resolución actual del acuerdo (`targetAgreementId`) con `serverSupabase` de la sesión del usuario sobre `quotes`, `special_agreement_model_clients` y `special_agreement_models` (la lectura de `quotes` queda autorizada por `quotes_client_select_own`), y se conserva **sin cambios** la regla de vigencia existente en cada archivo (`ProductGridContainer.tsx`: `start <= todayStr <= end` en `America/Bogota`; `products/[id]/page.tsx`: la regla actual del archivo), para paridad exacta con la vitrina vigente.
+     - Solo la consulta de ítems cambia: `createAdminClient().from('quote_items').select('product_id, unit_price').eq('quote_id', targetAgreementId)`, ejecutada **únicamente** cuando `String(profile?.role).toLowerCase() === 'b2b_client'`, `targetAgreementId` fue resuelto por la sesión del usuario y el acuerdo es vigente. Nunca para anónimos, `b2c_client` ni Staff. Columnas limitadas a `product_id, unit_price` (cero `cost_basis`/`margin_percent`), y los ítems jamás se serializan al cliente salvo el precio unitario ya aplicado al producto.
+     - Si `createAdminClient()` no está disponible (sin `SUPABASE_SERVICE_ROLE_KEY`), fail-safe: `agreementItems = []` + `console.warn` (la vitrina muestra el precio no-acuerdo existente, sin romper el render).
+
+- **Criterios de Aceptación (Golden Cases `GC-1` a `GC-6`):**
+  - `GC-1` *(Cero Bucle `needs_password_change` N:M)*: Usuario nuevo o reseteado vía `/api/b2b/memberships` (`user.id !== profileId`) inicia sesión, recibe `force_password_change` por `user_metadata.needs_password_change === true`, actualiza clave vía `POST /api/auth/update-password` (limpiando `user_metadata.needs_password_change = false` + `refreshSession()`), e ingresa a `/b2b/dashboard` sin bucle; otros usuarios de la misma sede nunca son forzados a cambiar clave.
+  - `GC-2` *(Solicitud de Acceso Zero-Leak)*: `POST /api/b2b/access-requests` responde idéntico `200` neutral para correos/teléfonos existentes e inexistentes; solo inserta `pending` cuando coincide por email y/o teléfono exacto sobre un mismo perfil `b2b_client` activo (con desempate determinista, dedup 24h y honeypot); Staff aprueba/rechaza desde `B2BAccessRequestsPanel.tsx` sin re-resolver cerradas (`409`).
+  - `GC-3` *(Blindaje RLS Cero-Fuga)*: Cliente B2B no puede leer `cost_basis`/`margin_percent` ni consultar/modificar `quotes`, `quote_items` o `customer_service_pqrs` ajenos vía PostgREST; `/b2b/agreements/[id]/print`, `/quotes/[id]/print` y `POST /api/b2b/crates/pickup` operan vía endpoints server-side seguros; `!canOrder` oculta `"Garantía / Novedad"`.
+  - `GC-4` *(Validación Server-Side en `POST /api/b2b/orders/create`)*: Fecha inválida (`400`), `store_status === 'closed'`, fecha menor a `minDeliveryDate`/no hábil o SKU en `scarcity_locked_skus` son rechazados con `422` y código explícito.
+  - `GC-5` *(Modal Editorial `/frontend-design` + Limpieza `Navbar`)*: Clic en `"Portal Institucional"` (desktop/móvil/`HorecaExecutiveBand`) sin sesión abre `B2BPortalAuthModal` en portal `document.body`; con sesión navega a `/b2b/dashboard`; sin links rotos `/b2b/orders` ni `/b2b/catalog` en `Navbar.tsx`.
+  - `GC-6` *(Compilación, Pruebas & Certificación)*: `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` incluyendo `tests/b2b/b2bAccess676.test.ts`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.

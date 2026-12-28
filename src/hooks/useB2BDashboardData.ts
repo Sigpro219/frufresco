@@ -456,17 +456,29 @@ export function useB2BDashboardData() {
         setIsSubmittingPickup(true);
         try {
             const clientId = activeProfile?.id || user?.id;
-            const clientName = (activeProfile as any)?.company_name || (activeProfile as any)?.contact_name || 'Cliente B2B';
+            if (!clientId) {
+                throw new Error('No se pudo identificar el perfil del cliente.');
+            }
+            const { data: { session } } = await supabase.auth.getSession();
+            const token = session?.access_token;
 
-            await supabase.from('customer_service_pqrs').insert({
-                client_id: clientId,
-                type: 'peticion',
-                category: 'logistica',
-                priority: pickupQuantity > 20 ? 'urgent' : 'medium',
-                subject: `[Logística] Recogida de ${pickupQuantity} Canastillas Vacías - ${clientName}`,
-                description: `El cliente solicita recolección de ${pickupQuantity} canastillas vacías en comodato.\nSaldo en custodia: ${cratesInfo.crateBalance} und.\nInstrucciones: ${pickupNotes || 'Sin instrucciones adicionales'}.\nDirección: ${(activeProfile as any)?.address || 'Sede principal'}.`,
-                status: 'pending',
+            const res = await fetch('/api/b2b/crates/pickup', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                    clientId,
+                    quantity: Number(pickupQuantity),
+                    notes: pickupNotes,
+                }),
             });
+
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                throw new Error(json.error || 'No se pudo radicar la solicitud de recogida.');
+            }
 
             (window as any).showToast?.(
                 `Solicitud radicada con éxito. Programaremos la recolección de las ${pickupQuantity} canastillas en tu próximo despacho.`,
@@ -480,7 +492,7 @@ export function useB2BDashboardData() {
         } finally {
             setIsSubmittingPickup(false);
         }
-    }, [activeProfile, user?.id, pickupQuantity, pickupNotes, cratesInfo.crateBalance]);
+    }, [activeProfile, user?.id, pickupQuantity, pickupNotes]);
 
     return {
         user,

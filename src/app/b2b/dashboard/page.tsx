@@ -444,6 +444,7 @@ export default function B2BDashboard() {
                         locale={locale}
                         invoices={data.invoices}
                         isLoadingInvoices={data.isLoadingInvoices}
+                        canOrder={data.canOrder}
                         onViewInvoice={(inv) => {
                             setSelectedInvoiceOrder(inv);
                             setIsInvoiceModalOpen(true);
