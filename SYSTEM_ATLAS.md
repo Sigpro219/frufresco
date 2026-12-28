@@ -1,7 +1,7 @@
 # 🗺️ Atlas Integral del Sistema & Matriz de Estrellas Rojas (Lean VSM)
 ## Plataforma: onFRU / FruFresco — SCOS (Supply Chain Operating System)
 ## Marco Contractual: Auditado contra SPEC.md (Contrato Normativo Canónico) & TECHNICAL_DEBT.md
-## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo + /goldfish: 2026-12-24 (Cobertura OPS 19/19 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · 89 páginas · 128 `/api/**` + `/auth/callback` · hasta Escenario 668)
+## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo + /goldfish: 2026-12-27 (Cobertura OPS 19/19 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · 89 páginas · 128 `/api/**` + `/auth/callback` · hasta Escenario 673)
 
 > **Vínculo Constitucional con el SDD:**  
 > Este Atlas no redefine el alcance ni prescribe nuevas reglas de negocio. Su función es levantar la radiografía física del 100% de los bytes en disco y auditar el código vivo contra los escenarios estipulados en el [`SPEC.md`](./SPEC.md). Toda discrepancia donde el código no cumpla el contrato o presente cables pelados se etiqueta como **Estrella Roja (Red Tag)** hasta su erradicación.
@@ -575,16 +575,16 @@ flowchart TD
 | Tag ID | Dominio | Ubicación / Entorno | Hallazgo | Prioridad | Estado |
 | :--- | :---: | :--- | :--- | :---: | :---: |
 | **RED-OPS-SIZE-01** | Procesados | `src/app/ops/procesados/page.tsx` | Archivo de `1.050` líneas (supera umbral `<= 600 L` de refactor modular) | 🟡 P3 Higiene | Abierto |
-| **RED-OPS-DOC-01** | Contrato | `SPEC.md` (cabecera + IDs históricos repetidos, incl. `625, 626, 628, 649, 652, 653, 654, 655`) | Numeración histórica repetida en `SPEC.md` (`56+` IDs duplicados); `docs/adr/` inexistente en disco | 🟡 P3 Doc | Abierto |
+| **RED-OPS-DOC-01** | Contrato | `SPEC.md` (IDs históricos repetidos, incl. `625, 626, 628, 649, 652, 653, 654, 655`) | Numeración histórica repetida en `SPEC.md` (`56+` IDs duplicados); `docs/adr/` inexistente en disco | 🟡 P3 Doc | Abierto |
 | **RED-OPS-ENV-01** | Producción | Supabase Prod (`profiles`) | `0` cuentas activas con rol `CONDUCTOR` (`ops.driver`) antes de encender ruta digital | 🟠 P2 Operativa | Abierto |
-| **RED-OPS-ENV-02** | Infra | `frufresco-sandbox.vercel.app` | Nube Sandbox aún en despliegue manual antiguo (`1ac275f`, 3 dic) frente a Prod (`fdfab2ba`) | 🟡 P3 Infra | Abierto |
+| **RED-OPS-ENV-02** | Infra | `frufresco-sandbox.vercel.app` | Nube Sandbox aún en despliegue manual antiguo (`1ac275f`, 3 dic) frente a Prod (`f507dc0c`) | 🟡 P3 Infra | Abierto |
 
-### 5. 🏁 Certificación Pericial de Cobertura (`2026-12-24`)
+### 5. 🏁 Certificación Pericial de Cobertura (`2026-12-27`)
 
 - **Pantallas OPS (`src/app/ops/**`):** **19 / 19 (100%)** *(incluye `src/app/ops/gastos/page.tsx`)*
 - **Pantallas Totales en Disco (`src/app/**`):** **89** (`54` Admin · `19` OPS · `3` B2B · `1` Display · `12` Público/Checkout/Track)
 - **Endpoints Totales (`route.ts`):** **128** en `src/app/api/**` + **1** en `src/app/auth/callback/route.ts` (**129** totales; `18/18` `/api/ops/*` y `15/15` `/api/transport/*` autenticados + `19` endpoints P0 blindados en `Escenario 668`)
-- **Último escenario vinculado:** **`Escenario 668`** ([`SPEC.md`](./SPEC.md))
+- **Último escenario vinculado:** **`Escenario 673`** ([`SPEC.md`](./SPEC.md))
 - **Dictamen Cartográfico:** `🟢 ATLAS SINCRONIZADO AL 100% EN DISCO (Pendiente ola de deuda técnica P1)`
 
 ---
@@ -668,3 +668,23 @@ flowchart LR
 3. **Deuda Activa Registrada para Siguiente Ola:**
    - **Regresión `RED-26`:** `window.confirm(...)` residual en `src/app/ops/driver/delivery/[id]/page.tsx:364` (además de `alert`/`confirm` en `ops/compras:1618,1623`, `ops/inventory:670,782`, `orders/loading` y `orders/create`).
    - **Regla §6 (`products.base_price`):** 4 usos vivos pendientes de erradicar en `PqrAuditModal.tsx`, `SpecialAgreementsModule.tsx`, `checkout/page.tsx` y `admin/master/products/page.tsx`.
+
+---
+
+## Anexo Cartográfico — Consolidado Escenarios `669`–`673` & Hardening Producción (`2026-12-26` – `2026-12-27`)
+
+1. **Build Client-Safe & Hardening Vercel (`8174adf6` — complemento Escenario 668):**
+   - Aislamiento de `src/lib/audit/governancePolicy.ts` (client-safe) desde `src/lib/audit/governanceAuth.ts` para `src/app/admin/audit/page.tsx`, eliminando la fuga de `next/headers` en el bundle cliente.
+   - En Vercel Producción: `ENABLE_DUAL_AGENT_RECONCILER=false` (operación 100% Gemini), `CRON_SECRET` configurado y `SUPABASE_SERVICE_ROLE_KEY` migrada a Secret.
+2. **Exactitud `Vta. Adicional`, Trazabilidad Multi-Edición & Anti-Duplicado (`Escenario 669` — `ef734b48`):**
+   - Unidad soberana exacta en `src/app/api/inventory/daily-sales/route.ts`, `src/lib/inventory/dailySalesAggregator.ts`, `src/lib/orders/dispatchSnapshot.ts` y `src/components/InventoryDailyBalanceTab.tsx`.
+   - Trazabilidad multi-edición post-corte y compuerta pre-mutación en `src/app/api/orders/update/route.ts`, `src/app/admin/orders/loading/page.tsx` y `src/app/admin/orders/[id]/page.tsx`.
+   - Alerta anti-duplicado parcial por producto en `src/lib/orderDuplicates.ts` y `src/app/admin/orders/create/page.tsx`; pruebas `tests/inventory/postCutoffScenario669.test.ts`.
+3. **Matching de Variantes / Maduración Consciente de Negaciones (`Escenario 670` — `031d0332`):**
+   - Motor puro `src/lib/orders/variantTextMatcher.ts` integrado en `src/components/EmailDraftsModule.tsx`, `src/lib/orderUtils.ts`, `src/app/api/orders/email-drafts/approve/route.ts` y `src/app/admin/orders/loading/page.tsx`; pruebas `tests/orders/variantNegation670.test.ts`.
+4. **Ingesta de Correos Zero-Loss, Dedup Fail-Open & Lease CAS (`Escenario 671` — `6577388e`):**
+   - Motor puro `src/lib/orders/emailDedup.ts`, `src/lib/orders/hostingerImapSync.ts`, `src/lib/orders/hostingerImapWatchdog.ts`, `src/app/api/orders/email-ingest/route.ts`, `src/app/api/orders/sync-hostinger/route.ts` y `src/app/api/orders/imap-watchdog/route.ts` (las 3 rutas con `export const maxDuration = 180;` Plan Pro), `vercel.json` (desacople cron de `imap-watchdog` a `4,19,34,49 * * * *`), migración `supabase/migrations/20261227173500_escenario_671_hostinger_sync_cas_rpc.sql` y pruebas `tests/orders/emailDedup671.test.ts`.
+5. **Cancelación Lógica Tipificada Exclusiva `POR PROCESAR` (`Escenario 672` — `f507dc0c`):**
+   - Dominio puro `src/lib/orders/orderCancellation.ts`, rama pre-mutación CAS en `src/app/api/orders/update/route.ts`, guardas en `src/app/api/orders/delete/route.ts`, `src/app/api/orders/launch-freeze/route.ts` y `src/app/api/orders/reject-draft/route.ts`, doble confirmación en `src/app/admin/orders/loading/page.tsx`, bloqueo en `src/app/admin/orders/[id]/page.tsx`, unificación silenciosa en `src/components/EmailDraftsModule.tsx`, blindaje `.neq('status', 'cancelled')` en 10 consumidores vivos y pruebas `tests/orders/orderCancellation.test.ts`.
+6. **Aislamiento Sucursal → Casa Matriz de `product_nicknames` (`Escenario 673` — local certificado `/goldfish` Modo 2):**
+   - `parent_id` en `DRAFT_SELECT_WITH_PROFILE` (`src/lib/orders/draftInboxQuery.ts`), `resolveEffectiveClientExceptions` y `sanitizePreferredOptionsForSave` en `src/lib/procurement/nicknameOptions.ts`, aislamiento/blindaje de escritura y limpieza modal en `src/components/EmailDraftsModule.tsx`, y pruebas `tests/orders/branchExceptions673.test.ts`.

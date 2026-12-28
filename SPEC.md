@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.668 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..668)  
-> **Fecha:** 24 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 668 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Versión:** 1.9.673 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..673)  
+> **Fecha:** 27 de Diciembre, 2026  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 673 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..668 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..673 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -24246,7 +24246,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 668 — Blindaje Zero-Trust P0 de 19 Endpoints API (`/api/orders/*` y `/api/commercial/*`) y Sincronización SPEC-Atlas (`2026-12-24`)
-- **Estado:** 🟢 IMPLEMENTADO & VERIFICADO EN LOCAL (`2026-12-24`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commits 728b0ea9 + 8174adf6`, `2026-12-27`)
 - **Contexto / Origen (Auditoría `/goldfish` en Frío 2026-12-24):** La auditoría forense E2E en frío detectó 19 endpoints API que operaban con `SUPABASE_SERVICE_ROLE_KEY` / `createAdminClient()` sin verificación de identidad, además de desfase documental en cabecera de `SPEC.md` (`v1.9.432`), rutas fantasma en `SYSTEM_ATLAS.md` y escenarios `654..667` sin sincronizar en el Atlas.
 - **Reglas de Negocio y Contratos:**
   1. **Helpers Unificados en `src/lib/auth/verifyStaffBearer.ts` (Bearer + Cookie SSR + Cron):**
@@ -24259,6 +24259,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - **Duales Staff / B2B Autenticado (`2` endpoints):** `/api/orders/resolve-agreement-pricing` (`GET`, `POST` — `verifyStaffRequest` o `verifyB2BClientAccess(req, clientId)` para clientes B2B; `useB2BDashboardData.ts` adjunta `authHeaders`) y `/api/orders/rebalance-staging-spaces` (`POST` — `verifyAuthenticatedRequest`, reservando `lockOrderIds.length > 0` estrictamente a `auth.isStaff`).
      - **Público B2C con Anti-IDOR y Sanitización PostgREST (`1` endpoint):** `/api/orders/last-purchase` (`GET` — mantiene acceso público B2C por `email`/`phone`/`identification` sanitizados contra caracteres reservados `[(),."\\*%]`, y exige `verifyAuthenticatedRequest` + `auth.isStaff || auth.userId === profileId` cuando se consulta por `profile_id`).
   3. **Sincronización Contractual (`SPEC.md` + `SYSTEM_ATLAS.md`):** Actualización de cabecera de `SPEC.md` a `v1.9.668` (`89` páginas, `128` `/api/**` + `/auth/callback` = `129` `route.ts`), corrección de rutas fantasma en `SYSTEM_ATLAS.md`, incorporación de Escenarios `654..668` y censo real OPS `19/19`.
+  4. **Aislamiento Client-Safe (`8174adf6`):** Extracción de `src/lib/audit/governancePolicy.ts` desde `src/lib/audit/governanceAuth.ts` para `src/app/admin/audit/page.tsx`, evitando fuga de `next/headers` en el build cliente de Vercel.
 - **Criterios de Aceptación (Golden Cases):**
   - **GC-1:** Peticiones anónimas a cualquiera de los `14` endpoints Staff-Only, `2` Cron+Staff (sin secreto cron) o `2` Duales retornan HTTP `401`.
   - **GC-2:** Un `b2b_client` autenticado recibe `403` en los `14` Staff-Only y en `rebalance-staging-spaces` con `lockOrderIds`, pero puede consultar su propio `client_id` en `resolve-agreement-pricing` (`403` si intenta otro `client_id`).
@@ -24268,7 +24269,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 669 — Exactitud de Unidades en `Vta. Adicional` (`Col M`), Trazabilidad Multi-Edición Post-Corte, Compuerta Pre-Mutación en Control Tower y Alerta Anti-Duplicado Parcial por Producto (`2026-12-26`)
-- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Modo 2 `pro` aislado, `2026-12-26`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commit ef734b48`, `/goldfish` Modo 2 `pro` aislado, `2026-12-26`)
 - **Contexto / Origen (Gemba — Caso `#1591` `23/12/2026`):** En `#1591 · Brotes mix verde x 50 grs` (`unit_of_measure: "Unidad"`, `weight_kg: 0.05`), el pedido `#3603` (OC `4506442690`, lanzado `22/12 18:32`) fue editado el `23/12 15:16` sumando `+40 Unidad` con razón genérica `"Edición manual en Control Tower"`, y el pedido `#3652` (OC `4506455644`, creado `23/12 15:22`) ingresó por `40 Bandeja 50 gr` para el mismo cliente/fecha. El modal *"Detalle de Venta Adicional (Post-Corte)"* mostró `#3652: 2,00 und`, `#3603: 0,00 und` y `TOTAL: 80,00 Unidad`. Auditoría `/goldfish` Pre-Vuelo (`pro` aislado) identificó la causa raíz y los contratos a blindar.
 - **Reglas de Negocio y Contratos (Enmienda complementaria a `Escenario 542` y `Escenario 635`):**
   1. **Unidad Soberana Exacta en `Vta. Adicional` (`daily-sales/route.ts`, `dailySalesAggregator.ts`, `dispatchSnapshot.ts`, `InventoryDailyBalanceTab.tsx`):**
@@ -24282,7 +24283,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
        - Para pedidos `order_post_cutoff` (nacidos/promovidos post-corte sin snapshot), `Vta. Adicional` refleja **únicamente la cantidad viva actual** (`liveItems`), jamás sumando ediciones históricas.
      - `POST /api/orders/update` persiste entradas en `logistics_data.post_launch_adjustments` cuando hay diffs de cantidad (`postLaunchDiffs.length > 0`) **tanto** en órdenes con `dispatch_snapshot`/facturadas **como** en órdenes post-corte activas (`para_compra`/lanzadas), y preserva siempre `existingLogistics.post_launch_adjustments` ante `incomingLogistics` desactualizado (no se sobrescribe jamás al editar sin diffs).
      - `resolvePostLaunchTraceability` retorna tanto la última edición (retrocompatibilidad con `Escenario 635`: `adjustedByName`, `adjustmentReason`, `eventTimeCot` exactos, y `null` cuando no hubo ediciones) como el arreglo completo `history[]` (`antes → después`) formateado en **una sola línea** (sin `\n`, para no romper `.split('\n')` en `openOverweightModal`).
-  3. **Compuerta Pre-Mutación en `POST /api/orders/update` y Control Tower (`loading/page.tsx`):**
+  3. **Compuerta Pre-Mutación en `POST /api/orders/update`, Control Tower (`loading/page.tsx`) y Detalle de Pedido (`orders/[id]/page.tsx`):**
      - Antes de ejecutar cualquier `delete`/`upsert` sobre `order_items` (`L146`), si la petición contiene mutaciones de ítems/cantidades/precios (`idsToDelete.length > 0 || itemsToUpsert.length > 0`) sobre una orden ya lanzada (`dispatch_snapshot` o `spaces_locked_at`) o ya facturada (`invoice_id` / `billing_cut_id`), exige:
        - `confirmLaunchedEdit === true` en el payload (HTTP `409` con `code: 'LAUNCHED_ORDER_CONFIRMATION_REQUIRED'` si falta), y
        - `auditLog.reason` no vacío, longitud ≥ `8` caracteres y distinto de frases genéricas bloqueadas (`'edición manual en control tower'`, `'edicion manual en control tower'`, `'edición contable post-lanzamiento'`, `'ajuste manual'`, `'manual'`) (HTTP `400` con `code: 'LAUNCHED_ORDER_REASON_REQUIRED'`).
@@ -24291,6 +24292,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
      - En `src/app/admin/orders/loading/page.tsx`:
        - En `handleUpdateOrder`, si el usuario **cancela** el prompt (`auditReason === null`) o ingresa un motivo inválido/genérico al editar ítems de una orden lanzada/facturada, **se aborta el guardado** (corrige el bug donde Cancelar guardaba con `'Edición manual en Control Tower'`).
        - En `updateItemQuantity`, se preserva la metadata de conversión (`_original_unit`, `_conversion_factor`, `_unit_weight_gr`, `_physical_instruction`) actualizando `_original_qty` solo cuando corresponde para no perder el gramaje de empaques discretos.
+     - En `src/app/admin/orders/[id]/page.tsx`: aplica también `isOrderLaunchedForEditGuard`, `validateLaunchedOrderEditReason` y `confirmLaunchedEdit` (`ef734b48`).
   4. **Detector No-Bloqueante de Colisión Parcial por Producto (`src/lib/orderDuplicates.ts` + `create/page.tsx` + `loading/page.tsx`):**
      - Nuevo helper puro `findSameDayProductCollisions({ orders, profileId, deliveryDate, productIds, excludeOrderId })` que detecta otros pedidos activos (excluyendo `cancelled`, `rejected`, `is_replacement: true`, y relaciones parent/child split `is_off_agreement_split`) para el mismo `profile_id` + `delivery_date` que compartan al menos un `product_id`.
      - Se invoca con confirmación explícita (`window.confirm`) en los 3 handlers de creación de `src/app/admin/orders/create/page.tsx` (`handleDirectConfirmOrder`, `handleCreateMultiOrders`, `handleSubmit`) y al guardar ítems nuevos/incrementados en `src/app/admin/orders/loading/page.tsx` (`handleUpdateOrder`).
@@ -24303,7 +24305,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-6 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde, incluyendo `Escenario 546 GC-4` y `Escenario 635`), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo (`pro` aislado).
 
 ### Escenario 670 — Matching de Variantes y Maduración Consciente de Negaciones en Español (`EmailDraftsModule`, `orderUtils`, `preferred_options`) (`2026-12-27`)
-- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Modo 2 `pro` aislado, `2026-12-27`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commit 031d0332`, `/goldfish` Modo 2 `pro` aislado, `2026-12-27`)
 - **Contexto / Origen (Gemba — Colsubsidio Catering y otros SKUs):** En borradores de correo de Colsubsidio Catering (`#129` Tomate chonto en `#2104`, `#2317`, `#2362`, `#3599`; `#725` Mandarina institucional en `#1694`..`#3560`; `#985` Aguacate institucional en `#3557`, `#3599`; `#273` Melón en `#3468`, `#3592`; `#218` Banano uraba en `#3049`), la OC decía `MADURO, NO VERDE` / `NO SOBREMADURADO, NO VERDE` / `NO VERDE, SOBREMADURADO` / `DE NO SER VERDE`. Auditoría en BD confirmó que **no** provenía de `product_nicknames` (Catering tiene `{ Tamaño: "Grande", Maduración: "Pintón" }`), sino de ceguera a negaciones en `matchVariantOption`, deduplicación destructiva `new Set(...)` que eliminaba el segundo `"NO"`, y borrado global `.replace(..., 'gi')`.
 - **Contratos y Reglas (Enmienda complementaria a `Escenario 324` y `Escenario 474`):**
   1. **Módulo puro soberano (`src/lib/orders/variantTextMatcher.ts`):**
@@ -24345,7 +24347,8 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-6 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo (`pro` aislado).
 
 ### Escenario 671 — Ingesta de Correos “Zero-Loss First”: Deduplicación Fail-Open, Lease CAS Monotónico, Watchdog Independiente y Cierre de Pérdidas Silenciosas (`2026-12-27`)
-- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Ronda 3 `pro` aislado, `2026-12-27`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commit 6577388e`, `/goldfish` Ronda 3 `pro` aislado, `2026-12-27`)
+- **Operación en Producción (Vercel):** `ENABLE_DUAL_AGENT_RECONCILER=false` (operación 100% Gemini), `CRON_SECRET` configurado y `SUPABASE_SERVICE_ROLE_KEY` protegida como `Secret`.
 - **Premisa Sagrada Innegociable (CTO):** *Prohibido que un pedido llegue al email sin reflejarse en la bandeja de FruFresco. Ante cualquier ambigüedad o error, es preferible duplicar que perder un correo.*
 - **Contexto / Origen (Gemba):** Reporte de correos duplicados (`#2621`, `#2622`, `#2577`, `#2578` con mismo `hostingerUid` y `Message-ID`, más reenvíos `B63C_5503.pdf × 4` y `A2-35546.PDF × 2`). Auditoría `/goldfish` (`pro` aislado) reveló además 4 vías reales de pérdida silenciosa preexistentes en `email-ingest/route.ts` y regresión no atómica de `lastSyncedUid` en `hostingerImapSync.ts`.
 - **Contratos y Reglas:**
@@ -24388,7 +24391,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-7 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (todos en verde), `node scripts/bdd-guard.mjs` (`EXIT 0`) y certificación `/goldfish` Modo 2 (`pro` aislado).
 
 ### Escenario 672 — Cancelación Lógica Tipificada Exclusiva para Pedidos "POR PROCESAR" con Doble Confirmación, Unificación en Bandeja de Correos y Blindaje Integral de Consumidores `status = 'cancelled'` (`2026-12-27`)
-- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Modo 2 Post-Vuelo, `2026-12-27`)
+- **Estado:** 🟢 EN PRODUCCIÓN (`commit f507dc0c`, `/goldfish` Modo 2 Post-Vuelo, `2026-12-27`)
 - **Contexto / Origen (Gemba & Decisión CTO):** Solicitud operativa: *"Por favor crear la tipificacion de Pedido cancelado por solicitud del cliente"*. En `/admin/orders/loading`, solo existía un borrado físico destructivo (`Eliminar` → `DELETE /api/orders/delete`) sin tipificación que además podía ejecutarse sobre pedidos ya lanzados (`para_compra`, `approved`). Por decisión arquitectónica del CTO, **únicamente** se permite cancelar pedidos en estado **`POR PROCESAR`** (`pending_approval`, `pending`, `recibido`) mediante **cancelación lógica inmutable (`status = 'cancelled'`)** con preservación de `order_items`, tipificación obligatoria y doble confirmación explícita dentro del mismo modal.
 - **Contratos y Reglas:**
   1. **Módulo Puro de Dominio (`src/lib/orders/orderCancellation.ts`):**
@@ -24417,3 +24420,28 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - **GC-1 (Dominio puro):** `canCancelOrder` permite únicamente `pending_approval | pending | recibido` no prepagados, no facturados (`invoice_id | billing_cut_id | unified_invoice_id`) ni lanzados (`dispatch_snapshot | spaces_locked_at`); `validateOrderCancellationInput` exige `confirmed: true`, causal válida y nota `>= 8` chars en `otro`.
   - **GC-2 (Aislamiento `mail` & `admin_tasks`):** `matchesOrderPendingMail` y `matchesOrderAdminTask` distinguen `#1088` de `#108` y `#45` de `#450`, sin colisionar por `to_email` entre sedes.
   - **GC-3 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` verde), `node scripts/bdd-guard.mjs` (`0` violaciones), `node scripts/audit-bogota-dates.mjs` (`0` regresiones), `npm.cmd run build` (`EXIT 0`) y certificación `/goldfish` Modo 2 Post-Vuelo.
+
+### Escenario 673 — Aislamiento Estricto Sucursal → Casa Matriz de Excepciones (`product_nicknames`) en Bandeja de Correos, Blindaje de Escritura y Sanitización de Preferencias (`2026-12-27`)
+- **Estado:** 🟢 CERTIFICADO EN LOCAL (`/goldfish` Modo 2 Post-Vuelo, `2026-12-27`)
+- **Contexto / Origen (Gemba):** Reporte operativo: *"Buen día, por favor quitar la caracteritica fija de catering de la fresa Jumbo, aparace pintona y generalmente la pide madura"*. En Supabase (`product_nicknames`), `COLSUBSIDIO - CATERING` (`ed010ed8`) y `COLSUBSIDIO` Casa Matriz (`54b72961`) tienen **0** registros para `Fresa jumbo` (`#236`); la regla `{"Maduración":"Pintón"}` pertenece únicamente a sucursales hermanas (`PEÑALISA` y `EL CUBO`), pero `EmailDraftsModule.tsx` (`fetchClientFrequentProducts`) consultaba `relevantCustomerIds` incluyendo todas las sucursales hermanas, contaminando `clientExceptions` en 10 familias multi-sede y exponiendo a mutación cruzada al pulsar `Desfijar` / `Actualizar regla fija`.
+- **Enmienda Acotada a `Escenario 477 §1` (`READ-ONLY LOCK`):** Autoriza exclusivamente las ediciones quirúrgicas en `src/components/EmailDraftsModule.tsx` acotadas a: (1) carga aislada de `product_nicknames` en `fetchClientFrequentProducts` + eliminación del `useEffect` redundante `loadClientExceptions` y guards anti-race; (2) blindaje de `handleSaveCustomerOptionPreference` (consulta de fila propia viva, preservación de metadatos heredados, sanitización de `preferred_options`, bloqueo de guardado vacío y limpieza de `customizingModalItem.options` al desfijar); (3) normalización `'Gramaje frutas' ↔ 'Gramaje'` en `openCustomizingModal`; y (4) etiqueta visual sutil `(Casa Matriz)` en el banner del modal (texto/Lucide, cero emojis).
+- **Contratos y Reglas:**
+  1. **`src/lib/orders/draftInboxQuery.ts`:** Incluir `parent_id` en `DRAFT_SELECT_WITH_PROFILE` (`profiles:profile_id(id, parent_id, ...)`).
+  2. **`src/lib/procurement/nicknameOptions.ts` (100% puro, client-safe):**
+     - `resolveEffectiveClientExceptions<T extends NicknameExceptionRecord>(rows: T[] | null | undefined, profileId?: string | null, parentId?: string | null): T[]`: acepta únicamente `customer_id === profileId` o (si `parentId && parentId !== profileId`) `customer_id === parentId`; descarta toda sucursal hermana u otro `customer_id`; garantiza ≤ 1 registro por `product_id` con precedencia absoluta de `profileId` sobre `parentId` (incluso cuando la fila de la sucursal tiene `preferred_options: {}`).
+     - `sanitizePreferredOptionsForSave(optionsToSave: Record<string, unknown> | null | undefined, productOptionsConfig?: Array<{ name?: string | null }> | null, productUnitOfMeasure?: string | null): Record<string, string>`: retorna `{}` si `optionsToSave` o `productOptionsConfig` es nulo/vacío; excluye claves `_...` y claves de notas (`nota_alistamiento`, `nota alistamiento`, `nota de alistamiento`, `picking_note`, `nota_picking`); mapea bidireccionalmente `'gramaje frutas' ↔ 'gramaje'` preservando el nombre canónico definido en `options_config`; despoja sufijo `|...` antes de rechazar `maduro`/`madura` en `Maduración`/`Maduracion`/`Punto` (Escenario 324); rechaza `Estándar`/`Estandar` en `Gramaje`; y rechaza `Kg`/`Kilo`/`Kilogramo` en `Presentación`/`Unidad` cuando `productUnitOfMeasure` es una unidad `Kg`.
+  3. **`src/components/EmailDraftsModule.tsx`:**
+     - Eliminar `useEffect` `loadClientExceptions` y la llamada duplicada `fetchClientFrequentProducts(profile.id)` en `handleSelectClientProfile`.
+     - Usar `clientExceptionsReqIdRef` y `lastExceptionsProfileIdRef` para limpiar sincrónicamente `clientExceptions`, `clientFrequentProductMap` y `clientFrequentProductIds` al cambiar o vaciar `selectedDraft?.profile_id`, validando `reqId === clientExceptionsReqIdRef.current` antes de cada `setState` (incluido `catch`).
+     - En `fetchClientFrequentProducts(profileId)`: consultar `product_nicknames` únicamente con `exceptionCustomerIds = resolvedParentId && resolvedParentId !== profileId ? [profileId, resolvedParentId] : [profileId]` (CERO hermanas), pasando el resultado por `resolveEffectiveClientExceptions(nicknames, profileId, resolvedParentId)`. Conservar `relevantCustomerIds` (con hermanas) exclusivamente para `recentOrders` (Pareto).
+     - En `handleSaveCustomerOptionPreference`: sanitizar con `sanitizePreferredOptionsForSave`; si `!clear && Object.keys(optionsPayload).length === 0`, mostrar toast `'info'` y abortar sin mutar BD; consultar primero la fila propia viva en BD (`.eq('customer_id', profileId).eq('product_id', productId).maybeSingle()`) para decidir `UPDATE` (`.eq('id', dbOwnRow.id).eq('customer_id', profileId)`) vs `INSERT` (previniendo `23505` y sobreescritura concurrente); si no existe fila propia y existía `inheritedExc` de `parent_id`, copiar `nickname`, `picking_note` (aplicando `shouldClearRedundantNote` solo cuando `!clear && keys > 0`), `delivery_note` y `substitution_product_id`; incrementar `clientExceptionsReqIdRef.current`; actualizar `clientExceptions` con `newRecord`; y si `clear === true` con `customizingModalItem?.product?.id === productId`, eliminar de `customizingModalItem.options` únicamente las claves provenientes de `prevExc?.preferred_options` (incluyendo alias `'Gramaje frutas' → 'Gramaje'`) y restablecer `unit`/`factor` a la unidad base del producto si se limpió `Presentación`, conservando `nota_alistamiento`, `quantity` y metadatos `_...`.
+     - En `openCustomizingModal`: normalizar `'Gramaje frutas' ↔ 'Gramaje'` en `validOptionNames`, `opts` y precarga de `exc.preferred_options`.
+     - En el banner del modal: mostrar etiqueta sutil `(Casa Matriz)` (texto puro, cero emojis) en ambos encabezados (`PREFERENCIA ESTRUCTURADA ACTIVA` y `NOTA INFORMAL DEL CLIENTE`) cuando `exc?.customer_id && selectedDraft?.profile_id && exc.customer_id !== selectedDraft.profile_id`, con tooltip/toast claro al desfijar regla heredada.
+  4. **Cero migración SQL / cero borrado en BD:** Peñalisa y El Cubo mantienen intactas sus filas legítimas en `product_nicknames`.
+- **Criterios de Aceptación (Golden Cases):**
+  - **GC-1 (Aislamiento Colsubsidio):** `resolveEffectiveClientExceptions` para `Catering` (`ed010ed8`) con filas de `Peñalisa`/`El Cubo` (`Fresa jumbo: Pintón`) retorna `[]` para `Fresa jumbo` y conserva únicamente reglas propias/matriz.
+  - **GC-2 (Precedencia & Override):** `profileId > parentId`, incluyendo override explícito `preferred_options: {}` de sucursal sobre regla de Casa Matriz.
+  - **GC-3 (Sanitización):** `sanitizePreferredOptionsForSave` limpia claves `_...`, notas, `Maduración: "Maduro"`/`"Maduro|..."`, `Gramaje: "Estándar"`, `Presentación: "Kg"` (en producto Kg), `options_config` ausente/vacío, y mapea `'Gramaje'` ↔ `'Gramaje frutas'`.
+  - **GC-4 (Escritura segura & Modal):** Nunca muta `parent_id` ni hermanas, preserva metadatos heredados al insertar override y limpia `customizingModalItem.options` al desfijar.
+  - **GC-5 (Regresión):** `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` verde con `tests/orders/branchExceptions673.test.ts`), `node scripts/bdd-guard.mjs` (`EXIT 0`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones) y smoke check en `http://localhost:3001`.
+  - **GC-6 (Certificación):** Veredicto `/goldfish` Modo 2 Post-Vuelo `🟢 CERTIFICADO CONFORME AL SPEC`.

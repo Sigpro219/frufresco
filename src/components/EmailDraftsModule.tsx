@@ -36,7 +36,11 @@ import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeli
 import { getBogotaWeekdayShort } from '@/lib/orders/bogotaDateParser';
 import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
 import { fetchPendingDraftsComplete, fetchDraftsByStatusPage, fetchDraftTabCounts, searchOrderDraftsServer, detectPoSubjectMismatch, type DraftTabCounts } from '@/lib/orders/draftInboxQuery';
-import { resolveEffectiveSelectedOptions } from '@/lib/procurement/nicknameOptions';
+import {
+  resolveEffectiveSelectedOptions,
+  resolveEffectiveClientExceptions,
+  sanitizePreferredOptionsForSave,
+} from '@/lib/procurement/nicknameOptions';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { buildUnifiedMasterClientLinks } from '@/lib/commercial/specialAgreementLinks';
 import { SplitOrderSpecialCloseModal, type SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
@@ -1540,6 +1544,8 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
   // Client Pareto & Selection States
   const [clientExceptions, setClientExceptions] = useState<any[]>([]);
+  const clientExceptionsReqIdRef = useRef<number>(0);
+  const lastExceptionsProfileIdRef = useRef<string | null>(null);
   const [clientFrequentProductMap, setClientFrequentProductMap] = useState<Record<string, { count: number; totalQty: number; nickname?: string }>>({});
   const [clientFrequentProductIds, setClientFrequentProductIds] = useState<string[]>([]);
   const [allowOffAgreementPurchases, setAllowOffAgreementPurchases] = useState<boolean>(true);
@@ -2380,25 +2386,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     return json;
   };
 
-  useEffect(() => {
-    async function loadClientExceptions() {
-      if (!selectedDraft || !selectedDraft.profile_id) {
-        setClientExceptions([]);
-        return;
-      }
-      const { data: excs } = await supabase
-        .from('product_nicknames')
-        .select('*')
-        .eq('customer_id', selectedDraft.profile_id);
-      if (excs) {
-        setClientExceptions(excs);
-      } else {
-        setClientExceptions([]);
-      }
-    }
-    loadClientExceptions();
-  }, [selectedDraft?.profile_id]);
-
   const handleSaveVariantsFromEmail = async (productId: string, optionsConfig: any[] | null, variants: any[] | null): Promise<boolean> => {
     try {
       const { error: prodError } = await supabase
@@ -3228,29 +3215,49 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
   const fetchClientFrequentProducts = async (profileId: string) => {
     if (!profileId) {
+      clientExceptionsReqIdRef.current += 1;
+      lastExceptionsProfileIdRef.current = null;
       setClientExceptions([]);
       setClientFrequentProductMap({});
       setClientFrequentProductIds([]);
       return;
     }
+    const reqId = ++clientExceptionsReqIdRef.current;
+    if (lastExceptionsProfileIdRef.current !== profileId) {
+      lastExceptionsProfileIdRef.current = profileId;
+      setClientExceptions([]);
+      setClientFrequentProductMap({});
+      setClientFrequentProductIds([]);
+    }
     try {
       const targetProfile = profiles.find(p => p.id === profileId);
+      const resolvedParentId: string | null =
+        targetProfile?.parent_id ||
+        (selectedDraft?.profile_id === profileId ? (selectedDraft?.profiles as any)?.parent_id : null) ||
+        null;
+
+      // Escenario 673: Excepciones estrictamente aisladas a sucursal -> Casa Matriz (cero hermanas)
+      const exceptionCustomerIds =
+        resolvedParentId && resolvedParentId !== profileId ? [profileId, resolvedParentId] : [profileId];
+
+      // Ranking Pareto histórico sí puede apoyarse en la familia multi-sede sin contaminar excepciones
       const relevantCustomerIds = [profileId];
-      if (targetProfile?.parent_id) {
-        if (!relevantCustomerIds.includes(targetProfile.parent_id)) {
-          relevantCustomerIds.push(targetProfile.parent_id);
+      if (resolvedParentId) {
+        if (!relevantCustomerIds.includes(resolvedParentId)) {
+          relevantCustomerIds.push(resolvedParentId);
         }
-        profiles.filter(p => p.parent_id === targetProfile.parent_id).forEach(p => {
+        profiles.filter(p => p.parent_id === resolvedParentId).forEach(p => {
           if (!relevantCustomerIds.includes(p.id)) relevantCustomerIds.push(p.id);
         });
       }
 
-      // 1. Nicknames & Exceptions
+      // 1. Nicknames & Exceptions (solo sucursal + Casa Matriz con precedencia sucursal > matriz)
       const { data: nicknames } = await supabase
         .from('product_nicknames')
         .select('*')
-        .in('customer_id', relevantCustomerIds);
-      if (nicknames) setClientExceptions(nicknames);
+        .in('customer_id', exceptionCustomerIds);
+      if (reqId !== clientExceptionsReqIdRef.current) return;
+      setClientExceptions(resolveEffectiveClientExceptions(nicknames, profileId, resolvedParentId));
 
       // 2. Client recent orders & Pareto frequencies
       const { data: recentOrders } = await supabase
@@ -3260,6 +3267,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         .neq('status', 'cancelled')
         .order('created_at', { ascending: false })
         .limit(60);
+      if (reqId !== clientExceptionsReqIdRef.current) return;
 
       if (recentOrders && recentOrders.length > 0) {
         const orderIds = recentOrders.map(o => o.id);
@@ -3267,6 +3275,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           .from('order_items')
           .select('product_id, quantity, nickname')
           .in('order_id', orderIds);
+        if (reqId !== clientExceptionsReqIdRef.current) return;
 
         if (items && items.length > 0) {
           const freqMap: Record<string, { count: number; totalQty: number; nickname?: string }> = {};
@@ -3284,9 +3293,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           return;
         }
       }
+      if (reqId !== clientExceptionsReqIdRef.current) return;
       setClientFrequentProductMap({});
       setClientFrequentProductIds([]);
     } catch (err) {
+      if (reqId !== clientExceptionsReqIdRef.current) return;
       console.warn('Error fetching client frequent products & exceptions:', err);
       setClientExceptions([]);
       setClientFrequentProductMap({});
@@ -3465,6 +3476,10 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     if (selectedDraft?.profile_id) {
       fetchClientFrequentProducts(selectedDraft.profile_id);
     } else {
+      clientExceptionsReqIdRef.current += 1;
+      lastExceptionsProfileIdRef.current = null;
+      setClientExceptions([]);
+      setClientFrequentProductMap({});
       setClientFrequentProductIds([]);
     }
   }, [selectedDraft?.profile_id, profiles]);
@@ -3491,9 +3506,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       console.warn('Error persisting profile_id to draft:', e);
     }
 
-    // Immediately trigger Pareto loading
-    fetchClientFrequentProducts(profile.id);
-
     if (profile.address) {
       setEditableAddress(profile.address);
     }
@@ -3511,40 +3523,71 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   };
 
   const handleSaveCustomerOptionPreference = async (productId: string, optionsToSave: Record<string, string>, clear: boolean = false) => {
-    if (!selectedDraft?.profile_id) {
+    const profileId = selectedDraft?.profile_id;
+    if (!profileId) {
       alert('Debe asignar un cliente antes de fijar una preferencia.');
       return;
     }
+    const targetProduct =
+      (customizingModalItem?.product?.id === productId ? customizingModalItem.product : null) ||
+      products.find(p => p.id === productId) ||
+      null;
+    const optionsPayload = clear
+      ? {}
+      : sanitizePreferredOptionsForSave(
+          optionsToSave,
+          targetProduct?.options_config,
+          targetProduct?.unit_of_measure || 'Kg'
+        );
+
+    if (!clear && Object.keys(optionsPayload).length === 0) {
+      showToast('Selecciona al menos una característica diferencial (ej. Pintón, Verde o empaque distinto a Kg) para fijar.', 'info');
+      return;
+    }
+
+    const prevExc = clientExceptions.find(e => e.product_id === productId) || null;
+    const wasInherited = Boolean(prevExc && prevExc.customer_id && prevExc.customer_id !== profileId);
+    const redundantNoteRegex = /^(madur[oa]s?|pint[oó]n[ae]?s?|verdes?|muy\s*verde|grandes?|muy\s*grande|med|median[oa]s?|peq|peque[ñn][oa]s?|jumbo|bandeja|a\s*granel|unidad|(?:und(?:\.|idad)?\s*[x*]?\s*|de\s*|[x*]\s*)?\d{2,4}\s*(?:grs?\.?|gramos?|g)?|(?:mad\s*)?und\s*x\s*1\.8\s*kg)$/i;
+
     setSavingPreference(true);
     try {
-      const exc = clientExceptions.find(e => e.product_id === productId);
-      const optionsPayload = clear ? {} : optionsToSave;
-      
+      const { data: dbOwnRow, error: lookupError } = await supabase
+        .from('product_nicknames')
+        .select('*')
+        .eq('customer_id', profileId)
+        .eq('product_id', productId)
+        .maybeSingle();
+      if (lookupError) throw lookupError;
+
       let newRecord: any = null;
-      if (exc?.id) {
-        const rawNote = (exc.picking_note || '').trim();
-        const shouldClearRedundantNote = !clear && Object.keys(optionsPayload).length > 0 && (
-          /^(madur[oa]s?|pint[oó]n[ae]?s?|verdes?|muy\s*verde|grandes?|muy\s*grande|med|median[oa]s?|peq|peque[ñn][oa]s?|jumbo|bandeja|a\s*granel|unidad|(?:und(?:\.|idad)?\s*[x*]?\s*|de\s*|[x*]\s*)?\d{2,4}\s*(?:grs?\.?|gramos?|g)?|(?:mad\s*)?und\s*x\s*1\.8\s*kg)$/i.test(rawNote)
-        );
+      if (dbOwnRow?.id) {
+        const rawNote = (dbOwnRow.picking_note || '').trim();
+        const shouldClearRedundantNote = !clear && Object.keys(optionsPayload).length > 0 && redundantNoteRegex.test(rawNote);
         const updateFields: any = { preferred_options: optionsPayload };
         if (shouldClearRedundantNote) updateFields.picking_note = null;
         const { data, error } = await supabase
           .from('product_nicknames')
           .update(updateFields)
-          .eq('id', exc.id)
+          .eq('id', dbOwnRow.id)
+          .eq('customer_id', profileId)
           .select()
           .single();
         if (error) throw error;
         newRecord = data;
       } else {
+        const inheritedExc = wasInherited ? prevExc : null;
+        const inheritedRawNote = (inheritedExc?.picking_note || '').trim();
+        const clearInheritedRedundantNote = !clear && Object.keys(optionsPayload).length > 0 && redundantNoteRegex.test(inheritedRawNote);
         const { data, error } = await supabase
           .from('product_nicknames')
           .insert({
-            customer_id: selectedDraft.profile_id,
+            customer_id: profileId,
             product_id: productId,
             preferred_options: optionsPayload,
-            nickname: customizingModalItem?.product?.name || 'Producto',
-            picking_note: null
+            nickname: inheritedExc?.nickname ?? targetProduct?.name ?? 'Producto',
+            picking_note: clearInheritedRedundantNote ? null : (inheritedExc?.picking_note ?? null),
+            delivery_note: inheritedExc?.delivery_note ?? null,
+            substitution_product_id: inheritedExc?.substitution_product_id ?? null
           })
           .select()
           .single();
@@ -3552,17 +3595,71 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         newRecord = data;
       }
 
+      clientExceptionsReqIdRef.current += 1;
       setClientExceptions(prev => {
-        const idx = prev.findIndex(e => e.product_id === productId);
-        if (idx >= 0) {
-          const copy = [...prev];
-          copy[idx] = newRecord || { ...copy[idx], preferred_options: optionsPayload };
-          return copy;
-        }
-        return [...prev, newRecord];
+        const filtered = prev.filter(e => e.product_id !== productId);
+        const nextRow = newRecord || {
+          customer_id: profileId,
+          product_id: productId,
+          preferred_options: optionsPayload
+        };
+        return [...filtered, nextRow];
       });
 
-      showToast(clear ? 'Preferencia de combinación eliminada' : 'Preferencia fijada para este cliente', 'success');
+      if (clear) {
+        const keysToClear = Object.keys(
+          prevExc?.preferred_options && typeof prevExc.preferred_options === 'object'
+            ? prevExc.preferred_options
+            : {}
+        );
+        if (keysToClear.length > 0) {
+          setCustomizingModalItem((prev: any) => {
+            if (!prev || prev.product?.id !== productId) return prev;
+            const nextOpts = { ...(prev.options || {}) };
+            let clearedPresentation = false;
+            for (const rawK of keysToClear) {
+              delete nextOpts[rawK];
+              if (rawK.toLowerCase().trim() === 'gramaje frutas') {
+                delete nextOpts['Gramaje'];
+              } else if (rawK.toLowerCase().trim() === 'gramaje') {
+                delete nextOpts['Gramaje frutas'];
+              }
+              const kLow = rawK.toLowerCase();
+              if (kLow.includes('presentaci') || kLow.includes('unidad')) {
+                clearedPresentation = true;
+              }
+            }
+            const baseUnit = prev.product.unit_of_measure || 'Kg';
+            const isBaseKg = isKgUnitName(baseUnit);
+            const nominalBaseWeight = !isBaseKg && prev.product.weight_kg && Number(prev.product.weight_kg) > 0
+              ? Number(prev.product.weight_kg)
+              : 1;
+            if (clearedPresentation && isBaseKg) {
+              const presCfg = (prev.product.options_config || []).find((opt: any) =>
+                opt?.name && (opt.name.toLowerCase().includes('presentaci') || opt.name.toLowerCase().includes('unidad'))
+              );
+              if (presCfg?.name) {
+                const kgVal = (presCfg.values || []).find((v: string) => {
+                  const clean = (v.includes('|') ? v.split('|')[0] : v).trim().toLowerCase();
+                  return clean === 'kg' || clean === 'kilo' || clean === 'kilogramo';
+                }) || 'Kg';
+                nextOpts[presCfg.name] = kgVal;
+              }
+            }
+            return {
+              ...prev,
+              options: nextOpts,
+              ...(clearedPresentation ? { unit: baseUnit, factor: isBaseKg ? 1 : nominalBaseWeight } : {})
+            };
+          });
+        }
+      }
+
+      if (clear && wasInherited) {
+        showToast('Preferencia desactivada solo para esta sucursal (Casa Matriz sin cambios)', 'success');
+      } else {
+        showToast(clear ? 'Preferencia de combinación eliminada' : 'Preferencia fijada para este cliente', 'success');
+      }
     } catch (err: any) {
       console.error('Error saving customer preference:', err);
       alert('Error al guardar preferencia de cliente: ' + (err.message || err));
@@ -3599,6 +3696,12 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
     // Purge obsolete options not in freshProduct.options_config (preserving internal metadata and nota_alistamiento)
     const validOptionNames = new Set((freshProduct.options_config || []).map((o: any) => o.name.toLowerCase()));
+    if (validOptionNames.has('gramaje frutas')) validOptionNames.add('gramaje');
+    if (validOptionNames.has('gramaje')) validOptionNames.add('gramaje frutas');
+    if (opts['Gramaje frutas'] !== undefined && opts['Gramaje'] === undefined) {
+      opts['Gramaje'] = opts['Gramaje frutas'];
+      delete opts['Gramaje frutas'];
+    }
     Object.keys(opts).forEach(k => {
       if (!k.startsWith('_') && k !== 'nota_alistamiento' && !validOptionNames.has(k.toLowerCase())) {
         delete opts[k];
@@ -3609,7 +3712,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     const exc = clientExceptions.find(e => e.product_id === freshProduct.id);
     if (opts._preferred_applied !== true && exc?.preferred_options && typeof exc.preferred_options === 'object') {
       Object.entries(exc.preferred_options).forEach(([k, v]) => {
-        if (v && validOptionNames.has(k.toLowerCase()) && opts[k] === undefined) opts[k] = String(v);
+        if (!v || !validOptionNames.has(k.toLowerCase())) return;
+        const normalizedKey = k.toLowerCase().trim() === 'gramaje frutas' ? 'Gramaje' : k;
+        if (opts[normalizedKey] === undefined) opts[normalizedKey] = String(v);
       });
     }
     if (opts.nota_alistamiento === undefined && exc?.picking_note && typeof exc.picking_note === 'string' && exc.picking_note.trim()) {
@@ -15147,6 +15252,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                   Object.keys(exc.preferred_options).length > 0
                 );
                 const hasClientNote = Boolean(exc?.picking_note || exc?.delivery_note);
+                const isInheritedFromParent = Boolean(
+                  exc?.customer_id &&
+                  selectedDraft?.profile_id &&
+                  exc.customer_id !== selectedDraft.profile_id
+                );
                 const clientDisplayName = selectedDraft?.client_detected_name || 'este cliente';
 
                 if (!hasStructuredPreference && !hasClientNote && !hasSpecialMinSale && !(selectedDraft?.profile_id && normalizedOptionsConfig.length > 0)) return null;
@@ -15174,8 +15284,13 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                     <div style={{ flex: '1 1 auto', minWidth: '240px' }}>
                       {hasStructuredPreference ? (
                         <div>
-                          <div style={{ fontWeight: '900', marginBottom: '4px', textTransform: 'uppercase', fontSize: '0.72rem', color: '#047857', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ fontWeight: '900', marginBottom: '4px', textTransform: 'uppercase', fontSize: '0.72rem', color: '#047857', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             <CheckCircle2 size={15} color="#059669" /> PREFERENCIA ESTRUCTURADA ACTIVA:
+                            {isInheritedFromParent && (
+                              <span style={{ backgroundColor: '#D1FAE5', color: '#065F46', border: '1px solid #6EE7B7', padding: '1px 7px', borderRadius: '999px', fontSize: '0.66rem', fontWeight: '800', textTransform: 'none' }}>
+                                (Casa Matriz)
+                              </span>
+                            )}
                           </div>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '4px' }}>
                             {Object.entries(exc.preferred_options).map(([k, v]) => (
@@ -15203,8 +15318,13 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                         </div>
                       ) : hasClientNote ? (
                         <div>
-                          <div style={{ fontWeight: '800', marginBottom: '3px', textTransform: 'uppercase', fontSize: '0.72rem', color: '#B45309', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <div style={{ fontWeight: '800', marginBottom: '3px', textTransform: 'uppercase', fontSize: '0.72rem', color: '#B45309', letterSpacing: '0.05em', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
                             <FileText size={13} strokeWidth={2.2} /> NOTA INFORMAL DEL CLIENTE (SIN ESTRUCTURAR):
+                            {isInheritedFromParent && (
+                              <span style={{ backgroundColor: '#FDE68A', color: '#78350F', border: '1px solid #F59E0B', padding: '1px 7px', borderRadius: '999px', fontSize: '0.66rem', fontWeight: '800', textTransform: 'none' }}>
+                                (Casa Matriz)
+                              </span>
+                            )}
                           </div>
                           {exc?.nickname && exc.nickname.trim().toLowerCase() !== product.name.trim().toLowerCase() && (
                             <div style={{ marginBottom: '2px' }}><strong>Alias Comercial:</strong> {exc.nickname}</div>
@@ -15274,7 +15394,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                               }}
                               onMouseOver={e => e.currentTarget.style.backgroundColor = '#FEF2F2'}
                               onMouseOut={e => e.currentTarget.style.backgroundColor = 'white'}
-                              title="Eliminar regla fija para volver a la configuración estándar"
+                              title={isInheritedFromParent
+                                ? 'Desactivar esta preferencia solo para esta sucursal sin modificar la regla de Casa Matriz'
+                                : 'Eliminar regla fija para volver a la configuración estándar'}
                             >
                               <X size={13} /> Desfijar
                             </button>

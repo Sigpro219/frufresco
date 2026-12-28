@@ -4,7 +4,7 @@
  */
 
 export const DRAFT_SELECT_WITH_PROFILE =
-  '*, profiles:profile_id(id, company_name, contact_name, role, is_active, logistics_data, address, city, municipality, department)';
+  '*, profiles:profile_id(id, parent_id, company_name, contact_name, role, is_active, logistics_data, address, city, municipality, department)';
 
 export interface DraftTabCounts {
   pending: number;
