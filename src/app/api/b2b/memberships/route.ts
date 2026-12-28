@@ -56,7 +56,7 @@ export async function GET(request: Request) {
         const [clientsRes, membershipsRes, usersListRes] = await Promise.all([
             supabaseAdmin
                 .from('profiles')
-                .select('id, company_name, contact_name, nit, email, parent_id, is_corporate_parent, is_active, address')
+                .select('id, company_name, contact_name, nit, email, phone, contact_phone, parent_id, is_corporate_parent, is_active, address')
                 .eq('role', 'b2b_client')
                 .order('company_name'),
             supabaseAdmin
@@ -92,6 +92,7 @@ export async function GET(request: Request) {
             return {
                 ...c,
                 company_name: c.company_name || c.contact_name || 'Cliente B2B',
+                phone: c.phone || c.contact_phone || null,
                 legacy_auth_email: legacyAuth?.email || null,
                 legacy_last_sign_in_at: legacyAuth?.last_sign_in_at || null,
             };
@@ -108,6 +109,8 @@ export async function GET(request: Request) {
                 email: authInfo?.email || clientInfo?.email || '',
                 last_sign_in_at: authInfo?.last_sign_in_at || null,
                 company_name: clientInfo?.company_name || 'Cliente B2B',
+                contact_name: clientInfo?.contact_name || null,
+                phone: clientInfo?.phone || clientInfo?.contact_phone || null,
                 nit: clientInfo?.nit || null,
                 is_corporate_parent: Boolean(clientInfo?.is_corporate_parent),
             };
@@ -141,7 +144,7 @@ export async function POST(request: Request) {
         const body = await request.json();
         const profileId = String(body.profileId || '').trim();
         const email = String(body.email || '').trim().toLowerCase();
-        const password = body.password ? String(body.password) : '';
+        const password = body.password ? String(body.password).trim() : '';
         const b2bRole = body.b2bRole as B2BRole;
         const accessRequestId = body.accessRequestId ? String(body.accessRequestId).trim() : '';
 
@@ -350,7 +353,7 @@ export async function PATCH(request: Request) {
         }
 
         // reset_password
-        const newPassword = String(body.newPassword || '');
+        const newPassword = String(body.newPassword || '').trim();
         if (newPassword.length < 6) {
             return NextResponse.json({ error: 'La nueva contraseña debe tener al menos 6 caracteres' }, { status: 400 });
         }

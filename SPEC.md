@@ -24662,3 +24662,29 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-4` *(Validación Server-Side en `POST /api/b2b/orders/create`)*: Fecha inválida (`400`), `store_status === 'closed'`, fecha menor a `minDeliveryDate`/no hábil o SKU en `scarcity_locked_skus` son rechazados con `422` y código explícito.
   - `GC-5` *(Modal Editorial `/frontend-design` + Limpieza `Navbar`)*: Clic en `"Portal Institucional"` (desktop/móvil/`HorecaExecutiveBand`) sin sesión abre `B2BPortalAuthModal` en portal `document.body`; con sesión navega a `/b2b/dashboard`; sin links rotos `/b2b/orders` ni `/b2b/catalog` en `Navbar.tsx`.
   - `GC-6` *(Compilación, Pruebas & Certificación)*: `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` incluyendo `tests/b2b/b2bAccess676.test.ts`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), y certificación `/goldfish` Pre-Vuelo y Post-Vuelo.
+
+---
+
+### Escenario 677 — Modal de Bienvenida & Entrega de Credenciales B2B (WhatsApp + Copiar + QR del Portal Institucional) (`2026-12-28`)
+- **Estado:** `🟢 EN PRODUCCIÓN (Certificado /goldfish Post-Vuelo + Push main/liard, 2026-12-28)`
+- **Contexto / Origen (Gemba):** Paridad con el flujo de invitación de colaboradores (`TechUserGovernance.tsx`) al entregar accesos del Portal Institucional B2B desde `/admin/commercial?tab=b2b-access` (ej. onboarding de CESAP Matriz + Sucursal). Hoy `B2BAccessManagerTab.tsx` solo muestra un banner verde de texto tras crear un acceso o restablecer contraseña.
+- **Archivos en Alcance:**
+  1. `src/app/api/b2b/memberships/route.ts` *(agregar `phone, contact_phone` en `GET /api/b2b/memberships` para `clients` y propagar `contact_name` y `phone` en `memberships`)*.
+  2. `src/lib/b2b/b2bInviteMessage.ts` *(nuevo helper puro: normalización de teléfono colombiano E.164 `57XXXXXXXXXX` para `wa.me`, construcción de mensaje de bienvenida/reseteo para los 3 modos `new_access` / `linked_existing` / `password_reset`, y resolución segura de URL del QR del portal)*.
+  3. `src/components/b2b/B2BCredentialsShareModal.tsx` *(nuevo modal `'use client';` L1, 100% `lucide-react`, cero emojis en UI, `QRCodeSVG` de `qrcode.react`, campo de teléfono editable precargado desde la ficha, botones `Enviar por WhatsApp`, `Copiar Mensaje` y `Copiar Clave`)*.
+  4. `src/components/B2BAccessManagerTab.tsx` *(abrir `B2BCredentialsShareModal` tras crear/vincular acceso en `POST /api/b2b/memberships` y tras `reset_password` en `PATCH /api/b2b/memberships`, limpiando la clave efímera de memoria al cerrar el modal)*.
+  5. `tests/b2b/b2bInviteMessage677.test.ts` *(pruebas unitarias puras del helper `b2bInviteMessage.ts`)*.
+- **Reglas de Seguridad & Contrato:**
+  1. **Cero secretos en el QR:** El QR codifica únicamente la URL pública del portal (`https://frufresco.co` por defecto) — jamás correo ni contraseña.
+  2. **Cero persistencia de contraseña:** La clave temporal vive únicamente en el estado efímero del modal en memoria y se limpia en `onClose`.
+  3. **3 modos explícitos:**
+     - `new_access`: acceso nuevo con clave temporal y aviso de cambio obligatorio en el primer ingreso.
+     - `linked_existing`: usuario N:M existente vinculado a nueva sede sin cambiar clave — indica usar su contraseña actual.
+     - `password_reset`: nueva clave temporal asignada por Staff con cambio obligatorio al ingresar.
+  4. **Formato WhatsApp Colombia:** `10` dígitos móviles → `57XXXXXXXXXX` (`https://wa.me/57...`); si el teléfono está vacío o es inválido, usar `https://wa.me/?text=...` para elegir contacto manualmente en WhatsApp.
+  5. **Invariantes FruFresco:** `'use client';` L1, 100% `lucide-react` (cero emojis en UI), cero `SKU`, sin `products.base_price`.
+- **Criterios de Aceptación (`GC-1` a `GC-4`):**
+  - `GC-1`: Crear acceso B2B nuevo abre `B2BCredentialsShareModal` con teléfono precargado de la ficha, correo, clave temporal, QR limpio de `https://frufresco.co` y enlace `wa.me/57...`.
+  - `GC-2`: Vincular un correo existente a una segunda sede sin contraseña abre el modal en modo `linked_existing` indicando que conserva su clave actual (sin mostrar clave vacía).
+  - `GC-3`: Restablecer contraseña (`reset_password`) abre el modal en modo `password_reset` con la nueva clave temporal y teléfono del cliente.
+  - `GC-4`: Al cerrar el modal se borra la clave temporal del estado; `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` incluyendo `tests/b2b/b2bInviteMessage677.test.ts`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).

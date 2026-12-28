@@ -6,7 +6,9 @@ import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { formatBogotaDate } from '@/lib/dateUtils';
 import B2BAccessRequestsPanel from '@/components/b2b/B2BAccessRequestsPanel';
+import B2BCredentialsShareModal from '@/components/b2b/B2BCredentialsShareModal';
 import type { B2BAccessRequestRow } from '@/lib/b2b/b2bAccessRequests';
+import type { B2BInvitePayload } from '@/lib/b2b/b2bInviteMessage';
 import {
     KeyRound,
     Plus,
@@ -26,8 +28,11 @@ import {
 interface B2BClientSummary {
     id: string;
     company_name: string;
+    contact_name?: string | null;
     nit: string | null;
     email: string | null;
+    phone?: string | null;
+    contact_phone?: string | null;
     parent_id: string | null;
     is_corporate_parent: boolean;
     is_active: boolean;
@@ -41,6 +46,8 @@ interface B2BMembershipRow {
     profile_id: string;
     email: string;
     company_name: string;
+    contact_name?: string | null;
+    phone?: string | null;
     nit: string | null;
     is_corporate_parent: boolean;
     b2b_role: 'corporate_admin' | 'branch_buyer';
@@ -88,6 +95,7 @@ export default function B2BAccessManagerTab() {
     // Reset password modal
     const [resetTarget, setResetTarget] = useState<B2BMembershipRow | null>(null);
     const [newPassword, setNewPassword] = useState('');
+    const [shareCredentials, setShareCredentials] = useState<B2BInvitePayload | null>(null);
 
     const getAuthHeaders = async () => {
         const { data: { session } } = await supabase.auth.getSession();
@@ -204,6 +212,7 @@ export default function B2BAccessManagerTab() {
         setErrorMsg(null);
         setModalError(null);
         setSuccessMsg(null);
+        const trimmedPass = formPassword.trim();
         try {
             const headers = await getAuthHeaders();
             const res = await fetch('/api/b2b/memberships', {
@@ -212,7 +221,7 @@ export default function B2BAccessManagerTab() {
                 body: JSON.stringify({
                     profileId: formProfileId,
                     email: formEmail,
-                    password: formPassword,
+                    password: trimmedPass,
                     b2bRole: formRole,
                     ...(pendingAccessRequestId ? { accessRequestId: pendingAccessRequestId } : {}),
                 }),
@@ -221,6 +230,16 @@ export default function B2BAccessManagerTab() {
             if (!res.ok) {
                 setModalError(json.error || 'Error al crear acceso');
             } else {
+                const targetClient = selectedModalClient;
+                setShareCredentials({
+                    companyName: targetClient?.company_name || 'Cliente B2B',
+                    contactName: targetClient?.contact_name || null,
+                    email: formEmail.trim().toLowerCase(),
+                    b2bRole: formRole,
+                    mode: trimmedPass.length > 0 ? 'new_access' : 'linked_existing',
+                    temporaryPassword: trimmedPass || undefined,
+                    phone: targetClient?.phone || targetClient?.contact_phone || null,
+                });
                 setSuccessMsg(json.linkedExistingUser ? 'Usuario existente vinculado al cliente B2B.' : 'Acceso B2B creado con éxito.');
                 setShowCreateModal(false);
                 resetCreateModalState();
@@ -305,6 +324,7 @@ export default function B2BAccessManagerTab() {
         setSubmitting(true);
         setErrorMsg(null);
         setModalError(null);
+        const trimmedNewPassword = newPassword.trim();
         try {
             const headers = await getAuthHeaders();
             const res = await fetch('/api/b2b/memberships', {
@@ -313,13 +333,22 @@ export default function B2BAccessManagerTab() {
                 body: JSON.stringify({
                     membershipId: resetTarget.id,
                     action: 'reset_password',
-                    newPassword,
+                    newPassword: trimmedNewPassword,
                 }),
             });
             const json = await res.json();
             if (!res.ok) {
                 setModalError(json.error || 'Error al actualizar contraseña');
             } else {
+                setShareCredentials({
+                    companyName: resetTarget.company_name,
+                    contactName: resetTarget.contact_name || null,
+                    email: resetTarget.email,
+                    b2bRole: resetTarget.b2b_role,
+                    mode: 'password_reset',
+                    temporaryPassword: trimmedNewPassword,
+                    phone: resetTarget.phone || null,
+                });
                 setSuccessMsg(`Contraseña actualizada para ${resetTarget.email}`);
                 setResetTarget(null);
                 setNewPassword('');
@@ -772,7 +801,7 @@ export default function B2BAccessManagerTab() {
                             style={{ width: '100%', padding: '0.6rem 0.75rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, fontSize: '0.86rem', marginBottom: '1rem' }}
                         />
                         <div style={{ display: 'flex', gap: '0.6rem', justifyContent: 'flex-end' }}>
-                            <button type="button" onClick={() => { setResetTarget(null); setModalError(null); }} style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
+                            <button type="button" onClick={() => { setResetTarget(null); setNewPassword(''); setModalError(null); }} style={{ padding: '0.5rem 0.9rem', borderRadius: '10px', border: `1px solid ${THEME.colors.border}`, background: 'white', fontWeight: 700, cursor: 'pointer' }}>
                                 Cancelar
                             </button>
                             <button type="submit" disabled={submitting} style={{ padding: '0.5rem 1rem', borderRadius: '10px', border: 'none', background: THEME.colors.primary, color: 'white', fontWeight: 800, cursor: 'pointer' }}>
@@ -782,6 +811,10 @@ export default function B2BAccessManagerTab() {
                     </form>
                 </div>
             )}
+            <B2BCredentialsShareModal
+                payload={shareCredentials}
+                onClose={() => setShareCredentials(null)}
+            />
         </div>
     );
 }
