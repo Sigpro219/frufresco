@@ -33,6 +33,7 @@ import {
   computeAttachmentFingerprint,
   extractBareEmailAddress,
   isDuplicateEmailDraft,
+  isIgnoredAutoNotificationEmail,
   MESSAGE_ID_WINDOW_MS,
 } from '@/lib/orders/emailDedup';
 
@@ -239,6 +240,8 @@ export async function POST(req: Request) {
       if (mailErr) {
         console.error('[Email Inbound] Error saving raw mail payload to drafts:', mailErr);
       }
+
+      let ignoredAutoNotification = false;
 
       // 2. KICK OFF ASYNCHRONOUS PROCESSING
       // We process the email parsing, Gemini extraction, attachments and drafts in the background.
@@ -454,26 +457,15 @@ export async function POST(req: Request) {
             const ctype = String(a?.content_type || '').toLowerCase();
             return fname.endsWith('.pdf') || isSpreadsheetFile(fname, ctype) || ctype === 'application/pdf';
           });
-          const isAutoReply = 
-            headers['auto-submitted'] || 
-            headers['Auto-Submitted'] || 
-            subject.toLowerCase().startsWith('¡hemos recibido tu pedido!') ||
-            subject.toLowerCase().startsWith('hemos recibido tu pedido') ||
-            subject.toLowerCase().includes('auto-reply') || 
-            subject.toLowerCase().includes('autoreply') || 
-            subject.toLowerCase().includes('delivery status notification') || 
-            subject.toLowerCase().includes('undelivered mail') || 
-            subject.toLowerCase().includes('failure notice') ||
-            senderEmail.includes('mailer-daemon') ||
-            (!hasDocumentAttachment && (senderEmail.includes('noreply') || senderEmail.includes('no-reply'))) ||
-            senderEmail.includes('github') ||
-            senderEmail.includes('vercel') ||
-            senderEmail.includes('supabase') ||
-            senderEmail.includes('googleplay') ||
-            senderEmail.includes('googleone') ||
-            senderEmail.includes('resend.com');
+          const isAutoReply = isIgnoredAutoNotificationEmail({
+            senderEmail,
+            subject,
+            headers,
+            hasDocumentAttachment,
+          });
 
           if (isAutoReply) {
+            ignoredAutoNotification = true;
             console.log(`[Email Inbound] Ignorando correo automático/spam. Emisor: ${senderEmail}, Asunto: ${subject}`);
             if (mailId) {
               await supabaseAdmin.from('order_drafts').delete().eq('id', mailId);
@@ -2372,7 +2364,12 @@ export async function POST(req: Request) {
       // Execute complete email parsing and AI extraction synchronously
       await processMailAsync();
 
-      return NextResponse.json({ success: true, message: 'Email received and processed.', mailId: mailRecord?.id });
+      return NextResponse.json({
+        success: true,
+        message: ignoredAutoNotification ? 'Auto-notification ignored.' : 'Email received and processed.',
+        mailId: ignoredAutoNotification ? null : mailRecord?.id,
+        ignoredAutoNotification,
+      });
 
     } catch (err: any) {
       console.error('[Email Inbound] Webhook handler error:', err);

@@ -12,6 +12,11 @@ export interface DraftTabCounts {
   rejected: number;
 }
 
+export interface BogotaDateRangeUtc {
+  startUtcIso: string;
+  endUtcIso: string;
+}
+
 export async function fetchPendingDraftsComplete(
   supabase: any,
   daysWindow = 30,
@@ -63,26 +68,34 @@ export async function fetchDraftsByStatusPage(
   };
 }
 
-export async function fetchDraftTabCounts(supabase: any): Promise<DraftTabCounts> {
+export async function fetchDraftTabCounts(
+  supabase: any,
+  dateRangeUtc?: BogotaDateRangeUtc | null
+): Promise<DraftTabCounts> {
   const since30d = new Date(Date.now() - 30 * 86_400_000).toISOString();
 
+  const buildCountQuery = (status: 'pending' | 'approved' | 'rejected') => {
+    let q = supabase
+      .from('order_drafts')
+      .select('id', { count: 'exact', head: true })
+      .eq('status', status);
+
+    if (dateRangeUtc) {
+      q = q.gte('created_at', dateRangeUtc.startUtcIso).lte('created_at', dateRangeUtc.endUtcIso);
+    } else {
+      q = q.gte('created_at', since30d);
+    }
+    return q;
+  };
+
   const [pRes, aRes, rRes] = await Promise.all([
-    supabase
-      .from('order_drafts')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'pending')
-      .gte('created_at', since30d),
-    supabase
-      .from('order_drafts')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'approved')
-      .gte('created_at', since30d),
-    supabase
-      .from('order_drafts')
-      .select('id', { count: 'exact', head: true })
-      .eq('status', 'rejected')
-      .gte('created_at', since30d),
+    buildCountQuery('pending'),
+    buildCountQuery('approved'),
+    buildCountQuery('rejected'),
   ]);
+
+  const firstError = pRes.error || aRes.error || rRes.error;
+  if (firstError) throw firstError;
 
   return {
     pending: pRes.count || 0,

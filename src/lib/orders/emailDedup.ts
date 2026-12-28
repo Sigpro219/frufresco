@@ -333,3 +333,123 @@ export function shouldWatchdogRecoverEmail(
     if (!Number.isFinite(dtMs)) return true;
     return (nowMs - dtMs) >= graceMs;
 }
+
+/**
+ * Watchdog accounting predicate (Escenario 675):
+ * Unlike `isEligibleDuplicateCandidate`, considers completed drafts in `pending`, `approved`,
+ * or `rejected` (including 0-item/0-attachment drafts and HTTP quarantine rows) as already
+ * accounted for so Watchdog never resurrects rejected emails or loops on empty drafts.
+ * Only watchdog alerts, drafts with `error`, or stale/invalid `[RAW_WEBHOOK]` (>= 210s) return false.
+ */
+export function isAlreadyAccountedForByWatchdog(
+    draft: DraftCandidateRecord,
+    nowMs: number = Date.now()
+): boolean {
+    const status = String(draft.status || '').toLowerCase();
+    if (status !== 'pending' && status !== 'approved' && status !== 'rejected') {
+        return false;
+    }
+
+    const info = extractDraftIdentifiers(draft);
+    if (info.isWatchdogAlert || info.hasError) {
+        return false;
+    }
+
+    if (info.isRawInFlight) {
+        const createdMs = draft.created_at ? Date.parse(draft.created_at) : NaN;
+        if (!Number.isFinite(createdMs)) return false;
+        return (nowMs - createdMs) >= 0 && (nowMs - createdMs) < RAW_WEBHOOK_ELIGIBLE_MAX_AGE_MS;
+    }
+
+    return true;
+}
+
+const UNCONDITIONAL_AUTO_SUBJECT_SUBSTRINGS = [
+    'hemos recibido tu pedido',
+    'auto-reply',
+    'autoreply',
+    'delivery status notification',
+    'undelivered mail',
+    'failure notice',
+    'notificacion de recepcion fallida',
+] as const;
+
+const UNCONDITIONAL_SYSTEM_DOMAINS = [
+    'facture.co',
+    'github.com',
+    'vercel.com',
+    'supabase.io',
+    'supabase.com',
+    'resend.com',
+] as const;
+
+/**
+ * Shared auto-notification / bounce filter (Escenario 675).
+ * Unconditionally discards RFC 3834 Auto-Submitted (!== 'no'), known auto-reply/bounce subjects,
+ * and platform/facture.co system senders.
+ * Conditionally discards `noreply` / `no-reply` / `no-responder` / `noresponder` ONLY when
+ * `hasDocumentAttachment === false` (strict boolean), preserving fail-open Zero-Loss for ERP/SAP PDFs/Excels.
+ */
+export function isIgnoredAutoNotificationEmail(input: {
+    senderEmail?: string | null;
+    subject?: string | null;
+    headers?: Record<string, string | undefined> | null;
+    hasDocumentAttachment?: boolean;
+}): boolean {
+    if (input.headers && typeof input.headers === 'object') {
+        for (const [k, rawVal] of Object.entries(input.headers)) {
+            if (k.trim().toLowerCase() === 'auto-submitted') {
+                const v = String(rawVal || '').trim().toLowerCase();
+                if (v.length > 0 && v !== 'no') {
+                    return true;
+                }
+            }
+        }
+    }
+
+    const bareSender = extractBareEmailAddress(input.senderEmail);
+    const atIdx = bareSender.lastIndexOf('@');
+    const senderDomain = atIdx >= 0 ? bareSender.slice(atIdx + 1) : '';
+    const normSubject = String(input.subject || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .trim();
+
+    if (normSubject) {
+        for (const sub of UNCONDITIONAL_AUTO_SUBJECT_SUBSTRINGS) {
+            if (normSubject.includes(sub)) {
+                return true;
+            }
+        }
+    }
+
+    if (
+        bareSender.includes('mailer-daemon') ||
+        bareSender.includes('googleplay') ||
+        bareSender.includes('googleone')
+    ) {
+        return true;
+    }
+
+    if (senderDomain) {
+        for (const d of UNCONDITIONAL_SYSTEM_DOMAINS) {
+            if (senderDomain === d || senderDomain.endsWith(`.${d}`)) {
+                return true;
+            }
+        }
+    }
+
+    if (input.hasDocumentAttachment === false) {
+        if (
+            bareSender.includes('noreply') ||
+            bareSender.includes('no-reply') ||
+            bareSender.includes('no-responder') ||
+            bareSender.includes('noresponder')
+        ) {
+            return true;
+        }
+    }
+
+    return false;
+}

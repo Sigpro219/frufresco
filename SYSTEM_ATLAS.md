@@ -1,7 +1,7 @@
 # 🗺️ Atlas Integral del Sistema & Matriz de Estrellas Rojas (Lean VSM)
 ## Plataforma: onFRU / FruFresco — SCOS (Supply Chain Operating System)
 ## Marco Contractual: Auditado contra SPEC.md (Contrato Normativo Canónico) & TECHNICAL_DEBT.md
-## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo + /goldfish: 2026-12-27 (Cobertura OPS 19/19 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · 89 páginas · 128 `/api/**` + `/auth/callback` · hasta Escenario 674)
+## Fecha de Emisión: 2026-11-10T10:25:00-05:00 | Re-auditoría /cartografo + /goldfish: 2026-12-27 (Cobertura OPS 19/19 rutas · 18/18 APIs OPS · 15/15 APIs Transporte · 89 páginas · 128 `/api/**` + `/auth/callback` · hasta Escenario 675)
 
 > **Vínculo Constitucional con el SDD:**  
 > Este Atlas no redefine el alcance ni prescribe nuevas reglas de negocio. Su función es levantar la radiografía física del 100% de los bytes en disco y auditar el código vivo contra los escenarios estipulados en el [`SPEC.md`](./SPEC.md). Toda discrepancia donde el código no cumpla el contrato o presente cables pelados se etiqueta como **Estrella Roja (Red Tag)** hasta su erradicación.
@@ -671,7 +671,7 @@ flowchart LR
 
 ---
 
-## Anexo Cartográfico — Consolidado Escenarios `669`–`674` & Hardening Producción (`2026-12-26` – `2026-12-27`)
+## Anexo Cartográfico — Consolidado Escenarios `669`–`675` & Hardening Producción (`2026-12-26` – `2026-12-27`)
 
 1. **Build Client-Safe & Hardening Vercel (`8174adf6` — complemento Escenario 668):**
    - Aislamiento de `src/lib/audit/governancePolicy.ts` (client-safe) desde `src/lib/audit/governanceAuth.ts` para `src/app/admin/audit/page.tsx`, eliminando la fuga de `next/headers` en el bundle cliente.
@@ -690,3 +690,5 @@ flowchart LR
    - `parent_id` en `DRAFT_SELECT_WITH_PROFILE` (`src/lib/orders/draftInboxQuery.ts`), `resolveEffectiveClientExceptions` y `sanitizePreferredOptionsForSave` en `src/lib/procurement/nicknameOptions.ts`, aislamiento/blindaje de escritura y limpieza modal en `src/components/EmailDraftsModule.tsx`, y pruebas `tests/orders/branchExceptions673.test.ts`.
 7. **Visor Interactivo de Imágenes con Zoom en Creación de Pedidos (`Escenario 674`):**
    - Nuevo componente reutilizable `src/components/ui/ImageZoomViewer.tsx` (`isImageFileLike` + zoom `50%–400%`, rueda, doble clic `200%`, arrastre, rotación `90°`, pantalla completa `Esc`) integrado en el visor lateral y flotante PIP de `src/app/admin/orders/create/page.tsx`.
+8. **Blindaje Anti-Bucle Watchdog IMAP, Filtro Auto-Notificaciones, Retiro `.co vs .com` y Conteos por Fecha (`Escenario 675`):**
+   - `isAlreadyAccountedForByWatchdog` e `isIgnoredAutoNotificationEmail` en `src/lib/orders/emailDedup.ts`, integración compartida en `src/app/api/orders/email-ingest/route.ts` y `src/lib/orders/hostingerImapWatchdog.ts` (captura `UIDVALIDITY`, heurística *fail-open*, separación `ignoredUids` vs `recoveredUids`, caché 7 d `ignoredAutoKeys`), conteos `America/Bogota` en `src/lib/orders/draftInboxQuery.ts`, limpieza UI + anti-race en `src/components/EmailDraftsModule.tsx`, y pruebas `tests/orders/watchdogLoop675.test.ts`.

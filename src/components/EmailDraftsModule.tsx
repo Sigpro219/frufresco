@@ -34,7 +34,7 @@ import { isPlaceholderProfile } from '@/lib/orders/profilePlaceholderGuard';
 import { useAuth } from '@/lib/authContext';
 import { isValidDeliveryDate, getNextValidDeliveryDate, calculateStandardMinDeliveryDate, formatDateToYYYYMMDD, parseStoreVacationConfig } from '@/lib/colombianHolidays';
 import { getBogotaWeekdayShort } from '@/lib/orders/bogotaDateParser';
-import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString, parseBogotaDate } from '@/lib/dateUtils';
+import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString, getBogotaDayRangeUtcIso, parseBogotaDate } from '@/lib/dateUtils';
 import { fetchPendingDraftsComplete, fetchDraftsByStatusPage, fetchDraftTabCounts, searchOrderDraftsServer, detectPoSubjectMismatch, type DraftTabCounts } from '@/lib/orders/draftInboxQuery';
 import {
   resolveEffectiveSelectedOptions,
@@ -2015,7 +2015,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
   const selectedStatusRef = useRef<string>('pending');
   selectedStatusRef.current = selectedStatus;
   const [searchQuery, setSearchQuery] = useState('');
-  const [dbTabCounts, setDbTabCounts] = useState<DraftTabCounts | null>(null);
+  const [dbTabCountsState, setDbTabCountsState] = useState<{ scopeKey: string; counts: DraftTabCounts } | null>(null);
+  const tabCountsReqIdRef = useRef(0);
+  const hasMountedDateEffectRef = useRef(false);
   const [serverSearchResults, setServerSearchResults] = useState<any[] | null>(null);
   const [isServerSearching, setIsServerSearching] = useState(false);
   const [hasMoreTabRows, setHasMoreTabRows] = useState(false);
@@ -2048,6 +2050,22 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     }
   };
   const [selectedDate, setSelectedDate] = useState('');
+  const selectedDateRef = useRef<string>('');
+  selectedDateRef.current = selectedDate;
+  const refreshScopedTabCounts = useCallback(async (dateStr: string) => {
+    const validDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : '';
+    const scopeKey = validDate || 'all_30d';
+    const range = validDate ? getBogotaDayRangeUtcIso(validDate) : null;
+    const reqId = ++tabCountsReqIdRef.current;
+    try {
+      const counts = await fetchDraftTabCounts(supabase, range);
+      if (reqId === tabCountsReqIdRef.current) {
+        setDbTabCountsState({ scopeKey, counts });
+      }
+    } catch (err) {
+      console.error('Error fetching scoped draft tab counts:', err);
+    }
+  }, []);
   const todayBogotaStr = useMemo(() => getBogotaTodayStr(), []);
   const todayDraftsCount = useMemo(() => {
     return drafts.filter(d => {
@@ -3179,6 +3197,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         if (selectedDraft?.id === targetDraft.id) {
           setSelectedDraft(null);
         }
+        refreshScopedTabCounts(selectedDateRef.current);
         fetchDrafts();
       } else {
         showToast(data.error || 'Error al descartar el correo', 'error');
@@ -4388,6 +4407,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
 
           showToast('Borrador de pedido rechazado. Se ha enviado el correo electrónico de notificación al cliente.', 'success');
           setSelectedDraft(null);
+          refreshScopedTabCounts(selectedDateRef.current);
           fetchDrafts();
         } catch (e: any) {
           console.error('Error in handleRejectForCoverage:', e);
@@ -5091,12 +5111,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       .then((res) => res.json())
       .then(async (syncData) => {
         if (syncData?.ingestedCount > 0) {
-          const [pendingRows, counts] = await Promise.all([
+          const [pendingRows] = await Promise.all([
             fetchPendingDraftsComplete(supabase),
-            fetchDraftTabCounts(supabase),
+            refreshScopedTabCounts(selectedDateRef.current),
           ]);
           setDrafts((prev) => mergeDraftCollections([pendingRows, prev.filter((d) => d.status !== 'pending')]));
-          setDbTabCounts(counts);
         }
         if (syncData?.hasMoreInMailbox) {
           if (drainTimerRef.current) clearTimeout(drainTimerRef.current);
@@ -5119,9 +5138,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       }
 
       const activeTab = selectedStatusRef.current;
-      const [pendingRows, counts] = await Promise.all([
+      const [pendingRows] = await Promise.all([
         fetchPendingDraftsComplete(supabase),
-        fetchDraftTabCounts(supabase),
+        refreshScopedTabCounts(selectedDateRef.current),
       ]);
 
       let archiveRows: any[] = [];
@@ -5139,7 +5158,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
         if (activeTab === 'rejected') moreArchive = rPage.hasMore;
       }
 
-      setDbTabCounts(counts);
       setHasMoreTabRows(moreArchive);
       setDrafts(mergeDraftCollections([pendingRows, archiveRows]));
     } catch (err: any) {
@@ -5149,6 +5167,14 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       if (!quiet) setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (!hasMountedDateEffectRef.current) {
+      hasMountedDateEffectRef.current = true;
+      return;
+    }
+    refreshScopedTabCounts(selectedDate);
+  }, [selectedDate, refreshScopedTabCounts]);
 
   useEffect(() => {
     if (selectedStatus === 'pending') {
@@ -5218,6 +5244,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
               extracted_items: data.extracted_items || prev.extracted_items
             } : null);
           }
+          refreshScopedTabCounts(selectedDateRef.current);
           showToast('Correo restaurado a la bandeja de Pendientes.', 'success');
         } catch (err: any) {
           console.error('Error restoring draft:', err);
@@ -5749,84 +5776,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       reconcilerFallback: Boolean(meta?.reconcilerFallback),
     };
   };
-
-  const [showChannelLaserTooltip, setShowChannelLaserTooltip] = useState(false);
-
-  // Telemetría de Emancipación de Canales (Escenario 397 — Barra Láser Horizontal de 3 Particiones en el Eje X)
-  const channelTransitionTelemetry = useMemo(() => {
-    const epochIso = process.env.NEXT_PUBLIC_CHANNEL_3_EPOCH || '2026-11-09T00:00:00-05:00';
-    const epochMs = new Date(epochIso).getTime();
-
-    // La telemetría responde reactivamente al selector de fecha activo del usuario:
-    // - Si el usuario seleccionó una fecha específica (ej. 'Hoy' o fecha de calendario): evalúa exactamente los borradores de ese día.
-    // - Si el usuario seleccionó 'Todas' (selectedDate === ''): evalúa el acumulado histórico global de la bandeja.
-    const activeDateFilter = selectedDate ? selectedDate.trim() : '';
-
-    const pool = drafts.filter((d: any) => {
-      if (!d) return false;
-      if (!Array.isArray(d.extracted_items)) return false; // Excluir [RAW_WEBHOOK] en vuelo
-      if (String(d.client_detected_name || '').startsWith('[RAW_WEBHOOK]')) return false;
-
-      if (activeDateFilter) {
-        const createdStr = d.created_at
-          ? new Date(d.created_at).toLocaleDateString('en-CA', { timeZone: 'America/Bogota' })
-          : '';
-        return createdStr === activeDateFilter;
-      }
-
-      return true;
-    });
-
-    let countBlue = 0;   // Solo Canal 3 (@frufresco.co)
-    let countPurple = 0; // Ambos canales (1-2 y 3 conciliados)
-    let countRed = 0;    // Solo Canal 1-2 (@frufresco.com / puente Gmail)
-
-    for (const d of pool) {
-      const meta = getDraftMetadata(d);
-      const channels = Array.isArray(meta.seenInChannels) && meta.seenInChannels.length > 0
-        ? meta.seenInChannels
-        : [meta.ingestChannel || 'channel_1_2_legacy'];
-
-      const hasCh3 = channels.includes('channel_3_co');
-      const hasCh12 = channels.includes('channel_1_2_legacy');
-
-      if (hasCh3 && hasCh12) {
-        countPurple++;
-      } else if (hasCh3) {
-        countBlue++;
-      } else {
-        countRed++;
-      }
-    }
-
-    const total = countBlue + countPurple + countRed;
-    const pctBlue = total > 0 ? Math.round((countBlue / total) * 100) : 0;
-    const pctPurple = total > 0 ? Math.round((countPurple / total) * 100) : 0;
-    const pctRed = total > 0 ? Math.max(0, 100 - pctBlue - pctPurple) : 0;
-
-    // Estado de Hitos de Apagado Progresivo (Escenario 397 §4.3)
-    // Estado C: 100% Azul -> Apagar Instrumento 4
-    // Estado B: 0% Rojo (Azul + Violeta = 100%) -> Apagar Canales 1 y 2
-    // Estado A: En Transición (Rojo > 0%)
-    const milestoneState: 'STATE_A_TRANSITION' | 'STATE_B_SHUTDOWN_1_2' | 'STATE_C_SHUTDOWN_4' =
-      total > 0 && countBlue === total
-        ? 'STATE_C_SHUTDOWN_4'
-        : total > 0 && countRed === 0
-          ? 'STATE_B_SHUTDOWN_1_2'
-          : 'STATE_A_TRANSITION';
-
-    return {
-      countBlue,
-      countPurple,
-      countRed,
-      total,
-      pctBlue,
-      pctPurple,
-      pctRed,
-      milestoneState,
-      epochIso,
-    };
-  }, [drafts, selectedDate, todayBogotaStr]);
 
   const findMatchedProduct = useCallback((originalName: string) => {
     if (!originalName) return null;
@@ -6576,6 +6525,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                 extracted_items: updatedExtractedItems
               })
               .eq('id', selectedDraft.id);
+            refreshScopedTabCounts(selectedDateRef.current);
           } else {
             await supabase
               .from('order_drafts')
@@ -7279,6 +7229,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           extracted_items: finalExtractedItems
         })
         .eq('id', selectedDraft.id);
+      refreshScopedTabCounts(selectedDateRef.current);
 
       // 5. Send confirmation email (queue in mail table)
       const targetConfirmationEmail = matchedProfile?.email || matchedProfile?.contact_email || matchedProfile?.email_2 || (selectedDraft.source_email && !selectedDraft.source_email.includes('@frufresco.com') ? selectedDraft.source_email : null);
@@ -7448,11 +7399,15 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       return true;
     });
 
-    const hasLocalDateOrSearch = Boolean(searchQuery.trim() || selectedDate);
-    const resolvedPending = (!hasLocalDateOrSearch && dbTabCounts) ? Math.max(pendingCount, dbTabCounts.pending) : pendingCount;
-    const resolvedApproved = (!hasLocalDateOrSearch && dbTabCounts) ? Math.max(approvedCount, dbTabCounts.approved) : approvedCount;
-    const resolvedRejected = (!hasLocalDateOrSearch && dbTabCounts) ? Math.max(rejectedCount, dbTabCounts.rejected) : rejectedCount;
-    const resolvedAll = (!hasLocalDateOrSearch && dbTabCounts)
+    const activeScopeKey = /^\d{4}-\d{2}-\d{2}$/.test(selectedDate) ? selectedDate : 'all_30d';
+    const hasMatchingDbCounts =
+      !searchQuery.trim() &&
+      dbTabCountsState !== null &&
+      dbTabCountsState.scopeKey === activeScopeKey;
+    const resolvedPending = hasMatchingDbCounts ? dbTabCountsState.counts.pending : pendingCount;
+    const resolvedApproved = hasMatchingDbCounts ? dbTabCountsState.counts.approved : approvedCount;
+    const resolvedRejected = hasMatchingDbCounts ? dbTabCountsState.counts.rejected : rejectedCount;
+    const resolvedAll = hasMatchingDbCounts
       ? resolvedPending + resolvedApproved + resolvedRejected
       : beforeStatus.length;
 
@@ -7464,11 +7419,11 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       countApproved: resolvedApproved,
       countRejected: resolvedRejected
     };
-  }, [drafts, serverSearchResults, dbTabCounts, searchQuery, selectedDate, selectedChannel, selectedStatus]);
+  }, [drafts, serverSearchResults, dbTabCountsState, searchQuery, selectedDate, selectedChannel, selectedStatus]);
 
   // Escenario 428: Sincronización reactiva del badge de pestaña con el filtro contextual activo (Opción A)
   const totalHistoricPending = useMemo(() => {
-    return drafts.filter((d: any) => d.status === 'pending').length;
+    return drafts.filter((d: any) => d.status === 'pending' && !getDraftMetadata(d).orderId).length;
   }, [drafts]);
 
   useEffect(() => {
@@ -7639,252 +7594,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
           <h1 style={{ fontSize: '1.05rem', fontWeight: '800', color: THEME.colors.textMain, margin: 0, display: 'flex', alignItems: 'center', gap: '8px', whiteSpace: 'nowrap' }}>
             <Mail size={18} style={{ color: THEME.colors.primary }} /> Pedidos por Procesar (Email Inbound)
           </h1>
-
-          {/* Barra Láser Horizontal de 3 Particiones en el Eje X (0px extra en Eje Y — Escenario 397) */}
-          <div
-            onMouseEnter={() => setShowChannelLaserTooltip(true)}
-            onMouseLeave={() => setShowChannelLaserTooltip(false)}
-            style={{
-              position: 'relative',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              padding: '3px 10px',
-              borderRadius: '999px',
-              backgroundColor: '#F8FAFC',
-              border: '1px solid #E2E8F0',
-              cursor: 'pointer',
-              userSelect: 'none',
-              flexShrink: 0,
-            }}
-          >
-            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#2563EB', whiteSpace: 'nowrap', letterSpacing: '0.01em' }}>
-              .co {channelTransitionTelemetry.pctBlue}%
-            </span>
-
-            {/* Pista Láser de 3 Particiones + Línea de Objetivo */}
-            <div
-              style={{
-                position: 'relative',
-                width: '180px',
-                height: '6px',
-                backgroundColor: '#E2E8F0',
-                borderRadius: '999px',
-                overflow: 'visible',
-                display: 'flex',
-                 alignItems: 'center',
-              }}
-            >
-              <div
-                style={{
-                  width: '100%',
-                  height: '100%',
-                  borderRadius: '999px',
-                  overflow: 'hidden',
-                  display: 'flex',
-                }}
-              >
-                {/* Partición 1 — Azul (#2563EB): Solo Canal 3 (.co) */}
-                <div
-                  style={{
-                    width: `${channelTransitionTelemetry.pctBlue}%`,
-                    height: '100%',
-                    backgroundColor: '#2563EB',
-                    transition: 'width 0.35s ease',
-                  }}
-                />
-                {/* Partición 2 — Violeta (#8B5CF6): Ambos Canales (1-2 y 3 conciliados) */}
-                <div
-                  style={{
-                    width: `${channelTransitionTelemetry.pctPurple}%`,
-                    height: '100%',
-                    backgroundColor: '#8B5CF6',
-                    transition: 'width 0.35s ease',
-                  }}
-                />
-                {/* Partición 3 — Rojo (#EF4444): Solo Canal 1-2 (.com heredado) */}
-                <div
-                  style={{
-                    width: `${channelTransitionTelemetry.pctRed}%`,
-                    height: '100%',
-                    backgroundColor: '#EF4444',
-                    transition: 'width 0.35s ease',
-                  }}
-                />
-              </div>
-
-              {/* Línea de Objetivo (Goal Marker Line) en el extremo derecho (100%) */}
-              <div
-                style={{
-                  position: 'absolute',
-                  right: '-2px',
-                  top: '-3px',
-                  width: '3px',
-                  height: '12px',
-                  borderRadius: '2px',
-                  backgroundColor:
-                    channelTransitionTelemetry.milestoneState === 'STATE_C_SHUTDOWN_4'
-                      ? '#10B981'
-                      : channelTransitionTelemetry.milestoneState === 'STATE_B_SHUTDOWN_1_2'
-                        ? '#8B5CF6'
-                        : '#64748B',
-                  boxShadow:
-                    channelTransitionTelemetry.milestoneState === 'STATE_C_SHUTDOWN_4'
-                      ? '0 0 6px rgba(16, 185, 129, 0.7)'
-                      : channelTransitionTelemetry.milestoneState === 'STATE_B_SHUTDOWN_1_2'
-                        ? '0 0 6px rgba(139, 92, 246, 0.6)'
-                        : 'none',
-                }}
-              />
-            </div>
-
-            {channelTransitionTelemetry.pctPurple > 0 && (
-              <span style={{ fontSize: '0.66rem', fontWeight: '800', color: '#7C3AED', whiteSpace: 'nowrap' }}>
-                Ambos {channelTransitionTelemetry.pctPurple}%
-              </span>
-            )}
-
-            {/* Píldora compacta de Estado / Meta */}
-            {channelTransitionTelemetry.milestoneState === 'STATE_C_SHUTDOWN_4' ? (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  fontSize: '0.64rem',
-                  fontWeight: '800',
-                  color: '#047857',
-                  backgroundColor: '#D1FAE5',
-                  padding: '1px 6px',
-                  borderRadius: '999px',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <CheckCircle2 size={10} /> 100% .co: Apagar (4)
-              </span>
-            ) : channelTransitionTelemetry.milestoneState === 'STATE_B_SHUTDOWN_1_2' ? (
-              <span
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  fontSize: '0.64rem',
-                  fontWeight: '800',
-                  color: '#6D28D9',
-                  backgroundColor: '#EDE9FE',
-                  padding: '1px 6px',
-                  borderRadius: '999px',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <Zap size={10} /> 0% Rojo: Apagar (1-2)
-              </span>
-            ) : (
-              <span style={{ fontSize: '0.66rem', fontWeight: '700', color: '#DC2626', whiteSpace: 'nowrap' }}>
-                .com {channelTransitionTelemetry.pctRed}%
-              </span>
-            )}
-
-            {/* Tooltip Flotante Rico al pasar el cursor */}
-            {showChannelLaserTooltip && (
-              <div
-                style={{
-                  position: 'absolute',
-                  top: 'calc(100% + 8px)',
-                  left: '0',
-                  width: '360px',
-                  backgroundColor: '#0F172A',
-                  color: '#F8FAFC',
-                  borderRadius: '10px',
-                  padding: '12px 14px',
-                  boxShadow: '0 14px 28px -4px rgba(15, 23, 42, 0.45)',
-                  border: '1px solid #334155',
-                  zIndex: 120,
-                  fontSize: '0.73rem',
-                  lineHeight: '1.45',
-                  cursor: 'default',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', borderBottom: '1px solid #1E293B', paddingBottom: '6px' }}>
-                  <span style={{ fontWeight: '800', color: '#FFFFFF', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Zap size={13} color="#38BDF8" /> Termómetro de Emancipación (.co vs .com)
-                  </span>
-                  <span style={{ fontSize: '0.66rem', color: '#94A3B8', fontWeight: '700' }}>
-                    Total: {channelTransitionTelemetry.total} pedidos
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', marginBottom: '10px' }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#93C5FD', fontWeight: '700' }}>
-                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#2563EB', display: 'inline-block' }} />
-                      Solo Canal 3 (@frufresco.co directo)
-                    </span>
-                    <span style={{ fontWeight: '800', color: '#FFFFFF' }}>
-                      {channelTransitionTelemetry.countBlue} ({channelTransitionTelemetry.pctBlue}%)
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#C4B5FD', fontWeight: '700' }}>
-                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#8B5CF6', display: 'inline-block' }} />
-                      Ambos Canales (1-2 y 3 conciliados)
-                    </span>
-                    <span style={{ fontWeight: '800', color: '#FFFFFF' }}>
-                      {channelTransitionTelemetry.countPurple} ({channelTransitionTelemetry.pctPurple}%)
-                    </span>
-                  </div>
-
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#FCA5A5', fontWeight: '700' }}>
-                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#EF4444', display: 'inline-block' }} />
-                      Solo Canal 1-2 (@frufresco.com heredado)
-                    </span>
-                    <span style={{ fontWeight: '800', color: '#FFFFFF' }}>
-                      {channelTransitionTelemetry.countRed} ({channelTransitionTelemetry.pctRed}%)
-                    </span>
-                  </div>
-                </div>
-
-                <div
-                  style={{
-                    backgroundColor: '#1E293B',
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    borderLeft:
-                      channelTransitionTelemetry.milestoneState === 'STATE_C_SHUTDOWN_4'
-                        ? '3px solid #10B981'
-                        : channelTransitionTelemetry.milestoneState === 'STATE_B_SHUTDOWN_1_2'
-                          ? '3px solid #8B5CF6'
-                          : '3px solid #F59E0B',
-                  }}
-                >
-                  {channelTransitionTelemetry.milestoneState === 'STATE_C_SHUTDOWN_4' ? (
-                    <div style={{ color: '#A7F3D0', fontWeight: '700', display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
-                      <CheckCircle2 size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <span>
-                        <strong>Hito 2 Alcanzado (100% Azul):</strong> El 100% de los pedidos viaja exclusivamente por @frufresco.co. Ya puedes apagar los vestigios (1), (2) y el Instrumento (4).
-                      </span>
-                    </div>
-                  ) : channelTransitionTelemetry.milestoneState === 'STATE_B_SHUTDOWN_1_2' ? (
-                    <div style={{ color: '#DDD6FE', fontWeight: '700', display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
-                      <Zap size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <span>
-                        <strong>Hito 1 Alcanzado (0% Rojo):</strong> Ningún pedido depende exclusivamente del canal viejo. Ya es seguro apagar los Canales (1) y (2); al hacerlo, la franja violeta pasará a 100% Azul y podrás apagar (4).
-                      </span>
-                    </div>
-                  ) : (
-                    <div style={{ color: '#FDE68A', fontWeight: '600', display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
-                      <Info size={14} style={{ flexShrink: 0, marginTop: '2px' }} />
-                      <span>
-                        <strong>En Transición Activa:</strong> Aún hay {channelTransitionTelemetry.countRed} pedido(s) entrando solo por el canal heredado (1-2). Mantener encendidos (1), (2) y el Instrumento (4) hasta que el segmento rojo llegue a 0%.
-                      </span>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
           {/* Sound Toggle (Alertas Sonoras) */}
@@ -8888,86 +8597,6 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                       >
                         {rawSubject}
                       </span>
-
-                      {/* Micro-badge de Canal de Ingesta (.co vs .com) */}
-                      {(() => {
-                        const channels = Array.isArray(meta.seenInChannels) && meta.seenInChannels.length > 0
-                          ? meta.seenInChannels
-                          : [meta.ingestChannel || 'channel_1_2_legacy'];
-                        const hasCo = channels.includes('channel_3_co');
-                        const hasLegacy = channels.includes('channel_1_2_legacy');
-
-                        if (hasCo && hasLegacy) {
-                          return (
-                            <span 
-                              title="Pedido recibido por AMBOS canales (.co y .com) y conciliado sin duplicar"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '0.66rem',
-                                fontWeight: '800',
-                                padding: '1px 6px',
-                                borderRadius: '999px',
-                                backgroundColor: '#F3E8FF',
-                                color: '#7E22CE',
-                                border: '1px solid #D8B4FE',
-                                letterSpacing: '0.02em',
-                                lineHeight: '1.4'
-                              }}
-                            >
-                              <span style={{ width: '5px', height: '5px', borderRadius: '50%', backgroundColor: '#9333EA' }} />
-                              .co + .com
-                            </span>
-                          );
-                        } else if (hasCo) {
-                          return (
-                            <span 
-                              title="Pedido recibido a través del canal oficial soberano pedidos@frufresco.co"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '0.66rem',
-                                fontWeight: '800',
-                                padding: '1px 6px',
-                                borderRadius: '999px',
-                                backgroundColor: '#EFF6FF',
-                                color: '#1D4ED8',
-                                border: '1px solid #BFDBFE',
-                                letterSpacing: '0.02em',
-                                lineHeight: '1.4'
-                              }}
-                            >
-                              <span style={{ width: '5px', height: '5px', borderRadius: '50%', backgroundColor: '#2563EB' }} />
-                              .co
-                            </span>
-                          );
-                        } else {
-                          return (
-                            <span 
-                              title="Pedido recibido por el canal heredado pedidos@frufresco.com (pendiente de migrar)"
-                              style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '3px',
-                                fontSize: '0.66rem',
-                                fontWeight: '800',
-                                padding: '1px 6px',
-                                borderRadius: '999px',
-                                backgroundColor: '#FEF2F2',
-                                color: '#B91C1C',
-                                border: '1px solid #FECACA',
-                                letterSpacing: '0.02em',
-                                lineHeight: '1.4'
-                              }}
-                            >
-                              <span style={{ width: '5px', height: '5px', borderRadius: '50%', backgroundColor: '#DC2626' }} />
-                              .com
-                            </span>
-                          );
-                        }
-                      })()}
                     </div>
 
                     <div style={{ marginTop: '5px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', fontSize: '0.74rem' }}>
@@ -13216,6 +12845,7 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
                       if (selectedDraft?.id === rejectModal.draftId) {
                         setSelectedDraft(null);
                       }
+                      refreshScopedTabCounts(selectedDateRef.current);
                       fetchDrafts(true);
                     } catch (e: any) {
                       console.error('Error rejecting draft:', e);

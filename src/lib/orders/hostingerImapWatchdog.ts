@@ -9,6 +9,7 @@ import { createClient } from '@supabase/supabase-js';
 import { POST as emailIngestPost } from '@/app/api/orders/email-ingest/route';
 import { isSandboxMode } from '@/lib/sandboxGuard';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { isSpreadsheetFile } from '@/lib/spreadsheets';
 import {
   formatImapDate,
   isGenuineChannel3CoEmail,
@@ -18,7 +19,9 @@ import {
 } from './hostingerImapSync';
 import {
   extractDraftIdentifiers,
-  isEligibleDuplicateCandidate,
+  isAlreadyAccountedForByWatchdog,
+  isIgnoredAutoNotificationEmail,
+  normalizeMessageId,
   shouldWatchdogRecoverEmail,
 } from './emailDedup';
 
@@ -37,14 +40,95 @@ export interface WatchdogMissingSample {
   recovered: boolean;
 }
 
+export interface WatchdogIgnoredAutoKey {
+  key: string;
+  seenAt: string;
+}
+
 export interface HostingerWatchdogStatus {
   lastCheckedAt: string;
   mailboxCount7d: number;
   matchedCount: number;
   missingCount: number;
   recoveredCount: number;
+  ignoredCount?: number;
+  ignoredAutoKeys?: WatchdogIgnoredAutoKey[];
   missingSamples: WatchdogMissingSample[];
   error: string | null;
+}
+
+const IGNORED_AUTO_KEY_TTL_MS = 7 * 86_400_000;
+const IGNORED_AUTO_KEY_MAX = 300;
+
+export function computeWatchdogHeaderHasDocumentHeuristic(contentType: string | null | undefined): boolean {
+  const ct = String(contentType || '').trim().toLowerCase();
+  return !(ct.startsWith('text/plain') || ct.startsWith('text/html'));
+}
+
+export function buildWatchdogAutoKey(
+  messageId: string | null | undefined,
+  activeUser: string,
+  uidValidity: number | null,
+  uid: number
+): string {
+  const normMsgId = normalizeMessageId(messageId);
+  if (normMsgId) return normMsgId;
+  return `${activeUser.toLowerCase()}::${uidValidity ?? 'no-v'}::${uid}`;
+}
+
+export function pruneIgnoredAutoKeys(
+  entries: WatchdogIgnoredAutoKey[],
+  nowMs: number = Date.now()
+): WatchdogIgnoredAutoKey[] {
+  const latestByKey = new Map<string, { key: string; seenAt: string; seenMs: number }>();
+  for (const entry of entries) {
+    const key = String(entry?.key || '').trim();
+    const seenAt = String(entry?.seenAt || '').trim();
+    if (!key || !seenAt) continue;
+    const seenMs = Date.parse(seenAt);
+    if (!Number.isFinite(seenMs)) continue;
+    const ageMs = nowMs - seenMs;
+    if (ageMs < 0 || ageMs >= IGNORED_AUTO_KEY_TTL_MS) continue;
+    const prev = latestByKey.get(key);
+    if (!prev || seenMs > prev.seenMs) {
+      latestByKey.set(key, { key, seenAt, seenMs });
+    }
+  }
+  return Array.from(latestByKey.values())
+    .sort((a, b) => b.seenMs - a.seenMs)
+    .slice(0, IGNORED_AUTO_KEY_MAX)
+    .map(({ key, seenAt }) => ({ key, seenAt }));
+}
+
+export function computeWatchdogCloseoutStats<T extends { uid: number }>(params: {
+  relevantCount: number;
+  missingItems: T[];
+  recoveredUids: Set<number>;
+  ignoredUids: Set<number>;
+}): {
+  effectiveMissingItems: T[];
+  unrecoveredItems: T[];
+  unrecoveredCount: number;
+  effectiveMailboxCount7d: number;
+  matchedCount: number;
+  recoveredCount: number;
+  ignoredCount: number;
+} {
+  const { relevantCount, missingItems, recoveredUids, ignoredUids } = params;
+  const effectiveMissingItems = missingItems.filter((m) => !ignoredUids.has(m.uid));
+  const unrecoveredItems = effectiveMissingItems.filter((m) => !recoveredUids.has(m.uid));
+  const unrecoveredCount = unrecoveredItems.length;
+  const effectiveMailboxCount7d = Math.max(0, relevantCount - ignoredUids.size);
+  const matchedCount = Math.max(0, effectiveMailboxCount7d - effectiveMissingItems.length);
+  return {
+    effectiveMissingItems,
+    unrecoveredItems,
+    unrecoveredCount,
+    effectiveMailboxCount7d,
+    matchedCount,
+    recoveredCount: recoveredUids.size,
+    ignoredCount: ignoredUids.size,
+  };
 }
 
 interface MailboxHeaderItem {
@@ -83,7 +167,7 @@ async function fetchMailboxHeaders7d(params: {
   user: string;
   pass: string;
   sinceDate: Date;
-}): Promise<{ activeUser: string; items: MailboxHeaderItem[] }> {
+}): Promise<{ activeUser: string; uidValidity: number | null; items: MailboxHeaderItem[] }> {
   const { host, port, user, pass, sinceDate } = params;
 
   return new Promise((resolve, reject) => {
@@ -100,7 +184,7 @@ async function fetchMailboxHeaders7d(params: {
     socket.setEncoding('utf8');
     socket.setTimeout(15_000);
 
-    const finish = (err?: Error, res?: { activeUser: string; items: MailboxHeaderItem[] }) => {
+    const finish = (err?: Error, res?: { activeUser: string; uidValidity: number | null; items: MailboxHeaderItem[] }) => {
       if (settled) return;
       settled = true;
       if (currentWait) {
@@ -109,12 +193,16 @@ async function fetchMailboxHeaders7d(params: {
       }
       try {
         socket.write('ZZZZ LOGOUT\r\n');
-      } catch (_) {}
+      } catch (logoutErr) {
+        console.warn('[Hostinger Watchdog] LOGOUT write warning:', logoutErr);
+      }
       try {
         socket.destroy();
-      } catch (_) {}
+      } catch (destroyErr) {
+        console.warn('[Hostinger Watchdog] socket destroy warning:', destroyErr);
+      }
       if (err) reject(err);
-      else resolve(res || { activeUser: user, items: [] });
+      else resolve(res || { activeUser: user, uidValidity: null, items: [] });
     };
 
     const sendCmd = (tag: string, cmd: string): Promise<string> =>
@@ -167,7 +255,9 @@ async function fetchMailboxHeaders7d(params: {
     async function runSequence() {
       const esc = (s: string) => `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
       await sendCmd('W01', `LOGIN ${esc(user)} ${esc(pass)}`);
-      await sendCmd('W02', 'EXAMINE INBOX');
+      const examineResp = await sendCmd('W02', 'EXAMINE INBOX');
+      const uidValidityMatch = examineResp.match(/UIDVALIDITY\s+(\d+)/i);
+      const uidValidity = uidValidityMatch ? parseInt(uidValidityMatch[1], 10) : null;
       const searchResp = await sendCmd('W03', `UID SEARCH SINCE ${formatImapDate(sinceDate)}`);
       const m = searchResp.match(/\*\s+SEARCH\s+([0-9\s]+)/);
       const uids = m
@@ -180,7 +270,7 @@ async function fetchMailboxHeaders7d(params: {
         : [];
 
       if (uids.length === 0) {
-        finish(undefined, { activeUser: user, items: [] });
+        finish(undefined, { activeUser: user, uidValidity, items: [] });
         return;
       }
 
@@ -189,7 +279,7 @@ async function fetchMailboxHeaders7d(params: {
       const uidSet = sliceUids.join(',');
       const fetchResp = await sendCmd(
         'W04',
-        `UID FETCH ${uidSet} (INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC DELIVERED-TO SUBJECT MESSAGE-ID DATE)])`
+        `UID FETCH ${uidSet} (INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM TO CC DELIVERED-TO SUBJECT MESSAGE-ID DATE AUTO-SUBMITTED CONTENT-TYPE)])`
       );
 
       const items: MailboxHeaderItem[] = [];
@@ -210,7 +300,7 @@ async function fetchMailboxHeaders7d(params: {
         });
       }
 
-      finish(undefined, { activeUser: user, items });
+      finish(undefined, { activeUser: user, uidValidity, items });
     }
   });
 }
@@ -251,10 +341,14 @@ async function fetchRawMessagesByUids(params: {
       }
       try {
         socket.write('ZZZZ LOGOUT\r\n');
-      } catch (_) {}
+      } catch (logoutErr) {
+        console.warn('[Hostinger Watchdog] raw LOGOUT warning:', logoutErr);
+      }
       try {
         socket.destroy();
-      } catch (_) {}
+      } catch (destroyErr) {
+        console.warn('[Hostinger Watchdog] raw destroy warning:', destroyErr);
+      }
       if (err) reject(err);
       else resolve(res || []);
     };
@@ -366,23 +460,28 @@ export async function runHostingerImapWatchdog(options?: {
   const force = Boolean(options?.force);
   const autoRecover = options?.autoRecover !== false;
 
-  if (!force) {
-    const { data: cached } = await supabaseAdmin
-      .from('app_settings')
-      .select('value')
-      .eq('key', WATCHDOG_STATUS_KEY)
-      .maybeSingle();
+  let cachedIgnoredKeysList: WatchdogIgnoredAutoKey[] = [];
+  const { data: cached } = await supabaseAdmin
+    .from('app_settings')
+    .select('value')
+    .eq('key', WATCHDOG_STATUS_KEY)
+    .maybeSingle();
 
-    if (cached?.value) {
-      try {
-        const parsed: HostingerWatchdogStatus =
-          typeof cached.value === 'string' ? JSON.parse(cached.value) : cached.value;
-        if (parsed.lastCheckedAt && Date.now() - new Date(parsed.lastCheckedAt).getTime() < WATCHDOG_COOLDOWN_MS) {
-          return { ...parsed, skipped: true };
-        }
-      } catch (_) {}
+  if (cached?.value) {
+    try {
+      const parsed: HostingerWatchdogStatus =
+        typeof cached.value === 'string' ? JSON.parse(cached.value) : cached.value;
+      if (Array.isArray(parsed.ignoredAutoKeys)) {
+        cachedIgnoredKeysList = pruneIgnoredAutoKeys(parsed.ignoredAutoKeys, startTime);
+      }
+      if (!force && parsed.lastCheckedAt && Date.now() - new Date(parsed.lastCheckedAt).getTime() < WATCHDOG_COOLDOWN_MS) {
+        return { ...parsed, skipped: true };
+      }
+    } catch (parseErr) {
+      console.warn('[Hostinger Watchdog] Error parsing cached watchdog status:', parseErr);
     }
   }
+  const cachedIgnoredKeySet = new Set<string>(cachedIgnoredKeysList.map((entry) => entry.key));
 
   const persistStatus = async (status: HostingerWatchdogStatus) => {
     await supabaseAdmin.from('app_settings').upsert(
@@ -400,6 +499,8 @@ export async function runHostingerImapWatchdog(options?: {
         matchedCount: 0,
         missingCount: 0,
         recoveredCount: 0,
+        ignoredCount: 0,
+        ignoredAutoKeys: cachedIgnoredKeysList,
         missingSamples: [],
         error: 'Credenciales Hostinger IMAP no configuradas.',
       };
@@ -412,9 +513,9 @@ export async function runHostingerImapWatchdog(options?: {
     const sevenDaysAgoMs = Date.now() - 7 * 86_400_000;
     const sinceDate = new Date(Math.max(sevenDaysAgoMs, isNaN(epochMs) ? 0 : epochMs));
 
-    const { activeUser, items } = await fetchMailboxHeaders7d({ host, port, user, pass, sinceDate });
+    const { activeUser, uidValidity, items } = await fetchMailboxHeaders7d({ host, port, user, pass, sinceDate });
 
-    // Filtrar correos genuinos entrantes (excluye sistema y envíos propios de @frufresco.co)
+    // Filtrar correos genuinos entrantes (excluye sistema, envíos propios @frufresco.*, auto-notificaciones y caché 7d de ignorados)
     const relevantEmails = items.filter((item) => {
       if (!isGenuineChannel3CoEmail(item.headers, item.rawHeaderBlock, item.internalDate, epochStr)) {
         return false;
@@ -427,6 +528,21 @@ export async function runHostingerImapWatchdog(options?: {
         const dtMs = new Date(item.internalDate).getTime();
         if (!isNaN(dtMs) && dtMs < epochMs) return false;
       }
+      const autoKey = buildWatchdogAutoKey(item.headers['message-id'], activeUser, uidValidity, item.uid);
+      if (cachedIgnoredKeySet.has(autoKey)) {
+        return false;
+      }
+      const headerHasDoc = computeWatchdogHeaderHasDocumentHeuristic(item.headers['content-type']);
+      if (
+        isIgnoredAutoNotificationEmail({
+          senderEmail: item.headers['from'] || '',
+          subject: item.headers['subject'] || '',
+          headers: item.headers,
+          hasDocumentAttachment: headerHasDoc,
+        })
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -435,7 +551,8 @@ export async function runHostingerImapWatchdog(options?: {
       .from('order_drafts')
       .select('id, created_at, email_subject, source_email, status, extracted_items')
       .gte('created_at', fourteenDaysAgo)
-      .limit(1500);
+      .order('created_at', { ascending: false })
+      .limit(2000);
 
     if (dErr) throw dErr;
 
@@ -445,6 +562,7 @@ export async function runHostingerImapWatchdog(options?: {
     const existingWatchdogAlertKeys = new Set<string>();
 
     const nowMs = Date.now();
+    const activeUserLower = activeUser.toLowerCase();
     for (const d of recentDrafts || []) {
       const info = extractDraftIdentifiers(d);
       const rawMeta = Array.isArray(d.extracted_items) ? d.extracted_items[0] : d.extracted_items;
@@ -455,11 +573,17 @@ export async function runHostingerImapWatchdog(options?: {
         }
         continue;
       }
-      // Escenario 671: Solo borradores sanos o `[RAW_WEBHOOK]` fresco (< 210s) bloquean el rescate;
-      // placeholders huérfanos vencidos jamás impiden que Watchdog recupere el correo.
-      if (!isEligibleDuplicateCandidate(d, nowMs)) continue;
+      // Escenario 675: Contabilizar pending/approved/rejected (incluyendo 0 ítems y cuarentenas HTTP)
+      // para evitar resurrección de rechazados y bucles infinitos cada 15 min.
+      if (!isAlreadyAccountedForByWatchdog(d, nowMs)) continue;
       if (info.messageId) knownMessageIds.add(info.messageId);
-      if (info.hostingerUid) knownUids.add(info.hostingerUid);
+      if (
+        info.hostingerUid &&
+        (!info.hostingerAccount || info.hostingerAccount === activeUserLower) &&
+        (!info.uidValidity || !uidValidity || info.uidValidity === uidValidity)
+      ) {
+        knownUids.add(info.hostingerUid);
+      }
 
       const fp = `${extractBareEmail(d.source_email || '')}||${normalizeWatchdogSubject(d.email_subject || '')}`;
       if (fp !== '||') knownFingerprints.add(fp);
@@ -481,6 +605,8 @@ export async function runHostingerImapWatchdog(options?: {
 
     let recoveredCount = 0;
     const recoveredUids = new Set<number>();
+    const ignoredUids = new Set<number>();
+    const newlyIgnoredKeys: WatchdogIgnoredAutoKey[] = [];
 
     if (autoRecover && missingItems.length > 0) {
       const toRecover = missingItems.slice(0, MAX_RECOVER_PER_RUN);
@@ -504,8 +630,8 @@ export async function runHostingerImapWatchdog(options?: {
           console.warn(`[Hostinger Watchdog] Presupuesto de ${WATCHDOG_MAX_EXECUTION_BUDGET_MS / 1000}s alcanzado (elapsed=${elapsedMs}ms, remaining=${remainingHardMs}ms). Deteniendo recuperación.`);
           break;
         }
+        const metaItem = toRecover.find((x) => x.uid === msg.uid);
         if ('oversizedBytes' in msg) {
-          const metaItem = toRecover.find((x) => x.uid === msg.uid);
           const sizeMb = (msg.oversizedBytes / (1024 * 1024)).toFixed(2);
           const origSubject = metaItem?.headers['subject'] || `UID ${msg.uid}`;
           const origFrom = metaItem?.headers['from'] || 'desconocido';
@@ -520,6 +646,8 @@ export async function runHostingerImapWatchdog(options?: {
                 isMetadata: true,
                 ingestChannel: 'channel_3_co',
                 hostingerUid: msg.uid,
+                hostingerAccount: activeUser,
+                uidValidity,
                 messageId,
                 oversizedBytes: msg.oversizedBytes,
                 autoRejectedReason: `Correo de ${sizeMb} MB excede el límite máximo (20 MB) de descarga IMAP/IA`,
@@ -533,12 +661,42 @@ export async function runHostingerImapWatchdog(options?: {
           continue;
         }
         const parsedMime = parseRfc822Email(msg.rawEml);
+        const hasRealDocAttachment = parsedMime.attachments.some((att) => {
+          const fname = String(att.filename || att.file_name || '').toLowerCase();
+          const ctype = String(att.content_type || '').toLowerCase();
+          return fname.endsWith('.pdf') || ctype === 'application/pdf' || isSpreadsheetFile(fname, ctype);
+        });
+        const mimeFrom = parsedMime.headers['from'] || metaItem?.headers['from'] || '';
+        const mimeSubject = parsedMime.headers['subject'] || metaItem?.headers['subject'] || '';
+        if (
+          isIgnoredAutoNotificationEmail({
+            senderEmail: mimeFrom,
+            subject: mimeSubject,
+            headers: parsedMime.headers,
+            hasDocumentAttachment: hasRealDocAttachment,
+          })
+        ) {
+          ignoredUids.add(msg.uid);
+          newlyIgnoredKeys.push({
+            key: buildWatchdogAutoKey(
+              parsedMime.headers['message-id'] || metaItem?.headers['message-id'],
+              activeUser,
+              uidValidity,
+              msg.uid
+            ),
+            seenAt: new Date().toISOString(),
+          });
+          continue;
+        }
+
         const req = new Request(internalUrl, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             ingestChannel: 'channel_3_co',
             hostingerUid: msg.uid,
+            hostingerAccount: activeUser,
+            uidValidity,
             deadlineMs: Math.min(startTime + WATCHDOG_HARD_RUN_WINDOW_MS, Date.now() + 140_000),
             headers: {
               ...parsedMime.headers,
@@ -556,8 +714,28 @@ export async function runHostingerImapWatchdog(options?: {
         });
         const resp = await emailIngestPost(req);
         if (resp.status >= 200 && resp.status < 300) {
-          recoveredCount++;
-          recoveredUids.add(msg.uid);
+          let isIgnoredByIngest = false;
+          try {
+            const respBody = (await resp.json()) as { ignoredAutoNotification?: boolean };
+            isIgnoredByIngest = respBody?.ignoredAutoNotification === true;
+          } catch (jsonErr) {
+            console.warn('[Hostinger Watchdog] Error parsing email-ingest JSON response:', jsonErr);
+          }
+          if (isIgnoredByIngest) {
+            ignoredUids.add(msg.uid);
+            newlyIgnoredKeys.push({
+              key: buildWatchdogAutoKey(
+                parsedMime.headers['message-id'] || metaItem?.headers['message-id'],
+                activeUser,
+                uidValidity,
+                msg.uid
+              ),
+              seenAt: new Date().toISOString(),
+            });
+          } else {
+            recoveredCount++;
+            recoveredUids.add(msg.uid);
+          }
         }
       }
 
@@ -569,7 +747,7 @@ export async function runHostingerImapWatchdog(options?: {
             module: 'ORDERS',
             details: {
               recovered_count: recoveredCount,
-              total_missing_detected: missingItems.length,
+              total_missing_detected: missingItems.length - ignoredUids.size,
               uids: Array.from(recoveredUids),
               subjects: toRecover
                 .filter((x) => recoveredUids.has(x.uid))
@@ -580,9 +758,21 @@ export async function runHostingerImapWatchdog(options?: {
       }
     }
 
-    const unrecoveredCount = Math.max(0, missingItems.length - recoveredCount);
+    const {
+      effectiveMissingItems,
+      unrecoveredItems,
+      unrecoveredCount,
+      effectiveMailboxCount7d,
+      matchedCount,
+      recoveredCount: finalRecoveredCount,
+      ignoredCount,
+    } = computeWatchdogCloseoutStats({
+      relevantCount: relevantEmails.length,
+      missingItems,
+      recoveredUids,
+      ignoredUids,
+    });
     if (unrecoveredCount > 0) {
-      const unrecoveredItems = missingItems.filter((m) => !recoveredUids.has(m.uid));
       const unrecoveredUids = unrecoveredItems.map((m) => m.uid).sort((a, b) => a - b);
       const alertDate = getBogotaDateString();
       const alertKey = `${alertDate}:${unrecoveredUids.join(',')}`;
@@ -610,13 +800,16 @@ export async function runHostingerImapWatchdog(options?: {
       }
     }
 
+    const nextIgnoredAutoKeys = pruneIgnoredAutoKeys([...cachedIgnoredKeysList, ...newlyIgnoredKeys], Date.now());
     const status: HostingerWatchdogStatus = {
       lastCheckedAt: new Date().toISOString(),
-      mailboxCount7d: relevantEmails.length,
-      matchedCount: relevantEmails.length - missingItems.length,
+      mailboxCount7d: effectiveMailboxCount7d,
+      matchedCount,
       missingCount: unrecoveredCount,
-      recoveredCount,
-      missingSamples: missingItems.slice(0, 10).map((m) => ({
+      recoveredCount: finalRecoveredCount,
+      ignoredCount,
+      ignoredAutoKeys: nextIgnoredAutoKeys,
+      missingSamples: effectiveMissingItems.slice(0, 10).map((m) => ({
         uid: m.uid,
         subject: m.headers['subject'] || 'Sin asunto',
         from: extractBareEmail(m.headers['from'] || ''),
@@ -628,19 +821,24 @@ export async function runHostingerImapWatchdog(options?: {
 
     await persistStatus(status);
     return status;
-  } catch (err: any) {
+  } catch (err: unknown) {
+    const errMsg = err instanceof Error ? err.message : 'Error ejecutando Watchdog Hostinger';
     const errStatus: HostingerWatchdogStatus = {
       lastCheckedAt: new Date().toISOString(),
       mailboxCount7d: 0,
       matchedCount: 0,
       missingCount: 0,
       recoveredCount: 0,
+      ignoredCount: 0,
+      ignoredAutoKeys: cachedIgnoredKeysList,
       missingSamples: [],
-      error: err?.message || 'Error ejecutando Watchdog Hostinger',
+      error: errMsg,
     };
     try {
       await persistStatus(errStatus);
-    } catch (_) {}
+    } catch (persistErr) {
+      console.warn('[Hostinger Watchdog] Error persisting error status:', persistErr);
+    }
     return errStatus;
   }
 }
