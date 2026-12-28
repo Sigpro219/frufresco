@@ -115,14 +115,15 @@
 }
 @media (min-width: 1024px) {
     .b2b-dashboard-grid {
-        grid-template-columns: 1.5fr 1fr;
+        grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
         align-items: start;
     }
     /* Columna 1 (Catálogo) con altura adaptativa al Viewport */
     .b2b-catalog-container {
-        height: calc(100dvh - 175px);
-        max-height: calc(100dvh - 175px);
-        min-height: 480px;
+        min-width: 0;
+        height: calc(100dvh - var(--b2b-banner-height, 44px) - 76px);
+        max-height: calc(100dvh - var(--b2b-banner-height, 44px) - 76px);
+        min-height: 380px;
         display: flex;
         flex-direction: column;
         overflow: visible;
@@ -138,9 +139,10 @@
     }
     /* Contenedor de la Columna 2 (Carrito + Soporte) */
     .b2b-cart-sidebar {
-        height: calc(100dvh - 175px);
-        max-height: calc(100dvh - 175px);
-        min-height: 480px;
+        min-width: 0;
+        height: calc(100dvh - var(--b2b-banner-height, 44px) - 76px);
+        max-height: calc(100dvh - var(--b2b-banner-height, 44px) - 76px);
+        min-height: 380px;
         display: flex;
         flex-direction: column;
         justify-content: space-between;

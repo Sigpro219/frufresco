@@ -39,6 +39,7 @@ export function useB2BDashboardData() {
     const [simulatedProfiles, setSimulatedProfiles] = useState<any[]>([]);
     const [isStaffInspector, setIsStaffInspector] = useState<boolean>(false);
     const [b2bMemberships, setB2bMemberships] = useState<any[]>([]);
+    const [b2bContextLoaded, setB2bContextLoaded] = useState<boolean>(false);
     const [selectedBranchId, setSelectedBranchId] = useState<string>('');
 
     const [agreementPricesMap, setAgreementPricesMap] = useState<Record<string, number>>({});
@@ -82,24 +83,6 @@ export function useB2BDashboardData() {
         Record<string, { id: string; sku: string; name: string; disabledAt: string; message: string; disabledBy: string }>
     >({});
 
-    useEffect(() => {
-        const fetchScarcity = async () => {
-            try {
-                const { data } = await supabase
-                    .from('app_settings')
-                    .select('value')
-                    .eq('key', 'scarcity_locked_skus')
-                    .limit(1);
-                if (data && data.length > 0 && data[0].value && isMounted.current) {
-                    setScarcityLockedMap(JSON.parse(data[0].value));
-                }
-            } catch (e) {
-                console.error('Error fetching scarcity_locked_skus in b2b dashboard:', e);
-            }
-        };
-        fetchScarcity();
-    }, []);
-
     const activeMembership = useMemo(() => {
         if (!b2bMemberships || b2bMemberships.length === 0) return null;
         return b2bMemberships.find((m: any) => m.profile_id === simulatedClientId) || b2bMemberships[0];
@@ -107,16 +90,27 @@ export function useB2BDashboardData() {
 
     const activeProfile = useMemo(() => {
         if (isStaffInspector) {
-            return simulatedProfiles.find((p) => p.id === simulatedClientId) || null;
+            const selected = simulatedProfiles.find((p) => p.id === simulatedClientId) || null;
+            if (!selected) return null;
+            const parentCompanyName =
+                selected.parent_id && selected.parent_id !== selected.id
+                    ? (simulatedProfiles.find((p) => p.id === selected.parent_id)?.company_name || null)
+                    : null;
+            return {
+                ...selected,
+                parent_company_name: parentCompanyName,
+            };
         }
         if (activeMembership) {
             return {
                 ...profile,
                 id: activeMembership.profile_id,
                 company_name: activeMembership.company_name,
+                contact_name: activeMembership.contact_name ?? profile?.contact_name ?? null,
                 nit: activeMembership.nit,
                 is_corporate_parent: activeMembership.is_corporate_parent,
                 parent_id: activeMembership.parent_id,
+                parent_company_name: activeMembership.parent_company_name ?? null,
             };
         }
         return profile;
@@ -137,6 +131,7 @@ export function useB2BDashboardData() {
     useEffect(() => {
         if (!user) return;
         let cancelled = false;
+        setB2bContextLoaded(false);
         const loadB2BContext = async () => {
             try {
                 const headers = await getAuthHeaders();
@@ -166,16 +161,24 @@ export function useB2BDashboardData() {
                     }
                 } else if (memberships.length > 0) {
                     setSimulatedClientId(memberships[0].profile_id);
-                } else if (profile && profile.role !== 'b2b_client') {
-                    router.push('/');
                 }
             } catch (e) {
                 console.warn('Error cargando contexto B2B:', e);
+            } finally {
+                if (!cancelled && isMounted.current) {
+                    setB2bContextLoaded(true);
+                }
             }
         };
         loadB2BContext();
         return () => { cancelled = true; };
-    }, [user?.id, profile?.role]);
+    }, [user?.id]);
+
+    useEffect(() => {
+        if (b2bContextLoaded && !isStaffInspector && b2bMemberships.length === 0 && profile && profile.role !== 'b2b_client') {
+            router.push('/');
+        }
+    }, [b2bContextLoaded, isStaffInspector, b2bMemberships.length, profile, router]);
 
     useEffect(() => {
         if (!authLoading && !user) {
@@ -199,10 +202,18 @@ export function useB2BDashboardData() {
                         'allow_holiday_deliveries',
                         'store_status',
                         'store_vacation_config',
+                        'scarcity_locked_skus',
                     ])
                     .abortSignal(signal as any);
 
                 if (!isMounted.current) return;
+
+                try {
+                    const rawScarcity = settingsData?.find((s) => s.key === 'scarcity_locked_skus')?.value;
+                    setScarcityLockedMap(rawScarcity ? JSON.parse(rawScarcity) : {});
+                } catch (scarcityErr) {
+                    console.error('Error parsing scarcity_locked_skus in b2b dashboard:', scarcityErr);
+                }
 
                 const cutoffEnabled = settingsData?.find((s) => s.key === 'enable_cutoff_rules')?.value !== 'false';
                 const cutoffHourRaw = settingsData?.find((s) => s.key === 'cutoff_hour_public')?.value;
@@ -252,59 +263,70 @@ export function useB2BDashboardData() {
         const controller = new AbortController();
 
         const fetchInitialOrdersAndAgreement = async () => {
-            if (!user) return;
+            if (!user || !b2bContextLoaded) return;
 
             try {
                 const targetProfileId = activeProfile?.id || user.id;
                 const authHeaders = await getAuthHeaders();
                 const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
 
-                let pricesMap: Record<string, number> = {};
-                let noAgreementFlag = false;
-                if (targetProfileId) {
-                    try {
-                        const res = await fetch(
-                            `/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`,
-                            { headers: authHeaders }
-                        );
-                        if (res.ok) {
-                            const json = await res.json();
-                            pricesMap = json.contractPrices || {};
-                            noAgreementFlag = Boolean(json.isUnpricedNoAgreement);
-                        } else {
-                            const fallbackRes = await fetch(
-                                `/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
-                                { headers: authHeaders }
+                const fetchPricing = async () => {
+                    let pricesMap: Record<string, number> = {};
+                    let noAgreementFlag = false;
+                    if (targetProfileId) {
+                        try {
+                            const res = await fetch(
+                                `/api/orders/resolve-agreement-pricing?client_id=${encodeURIComponent(targetProfileId)}&client_type=B2B`,
+                                { headers: authHeaders, signal: controller.signal }
                             );
-                            if (fallbackRes.ok) {
-                                const fbJson = await fallbackRes.json();
-                                pricesMap = fbJson.pricesMap || {};
+                            if (res.ok) {
+                                const json = await res.json();
+                                pricesMap = json.contractPrices || {};
+                                noAgreementFlag = Boolean(json.isUnpricedNoAgreement);
+                            } else {
+                                const fallbackRes = await fetch(
+                                    `/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                                    { headers: authHeaders, signal: controller.signal }
+                                );
+                                if (fallbackRes.ok) {
+                                    const fbJson = await fallbackRes.json();
+                                    pricesMap = fbJson.pricesMap || {};
+                                }
                             }
+                        } catch (e) {
+                            if (isAbortError(e)) return { pricesMap, noAgreementFlag };
+                            console.warn('API agreement fetch error:', e);
                         }
-                    } catch (e) {
-                        console.warn('API agreement fetch error:', e);
                     }
-                }
-                if (isMounted.current) {
-                    setAgreementPricesMap(pricesMap);
-                    setIsUnpricedNoAgreement(noAgreementFlag);
-                }
+                    if (!controller.signal.aborted && isMounted.current) {
+                        setAgreementPricesMap(pricesMap);
+                        setIsUnpricedNoAgreement(noAgreementFlag);
+                    }
+                    return { pricesMap, noAgreementFlag };
+                };
 
-                let recentOrders: any[] = [];
-                if (targetProfileId) {
-                    try {
-                        const res = await fetch(
-                            `/api/b2b/orders?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
-                            { headers: authHeaders }
-                        );
-                        if (res.ok) {
-                            const json = await res.json();
-                            recentOrders = json.orders || [];
+                const fetchOrders = async () => {
+                    let recentOrders: any[] = [];
+                    if (targetProfileId) {
+                        try {
+                            const res = await fetch(
+                                `/api/b2b/orders?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                                { headers: authHeaders, signal: controller.signal }
+                            );
+                            if (res.ok) {
+                                const json = await res.json();
+                                recentOrders = json.orders || [];
+                            }
+                        } catch (e) {
+                            if (isAbortError(e)) return [];
+                            console.warn('API orders fetch error:', e);
                         }
-                    } catch (e) {
-                        console.warn('API orders fetch error:', e);
                     }
-                }
+                    return recentOrders;
+                };
+
+                const [{ pricesMap }, recentOrders] = await Promise.all([fetchPricing(), fetchOrders()]);
+                if (controller.signal.aborted || !isMounted.current) return;
 
                 const firstActiveOrder =
                     recentOrders && recentOrders.length > 0
@@ -340,7 +362,7 @@ export function useB2BDashboardData() {
 
         fetchInitialOrdersAndAgreement();
         return () => controller.abort();
-    }, [user, activeProfile?.id]);
+    }, [user, activeProfile?.id, b2bContextLoaded]);
 
     useEffect(() => {
         if (activeTab !== 'invoices') return;

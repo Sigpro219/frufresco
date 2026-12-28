@@ -44,6 +44,29 @@ export default function GlobalBanner() {
 
   const isCheckout = pathname === '/checkout';
   const isB2B = pathname?.startsWith('/b2b');
+  const [b2bBannerEl, setB2bBannerEl] = useState<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!isB2B || !b2bBannerEl) {
+      document.documentElement.style.removeProperty('--b2b-banner-height');
+      return;
+    }
+    const updateHeight = () => {
+      document.documentElement.style.setProperty('--b2b-banner-height', `${b2bBannerEl.offsetHeight}px`);
+    };
+    updateHeight();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(updateHeight);
+      observer.observe(b2bBannerEl);
+    }
+    window.addEventListener('resize', updateHeight);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateHeight);
+      document.documentElement.style.removeProperty('--b2b-banner-height');
+    };
+  }, [isB2B, b2bBannerEl]);
 
   useEffect(() => {
     let isMounted = true;
@@ -204,7 +227,8 @@ export default function GlobalBanner() {
 
     if (effectiveStatus === 'vacation_preorder') {
       return (
-        <div style={{
+        <div
+          style={{
           position: 'sticky',
           top: 0,
           zIndex: 1100,
@@ -335,7 +359,9 @@ export default function GlobalBanner() {
           }
         `}} />
 
-        <div style={{
+        <div
+          ref={setB2bBannerEl}
+          style={{
           position: 'sticky',
           top: 0,
           zIndex: 1100,

@@ -227,100 +227,168 @@ async function getClientesHogarPrices(supabase: any): Promise<Record<string, num
 
         // Candado 3 (Enmienda Escenario 479): 2 Pasadas Globales (Pasada 1: 'agreement' en 1->2->3; Pasada 2: 'expired' en 1->2->3)
         // Impide que un acuerdo viejo 'expired' en Nivel 1 o 2 bloquee una Lista Maestra 'agreement' vigente en Nivel 3.
-        const resolveAgreementByStatus = async (targetStatus: 'agreement' | 'expired') => {
-            const fetchClientQuote = async (cId: string) => {
-                let q = supabase
-                    .from('quotes')
-                    .select('id, quote_number, start_date, valid_until, model_snapshot_name, status')
-                    .eq('client_id', cId)
-                    .eq('status', targetStatus);
-                if (targetStatus === 'expired') {
-                    q = q.order('valid_until', { ascending: false, nullsFirst: false });
-                }
-                const { data } = await q.order('created_at', { ascending: false }).limit(1).maybeSingle();
-                return data ? enrichAgreementDates(data) : null;
-            };
+        const QUOTE_COLS = 'id, client_id, quote_number, model_snapshot_name, status, valid_until, start_date, created_at';
+        const clientIds = Array.from(new Set([branchId, parentId].filter(Boolean) as string[]));
 
-            const fetchMasterQuoteById = async (masterId: string) => {
-                const { data: sm } = await supabase
+        let directQuotes: any[] = [];
+        let modelClientRows: any[] = [];
+        if (clientIds.length > 0) {
+            const [directQuotesRes, modelClientsRes] = await Promise.all([
+                supabase
                     .from('quotes')
-                    .select('id, quote_number, start_date, valid_until, model_snapshot_name, status')
-                    .eq('id', masterId)
-                    .eq('status', targetStatus)
-                    .maybeSingle();
-                return sm ? enrichAgreementDates(sm) : null;
-            };
-
-            const fetchMasterAgreementForClient = async (cId: string) => {
-                const { data: modelRows } = await supabase
+                    .select(QUOTE_COLS)
+                    .in('client_id', clientIds)
+                    .in('status', ['agreement', 'expired']),
+                supabase
                     .from('special_agreement_model_clients')
-                    .select('model_id')
-                    .eq('client_id', cId);
-                const modelIds = Array.from(new Set((modelRows || []).map((r: any) => r.model_id).filter(Boolean)));
-                if (modelIds.length === 0) return null;
+                    .select('model_id, client_id')
+                    .in('client_id', clientIds),
+            ]);
+            directQuotes = directQuotesRes.data || [];
+            modelClientRows = modelClientsRes.data || [];
+        }
 
-                const { data: sams } = await supabase
-                    .from('special_agreement_models')
-                    .select('master_quote_id')
-                    .in('id', modelIds);
-                for (const s of sams || []) {
-                    if (s?.master_quote_id) {
-                        const resolved = await fetchMasterQuoteById(s.master_quote_id);
-                        if (resolved) return resolved;
+        const modelIdsByClient = new Map<string, Set<string>>();
+        for (const row of modelClientRows) {
+            if (!row?.client_id || !row?.model_id) continue;
+            const set = modelIdsByClient.get(row.client_id) || new Set<string>();
+            set.add(row.model_id);
+            modelIdsByClient.set(row.client_id, set);
+        }
+
+        const allMasterQuoteIds = Array.from(
+            new Set(
+                (specialModels || [])
+                    .filter((sm: any) => {
+                        if (!sm?.master_quote_id) return false;
+                        for (const cid of clientIds) {
+                            if (modelIdsByClient.get(cid)?.has(sm.id)) return true;
+                        }
+                        return false;
+                    })
+                    .map((sm: any) => sm.master_quote_id as string)
+                    .filter(Boolean)
+            )
+        );
+
+        const masterQuotesById = new Map<string, any>();
+        if (allMasterQuoteIds.length > 0) {
+            const { data: masterQuotesData } = await supabase
+                .from('quotes')
+                .select(QUOTE_COLS)
+                .in('id', allMasterQuoteIds)
+                .in('status', ['agreement', 'expired']);
+            (masterQuotesData || []).forEach((mq: any) => {
+                if (mq?.id) masterQuotesById.set(mq.id, mq);
+            });
+        }
+
+        let lazyLegacyPromise: Promise<{ legacyBranchIds: string[]; legacyParentIds: string[]; legacyQuotesById: Map<string, any> }> | null = null;
+        const getLegacyFallback = () => {
+            if (!lazyLegacyPromise) {
+                lazyLegacyPromise = (async () => {
+                    const legacyBranchIds: string[] = [];
+                    const legacyParentIds: string[] = [];
+                    const legacyQuotesById = new Map<string, any>();
+                    if (!branchId && !parentId) {
+                        return { legacyBranchIds, legacyParentIds, legacyQuotesById };
+                    }
+                    const { data: sharedSettings } = await supabase
+                        .from('app_settings')
+                        .select('key, value')
+                        .ilike('key', 'agreement_clients:%');
+                    if (sharedSettings) {
+                        for (const item of sharedSettings) {
+                            try {
+                                const linkedIds: string[] = JSON.parse(item.value || '[]');
+                                const masterId = item.key.replace('agreement_clients:', '').trim();
+                                if (!masterId) continue;
+                                if (branchId && linkedIds.includes(branchId) && !legacyBranchIds.includes(masterId)) {
+                                    legacyBranchIds.push(masterId);
+                                } else if (parentId && linkedIds.includes(parentId) && !legacyParentIds.includes(masterId)) {
+                                    legacyParentIds.push(masterId);
+                                }
+                            } catch {
+                                // ignore json error
+                            }
+                        }
+                    }
+                    const combinedIds = Array.from(new Set([...legacyBranchIds, ...legacyParentIds].filter(Boolean)));
+                    if (combinedIds.length > 0) {
+                        const { data: legacyQuotes } = await supabase
+                            .from('quotes')
+                            .select(QUOTE_COLS)
+                            .in('id', combinedIds)
+                            .in('status', ['agreement', 'expired']);
+                        (legacyQuotes || []).forEach((lq: any) => {
+                            if (lq?.id) legacyQuotesById.set(lq.id, lq);
+                        });
+                    }
+                    return { legacyBranchIds, legacyParentIds, legacyQuotesById };
+                })();
+            }
+            return lazyLegacyPromise;
+        };
+
+        const resolveAgreementByStatus = async (targetStatus: 'agreement' | 'expired') => {
+            const pickDirectQuote = (cId: string) => {
+                const matches = directQuotes.filter((q: any) => q.client_id === cId && q.status === targetStatus);
+                if (matches.length === 0) return null;
+                matches.sort((a: any, b: any) => {
+                    if (targetStatus === 'expired') {
+                        const aVal = a.valid_until ? String(a.valid_until) : '';
+                        const bVal = b.valid_until ? String(b.valid_until) : '';
+                        if (aVal !== bVal) {
+                            if (!aVal) return 1;
+                            if (!bVal) return -1;
+                            return bVal.localeCompare(aVal);
+                        }
+                    }
+                    const aCreated = a.created_at ? String(a.created_at) : '';
+                    const bCreated = b.created_at ? String(b.created_at) : '';
+                    return bCreated.localeCompare(aCreated);
+                });
+                return enrichAgreementDates(matches[0]);
+            };
+
+            const pickMasterQuote = (cId: string) => {
+                const modelIds = modelIdsByClient.get(cId);
+                if (!modelIds || modelIds.size === 0) return null;
+                for (const sm of specialModels || []) {
+                    if (!modelIds.has(sm.id) || !sm.master_quote_id) continue;
+                    const mq = masterQuotesById.get(sm.master_quote_id);
+                    if (mq && mq.status === targetStatus) {
+                        return enrichAgreementDates(mq);
                     }
                 }
                 return null;
             };
 
-            // 1. Sede directa Camino 3 (quotes)
+            // 1. Sede directa Camino 3 (quotes) & 2. Sede directa Camino 2 (special_agreement_model_clients)
             if (branchId) {
-                const branchAg = await fetchClientQuote(branchId);
+                const branchAg = pickDirectQuote(branchId);
                 if (branchAg) return branchAg;
 
-                // 2. Sede directa Camino 2 (special_agreement_model_clients)
-                const branchMaster = await fetchMasterAgreementForClient(branchId);
+                const branchMaster = pickMasterQuote(branchId);
                 if (branchMaster) return branchMaster;
             }
 
-            // 3. Casa Matriz Camino 3 (quotes)
+            // 3. Casa Matriz Camino 3 (quotes) & 4. Casa Matriz Camino 2 (special_agreement_model_clients)
             if (parentId) {
-                const parentAg = await fetchClientQuote(parentId);
+                const parentAg = pickDirectQuote(parentId);
                 if (parentAg) return parentAg;
 
-                // 4. Casa Matriz Camino 2 (special_agreement_model_clients)
-                const parentMaster = await fetchMasterAgreementForClient(parentId);
+                const parentMaster = pickMasterQuote(parentId);
                 if (parentMaster) return parentMaster;
             }
 
-            // 5. Fallback legacy app_settings (agreement_clients:*), evaluando branchId antes que parentId
-            const legacyBranchIds: string[] = [];
-            const legacyParentIds: string[] = [];
-            if (branchId || parentId) {
-                const { data: sharedSettings } = await supabase
-                    .from('app_settings')
-                    .select('key, value')
-                    .ilike('key', 'agreement_clients:%');
-                if (sharedSettings) {
-                    for (const item of sharedSettings) {
-                        try {
-                            const linkedIds: string[] = JSON.parse(item.value || '[]');
-                            const masterId = item.key.replace('agreement_clients:', '').trim();
-                            if (!masterId) continue;
-                            if (branchId && linkedIds.includes(branchId) && !legacyBranchIds.includes(masterId)) {
-                                legacyBranchIds.push(masterId);
-                            } else if (parentId && linkedIds.includes(parentId) && !legacyParentIds.includes(masterId)) {
-                                legacyParentIds.push(masterId);
-                            }
-                        } catch {
-                            // ignore json error
-                        }
-                    }
-                }
-            }
-
+            // 5. Fallback legacy lazy app_settings (agreement_clients:*), evaluando branchId antes que parentId
+            const { legacyBranchIds, legacyParentIds, legacyQuotesById } = await getLegacyFallback();
             for (const masterId of [...legacyBranchIds, ...legacyParentIds]) {
-                const resolved = await fetchMasterQuoteById(masterId);
-                if (resolved) return resolved;
+                const lq = legacyQuotesById.get(masterId);
+                if (lq && lq.status === targetStatus) {
+                    return enrichAgreementDates(lq);
+                }
             }
 
             return null;
@@ -441,17 +509,20 @@ async function getClientesHogarPrices(supabase: any): Promise<Record<string, num
             parallelQueries.push(Promise.resolve({ data: [] }));
         }
 
-        // 6b. General institutional fallback (served from fast server memory cache)
-        parallelQueries.push(getGeneralInstitutionalPrices(supabase));
+        // 6b. General institutional fallback (only needed for B2C; B2B never inherits General Institucional — Escenario 521)
+        parallelQueries.push(isB2C ? getGeneralInstitutionalPrices(supabase) : Promise.resolve({}));
 
-        // 6c. Campaign Targets
+        // 6c. Campaign Targets (omit when client already has an assigned agreement)
+        const hasAssignedAgreementEarly = Boolean(activeAgreement || candidateAgreement);
         parallelQueries.push(
-            Promise.resolve(
-                supabase
-                    .from('campaign_targets')
-                    .select('campaign_id')
-                    .eq('profile_id', branchId)
-            )
+            hasAssignedAgreementEarly
+                ? Promise.resolve({ data: [] })
+                : Promise.resolve(
+                    supabase
+                        .from('campaign_targets')
+                        .select('campaign_id')
+                        .eq('profile_id', branchId)
+                )
         );
 
         const [specificRes, genPricesMap, campTargetsRes] = await Promise.all(parallelQueries);

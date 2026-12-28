@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.675 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..675)  
-> **Fecha:** 27 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 675 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Versión:** 1.9.681 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..681)  
+> **Fecha:** 28 de Diciembre, 2026  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 681 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `128` Endpoints `/api/**` (+ `/auth/callback` = `129` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..675 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 128 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..681 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -24688,3 +24688,141 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-2`: Vincular un correo existente a una segunda sede sin contraseña abre el modal en modo `linked_existing` indicando que conserva su clave actual (sin mostrar clave vacía).
   - `GC-3`: Restablecer contraseña (`reset_password`) abre el modal en modo `password_reset` con la nueva clave temporal y teléfono del cliente.
   - `GC-4`: Al cerrar el modal se borra la clave temporal del estado; `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%` incluyendo `tests/b2b/b2bInviteMessage677.test.ts`) y `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 678 — Poda de Enlaces Redundantes 'Portal Institucional' en Vistas Internas & Clasificación B2B por `availableProfiles` en Navbar (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Gemba):** Hallazgo en revisión con PO sobre `/b2b/dashboard` (`cesap.ec...`) y `/admin/*`: `Portal Institucional` en `Navbar.tsx` es redundante dentro de `/b2b/dashboard` e innecesario para colaboradores/admin de FruFresco; además `Navbar.tsx` clasificaba empleados por negación (fallando si `profile === null` o si un usuario B2B por membresía N:M entraba con `availableProfiles`), haciéndole ver `Inicio`, `Catálogo` B2C, `Carrito (/checkout)` y `Portal Institucional`. En `/admin/dashboard` también sobraba la columna/tarjeta `"Portal de Compras — Canal exclusivo para Clientes Institucionales"`.
+- **Archivos en Alcance (sin modificar `src/lib/authContext.tsx`):**
+  1. `src/components/Navbar.tsx`:
+     - Consumir `availableProfiles` ya expuesto por `useAuth()` (`AuthContextType`), sin agregar ni leer `b2bMemberships`.
+     - Definir predicados tipados y mutuamente excluyentes:
+       - `const normalizedRole = (profile?.role || '').trim().toLowerCase();`
+       - `const isExplicitB2B = normalizedRole === 'b2b_client' || normalizedRole === 'client';`
+       - `const isExplicitB2C = normalizedRole === 'b2c_client';`
+       - `const isStaffUser = Boolean(user && profile && normalizedRole.length > 0 && !isExplicitB2B && !isExplicitB2C);` *(evita que `profile === null` o rol vacío caiga en la rama de empleado)*.
+       - `const hasB2BAvailableProfile = availableProfiles.some((p) => p.role === 'b2b_client' || p.role === 'client');`
+       - `const isB2BPortalUser = Boolean(user && !isStaffUser && (isExplicitB2B || (!isExplicitB2C && (hasB2BAvailableProfile || pathname?.startsWith('/b2b')))));`
+       - `const isGuestOrB2C = !user || isExplicitB2C;`
+       - Conservar `const isShoppingContext = !pathname?.startsWith('/admin') && !pathname?.startsWith('/ops');` intacto para la arquitectura de doble capa del logo (`L280`, `L293-L355`), ajustando únicamente el `href` del logo en `L280` para que cuando `isB2BPortalUser` sea `true` apunte a `'/b2b/dashboard'`.
+       - Agregar `const showB2CCart = isShoppingContext && !pathname?.startsWith('/b2b') && !isB2BPortalUser;` exclusivo para los 3 bloques de carrito B2C (`L691`, `L738`, `L1162`), cerrando la fuga de carrito `/checkout` dentro de `/b2b/dashboard` sin alterar el logo.
+     - **Colaboradores/Admin (`isStaffUser`):** eliminar el enlace `Portal Institucional` (`/b2b/dashboard`) en desktop (`L468-L470`) y móvil (`L1173-L1178`), y unificar la condición móvil de administración (`L1183`) usando `isStaffUser`.
+     - **Clientes B2B (`isB2BPortalUser`):**
+       - Ocultar `Inicio` y `Catálogo` B2C tanto en desktop (`L419`, usando `isGuestOrB2C`) como en móvil (`L1137-L1161`, condicionando `Inicio` y `Catálogo` a `isGuestOrB2C || isStaffUser`, excluyendo `isB2BPortalUser`).
+       - Mostrar `Mi Portal Institucional` (`/b2b/dashboard`) en desktop (`L446-L451`) y móvil (`L1263-L1268`, reemplazando `profile?.role === 'b2b_client'` por `isB2BPortalUser`) **únicamente** cuando `pathname !== '/b2b/dashboard'` (oculto cuando ya están dentro del portal).
+  2. `src/app/admin/dashboard/page.tsx`:
+     - Retirar el bloque completo de la columna/tarjeta `"Portal de Compras"` (`L261-L318`).
+     - Ajustar el contenedor grid padre en `L260` de `gridTemplateColumns: 'minmax(280px, 340px) 1fr'` a `gridTemplateColumns: '1fr'` para que las tarjetas administrativas ocupen todo el ancho sin quedar comprimidas.
+     - Limpiar el import no utilizado `ArrowRight` (`L22`) si ya no tiene referencias en el archivo.
+- **Invariantes Conservados:**
+  - Conservar intacto **`Portal Institucional`** en la landing pública `frufresco.co` (`StorefrontHeader.tsx` y `HorecaExecutiveBand.tsx`).
+  - Conservar los enlaces de inspección comercial `/b2b/dashboard?inspectClientId=...` en `B2BAccessManagerTab.tsx`.
+  - Conservar redirecciones de seguridad (`login/page.tsx`, `admin/layout.tsx`, `ops/layout.tsx`) y cintillo informativo (`GlobalBanner.tsx`).
+- **Criterios de Aceptación (`GC-1` a `GC-4`):**
+  - `GC-1`: En `frufresco.co` (público), `Portal Institucional` sigue visible y operativo.
+  - `GC-2`: Colaboradores y Admin en vistas internas (`/admin/*`) no ven `Portal Institucional` en `Navbar` (desktop/móvil) ni la tarjeta `"Portal de Compras"` en `/admin/dashboard`, y el grid de `/admin/dashboard` mantiene ancho completo (`1fr`).
+  - `GC-3`: Usuarios B2B (`isB2BPortalUser` por `profile.role` o `availableProfiles`) en `/b2b/dashboard` no ven `Inicio`, `Catálogo` B2C, `Carrito (/checkout)` ni `Portal Institucional` / `Mi Portal Institucional` (en desktop ni en móvil); si salen de `/b2b/dashboard` sí ven `Mi Portal Institucional` como retorno.
+  - `GC-4`: `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/bdd-guard.mjs` en verde.
+
+---
+
+### Escenario 679 — Barra Sticky de Cabecera & Pestañas en Portal B2B (`/b2b/dashboard`) justo debajo de la Cinta Verde (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Gemba):** En `/b2b/dashboard`, al hacer scroll sobre el catálogo o el pedido sugerido, la barra de empresa (`CESAP` / selector de sedes), las 5 pestañas (`Pedido Rápido`, `Mis Facturas`, `Mi Consumo`, `Mis Acuerdos`, `Mis Canastillas`) y los controles de vista (`60/40 | Catálogo | Canasta`) salían de pantalla mientras el `Navbar` blanco quedaba pegado debajo de la cinta verde.
+- **Archivos en Alcance:**
+  1. `src/components/GlobalBanner.tsx`: medir en vivo el `offsetHeight` de la cinta verde B2B mediante callback ref (`setB2bBannerEl`) + `ResizeObserver`/`resize` y exponer `--b2b-banner-height` en `document.documentElement.style` (con limpieza en unmount).
+  2. `src/components/Navbar.tsx`: en `/b2b/dashboard`, cambiar `position` del `<header>` de `'sticky'` a `'relative'` para que suba con el scroll y no se apilen 3 barras sticky.
+  3. `src/app/b2b/dashboard/page.tsx`: cambiar `overflowX: 'hidden'` a `overflowX: 'clip'` en `<main className="b2b-dashboard-main">` (para no anular `position: sticky` en Chromium) y anclar la barra de cabecera + pestañas con `position: 'sticky'`, `top: 'var(--b2b-banner-height, 44px)'`, `zIndex: 90`, `backgroundColor: '#FFFFFF'` y sombra sutil.
+  4. `src/app/b2b/dashboard/b2bDashboard.css`: en `@media (min-width: 1024px)`, ajustar `.b2b-catalog-container` y `.b2b-cart-sidebar` a `calc(100dvh - var(--b2b-banner-height, 44px) - 76px)` para habilitar el desplazamiento del `Navbar` y ganar ~80px extra de área útil en catálogo y canasta.
+- **Criterios de Aceptación (`GC-1` a `GC-3`):**
+  - `GC-1`: Al hacer scroll en `/b2b/dashboard`, el `Navbar` blanco sube y la barra de empresa + pestañas queda anclada justo debajo de la cinta verde sin solapamientos ni huecos.
+  - `GC-2`: En el resto de rutas (`/`, `/admin/*`, `/ops/*`), `Navbar` conserva su comportamiento habitual sin regresiones.
+  - `GC-3`: `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/bdd-guard.mjs` en verde.
+
+---
+
+### Escenario 679 — Remediación de Layout 60/40, Altura Adaptativa 100% Zoom y Densidad Operativa del Portal B2B (`/b2b/dashboard`) (`2026-12-28`)
+- **Estado:** `🟢 COMPLETADO LOCAL (2026-12-28) — Pendiente verificación visual y push`
+- **Contexto / Origen (Gemba):** En `/b2b/dashboard` a 100% de zoom (`1280×720`, `1366×768`, `1440×900`), el panel `Catálogo` queda aplastado a ~18% (buscador truncado, píldoras `Convenio / Fuera / Todos` cortadas, 1 sola columna de tarjetas), `Pedido Sugerido` se expande a ~82% con ~500px de vacío horizontal por fila por culpa del `min-content` intrínseco del carrusel `Repetir Pedido` (`20` chips sin `minWidth: 0`) sobre un CSS Grid sin `minmax(0, ...)` ni `min-width: 0` en desktop (`>= 1024px`), y el botón `Finalizar Pedido` se recorta verticalmente obligando a bajar el zoom al 50%.
+- **Archivos en Alcance:**
+  1. `src/app/b2b/dashboard/page.tsx`:
+     - En `<main className="b2b-dashboard-main">` (`L79`): cambiar `minHeight: '100vh'` por `minHeight: 'calc(100dvh - 108px)'` (ya que `GlobalBanner` + `Navbar` están fuera de `<main>` en `ClientLayout.tsx`, evitando scroll vertical vacío).
+     - Compactar padding de `.b2b-main-container` (`L80`) a `'0.5rem 1.25rem 0.75rem'` y `marginBottom` de la sub-barra de empresa/tabs (`L88`) a `'0.5rem'`.
+     - Cambiar `gridTemplateColumns` de `.b2b-dashboard-grid` (`L360-L364`) a pistas con mínimo cero:
+       - `split`: `'minmax(0, 1.5fr) minmax(0, 1fr)'` (60/40 real).
+       - `catalog`: `'minmax(0, 1fr) minmax(340px, 360px)'`.
+       - `cart`: `'minmax(300px, 340px) minmax(0, 1fr)'`.
+  2. `src/app/b2b/dashboard/b2bDashboard.css`:
+     - En `@media (min-width: 1024px)`: actualizar `.b2b-dashboard-grid` (`L117`) a `grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);` y agregar `min-width: 0;` tanto a `.b2b-catalog-container` (`L121-L130`) como a `.b2b-cart-sidebar` (`L139-L147`).
+     - Ajustar altura desktop de `.b2b-catalog-container` y `.b2b-cart-sidebar` a `height: calc(100dvh - 196px); max-height: calc(100dvh - 196px); min-height: 380px;` (acorde al chrome real: `GlobalBanner` ~48px + `Navbar` B2B 59px + padding contenedor 20px + sub-barra 53px + `marginBottom` 8px + margen 8px = `196px`), manteniendo `overflow: visible` en `.b2b-catalog-container` y conservando `overflow: hidden` únicamente en `.b2b-cart-sidebar > div:first-child` (`L154`) sin aplicarlo al padre `.b2b-cart-sidebar` (para no recortar sombra/hover de la tarjeta WhatsApp).
+  3. `src/components/Navbar.tsx`:
+     - Detectar `const isB2BDashboard = pathname === '/b2b/dashboard';` (sin afectar `/b2b/register`, `/`, `/admin` ni `/ops`) y compactar `.navbar-container` (`L273`: `height: isB2BDashboard ? '58px' : '85px'`), `.navbar-logo-wrap` (`L285`: `height: isB2BDashboard ? '46px' : '76px'`) y las etiquetas `<img className="navbar-logo-img">` (`L300` y logo interno si aplica: `height: isB2BDashboard ? '46px' : '76px'`). *(Coordinado con Escenario 678 sobre `Navbar.tsx`; se acepta el fallback `<Suspense>` de `ClientLayout.tsx:L61` sin modificarlo).*
+  4. `src/components/b2b/B2BOrderCartPanel.tsx`:
+     - En el carrusel `Repetir Pedido` (`L131`): agregar `minWidth: 0` y `className="custom-scrollbar"` al contenedor flex `overflowX: 'auto'` (eliminando la barra nativa gruesa de 17px y el desbordamiento de `min-content`).
+     - En la barra `Ordenar insumos` (`orderItems.length > 1`, `L158`): compactar padding vertical (`0.25rem 0.85rem`), agregar `flexWrap: 'wrap'` y `gap: '4px'`, y usar etiquetas cortas (`Reciente`, `Original`, `A-Z`) para soportar tanto `40%` como `focusMode === 'catalog'` (`340px–360px`).
+     - En la rama de carrito vacío (`orderItems.length === 0`): agregar `flex: 1, minHeight: 0, overflowY: 'auto'` para que el botón `Explorar Catálogo` nunca se recorte a `min-height: 380px`.
+     - En la tarjeta inferior de soporte WhatsApp (`L361`): compactar a una sola franja delgada (`padding: '0.35rem 0.75rem'`, omitiendo el subtítulo multilínea redundante y dejándolo en `title`, con `minWidth: 0` en el bloque izquierdo).
+  5. `src/components/b2b/B2BCatalogSearchBar.tsx`:
+     - Cambiar el ancho fijo `'340px'` del dropdown `.b2b-search-dropdown` (`L175`) por `'min(340px, calc(100vw - 2.5rem))'` para evitar colapso cuando el input se estrecha a `160px–200px` y mantener paridad con `b2bDashboard.css:L38-L41`.
+  6. `src/lib/translations.ts`:
+     - Reemplazar `searchPlaceholder` en `es` (`L166`: `"Buscar productos por nombre o SKU..."` → `"Buscar por nombre o #ID..."`) y en `en` (`L395`: `"Search products by name or SKU..."` → `"Search by name or #ID..."`), eliminando la referencia a `SKU` en UI conforme a la regla global de FruFresco (`accounting_id`).
+- **Criterios de Aceptación (`GC-1` a `GC-4`):**
+  - `GC-1` *(Proporción Real 60/40 a 100% Zoom)*: En `1280×720`, `1366×768`, `1440×900` y `1920×1080` con `>= 10` pedidos históricos en `Repetir Pedido`, el panel `Catálogo` mantiene ~60% del ancho (`3–5` columnas de tarjetas sin truncar buscador ni píldoras `Convenio/Fuera/Todos`) y `Pedido Sugerido` mantiene ~40% sin vacío horizontal excesivo ni overflow horizontal (`scrollWidth <= clientWidth`).
+  - `GC-2` *(Encaje Vertical Sin Scroll de Página en `1366×768`)*: A 100% de zoom en `1366×768` (estado estándar `canOrder`), el botón `Finalizar Pedido` y la barra de soporte WhatsApp son visibles en viewport sin scroll de página ni requerir bajar zoom al 50% (con banners `!data.canOrder` / `isUnpricedNoAgreement` o wrap en `1024–1180px` se admite scroll de página), y la lista de ítems scrollea limpiamente dentro de su panel.
+  - `GC-3` *(Aislamiento de Navbar & Cero `SKU` en UI)*: El compactado del `Navbar` (`58px` y logo `46px`) aplica únicamente a `/b2b/dashboard` (sin afectar `/`, `/b2b/register` ni `/admin`); el placeholder de búsqueda en `es`/`en` no menciona `SKU`.
+  - `GC-4` *(Compilación, Pruebas & Verificación Visual)*: `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), verificación visual en navegador a 100% zoom (`1366×768`) y certificación `/goldfish`.
+
+---
+
+### Escenario 680 — Eliminación de Waterfalls, Doble Autenticación y Trabajo Muerto en Arranque de `/b2b/dashboard` (`/rendimiento`) (`2026-12-28`)
+- **Estado:** `🟢 COMPLETADO LOCAL (2026-12-28) — Pendiente verificación en vivo y push`
+- **Contexto / Origen (Gemba):** Auditoría `/rendimiento` detectó que un cliente B2B N:M (`user.id !== profile_id`) ejecuta 25–35+ viajes secuenciales (4–10+ segundos en `"Cargando tu pedido..."`): 3 llamadas a `/api/b2b/memberships?me=true`, caché SWR de `authContext.tsx` con 0% acierto, doble validación del mismo JWT en `/api/orders/resolve-agreement-pricing`, descarga descartada de 4 tablas completas (`getGeneralInstitutionalPrices`) en B2B, cascada serial de `resolveAgreementByStatus`, y espera serial entre `pricing` y `orders`.
+- **Archivos en Alcance:**
+  1. `src/lib/authContext.tsx`:
+     - En caché SWR (`frufresco_cached_profile_*`): envolver el payload guardado con `{ ownerUserId: currentUser.id, cachedAt: Date.now(), profile }` (TTL `24h`). En `initAuth`, buscar `localStorage.getItem('frufresco_active_profile_id') || currentUser.id` para leer `frufresco_cached_profile_${targetId}`, validar estrictamente `ownerUserId === currentUser.id` y TTL vigente (si no coincide o expiró, ignorar y eliminar del storage), hidratando en `0ms` cuando sea válido.
+     - Limpiar `frufresco_active_profile_id`, todas las llaves `frufresco_cached_profile_*`, `loadedProfileIdRef.current = null`, `inFlightProfileRef.current.clear()` y `setAvailableProfiles([])` en `signOut`, evento `SIGNED_OUT`, expiración confirmada de sesión y cambio de `user.id` en `signIn` / `onAuthStateChange`.
+     - Pasar `sessionUser` / `userMetadata` por parámetro a `fetchProfile` (eliminando closure stale sobre el estado React `user`) y corregir la selección N:M (`L178`) a `specificProfileId && specificProfileId !== userId ? specificProfileId : storedId`.
+     - Si existe `userMetadata?.b2b_role` y `activeProfileId !== userId`, intentar resolver primero vía `/api/b2b/memberships?me=true` (evitando el salto fallido a `profiles` por `activeProfileId` bajo RLS); si `memberships` devuelve `[]` o falla, caer al flujo estándar `profiles.eq('id', userId)` (preservando el chequeo `is_active === false` y todos los campos completos para usuarios 1:1).
+  2. `src/hooks/useB2BDashboardData.ts`:
+     - Quitar `profile?.role` del array de dependencias de `loadB2BContext` (usar únicamente `[user?.id]`) para evitar el doble disparo consecutivo de `/api/b2b/memberships?me=true`, y agregar un `useEffect` dedicado para redirección `b2c_client` (`if (b2bContextLoaded && !isStaffInspector && b2bMemberships.length === 0 && profile && profile.role !== 'b2b_client') router.push('/');`).
+     - En `fetchInitialOrdersAndAgreement`: ejecutar `/api/orders/resolve-agreement-pricing` y `/api/b2b/orders` en `Promise.all` con `try/catch` aislado por rama (un fallo en `orders` no descarta `pricesMap` ni viceversa) y pasar `signal: controller.signal` a ambos `fetch`.
+     - Unificar `scarcity_locked_skus` dentro de la consulta `app_settings` de `calculateTime` (refresco cada `60s`), parseándolo en su propio `try/catch` aislado (reseteando a `{}` si la clave no existe o el JSON es inválido, sin abortar el cálculo de `storeStatus`/`minDeliveryDate`).
+  3. `src/lib/auth/verifyStaffBearer.ts`:
+     - Exportar `NON_STAFF_ROLES` para reutilización única sin duplicación.
+  4. `src/lib/b2b/b2bAuthServer.ts`:
+     - Exportar `interface B2BCallerProfile { id: string; role?: string | null; custom_permissions?: string[] | null; profile_type?: string | null; is_active?: boolean | null }`.
+     - En `authenticateRequestUser`: usar `supabaseAdmin.auth.getUser(token)` directamente cuando hay Bearer token (eliminando `getB2BSupabaseAnon()` sin callers).
+     - En `isStaffB2BAuthorized`: retornar `false` si `callerProfile?.is_active === false` o si `role` está en `NON_STAFF_ROLES` (`b2b_client`, `b2c_client`, `client`).
+     - En `verifyB2BClientAccess`: aceptar parámetro opcional `{ preAuthenticated?: { user: User; callerProfile: B2BCallerProfile | null } }`, verificando `preAuthenticated?.callerProfile !== undefined` (nunca truthy) para no re-consultar `profiles`, y rechazar con `403` si `callerProfile?.is_active === false` (permitiendo `callerProfile === null` para usuarios N:M).
+  5. `src/app/api/orders/resolve-agreement-pricing/route.ts`:
+     - En `authorizePricingRequest`: conservar `createAdminClient()` (fail-closed) y soporte Bearer + cookie SSR, autenticar `user` + `callerProfile` (las 5 columnas de `B2BCallerProfile`) **una sola vez**; rechazar `403` inmediato si `callerProfile?.is_active === false`; autorizar si `callerProfile && !NON_STAFF_ROLES.has(normRole)` (paridad exacta con `verifyStaffRequest`); si no es Staff y falta `clientId`, retornar `403`; en caso contrario delegar a `verifyB2BClientAccess(request, clientId, { preAuthenticated: { user, callerProfile } })`.
+  6. `src/lib/orders/resolveAgreementPricingServer.ts`:
+     - En el paso `6b`: invocar `getGeneralInstitutionalPrices(supabase)` **únicamente** cuando `isB2C === true` (para B2B resolver `Promise.resolve({})`, manteniendo intacto el contrato anti-fallback del Escenario 521).
+     - En el paso `6c`: omitir la consulta a `campaign_targets` cuando ya existe acuerdo asignado (`Boolean(activeAgreement || candidateAgreement)`), degradando a `{ data: [] }`.
+     - En `resolveAgreementByStatus`:
+       - Construir `clientIds = Array.from(new Set([branchId, parentId].filter(Boolean) as string[]))` (sin `null`, previniendo `22P02`).
+       - Ejecutar en un `Promise.all` inicial `quotes` (`.select('id, client_id, quote_number, model_snapshot_name, status, valid_until, start_date, created_at').in('client_id', clientIds).in('status', ['agreement', 'expired'])`, sin `.limit(1)`) y `special_agreement_model_clients` (`.select('model_id, client_id').in('client_id', clientIds)`).
+       - Reutilizar `specialModels` ya cargado en memoria (sin re-consultar `special_agreement_models`), recopilar `allMasterQuoteIds` deduplicados sin nulos y, si hay alguno, consultar en lote `.from('quotes').select('id, client_id, quote_number, model_snapshot_name, status, valid_until, start_date, created_at').in('id', allMasterQuoteIds).in('status', ['agreement', 'expired'])`.
+       - Aplicar en memoria la precedencia exacta (Pasada 1 `'agreement'` ordenada por `created_at DESC`; Pasada 2 `'expired'` ordenada por `valid_until DESC NULLS LAST, created_at DESC`): 1) directo `branchId`, 2) maestro `branchId` preservando orden de `sams`, 3) directo `parentId`, 4) maestro `parentId` preservando orden de `sams`, 5) solo si los niveles 1–4 no arrojan coincidencia, fallback lazy a `app_settings` (`agreement_clients:%`) usando las mismas 8 columnas de `quotes` y respetando `legacyBranchIds` antes de `legacyParentIds`; aplicando `enrichAgreementDates` en ambas pasadas.
+- **Criterios de Aceptación (`GC-1` a `GC-4`):**
+  - `GC-1` *(Cero Doble Disparo y Paralelismo en Cliente)*: Un cliente B2B N:M ejecuta `/api/b2b/memberships?me=true` como máximo 1 vez en `useB2BDashboardData` (sin doble disparo por `profile?.role`), dispara `resolve-agreement-pricing` y `/api/b2b/orders` en paralelo, hace 1 sola consulta consolidada a `app_settings` cada 60s, y el caché SWR de `authContext.tsx` valida `ownerUserId` + TTL y se limpia en cambio de usuario/logout.
+  - `GC-2` *(Cero Trabajo Muerto en `resolveAgreementPricingServer`)*: Para `client_type = 'B2B'` no se invoca `getGeneralInstitutionalPrices`, no se consulta `campaign_targets` si hay acuerdo asignado, y `authorizePricingRequest` valida el JWT y `callerProfile` 1 sola vez.
+  - `GC-3` *(Paridad Total de Reglas de Negocio y Seguridad)*: El 100% de las suites unitarias pasan sin regresiones, los usuarios con `is_active === false` reciben `403` inmediato sin bypass, y se mantienen intactos todos los bloqueos `401`/`403` y la jerarquía de acuerdos (Escenarios 221, 312, 479, 521).
+  - `GC-4` *(Compilación y Fechas)*: `npx.cmd tsc --noEmit` (`0`), `node scripts/run-unit-tests.mjs` (`100%`), `node scripts/audit-bogota-dates.mjs` (`0` violaciones).
+
+---
+
+### Escenario 681 — Jerarquía Visual Sucursal/Casa Matriz en Barra Sticky B2B & Nombre de Contacto en Píldora de Usuario Navbar (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Gemba):** En `/b2b/dashboard`, la píldora de usuario en `Navbar.tsx` mostraba el mismo nombre de empresa (`CESAP`) que la barra sticky de abajo, repitiendo el dato sin indicar qué sucursal opera ni qué contacto está conectado.
+- **Archivos en Alcance:**
+  1. `src/lib/b2b/b2bAuthServer.ts`: extender `B2BMembershipView` (`L13-L24`) con `contact_name: string | null` y `parent_company_name: string | null`. En `resolveUserB2BMemberships`, recolectar los `parent_id` únicos de `profilesData`, consultar `profiles (id, company_name, contact_name)` en una sola query si hay padres, y poblar `contact_name` y `parent_company_name` (solo cuando `prof.parent_id && prof.parent_id !== prof.id`).
+  2. `src/hooks/useB2BDashboardData.ts`: propagar `contact_name` y `parent_company_name` en `activeProfile` (para `activeMembership` desde `activeMembership.parent_company_name`, y para `isStaffInspector` con guard `selected?.parent_id && selected.parent_id !== selected.id ? (simulatedProfiles.find(p => p.id === selected.parent_id)?.company_name || null) : null`).
+  3. `src/app/b2b/dashboard/page.tsx`: en la cabecera sticky izquierda, renderizar 2 filas compactas (`flexDirection: 'column'`, `lineHeight: 1.15`): fila 1 (`<h1>`, `0.98rem`, `800`) con nombre de la sucursal/sede (`branchTitle`), y fila 2 discreta (`0.70rem`, `#64748B`, `600`, con `title` y `textOverflow: 'ellipsis'`) con `parent_company_name` **únicamente** cuando exista y su texto normalizado difiera de `branchTitle`.
+  4. `src/components/Navbar.tsx`: definir `displayUserLabel` para desktop y móvil: si `isB2BPortalUser`, priorizar `profile?.contact_name?.trim()` (cuando exista y difiera case-insensitive de `profile?.company_name?.trim()`), luego `user.email?.split('@')[0]`, y solo como último recurso `profile?.company_name || 'Cliente B2B'`; para staff/B2C mantener `profile?.contact_name || profile?.company_name || user.email?.split('@')[0]`. Agregar `title={user.email || displayUserLabel}` en la píldora de usuario.
+- **Criterios de Aceptación (`GC-1` a `GC-4`):**
+  - `GC-1`: Una sucursal B2B con `parent_id` distinto a sí misma muestra en la barra sticky la sucursal en fila 1 y la casa matriz discreta en fila 2; una sede única o la propia matriz muestra 1 sola fila.
+  - `GC-2`: En la píldora de usuario (`Navbar.tsx` desktop y móvil), un cliente B2B ve el `contact_name` de la sede (si existe y difiere de `company_name`) o el usuario del correo (`user.email.split('@')[0]`), evitando duplicar el nombre de la empresa arriba y abajo.
+  - `GC-3`: En modo Staff Inspector (`/b2b/dashboard?inspectClientId=...`) también se resuelve `parent_company_name` desde `simulatedProfiles`.
+  - `GC-4`: `npx.cmd tsc --noEmit` (`0` errores) y `node scripts/bdd-guard.mjs` en verde.

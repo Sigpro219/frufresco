@@ -28,7 +28,7 @@ export interface StaffOrCronResult {
     actorName?: string;
 }
 
-const NON_STAFF_ROLES = new Set(['', 'b2b_client', 'b2c_client', 'client']);
+export const NON_STAFF_ROLES = new Set(['', 'b2b_client', 'b2c_client', 'client']);
 
 function extractBearerToken(req: Request): string {
     const authHeader = req.headers.get('authorization') || '';

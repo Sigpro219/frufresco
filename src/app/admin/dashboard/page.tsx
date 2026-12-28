@@ -20,7 +20,6 @@ import {
     Store, 
     Settings, 
     Radio, 
-    ArrowRight,
     Scale,
     Truck
 } from 'lucide-react';
@@ -254,64 +253,8 @@ export default function AdminDashboard() {
                     />
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'minmax(280px, 340px) 1fr', gap: '1.5rem', marginBottom: '2rem', alignItems: 'stretch' }}>
-                    {/* COLUMNA 1: PORTAL DE COMPRAS */}
-                    <div style={{ display: 'flex', flexDirection: 'column' }}>
-                        <div style={{ 
-                            background: 'linear-gradient(135deg, #111827 0%, #1E2B25 100%)', // Deep organic slate
-                            borderRadius: THEME.radius.lg, 
-                            padding: '2rem', 
-                            display: 'flex', 
-                            flexDirection: 'column', 
-                            gap: '1.25rem', 
-                            boxShadow: THEME.shadow.md,
-                            position: 'relative',
-                            overflow: 'hidden',
-                            border: `1px solid ${THEME.colors.border}`,
-                            height: '100%',
-                            justifyContent: 'center'
-                        }}>
-                            <div style={{ position: 'absolute', bottom: '-10px', right: '-10px', opacity: 0.04, color: 'white' }}>
-                                <ShoppingBag size={140} strokeWidth={1} />
-                            </div>
-                            <div style={{ position: 'relative', zIndex: 1 }}>
-                                <h2 style={{ fontSize: '1.35rem', fontWeight: '800', color: 'white', margin: 0 }}>Portal de Compras</h2>
-                                <p style={{ fontSize: '0.85rem', color: '#A3B899', margin: '0.25rem 0 0 0', fontWeight: '500' }}>Canal exclusivo para Clientes Institucionales</p>
-                            </div>
-                            <Link href="/b2b/dashboard" style={{ textDecoration: 'none', position: 'relative', zIndex: 1 }}>
-                                <button style={{ 
-                                    width: '100%', 
-                                    padding: '0.85rem', 
-                                    borderRadius: THEME.radius.md, 
-                                    backgroundColor: THEME.colors.primary, 
-                                    color: 'white', 
-                                    border: 'none', 
-                                    fontWeight: '700', 
-                                    fontSize: '0.9rem',
-                                    cursor: 'pointer',
-                                    transition: 'all 0.2s ease-in-out',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    gap: '8px',
-                                    boxShadow: '0 4px 12px rgba(13, 122, 87, 0.2)'
-                                }}
-                                onMouseEnter={e => {
-                                    e.currentTarget.style.backgroundColor = THEME.colors.primaryHover;
-                                    e.currentTarget.style.transform = 'translateY(-1px)';
-                                }}
-                                onMouseLeave={e => {
-                                    e.currentTarget.style.backgroundColor = THEME.colors.primary;
-                                    e.currentTarget.style.transform = 'translateY(0)';
-                                }}
-                                >
-                                    ABRIR PORTAL B2B <ArrowRight size={16} strokeWidth={1.5} />
-                                </button>
-                            </Link>
-                        </div>
-                    </div>
- 
-                    {/* COLUMNA 2: GESTIÓN DE MAESTROS, GOBERNANZA Y AJUSTES (Grid 3x2) */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '1.5rem', marginBottom: '2rem', alignItems: 'stretch' }}>
+                    {/* GESTIÓN DE MAESTROS, GOBERNANZA Y AJUSTES (Grid 3x2) */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '1rem' }}>
                         {hasPermission('admin.products.catalog') && (
                             <AdminCard title="Catálogo Web" href="/admin/products" icon={<ShoppingBag size={22} strokeWidth={1.5} />} desc="Precios B2C" />

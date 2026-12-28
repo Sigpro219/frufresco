@@ -207,7 +207,13 @@ export default function B2BOrderCatalogPanel({
                                     }}
                                 >
                                     <div style={{ position: 'relative' }}>
-                                        <img src={p.image_url} alt={p.name} style={{ width: '100%', height: '94px', objectFit: 'cover', display: 'block' }} />
+                                        {p.image_url?.trim() ? (
+                                            <img src={p.image_url.trim()} alt={p.name} style={{ width: '100%', height: '94px', objectFit: 'cover', display: 'block' }} />
+                                        ) : (
+                                            <div style={{ width: '100%', height: '94px', backgroundColor: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                                <Package size={28} color="#94A3B8" />
+                                            </div>
+                                        )}
                                         {p.accounting_id && (
                                             <span
                                                 style={{

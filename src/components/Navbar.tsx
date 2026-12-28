@@ -18,6 +18,22 @@ export default function Navbar() {
     const pathname = usePathname();
     // Cart only visible on shopping-context pages (not admin or ops)
     const isShoppingContext = !pathname?.startsWith('/admin') && !pathname?.startsWith('/ops');
+    const normalizedRole = (profile?.role || '').trim().toLowerCase();
+    const isExplicitB2B = normalizedRole === 'b2b_client' || normalizedRole === 'client';
+    const isExplicitB2C = normalizedRole === 'b2c_client';
+    const isStaffUser = Boolean(user && profile && normalizedRole.length > 0 && !isExplicitB2B && !isExplicitB2C);
+    const hasB2BAvailableProfile = availableProfiles.some((p) => p.role === 'b2b_client' || p.role === 'client');
+    const isB2BPortalUser = Boolean(user && !isStaffUser && (isExplicitB2B || (!isExplicitB2C && (hasB2BAvailableProfile || pathname?.startsWith('/b2b')))));
+    const isGuestOrB2C = !user || isExplicitB2C;
+    const showB2CCart = isShoppingContext && !pathname?.startsWith('/b2b') && !isB2BPortalUser;
+    const rawContactName = (profile?.contact_name || '').trim();
+    const rawCompanyName = (profile?.company_name || '').trim();
+    const emailHandle = user?.email?.split('@')[0] || '';
+    const displayUserLabel = isB2BPortalUser
+        ? (rawContactName && rawContactName.toLowerCase() !== rawCompanyName.toLowerCase()
+            ? rawContactName
+            : (emailHandle || rawCompanyName || 'Cliente B2B'))
+        : (rawContactName || rawCompanyName || emailHandle);
     const [b2bEnabled, setB2bEnabled] = useState(false);
     const [dynamicLogo, setDynamicLogo] = useState<string | null>(null);
     const [appName, setAppName] = useState(config.brand.name);
@@ -252,12 +268,14 @@ export default function Navbar() {
         }
     };
 
+    const isB2BDashboard = pathname === '/b2b/dashboard';
+
     return (
         <header 
             style={{
                 backgroundColor: 'rgba(255, 255, 255, 0.75)',
                 borderBottom: '1px solid rgba(0,0,0,0.06)',
-                position: 'sticky',
+                position: pathname === '/b2b/dashboard' ? 'relative' : 'sticky',
                 top: 0,
                 zIndex: 100,
                 backdropFilter: 'blur(24px) saturate(120%)',
@@ -270,19 +288,19 @@ export default function Navbar() {
             }}
         >
             <div className="container navbar-container" style={{
-                height: '85px',
+                height: isB2BDashboard ? '58px' : '85px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 maxWidth: '1600px'
             }}>
                 {/* LOGO (Arquitectura de Doble Capa: FruFresco en Público vs onFRU en Interno) */}
-                <Link className="navbar-brand-link" href={isShoppingContext ? `/${locale === 'en' ? '?lang=en' : ''}` : (pathname?.startsWith('/ops') ? '/ops' : '/admin')} style={{ display: 'flex', alignItems: 'center', transition: 'transform 0.3s ease', minWidth: 0 }}
+                <Link className="navbar-brand-link" href={isB2BPortalUser ? '/b2b/dashboard' : (isShoppingContext ? `/${locale === 'en' ? '?lang=en' : ''}` : (pathname?.startsWith('/ops') ? '/ops' : '/admin'))} style={{ display: 'flex', alignItems: 'center', transition: 'transform 0.3s ease', minWidth: 0 }}
                     onMouseEnter={(e) => e.currentTarget.style.transform = 'scale(1.02)'}
                     onMouseLeave={(e) => e.currentTarget.style.transform = 'scale(1)'}
                 >
                     <div className="navbar-logo-wrap" style={{ 
-                        height: '76px', 
+                        height: isB2BDashboard ? '46px' : '76px', 
                         width: 'auto', 
                         minWidth: '110px', 
                         flexShrink: 0,
@@ -297,7 +315,7 @@ export default function Navbar() {
                                     src={dynamicLogo || "/logo.png"} 
                                     alt={appName} 
                                     style={{ 
-                                        height: '76px', 
+                                        height: isB2BDashboard ? '46px' : '76px', 
                                         width: 'auto', 
                                         filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.05))',
                                         opacity: settingsLoaded ? 1 : 0,
@@ -416,7 +434,7 @@ export default function Navbar() {
                     fontFamily: 'var(--font-outfit), sans-serif'
                 }}>
                     {/* Visita (Sin login) o B2C Cliente: Restablecer Inicio y Catálogo */}
-                    {mounted && (!user || profile?.role === 'b2c_client') && (
+                    {mounted && isGuestOrB2C && (
                         <>
                             <Link 
                                 href={`/${locale === 'en' ? '?lang=en' : ''}`} 
@@ -442,8 +460,8 @@ export default function Navbar() {
                         </>
                     )}
 
-                    {/* Clientes (B2B Institucional) */}
-                    {mounted && user && (profile?.role === 'b2b_client' || profile?.role === 'client') && (
+                    {/* Clientes (B2B Institucional) — solo como retorno si sale de /b2b/dashboard */}
+                    {mounted && isB2BPortalUser && pathname !== '/b2b/dashboard' && (
                         <>
                             <Link href="/b2b/dashboard" className="premium-nav-link" style={{ fontWeight: '700', color: 'var(--primary)', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                 <Building2 size={18} strokeWidth={2} /> Mi Portal Institucional
@@ -452,7 +470,7 @@ export default function Navbar() {
                     )}
 
                     {/* Empleado FruFresco (Admin/Employee) */}
-                    {mounted && user && profile?.role !== 'b2b_client' && profile?.role !== 'b2c_client' && profile?.role !== 'client' && (
+                    {mounted && isStaffUser && (
                         <>
                             <Link href="/" className="premium-nav-link" style={{ fontWeight: '600', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                 <Home size={18} strokeWidth={2} /> {t.navHome}
@@ -464,9 +482,6 @@ export default function Navbar() {
                                 onClick={handleCatalogClick}
                             >
                                 <ShoppingBag size={18} strokeWidth={2} /> {t.navCatalog || 'Catálogo'}
-                            </Link>
-                            <Link href="/b2b/dashboard" className="premium-nav-link" style={{ fontWeight: '700', color: 'var(--primary)', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <Building2 size={18} strokeWidth={2} /> {t.navInstitutional}
                             </Link>
                             
                             {/* Dropdown Operaciones */}
@@ -688,7 +703,7 @@ export default function Navbar() {
 
                 {/* MOBILE ACTIONS WRAPPER (CART PILL + HAMBURGER) */}
                 <div className="nav-mobile-actions" style={{ display: 'none', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
-                    {isShoppingContext && (
+                    {showB2CCart && (
                         <Link href="/checkout" style={{ textDecoration: 'none' }}>
                             <button style={{
                                 border: '1px solid rgba(0,0,0,0.08)',
@@ -735,7 +750,7 @@ export default function Navbar() {
                 </div>
 
                 <div className="nav-right-actions" style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
-                    {isShoppingContext && (
+                    {showB2CCart && (
                     <div className="cart-container" style={{ position: 'relative' }}>
                         <Link href="/checkout">
                             <button className="btn" style={{ 
@@ -876,7 +891,9 @@ export default function Navbar() {
                                     </div>
                                 )}
 
-                                <div style={{ 
+                                <div
+                                    title={user.email || displayUserLabel}
+                                    style={{ 
                                     display: 'flex', 
                                     alignItems: 'center', 
                                     gap: '8px', 
@@ -889,7 +906,7 @@ export default function Navbar() {
                                 }}>
                                     <User size={16} color="var(--primary)" />
                                     <span style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--text-main)' }}>
-                                        {profile?.contact_name || profile?.company_name || user.email?.split('@')[0]}
+                                        {displayUserLabel}
                                     </span>
                                 </div>
                                 <button
@@ -1086,9 +1103,9 @@ export default function Navbar() {
                 >
                     {/* User info */}
                     {mounted && user && (
-                        <div style={{ padding: '14px 20px', display: 'flex', alignItems: 'center', gap: '10px', borderBottom: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background }}>
+                        <div title={user.email || displayUserLabel} style={{ padding: '14px 20px', display: 'flex', alignItems: 'center', gap: '10px', borderBottom: `1px solid ${THEME.colors.border}`, backgroundColor: THEME.colors.background }}>
                             <User size={16} color={THEME.colors.primary} />
-                            <span style={{ fontWeight: '600', fontSize: '0.9rem', color: THEME.colors.textMain }}>{profile?.contact_name || profile?.company_name || user.email?.split('@')[0]}</span>
+                            <span style={{ fontWeight: '600', fontSize: '0.9rem', color: THEME.colors.textMain }}>{displayUserLabel}</span>
                         </div>
                     )}
 
@@ -1136,30 +1153,34 @@ export default function Navbar() {
                     {/* Enlaces de navegación general */}
                     {mounted && (
                         <>
-                            <Link 
-                                href={`/${locale === 'en' ? '?lang=en' : ''}`} 
-                                className="mobile-nav-link" 
-                                onClick={(e) => {
-                                    setMobileOpen(false);
-                                    if (pathname === '/') {
-                                        e.preventDefault();
-                                        window.scrollTo({ top: 0, behavior: 'smooth' });
-                                    }
-                                }}
-                            >
-                                <Home size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navHome}
-                            </Link>
-                            <Link 
-                                href={`/${locale === 'en' ? '?lang=en' : ''}#catalog`} 
-                                className="mobile-nav-link" 
-                                onClick={(e) => {
-                                    setMobileOpen(false);
-                                    handleCatalogClick(e);
-                                }}
-                            >
-                                <Package size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navCatalog}
-                            </Link>
-                            {isShoppingContext && (
+                            {(isGuestOrB2C || isStaffUser) && (
+                                <>
+                                    <Link 
+                                        href={`/${locale === 'en' ? '?lang=en' : ''}`} 
+                                        className="mobile-nav-link" 
+                                        onClick={(e) => {
+                                            setMobileOpen(false);
+                                            if (pathname === '/') {
+                                                e.preventDefault();
+                                                window.scrollTo({ top: 0, behavior: 'smooth' });
+                                            }
+                                        }}
+                                    >
+                                        <Home size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navHome}
+                                    </Link>
+                                    <Link 
+                                        href={`/${locale === 'en' ? '?lang=en' : ''}#catalog`} 
+                                        className="mobile-nav-link" 
+                                        onClick={(e) => {
+                                            setMobileOpen(false);
+                                            handleCatalogClick(e);
+                                        }}
+                                    >
+                                        <Package size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navCatalog}
+                                    </Link>
+                                </>
+                            )}
+                            {showB2CCart && (
                                 <Link 
                                     href="/checkout" 
                                     className="mobile-nav-link" 
@@ -1170,17 +1191,11 @@ export default function Navbar() {
                                     <span>{(t as any).cart || 'Carrito'} {items.length > 0 ? `(${items.length} refs · $${totalPrice.toLocaleString('es-CO')})` : '($0)'}</span>
                                 </Link>
                             )}
-                            {/* B2B Institutional link for all FruFresco colaboradores */}
-                            {user && profile?.role !== 'b2b_client' && profile?.role !== 'b2c_client' && (
-                                <Link href="/b2b/dashboard" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
-                                    <Building2 size={16} strokeWidth={1.5} color={THEME.colors.primary} /> {t.navInstitutional}
-                                </Link>
-                            )}
                         </>
                     )}
 
                     {/* Navigation links for admin/employee */}
-                    {mounted && user && profile?.role !== 'b2b_client' && profile?.role !== 'b2c_client' && (
+                    {mounted && isStaffUser && (
                         <>
                             <div className="mobile-nav-section">{t.navAdministration}</div>
                             {hasPermission('dashboard') && (
@@ -1259,8 +1274,8 @@ export default function Navbar() {
                         </>
                     )}
 
-                    {/* B2B client links */}
-                    {mounted && user && profile?.role === 'b2b_client' && (
+                    {/* B2B client links — solo como retorno si sale de /b2b/dashboard */}
+                    {mounted && isB2BPortalUser && pathname !== '/b2b/dashboard' && (
                         <>
                             <Link href="/b2b/dashboard" className="mobile-nav-link" onClick={() => setMobileOpen(false)}>
                                 <Home size={16} strokeWidth={1.5} color={THEME.colors.primary} /> Mi Portal Institucional

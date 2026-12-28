@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { AlertTriangle } from 'lucide-react';
+import { AlertTriangle, Package } from 'lucide-react';
 import { B2BOrderItem, formatB2BQuantity } from '@/lib/b2b/b2bDashboardTypes';
 
 interface B2BProductModalProps {
@@ -92,11 +92,17 @@ export default function B2BProductModal({
                     textAlign: 'center',
                 }}
             >
-                <img
-                    src={selectedProductForModal.image_url}
-                    alt={selectedProductForModal.name}
-                    style={{ width: '120px', height: '120px', borderRadius: '20px', objectFit: 'cover', marginBottom: '1.25rem', boxShadow: '0 10px 20px rgba(0,0,0,0.1)' }}
-                />
+                {selectedProductForModal.image_url?.trim() ? (
+                    <img
+                        src={selectedProductForModal.image_url.trim()}
+                        alt={selectedProductForModal.name}
+                        style={{ width: '120px', height: '120px', borderRadius: '20px', objectFit: 'cover', marginBottom: '1.25rem', boxShadow: '0 10px 20px rgba(0,0,0,0.1)' }}
+                    />
+                ) : (
+                    <div style={{ width: '120px', height: '120px', borderRadius: '20px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem' }}>
+                        <Package size={40} color="#94A3B8" />
+                    </div>
+                )}
                 <h3
                     style={{
                         fontFamily: 'var(--font-outfit), sans-serif',

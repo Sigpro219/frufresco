@@ -76,45 +76,76 @@ export default function B2BDashboard() {
     }
 
     return (
-        <main className="b2b-dashboard-main" style={{ minHeight: '100vh', backgroundColor: THEME.colors.background, fontFamily: THEME.typography.fontFamilySecondary, overflowX: 'hidden' }}>
-            <div className="container b2b-main-container" style={{ padding: '0.75rem 1.5rem 1.25rem', maxWidth: '1600px', margin: '0 auto' }}>
+        <main className="b2b-dashboard-main" style={{ minHeight: 'calc(100dvh - 108px)', backgroundColor: THEME.colors.background, fontFamily: THEME.typography.fontFamilySecondary, overflowX: 'clip' }}>
+            <div className="container b2b-main-container" style={{ padding: '0.5rem 1.25rem 0.75rem', maxWidth: '1600px', margin: '0 auto' }}>
                 <div
                     style={{
+                        position: 'sticky',
+                        top: 'var(--b2b-banner-height, 44px)',
+                        zIndex: 90,
                         display: 'flex',
                         justifyContent: 'space-between',
                         alignItems: 'center',
                         flexWrap: 'wrap',
                         gap: '0.6rem',
-                        marginBottom: '0.75rem',
-                        backgroundColor: 'white',
+                        marginBottom: '0.5rem',
+                        backgroundColor: '#FFFFFF',
                         padding: '0.5rem 1rem',
                         borderRadius: THEME.radius.lg,
                         border: `1px solid ${THEME.colors.border}`,
-                        boxShadow: THEME.shadow.sm,
+                        boxShadow: '0 4px 14px rgba(15, 23, 42, 0.08)',
                     }}
                 >
                     <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0, flex: '1 1 320px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
-                            <Building2 size={17} style={{ color: 'var(--primary)', flexShrink: 0 }} />
-                            <h1
-                                title={data.activeProfile?.company_name || data.profile?.company_name || t.b2b.dashboard.title}
-                                style={{
-                                    fontFamily: THEME.typography.fontFamilyMain,
-                                    fontSize: '1.02rem',
-                                    fontWeight: '800',
-                                    color: THEME.colors.textMain,
-                                    margin: 0,
-                                    letterSpacing: '-0.02em',
-                                    lineHeight: 1.2,
-                                    maxWidth: '420px',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                }}
-                            >
-                                {data.activeProfile?.company_name || data.profile?.company_name || t.b2b.dashboard.title}
-                            </h1>
-                        </div>
+                        {(() => {
+                            const branchTitle = data.activeProfile?.company_name || data.profile?.company_name || t.b2b.dashboard.title;
+                            const parentCompanyName = String((data.activeProfile as any)?.parent_company_name || '').trim();
+                            const showParentSubtitle =
+                                Boolean(parentCompanyName) &&
+                                parentCompanyName.toLowerCase() !== String(branchTitle || '').trim().toLowerCase();
+                            return (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}>
+                                    <Building2 size={17} style={{ color: 'var(--primary)', flexShrink: 0 }} />
+                                    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, gap: '1px' }}>
+                                        <h1
+                                            title={branchTitle}
+                                            style={{
+                                                fontFamily: THEME.typography.fontFamilyMain,
+                                                fontSize: '0.98rem',
+                                                fontWeight: '800',
+                                                color: THEME.colors.textMain,
+                                                margin: 0,
+                                                letterSpacing: '-0.02em',
+                                                lineHeight: 1.15,
+                                                maxWidth: '420px',
+                                                whiteSpace: 'nowrap',
+                                                overflow: 'hidden',
+                                                textOverflow: 'ellipsis',
+                                            }}
+                                        >
+                                            {branchTitle}
+                                        </h1>
+                                        {showParentSubtitle && (
+                                            <span
+                                                title={parentCompanyName}
+                                                style={{
+                                                    fontSize: '0.70rem',
+                                                    fontWeight: '600',
+                                                    color: '#64748B',
+                                                    lineHeight: 1.15,
+                                                    maxWidth: '420px',
+                                                    whiteSpace: 'nowrap',
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
+                                                }}
+                                            >
+                                                {parentCompanyName}
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                            );
+                        })()}
 
                         {(data.isStaffInspector || data.activeMembership?.scope === 'parent_and_branches' || data.b2bMemberships.length > 1) && (
                             <div
@@ -364,10 +395,10 @@ export default function B2BDashboard() {
                                 display: 'grid',
                                 gridTemplateColumns:
                                     cart.focusMode === 'catalog'
-                                        ? '1fr 300px'
+                                        ? 'minmax(0, 1fr) minmax(340px, 360px)'
                                         : cart.focusMode === 'cart'
-                                          ? '320px 1fr'
-                                          : '1.3fr 1fr',
+                                          ? 'minmax(300px, 340px) minmax(0, 1fr)'
+                                          : 'minmax(0, 1.5fr) minmax(0, 1fr)',
                                 gap: '1.5rem',
                                 transition: 'all 0.35s cubic-bezier(0.4, 0, 0.2, 1)',
                             }}

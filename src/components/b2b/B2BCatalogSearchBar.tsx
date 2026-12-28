@@ -172,7 +172,7 @@ export default function B2BCatalogSearchBar({
                                 position: 'absolute',
                                 top: 'calc(100% + 6px)',
                                 left: 0,
-                                width: '340px',
+                                width: 'min(340px, calc(100vw - 2.5rem))',
                                 backgroundColor: 'white',
                                 borderRadius: '16px',
                                 boxShadow: '0 16px 40px rgba(0, 0, 0, 0.22), 0 4px 12px rgba(0, 0, 0, 0.1)',

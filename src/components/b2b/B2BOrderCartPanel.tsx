@@ -133,7 +133,7 @@ export default function B2BOrderCartPanel({
                                 <span style={{ fontSize: '0.7rem', fontWeight: '800', color: 'var(--primary)', display: 'flex', alignItems: 'center', gap: '4px', whiteSpace: 'nowrap' }}>
                                     <Clock size={12} strokeWidth={2} /> Repetir Pedido:
                                 </span>
-                                <div style={{ display: 'flex', gap: '0.3rem', flex: 1, overflowX: 'auto' }}>
+                                <div className="custom-scrollbar" style={{ display: 'flex', gap: '0.3rem', flex: 1, minWidth: 0, overflowX: 'auto', paddingBottom: '2px' }}>
                                     {historicalOrders.map((ord, idx) => {
                                         const isSelected = selectedHistoricalOrderId === ord.id;
                                         const dateStr = ord.created_at ? formatBogotaDate(ord.created_at, { day: 'numeric', month: 'short' }, '') : '';
@@ -160,14 +160,14 @@ export default function B2BOrderCartPanel({
                 </div>
 
                 {orderItems.length > 1 && (
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.35rem 1rem', backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0', fontSize: '0.7rem', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px', padding: '0.25rem 0.85rem', backgroundColor: '#F1F5F9', borderBottom: '1px solid #E2E8F0', fontSize: '0.7rem', flexShrink: 0 }}>
                         <span style={{ fontWeight: '800', color: '#475569', display: 'flex', alignItems: 'center', gap: '4px' }}>
                             <Layers size={13} style={{ color: 'var(--primary)' }} /> Ordenar insumos:
                         </span>
-                        <div style={{ display: 'flex', gap: '4px' }}>
+                        <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                             {[
-                                { id: 'newest' as const, label: 'Último ingresado', title: 'Mostrar al inicio los insumos recién agregados al pedido', icon: <Zap size={11} strokeWidth={2.2} /> },
-                                { id: 'oldest' as const, label: 'Primero ingresado', title: 'Mostrar al inicio los primeros insumos agregados', icon: <History size={11} strokeWidth={2.2} /> },
+                                { id: 'newest' as const, label: 'Reciente', title: 'Mostrar al inicio los insumos recién agregados al pedido', icon: <Zap size={11} strokeWidth={2.2} /> },
+                                { id: 'oldest' as const, label: 'Original', title: 'Mostrar al inicio los primeros insumos agregados', icon: <History size={11} strokeWidth={2.2} /> },
                                 { id: 'alpha' as const, label: 'A-Z', title: 'Ordenar alfabéticamente de la A a la Z', icon: <ArrowDownAZ size={11} strokeWidth={2.2} /> },
                             ].map((opt) => (
                                 <button
@@ -346,7 +346,7 @@ export default function B2BOrderCartPanel({
                         </div>
                     </div>
                 ) : (
-                    <div style={{ padding: '4rem 2rem', textAlign: 'center' }}>
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '2.25rem 1.5rem', textAlign: 'center' }}>
                         <div style={{ backgroundColor: '#F3F4F6', width: '64px', height: '64px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
                             <Package size={32} color="#94A3B8" />
                         </div>
@@ -360,16 +360,13 @@ export default function B2BOrderCartPanel({
                 )}
             </div>
 
-            <div style={{ marginTop: '0.55rem', backgroundColor: 'white', borderRadius: 'var(--radius-lg)', padding: '0.5rem 0.9rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)', flexShrink: 0 }}>
+            <div style={{ marginTop: '0.45rem', backgroundColor: 'white', borderRadius: 'var(--radius-lg)', padding: '0.35rem 0.75rem', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.6rem', border: '1px solid var(--border)', boxShadow: 'var(--shadow-sm)', flexShrink: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
                     <Smile size={16} color="var(--primary)" strokeWidth={2.5} style={{ flexShrink: 0 }} />
                     <div style={{ minWidth: 0 }}>
-                        <h3 style={{ fontFamily: 'var(--font-outfit), sans-serif', fontSize: '0.82rem', fontWeight: '800', margin: 0, color: 'var(--text-main)' }}>
+                        <h3 title={t.b2b.dashboard.specialReqDesc} style={{ fontFamily: 'var(--font-outfit), sans-serif', fontSize: '0.8rem', fontWeight: '800', margin: 0, color: 'var(--text-main)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                             {t.b2b.dashboard.specialReqTitle}
                         </h3>
-                        <p title={t.b2b.dashboard.specialReqDesc} style={{ margin: 0, fontSize: '0.7rem', color: 'var(--text-muted)', fontWeight: '500', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                            {t.b2b.dashboard.specialReqDesc}
-                        </p>
                     </div>
                 </div>
                 <a

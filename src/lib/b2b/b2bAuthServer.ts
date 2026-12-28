@@ -1,5 +1,14 @@
 import { createClient as createSupabaseClient, SupabaseClient, User } from '@supabase/supabase-js';
 import { createServerSideClient } from '@/lib/supabase/server';
+import { NON_STAFF_ROLES } from '@/lib/auth/verifyStaffBearer';
+
+export interface B2BCallerProfile {
+    id?: string;
+    role?: string | null;
+    custom_permissions?: string[] | null;
+    profile_type?: string | null;
+    is_active?: boolean | null;
+}
 
 export type B2BRole = 'corporate_admin' | 'branch_buyer';
 export type B2BScope = 'self' | 'parent_and_branches';
@@ -14,9 +23,11 @@ export interface B2BMembershipView {
     id: string;
     profile_id: string;
     company_name: string;
+    contact_name: string | null;
     nit: string | null;
     is_corporate_parent: boolean;
     parent_id: string | null;
+    parent_company_name: string | null;
     b2b_role: B2BRole;
     can_order: boolean;
     scope: B2BScope;
@@ -72,17 +83,10 @@ export function getB2BSupabaseAdmin(): SupabaseClient {
     });
 }
 
-function getB2BSupabaseAnon(): SupabaseClient {
-    const url = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
-    const key = sanitize(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
-    return createSupabaseClient(url, key, {
-        auth: { autoRefreshToken: false, persistSession: false },
-    });
-}
-
-export function isStaffB2BAuthorized(callerProfile: { role?: string | null; custom_permissions?: string[] | null; profile_type?: string | null } | null): boolean {
-    if (!callerProfile) return false;
+export function isStaffB2BAuthorized(callerProfile: B2BCallerProfile | null): boolean {
+    if (!callerProfile || callerProfile.is_active === false) return false;
     const roleNorm = String(callerProfile.role || '').trim().toLowerCase();
+    if (NON_STAFF_ROLES.has(roleNorm)) return false;
     if (STAFF_ROLES.has(roleNorm)) return true;
 
     const perms = Array.isArray(callerProfile.custom_permissions) ? callerProfile.custom_permissions : [];
@@ -101,13 +105,6 @@ export async function authenticateRequestUser(request: Request, supabaseAdmin: S
     const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
 
     if (token) {
-        try {
-            const anon = getB2BSupabaseAnon();
-            const res = await anon.auth.getUser(token);
-            if (res.data?.user) return res.data.user;
-        } catch {
-            // fallback to admin getUser
-        }
         try {
             const adminRes = await supabaseAdmin.auth.getUser(token);
             if (adminRes.data?.user) return adminRes.data.user;
@@ -177,9 +174,26 @@ export async function resolveUserB2BMemberships(supabaseAdmin: SupabaseClient, u
         .in('id', profileIds);
 
     const profileMap = new Map<string, any>();
+    const parentIdsSet = new Set<string>();
     (profilesData || []).forEach((p: any) => {
-        if (p.is_active !== false) profileMap.set(p.id, p);
+        if (p.is_active !== false) {
+            profileMap.set(p.id, p);
+            if (p.parent_id && p.parent_id !== p.id) {
+                parentIdsSet.add(p.parent_id);
+            }
+        }
     });
+
+    const parentNameMap = new Map<string, string | null>();
+    if (parentIdsSet.size > 0) {
+        const { data: parentProfiles } = await supabaseAdmin
+            .from('profiles')
+            .select('id, company_name, contact_name')
+            .in('id', Array.from(parentIdsSet));
+        (parentProfiles || []).forEach((pp: any) => {
+            parentNameMap.set(pp.id, pp.company_name || pp.contact_name || null);
+        });
+    }
 
     const parentIdsToExpand = effectiveRows
         .filter(r => r.scope === 'parent_and_branches')
@@ -215,9 +229,13 @@ export async function resolveUserB2BMemberships(supabaseAdmin: SupabaseClient, u
             id: row.id,
             profile_id: row.profile_id,
             company_name: prof.company_name || prof.contact_name || 'Cliente B2B',
+            contact_name: prof.contact_name || null,
             nit: prof.nit || null,
             is_corporate_parent: Boolean(prof.is_corporate_parent),
             parent_id: prof.parent_id || null,
+            parent_company_name: (prof.parent_id && prof.parent_id !== prof.id)
+                ? (parentNameMap.get(prof.parent_id) || null)
+                : null,
             b2b_role: row.b2b_role,
             can_order: isCorporateAdmin ? false : Boolean(row.can_order),
             scope: isCorporateAdmin ? 'parent_and_branches' : 'self',
@@ -231,23 +249,37 @@ export async function resolveUserB2BMemberships(supabaseAdmin: SupabaseClient, u
 export async function verifyB2BClientAccess(
     request: Request,
     requestedClientId: string | null,
-    options?: { branchId?: string | null; requireOrderPermission?: boolean }
+    options?: {
+        branchId?: string | null;
+        requireOrderPermission?: boolean;
+        preAuthenticated?: { user: User; callerProfile: B2BCallerProfile | null };
+    }
 ): Promise<B2BAccessResult> {
     if (!requestedClientId) {
         return { ok: false, status: 400, error: 'clientId es obligatorio' };
     }
 
     const supabaseAdmin = getB2BSupabaseAdmin();
-    const user = await authenticateRequestUser(request, supabaseAdmin);
+    const user = options?.preAuthenticated?.user || (await authenticateRequestUser(request, supabaseAdmin));
     if (!user) {
         return { ok: false, status: 401, error: 'Sesión no autenticada o expirada' };
     }
 
-    const { data: callerProfile } = await supabaseAdmin
-        .from('profiles')
-        .select('id, role, custom_permissions, profile_type, is_active')
-        .eq('id', user.id)
-        .maybeSingle();
+    let callerProfile: B2BCallerProfile | null;
+    if (options?.preAuthenticated && options.preAuthenticated.callerProfile !== undefined) {
+        callerProfile = options.preAuthenticated.callerProfile;
+    } else {
+        const { data } = await supabaseAdmin
+            .from('profiles')
+            .select('id, role, custom_permissions, profile_type, is_active')
+            .eq('id', user.id)
+            .maybeSingle();
+        callerProfile = (data as B2BCallerProfile | null) ?? null;
+    }
+
+    if (callerProfile?.is_active === false) {
+        return { ok: false, status: 403, error: 'Cuenta desactivada' };
+    }
 
     // 1. Staff Comercial / Admin / Cartera -> Modo Inspector (Solo Lectura estricta)
     if (isStaffB2BAuthorized(callerProfile)) {

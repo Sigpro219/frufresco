@@ -56,22 +56,134 @@ export async function logAuthEvent(action: 'LOGIN' | 'LOGOUT', userEmail?: strin
     }
 }
 
+const PROFILE_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const PROFILE_CACHE_PREFIX = 'frufresco_cached_profile_';
+
+function clearProfileCacheStorage() {
+    if (typeof window === 'undefined') return;
+    try {
+        localStorage.removeItem('frufresco_active_profile_id');
+        const keysToDelete: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const k = localStorage.key(i);
+            if (k && k.startsWith(PROFILE_CACHE_PREFIX)) {
+                keysToDelete.push(k);
+            }
+        }
+        keysToDelete.forEach((k) => localStorage.removeItem(k));
+    } catch {
+        // ignore storage errors
+    }
+}
+
+function writeCachedProfile(ownerUserId: string, profileData: Profile) {
+    if (typeof window === 'undefined' || !ownerUserId || !profileData?.id) return;
+    try {
+        localStorage.setItem(
+            `${PROFILE_CACHE_PREFIX}${profileData.id}`,
+            JSON.stringify({ ownerUserId, cachedAt: Date.now(), profile: profileData })
+        );
+    } catch {
+        // ignore storage errors
+    }
+}
+
+function readCachedProfile(ownerUserId: string, profileId: string): Profile | null {
+    if (typeof window === 'undefined' || !ownerUserId || !profileId) return null;
+    try {
+        const key = `${PROFILE_CACHE_PREFIX}${profileId}`;
+        const raw = localStorage.getItem(key);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        const isValid =
+            parsed &&
+            parsed.ownerUserId === ownerUserId &&
+            typeof parsed.cachedAt === 'number' &&
+            Date.now() - parsed.cachedAt < PROFILE_CACHE_TTL_MS &&
+            parsed.profile &&
+            parsed.profile.role;
+        if (!isValid) {
+            localStorage.removeItem(key);
+            return null;
+        }
+        return parsed.profile as Profile;
+    } catch {
+        return null;
+    }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
     const [user, setUser] = useState<User | null>(null);
     const [profile, setProfile] = useState<Profile | null>(null);
     const [availableProfiles, setAvailableProfiles] = useState<Profile[]>([]);
     const [loading, setLoading] = useState(true);
     const loadedProfileIdRef = useRef<string | null>(null);
+    const lastUserIdRef = useRef<string | null>(null);
     const inFlightProfileRef = useRef<Map<string, Promise<void>>>(new Map());
 
+    const resetSessionState = () => {
+        loadedProfileIdRef.current = null;
+        inFlightProfileRef.current.clear();
+        clearProfileCacheStorage();
+        setProfile(null);
+        setAvailableProfiles([]);
+    };
+
+    const resolveB2BNMMemberships = async (
+        userId: string,
+        signal?: AbortSignal,
+        specificProfileId?: string
+    ): Promise<boolean> => {
+        if (typeof window === 'undefined') return false;
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            if (!token) return false;
+            const res = await fetch('/api/b2b/memberships?me=true', {
+                headers: { Authorization: `Bearer ${token}` },
+                signal,
+            });
+            if (!res.ok) return false;
+            const json = await res.json();
+            const memberships: any[] = Array.isArray(json.memberships) ? json.memberships : [];
+            if (memberships.length === 0) return false;
+
+            const mappedProfiles: Profile[] = memberships.map(m => ({
+                id: m.profile_id,
+                role: 'b2b_client',
+                company_name: m.company_name,
+                parent_id: m.parent_id || undefined,
+            }));
+            const storedId = localStorage.getItem('frufresco_active_profile_id');
+            const preferredId = specificProfileId && specificProfileId !== userId ? specificProfileId : storedId;
+            const selected = mappedProfiles.find(p => p.id === preferredId) || mappedProfiles[0];
+            loadedProfileIdRef.current = selected.id;
+            try {
+                localStorage.setItem('frufresco_active_profile_id', selected.id);
+            } catch {}
+            writeCachedProfile(userId, selected);
+            setAvailableProfiles(mappedProfiles);
+            setProfile(selected);
+            return true;
+        } catch (b2bErr) {
+            console.warn('No se pudieron resolver membresías B2B N:M:', b2bErr);
+            return false;
+        }
+    };
+
     // Fetch profile and multi-profiles when user changes
-    const fetchProfile = async (userId: string, signal?: AbortSignal, specificProfileId?: string) => {
+    const fetchProfile = async (
+        userId: string,
+        signal?: AbortSignal,
+        specificProfileId?: string,
+        userMetadata?: Record<string, any> | null
+    ) => {
         if (!userId) return;
-        
-        const activeProfileId = specificProfileId || 
-            (typeof window !== 'undefined' ? localStorage.getItem('frufresco_active_profile_id') : null) || 
+
+        const activeProfileId = specificProfileId ||
+            (typeof window !== 'undefined' ? localStorage.getItem('frufresco_active_profile_id') : null) ||
             userId;
-        
+
         // Prevent redundant fetches if we already fetched this profileId from DB
         if (loadedProfileIdRef.current === activeProfileId && !specificProfileId) {
             return;
@@ -81,7 +193,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (existingInFlight) {
             return existingInFlight;
         }
-        
+
         // Network pre-check
         if (typeof window !== 'undefined' && !navigator.onLine) {
             console.warn('Se intentó cargar perfil pero el navegador está OFFLINE. Esperando reconexión...');
@@ -96,12 +208,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             const timeoutId = internalController ? setTimeout(() => internalController.abort(), 12000) : null;
 
             try {
+                // Atajo N:M: si el usuario tiene b2b_role en metadata y activeProfileId != userId,
+                // resolver directo vía /api/b2b/memberships?me=true sin consulta fallida a profiles por RLS.
+                if (userMetadata?.b2b_role && activeProfileId !== userId) {
+                    const resolvedNM = await resolveB2BNMMemberships(userId, effectiveSignal, specificProfileId || activeProfileId);
+                    if (resolvedNM) return;
+                }
+
                 // 1. Cargar el perfil activo solicitado
                 let query = supabase
                     .from('profiles')
                     .select('*, parent:parent_id(pricing_model_id)')
                     .eq('id', activeProfileId);
-                    
+
                 if (effectiveSignal) query = query.abortSignal(effectiveSignal);
 
                 const { data, error } = await query.maybeSingle();
@@ -118,9 +237,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     if (effectiveSignal?.aborted) return;
                     if (data.is_active === false) {
                         console.warn('El perfil de usuario está INACTIVO. Cerrando sesión...');
-                        loadedProfileIdRef.current = null;
-                        inFlightProfileRef.current.clear();
-                        setProfile(null);
+                        resetSessionState();
                         setUser(null);
                         await supabase.auth.signOut();
                         if (typeof window !== 'undefined') {
@@ -136,9 +253,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     };
                     loadedProfileIdRef.current = activeProfileId;
                     try {
-                        localStorage.setItem(`frufresco_cached_profile_${activeProfileId}`, JSON.stringify(profileData));
                         localStorage.setItem('frufresco_active_profile_id', activeProfileId);
-                    } catch (e) {}
+                    } catch {}
+                    writeCachedProfile(userId, profileData as Profile);
                     setProfile(profileData as Profile);
 
                     // 2. Si el perfil tiene email, buscar perfiles hermanos asociados a ese mismo correo
@@ -154,38 +271,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     }
                 } else {
                     console.warn('Perfil no encontrado en la tabla profiles para ID:', activeProfileId);
-                    // Si el activeProfileId falló pero no era el userId, intentar con userId
+                    // Si el activeProfileId falló pero no era el userId, intentar con userId (sin deadlock cíclico)
                     if (activeProfileId !== userId) {
                         localStorage.removeItem('frufresco_active_profile_id');
-                        await fetchProfile(userId, signal, userId);
-                    } else if (typeof window !== 'undefined') {
-                        // Compatibilidad N:M B2B: resolver membresías vía /api/b2b/memberships?me=true
-                        try {
-                            const { data: sessionData } = await supabase.auth.getSession();
-                            const token = sessionData?.session?.access_token;
-                            if (token) {
-                                const res = await fetch('/api/b2b/memberships?me=true', {
-                                    headers: { Authorization: `Bearer ${token}` },
-                                    signal,
-                                });
-                                if (res.ok) {
-                                    const json = await res.json();
-                                    const memberships: any[] = Array.isArray(json.memberships) ? json.memberships : [];
-                                    if (memberships.length > 0) {
-                                        const mappedProfiles: Profile[] = memberships.map(m => ({
-                                            id: m.profile_id,
-                                            role: 'b2b_client',
-                                            company_name: m.company_name,
-                                            parent_id: m.parent_id || undefined,
-                                        }));
-                                        setAvailableProfiles(mappedProfiles);
-                                        await fetchProfile(userId, signal, memberships[0].profile_id);
-                                    }
-                                }
-                            }
-                        } catch (b2bErr) {
-                            console.warn('No se pudieron resolver membresías B2B N:M:', b2bErr);
+                        if (!inFlightProfileRef.current.has(userId)) {
+                            await fetchProfile(userId, signal, userId, userMetadata);
                         }
+                    } else {
+                        await resolveB2BNMMemberships(userId, effectiveSignal, specificProfileId);
                     }
                 }
             } catch (err: any) {
@@ -233,27 +326,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
                 if (isMounted) {
                     const currentUser = session?.user ?? null;
+                    if (currentUser && lastUserIdRef.current && lastUserIdRef.current !== currentUser.id) {
+                        resetSessionState();
+                    }
+                    lastUserIdRef.current = currentUser?.id || null;
                     setUser(currentUser);
                     if (currentUser) {
                         // Instant hydration from local storage (Stale-While-Revalidate 0ms)
-                        let hasCached = false;
                         try {
-                            const cached = localStorage.getItem(`frufresco_cached_profile_${currentUser.id}`);
-                            if (cached) {
-                                const parsed = JSON.parse(cached);
-                                if (parsed && parsed.role) {
-                                    setProfile(parsed);
-                                    hasCached = true;
-                                    setLoading(false); // Desbloqueo instantáneo en 0ms
-                                }
+                            const storedActiveId = typeof window !== 'undefined'
+                                ? (localStorage.getItem('frufresco_active_profile_id') || currentUser.id)
+                                : currentUser.id;
+                            const cachedProfile =
+                                readCachedProfile(currentUser.id, storedActiveId) ||
+                                (storedActiveId !== currentUser.id ? readCachedProfile(currentUser.id, currentUser.id) : null);
+                            if (cachedProfile) {
+                                setProfile(cachedProfile);
+                                setLoading(false); // Desbloqueo instantáneo en 0ms
                             }
-                        } catch (e) {}
+                        } catch {}
 
                         // Revalidar en segundo plano (o esperar si no había caché) con timeout de 12s
                         const profileController = new AbortController();
                         const profileTimeout = setTimeout(() => profileController.abort(), 12000);
                         try {
-                            await fetchProfile(currentUser.id, profileController.signal);
+                            await fetchProfile(currentUser.id, profileController.signal, undefined, currentUser.user_metadata);
                         } finally {
                             clearTimeout(profileTimeout);
                             if (isMounted) {
@@ -265,7 +362,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         if (typeof window !== 'undefined' && !navigator.onLine) {
                             console.log('Modo Offline: Preservando estado de autenticación previo');
                         } else {
-                            setProfile(null);
+                            resetSessionState();
                         }
                         setLoading(false);
                     }
@@ -277,16 +374,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
                     const newUser = session?.user ?? null;
                     if (newUser) {
+                        if (lastUserIdRef.current && lastUserIdRef.current !== newUser.id) {
+                            resetSessionState();
+                        }
+                        lastUserIdRef.current = newUser.id;
                         setUser(newUser);
-                        fetchProfile(newUser.id);
+                        fetchProfile(newUser.id, undefined, undefined, newUser.user_metadata);
                         setLoading(false);
                     } else if (event === 'SIGNED_OUT') {
                         // Confirmed sign out action por el usuario
                         console.log('Cierre de sesión confirmado (SIGNED_OUT)');
-                        loadedProfileIdRef.current = null;
-                        inFlightProfileRef.current.clear();
+                        lastUserIdRef.current = null;
+                        resetSessionState();
                         setUser(null);
-                        setProfile(null);
                         setLoading(false);
                     } else {
                         // Evento transitorio de refresco de token o cambio de pestaña:
@@ -305,12 +405,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                                 if (isMounted) {
                                     if (checkData.session?.user) {
                                         console.log('Sesión recuperada tras refresco:', checkData.session.user.email);
+                                        if (lastUserIdRef.current && lastUserIdRef.current !== checkData.session.user.id) {
+                                            resetSessionState();
+                                        }
+                                        lastUserIdRef.current = checkData.session.user.id;
                                         setUser(checkData.session.user);
-                                        fetchProfile(checkData.session.user.id);
+                                        fetchProfile(checkData.session.user.id, undefined, undefined, checkData.session.user.user_metadata);
                                     } else {
                                         console.warn('Sesión expirada confirmada tras verificación');
+                                        lastUserIdRef.current = null;
+                                        resetSessionState();
                                         setUser(null);
-                                        setProfile(null);
                                     }
                                     setLoading(false);
                                 }
@@ -328,8 +433,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     console.log('Conexión a internet restaurada. Sincronizando sesión...');
                     const { data: onlineData } = await supabase.auth.getSession();
                     if (onlineData.session?.user) {
+                        if (lastUserIdRef.current && lastUserIdRef.current !== onlineData.session.user.id) {
+                            resetSessionState();
+                        }
+                        lastUserIdRef.current = onlineData.session.user.id;
                         setUser(onlineData.session.user);
-                        fetchProfile(onlineData.session.user.id);
+                        fetchProfile(onlineData.session.user.id, undefined, undefined, onlineData.session.user.user_metadata);
                     }
                 };
 
@@ -379,6 +488,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         console.log('Sign-in de Supabase completado con éxito');
         const loggedUser = data?.user ?? null;
         if (loggedUser) {
+            if (lastUserIdRef.current && lastUserIdRef.current !== loggedUser.id) {
+                resetSessionState();
+            }
+            lastUserIdRef.current = loggedUser.id;
             setUser(loggedUser);
         }
         let flag = Boolean(loggedUser?.user_metadata?.needs_password_change === true);
@@ -407,7 +520,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (typeof window !== 'undefined') {
                 localStorage.setItem('frufresco_active_profile_id', newProfileId);
             }
-            await fetchProfile(user.id, undefined, newProfileId);
+            await fetchProfile(user.id, undefined, newProfileId, user.user_metadata);
         } catch (e) {
             console.error('Error al cambiar de perfil activo:', e);
         } finally {
@@ -420,15 +533,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const currentId = user?.id;
         const currentName = profile?.contact_name || profile?.company_name;
         await logAuthEvent('LOGOUT', currentEmail, currentId, currentName);
-        if (typeof window !== 'undefined') {
-            localStorage.removeItem('frufresco_active_profile_id');
-        }
         await supabase.auth.signOut();
-        loadedProfileIdRef.current = null;
-        inFlightProfileRef.current.clear();
+        lastUserIdRef.current = null;
+        resetSessionState();
         setUser(null);
-        setProfile(null);
-        setAvailableProfiles([]);
     };
 
     const needsPasswordChange = Boolean(
