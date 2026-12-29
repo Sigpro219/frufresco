@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
+import { getBogotaHour } from '@/lib/dateUtils';
 import {
     aggregateConsumptionHistory,
     buildMonotoneCubicSvgPath,
     computeAvgDaysBetweenDates,
     computeParetoAbcProducts,
+    isConsolidatedBulkBillingOrder,
     resolveCategoryDisplayName,
     resolveConsumptionGranularity,
 } from '@/lib/b2b/b2bConsumptionAnalytics';
@@ -120,5 +122,147 @@ const curvePath = buildMonotoneCubicSvgPath(
 );
 assert.ok(curvePath.includes(' C '), 'Should generate cubic Bezier segments');
 assert.ok(!curvePath.includes('195.'), 'Control points must stay clamped <= baselineY');
+
+// 7. getBogotaHour & isConsolidatedBulkBillingOrder (Escenario 691)
+assert.equal(getBogotaHour(undefined), null, 'undefined must return null, never current hour');
+assert.equal(getBogotaHour(null), null);
+assert.equal(getBogotaHour(''), null);
+assert.equal(getBogotaHour('  2026-12-14  '), null, 'Date-only string must return null');
+assert.equal(getBogotaHour('2026-12-14T16:59:59Z'), 11);
+assert.equal(getBogotaHour('2026-12-14T17:00:00Z'), 12);
+assert.equal(getBogotaHour('2026-12-14T20:02:22.977Z'), 15);
+
+// CESAP #3219: file_upload, pending_approval, FV-70941, 88 items, uploaded 14 dic 15:02 COT for delivery 14 dic
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 88,
+        createdAt: '2026-12-14T20:02:22.977Z',
+        effectiveDate: '2026-12-14',
+        hasExplicitDeliveryDate: true,
+    }),
+    true,
+    'CESAP #3219 bulk billing import must be detected'
+);
+
+// Hour boundary 11:59 COT vs 12:00 COT
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 88,
+        createdAt: '2026-12-14T16:59:59Z',
+        effectiveDate: '2026-12-14',
+        hasExplicitDeliveryDate: true,
+    }),
+    false,
+    '11:59 COT must not trigger bulk billing'
+);
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 88,
+        createdAt: '2026-12-14T17:00:00Z',
+        effectiveDate: '2026-12-14',
+        hasExplicitDeliveryDate: true,
+    }),
+    true,
+    '12:00 COT must trigger bulk billing'
+);
+
+// Colsubsidio #3270: para_compra, uploaded day before (14 dic 18:01 COT) for 15 dic
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'para_compra',
+        hasValidInvoice: true,
+        itemCount: 65,
+        createdAt: '2026-12-14T23:01:00.000Z',
+        effectiveDate: '2026-12-15',
+        hasExplicitDeliveryDate: true,
+    }),
+    false,
+    'Colsubsidio #3270 normal day-before Excel order must NOT be excluded'
+);
+
+// Hotel Capital #3742: pending_approval, uploaded day before (27 dic 16:50 COT) for 28 dic
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 74,
+        createdAt: '2026-12-27T21:50:00.000Z',
+        effectiveDate: '2026-12-28',
+        hasExplicitDeliveryDate: true,
+    }),
+    false,
+    'Hotel Capital #3742 day-before Excel order must NOT be excluded'
+);
+
+// Hotel Tequendama #1884: morning upload 11:15 COT
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 47,
+        createdAt: '2026-11-18T16:15:00.000Z',
+        effectiveDate: '2026-11-18',
+        hasExplicitDeliveryDate: true,
+    }),
+    false,
+    'Hotel Tequendama #1884 morning order must NOT be excluded'
+);
+
+// CESNE #3353: 30 items (< 40)
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 30,
+        createdAt: '2026-12-16T21:10:00.000Z',
+        effectiveDate: '2026-12-16',
+        hasExplicitDeliveryDate: true,
+    }),
+    false,
+    'CESNE #3353 with < 40 items must NOT be excluded'
+);
+
+// Missing explicit delivery_date must not false-positive
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'file_upload',
+        status: 'pending_approval',
+        hasValidInvoice: true,
+        itemCount: 88,
+        createdAt: '2026-12-14T20:02:22.977Z',
+        effectiveDate: '2026-12-14',
+        hasExplicitDeliveryDate: false,
+    }),
+    false,
+    'Orders without explicit delivery_date must NOT trigger bulk billing'
+);
+
+// Explicit logistics flag override
+assert.equal(
+    isConsolidatedBulkBillingOrder({
+        originSource: 'email',
+        status: 'para_compra',
+        hasValidInvoice: false,
+        itemCount: 5,
+        createdAt: '2026-12-10T10:00:00.000Z',
+        effectiveDate: '2026-12-11',
+        logisticsData: { is_bulk_billing_import: true },
+    }),
+    true,
+    'Explicit logisticsData.is_bulk_billing_import flag must return true'
+);
 
 console.log('✅ b2bConsumption688.test.ts passed all assertions');

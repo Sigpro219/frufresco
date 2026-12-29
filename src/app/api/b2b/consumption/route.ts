@@ -19,6 +19,7 @@ import {
     aggregateConsumptionHistory,
     computeAvgDaysBetweenDates,
     computeParetoAbcProducts,
+    isConsolidatedBulkBillingOrder,
     resolveCategoryDisplayName,
     resolveConsumptionGranularity,
     type DailyConsumptionBucket,
@@ -39,7 +40,7 @@ function parseTimeRange(raw: string | null): B2BConsumptionTimeRange {
 }
 
 function parseDocScope(raw: string | null): B2BConsumptionDocScope {
-    return raw === 'invoiced' ? 'invoiced' : 'effective';
+    return raw === 'invoiced' ? 'invoiced' : 'remissioned';
 }
 
 async function fetchAllPaginated<T = any>(
@@ -93,7 +94,11 @@ async function fetchPaginatedInChunks<T = any>(
     };
 }
 
-function emptyResponse(isMultiBranchScope: boolean) {
+function emptyResponse(
+    isMultiBranchScope: boolean,
+    excludedBulkCount: number = 0,
+    excludedBulkCop: number = 0
+) {
     return NextResponse.json({
         history: [],
         granularity: 'day' as const,
@@ -102,7 +107,11 @@ function emptyResponse(isMultiBranchScope: boolean) {
         byCategory: [],
         byBranch: [],
         isMultiBranchScope,
-        kpis: DEFAULT_B2B_CONSUMPTION_KPIS,
+        kpis: {
+            ...DEFAULT_B2B_CONSUMPTION_KPIS,
+            excludedBulkCount,
+            excludedBulkCop: Math.round(excludedBulkCop),
+        },
     });
 }
 
@@ -187,13 +196,15 @@ export async function GET(request: Request) {
 
         const candidateOrders = (ordersRes.data || []).filter((o: any) => {
             const rawDel = o.delivery_date ? String(o.delivery_date).trim() : '';
-            const effectiveDate = DATE_ONLY_RE.test(rawDel)
+            const hasExplicitDeliveryDate = DATE_ONLY_RE.test(rawDel);
+            const effectiveDate = hasExplicitDeliveryDate
                 ? rawDel
                 : getBogotaDateString(o.created_at);
             if (!effectiveDate) return false;
             if (effectiveDate > todayBogota) return false;
             if (cutoffDateStr && effectiveDate < cutoffDateStr) return false;
             o.__effectiveDate = effectiveDate;
+            o.__hasExplicitDeliveryDate = hasExplicitDeliveryDate;
             return true;
         });
 
@@ -298,6 +309,8 @@ export async function GET(request: Request) {
         let invoicedCop = 0;
         let totalLinesCount = 0;
         let pricedAgreementLinesCount = 0;
+        let excludedBulkCount = 0;
+        let excludedBulkCop = 0;
 
         const effectiveOrders: any[] = [];
         const includedItems: any[] = [];
@@ -336,14 +349,45 @@ export async function GET(request: Request) {
             }
 
             const hasValidInvoice = Boolean(invoiceNumber && invoiceNumber.length > 0);
-            if (docScope === 'invoiced' && !hasValidInvoice) {
+            if (docScope === 'invoiced' && documentKind !== 'invoice') {
+                continue;
+            }
+
+            const orderItems = itemsByOrder.get(ord.id) || [];
+            const precomputedOrderTotal =
+                ord.total !== null && ord.total !== undefined
+                    ? Number(ord.total)
+                    : orderItems.reduce(
+                          (sum: number, it: any) => sum + Number(it.quantity || 0) * Number(it.unit_price || 0),
+                          0
+                      );
+            const billingCreditNotes = orderInvoices.filter((bi) => bi.is_credit_note === true);
+            const orderReturns = returnsByOrder.get(ord.id) || [];
+            const { creditNoteTotal, netTotal } = computeOrderCreditNotesAndNet(
+                precomputedOrderTotal,
+                billingCreditNotes,
+                orderReturns
+            );
+
+            const isBulkBilling = isConsolidatedBulkBillingOrder({
+                originSource: ord.origin_source,
+                status: ord.status,
+                hasValidInvoice,
+                itemCount: orderItems.length,
+                createdAt: ord.created_at,
+                effectiveDate: ord.__effectiveDate,
+                hasExplicitDeliveryDate: ord.__hasExplicitDeliveryDate,
+                logisticsData: ord.logistics_data,
+            });
+
+            if (docScope === 'remissioned' && isBulkBilling) {
+                excludedBulkCount += 1;
+                excludedBulkCop += netTotal;
                 continue;
             }
 
             effectiveOrders.push(ord);
 
-            const orderItems = itemsByOrder.get(ord.id) || [];
-            let itemsSum = 0;
             let orderKg = 0;
 
             for (const it of orderItems) {
@@ -361,7 +405,6 @@ export async function GET(request: Request) {
                 });
 
                 const lineRevenue = qty * unitPrice;
-                itemsSum += lineRevenue;
                 orderKg += lineKg;
                 totalKg += lineKg;
 
@@ -433,14 +476,7 @@ export async function GET(request: Request) {
                 }
             }
 
-            const orderTotal = ord.total !== null && ord.total !== undefined ? Number(ord.total) : itemsSum;
-            const billingCreditNotes = orderInvoices.filter((bi) => bi.is_credit_note === true);
-            const orderReturns = returnsByOrder.get(ord.id) || [];
-            const { creditNoteTotal, netTotal } = computeOrderCreditNotesAndNet(
-                orderTotal,
-                billingCreditNotes,
-                orderReturns
-            );
+            const orderTotal = precomputedOrderTotal;
 
             grossCop += Math.max(0, orderTotal);
             creditNotesCop += creditNoteTotal;
@@ -452,7 +488,6 @@ export async function GET(request: Request) {
             }
 
             const dateStr = ord.__effectiveDate as string;
-            const isBulkImport = ord.origin_source === 'file_upload' && orderItems.length >= 40;
             const existingDay = dailyBucketMap.get(dateStr) || {
                 rawDate: dateStr,
                 cop: 0,
@@ -463,7 +498,7 @@ export async function GET(request: Request) {
             existingDay.cop += netTotal;
             existingDay.kg += orderKg;
             existingDay.ordersCount += 1;
-            existingDay.hasBulkImport = existingDay.hasBulkImport || isBulkImport;
+            existingDay.hasBulkImport = existingDay.hasBulkImport || isBulkBilling;
             dailyBucketMap.set(dateStr, existingDay);
 
             const branchIdKey = ord.profile_id || targetClientId;
@@ -482,7 +517,7 @@ export async function GET(request: Request) {
         }
 
         if (effectiveOrders.length === 0) {
-            return emptyResponse(isMultiBranchScope);
+            return emptyResponse(isMultiBranchScope, excludedBulkCount, excludedBulkCop);
         }
 
         const dailyBuckets = Array.from(dailyBucketMap.values()).sort((a, b) =>
@@ -578,6 +613,8 @@ export async function GET(request: Request) {
                 lastOrderDate,
                 agreementCoveragePct,
                 totalSavingsCop,
+                excludedBulkCount,
+                excludedBulkCop: Math.round(excludedBulkCop),
             },
             ...(includeItems ? { items: includedItems } : {}),
         });

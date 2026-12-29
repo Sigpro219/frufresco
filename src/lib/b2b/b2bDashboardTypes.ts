@@ -17,7 +17,7 @@ export interface B2BCratesInfo {
 }
 
 export type B2BConsumptionTimeRange = '30days' | '3months' | '1year' | 'all';
-export type B2BConsumptionDocScope = 'effective' | 'invoiced';
+export type B2BConsumptionDocScope = 'remissioned' | 'invoiced';
 export type B2BConsumptionGranularity = 'day' | 'week' | 'month';
 
 export interface B2BConsumptionKpis {
@@ -38,6 +38,8 @@ export interface B2BConsumptionKpis {
     lastOrderDate: string | null;
     agreementCoveragePct: number;
     totalSavingsCop: number;
+    excludedBulkCount: number;
+    excludedBulkCop: number;
 }
 
 export const DEFAULT_B2B_CONSUMPTION_KPIS: B2BConsumptionKpis = {
@@ -58,6 +60,8 @@ export const DEFAULT_B2B_CONSUMPTION_KPIS: B2BConsumptionKpis = {
     lastOrderDate: null,
     agreementCoveragePct: 100,
     totalSavingsCop: 0,
+    excludedBulkCount: 0,
+    excludedBulkCop: 0,
 };
 
 export interface B2BConsumptionHistoryPoint {

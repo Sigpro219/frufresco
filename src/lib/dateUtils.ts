@@ -49,6 +49,26 @@ export function getBogotaDateString(input?: Date | string | null): string {
 }
 
 /**
+ * Returns the integer hour (0..23) in America/Bogota (-05:00, permanent UTC-5)
+ * for a valid timestamp or Date. Returns null for undefined, null, empty,
+ * invalid dates, or date-only 'YYYY-MM-DD' strings without a time component.
+ */
+export function getBogotaHour(input?: Date | string | null): number | null {
+    if (input === undefined || input === null) return null;
+    if (typeof input === 'string') {
+        const trimmed = input.trim();
+        if (!trimmed || DATE_ONLY_REGEX.test(trimmed)) return null;
+        const ms = new Date(trimmed).getTime();
+        if (Number.isNaN(ms)) return null;
+        return new Date(ms - BOGOTA_OFFSET_MS).getUTCHours();
+    }
+    if (!(input instanceof Date)) return null;
+    const ms = input.getTime();
+    if (Number.isNaN(ms)) return null;
+    return new Date(ms - BOGOTA_OFFSET_MS).getUTCHours();
+}
+
+/**
  * Parses a 'YYYY-MM-DD' date-only string at Bogotá noon (12:00:00-05:00 = 17:00:00Z),
  * making the returned Date 100% timezone-invariant across TZ=UTC and TZ=America/Bogota.
  * Full timestamps are parsed directly.

@@ -58,7 +58,7 @@ export interface B2BConsumptionTabProps {
     setQuickAddQuantities: React.Dispatch<React.SetStateAction<Record<string, any>>>;
     handleQuickAdd: (product: any, qty: number) => void;
     onSelectBranch?: (branchId: string) => void;
-    onOpenInvoices?: (from?: string | null, to?: string | null) => void;
+    onOpenInvoices?: (from?: string | null, to?: string | null, docType?: 'all' | 'invoice') => void;
     setActiveTab: (tab: B2BTab) => void;
 }
 
@@ -245,9 +245,12 @@ export default function B2BConsumptionTab({
             const wb = XLSX.utils.book_new();
 
             const summaryRows = [
+                { Métrica: 'Alcance', Valor: consumptionDocScope === 'invoiced' ? 'Facturado (FV)' : 'Remisionado' },
                 { Métrica: 'Gasto Neto ($ COP)', Valor: consumptionKpis.totalCop },
                 { Métrica: 'Gasto Bruto ($ COP)', Valor: consumptionKpis.grossCop },
                 { Métrica: 'Notas Crédito / Devoluciones ($ COP)', Valor: consumptionKpis.creditNotesCop },
+                { Métrica: 'Cargas Masivas Excluidas', Valor: consumptionKpis.excludedBulkCount },
+                { Métrica: 'Monto Cargas Masivas Excluidas ($ COP)', Valor: consumptionKpis.excludedBulkCop },
                 { Métrica: 'Volumen Total (Kg)', Valor: consumptionKpis.totalKg },
                 { Métrica: 'Despachos Activos', Valor: consumptionKpis.totalOrders },
                 { Métrica: 'Ticket Promedio ($ COP)', Valor: consumptionKpis.avgTicket },
@@ -418,8 +421,8 @@ export default function B2BConsumptionTab({
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
                     <div style={{ display: 'inline-flex', backgroundColor: '#F1F5F9', padding: '3px', borderRadius: '10px', gap: '2px' }}>
                         {([
-                            { id: 'effective', label: isEn ? 'Effective dispatches' : 'Despachos efectivos' },
-                            { id: 'invoiced', label: isEn ? 'Invoiced only (FV)' : 'Solo facturados (FV)' },
+                            { id: 'remissioned', label: isEn ? 'Remissioned' : 'Remisionado' },
+                            { id: 'invoiced', label: isEn ? 'Invoiced (FV)' : 'Facturado (FV)' },
                         ] as const).map((sc) => {
                             const active = consumptionDocScope === sc.id;
                             return (
@@ -514,6 +517,46 @@ export default function B2BConsumptionTab({
             ) : consumptionData.length > 0 || consumptionKpis.totalCop > 0 ? (
                 <>
                     <B2BConsumptionKpiStrip locale={locale} consumptionKpis={consumptionKpis} />
+
+                    {consumptionDocScope === 'remissioned' && consumptionKpis.excludedBulkCount > 0 && (
+                        <div
+                            style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                flexWrap: 'wrap',
+                                gap: '0.5rem',
+                                padding: '0.55rem 0.9rem',
+                                borderRadius: '10px',
+                                backgroundColor: '#F8FAFC',
+                                border: '1px solid #E2E8F0',
+                                fontSize: '0.77rem',
+                                color: '#475569',
+                            }}
+                        >
+                            <span>
+                                {isEn
+                                    ? `${consumptionKpis.excludedBulkCount} consolidated bulk billing upload(s) ($${formatB2BPrice(consumptionKpis.excludedBulkCop)}) are excluded to preserve the real operational trend.`
+                                    : `Se excluyen ${consumptionKpis.excludedBulkCount} carga(s) masiva(s) de facturación ($${formatB2BPrice(consumptionKpis.excludedBulkCop)}) para preservar la tendencia operativa real.`}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setConsumptionDocScope('invoiced')}
+                                style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    padding: 0,
+                                    color: '#065F46',
+                                    fontWeight: 800,
+                                    fontSize: '0.77rem',
+                                    cursor: 'pointer',
+                                    textDecoration: 'underline',
+                                }}
+                            >
+                                {isEn ? 'View in Invoiced (FV)' : 'Ver en Facturado (FV)'}
+                            </button>
+                        </div>
+                    )}
 
                     <div className="b2b-consumption-split">
                         <B2BConsumptionChart
@@ -1067,18 +1110,25 @@ export default function B2BConsumptionTab({
 
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.5rem', paddingTop: '0.25rem', fontSize: '0.76rem', color: '#64748B' }}>
                         <span>
-                            {isEn
-                                ? 'Calculated in America/Bogota excluding cancelled, future, gift, and replacement orders, net of credit notes.'
-                                : 'Cifras en hora America/Bogota netas de Notas Crédito, excluyendo pedidos cancelados, futuros, obsequios y reposiciones.'}
+                            {consumptionDocScope === 'invoiced'
+                                ? isEn
+                                    ? 'Calculated in America/Bogota over invoiced documents (FV), excluding cancelled, future, gift, and replacement orders, net of credit notes.'
+                                    : 'Cifras facturadas (FV) en hora America/Bogota netas de Notas Crédito, excluyendo pedidos cancelados, futuros, obsequios y reposiciones.'
+                                : isEn
+                                  ? 'Remissioned operational consumption in America/Bogota excluding consolidated bulk billing uploads, cancelled, future, gift, and replacement orders, net of credit notes.'
+                                  : 'Cifras remisionadas en hora America/Bogota netas de Notas Crédito, excluyendo cargas masivas de facturación, pedidos cancelados, futuros, obsequios y reposiciones.'}
                         </span>
                         {onOpenInvoices && (
                             <button
                                 type="button"
-                                onClick={() =>
-                                    consumptionTimeRange === 'all'
-                                        ? onOpenInvoices('', '')
-                                        : onOpenInvoices(consumptionDateRange.from, consumptionDateRange.to)
-                                }
+                                onClick={() => {
+                                    const targetDocType = consumptionDocScope === 'invoiced' ? 'invoice' : 'all';
+                                    if (consumptionTimeRange === 'all') {
+                                        onOpenInvoices('', '', targetDocType);
+                                    } else {
+                                        onOpenInvoices(consumptionDateRange.from, consumptionDateRange.to, targetDocType);
+                                    }
+                                }}
                                 style={{
                                     border: 'none',
                                     background: 'none',
@@ -1104,9 +1154,20 @@ export default function B2BConsumptionTab({
                     </div>
                     <h3 style={{ margin: 0, color: '#0F172A', fontSize: '1.05rem', fontWeight: 800 }}>{t.b2b.dashboard.noConsumption}</h3>
                     <p style={{ color: '#475569', margin: '0.45rem 0 1.25rem', fontWeight: 500, fontSize: '0.88rem' }}>{t.b2b.dashboard.noConsumptionDesc}</p>
-                    <button type="button" onClick={() => setActiveTab('order')} className="btn btn-primary">
-                        {t.b2b.dashboard.makeOrder}
-                    </button>
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                        {consumptionDocScope === 'remissioned' && consumptionKpis.excludedBulkCount > 0 && (
+                            <button
+                                type="button"
+                                onClick={() => setConsumptionDocScope('invoiced')}
+                                className="btn btn-secondary"
+                            >
+                                {isEn ? 'View Invoiced (FV)' : 'Ver Facturado (FV)'}
+                            </button>
+                        )}
+                        <button type="button" onClick={() => setActiveTab('order')} className="btn btn-primary">
+                            {t.b2b.dashboard.makeOrder}
+                        </button>
+                    </div>
                 </div>
             )}
         </div>

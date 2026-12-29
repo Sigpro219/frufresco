@@ -18,6 +18,7 @@ async function runTestWorker() {
     const dateUtilsUrl = pathToFileURL(path.join(ROOT_DIR, 'src/lib/dateUtils.ts')).href;
     const {
         getBogotaDateString,
+        getBogotaHour,
         parseBogotaDate,
         formatBogotaDate,
         addBogotaDays,
@@ -86,6 +87,18 @@ async function runTestWorker() {
     assert.equal(addBogotaDays('2026-11-26', NaN), '', `[${tz}] addBogotaDays NaN days`);
     assert.throws(() => getBogotaDayRangeUtcIso(null), /Invalid Bogotá date/, `[${tz}] getBogotaDayRangeUtcIso null`);
     assert.throws(() => getBogotaDayRangeUtcIso(undefined), /Invalid Bogotá date/, `[${tz}] getBogotaDayRangeUtcIso undefined`);
+
+    // 9. getBogotaHour Dual-TZ assertions (Escenario 691)
+    assert.equal(getBogotaHour(undefined), null, `[${tz}] getBogotaHour undefined must be null`);
+    assert.equal(getBogotaHour(null), null, `[${tz}] getBogotaHour null`);
+    assert.equal(getBogotaHour(''), null, `[${tz}] getBogotaHour empty`);
+    assert.equal(getBogotaHour('  2026-12-14  '), null, `[${tz}] getBogotaHour date-only`);
+    assert.equal(getBogotaHour('2026-12-14T16:59:59Z'), 11, `[${tz}] getBogotaHour 11:59 COT`);
+    assert.equal(getBogotaHour('2026-12-14T17:00:00Z'), 12, `[${tz}] getBogotaHour 12:00 COT`);
+    assert.equal(getBogotaHour('2026-12-14T20:02:22.977Z'), 15, `[${tz}] getBogotaHour 15:02 COT`);
+    assert.equal(getBogotaHour('2026-12-15T04:59:59Z'), 23, `[${tz}] getBogotaHour 23:59 COT`);
+    assert.equal(getBogotaHour('2026-12-15T05:00:00Z'), 0, `[${tz}] getBogotaHour 00:00 COT`);
+    assert.equal(getBogotaHour(new Date('invalid')), null, `[${tz}] getBogotaHour invalid Date`);
 
     console.log(`PASS [TZ=${tz}] all Dual-TZ assertions passed.`);
 }

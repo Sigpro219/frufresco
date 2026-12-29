@@ -3,7 +3,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
     Activity,
-    AlertCircle,
     Calendar,
     Layers,
     Package,
@@ -184,23 +183,13 @@ export default function B2BConsumptionChart({
 }: B2BConsumptionChartProps) {
     const isEn = locale === 'en';
     const [metricMode, setMetricMode] = useState<ChartMetricMode>('cop');
-    const [isolateOutliers, setIsolateOutliers] = useState(false);
     const [activeHoverKey, setActiveHoverKey] = useState<string | null>(null);
 
     useEffect(() => {
         setActiveHoverKey(null);
-    }, [consumptionHistory, metricMode, isolateOutliers]);
+    }, [consumptionHistory, metricMode]);
 
-    const hasOutlierOrBulk = useMemo(
-        () => consumptionHistory.some((pt) => pt.isOutlier || pt.hasBulkImport),
-        [consumptionHistory]
-    );
-
-    const effectiveHistory = useMemo(() => {
-        if (!isolateOutliers || !hasOutlierOrBulk) return consumptionHistory;
-        const filtered = consumptionHistory.filter((pt) => !pt.isOutlier && !pt.hasBulkImport);
-        return filtered.length > 0 ? filtered : consumptionHistory;
-    }, [consumptionHistory, isolateOutliers, hasOutlierOrBulk]);
+    const effectiveHistory = consumptionHistory;
 
     const width = 760;
     const height = 250;
@@ -391,35 +380,6 @@ export default function B2BConsumptionChart({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-                    {hasOutlierOrBulk && (
-                        <button
-                            type="button"
-                            onClick={() => setIsolateOutliers((v) => !v)}
-                            style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '5px',
-                                padding: '0.35rem 0.65rem',
-                                borderRadius: '8px',
-                                border: isolateOutliers ? '1px solid #0D7A57' : '1px solid #FCD34D',
-                                backgroundColor: isolateOutliers ? '#ECFDF5' : '#FFFBEB',
-                                color: isolateOutliers ? '#065F46' : '#92400E',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                            }}
-                        >
-                            <AlertCircle size={13} />
-                            {isolateOutliers
-                                ? isEn
-                                    ? 'Showing normal periods'
-                                    : 'Viendo ritmo normal'
-                                : isEn
-                                  ? 'Isolate bulk peaks'
-                                  : 'Aislar cargas masivas'}
-                        </button>
-                    )}
-
                     <div
                         style={{
                             display: 'inline-flex',

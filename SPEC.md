@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.690 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..690)  
+> **Versión:** 1.9.691 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..691)  
 > **Fecha:** 28 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 690 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 691 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..690 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..691 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -25388,3 +25388,90 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-4` *(Cero Regresión en Muelle/Contingencia)*: `contingency-print` conserva duplicado Original+Copia, `Espacio de Piso`, `handlePrintSingleOrder`, banner de borrador y Manifiesto de Ruta sin cambios visuales ni funcionales.
   - `GC-5` *(Retrocompatibilidad API B2B & Seguridad)*: `GET /api/b2b/invoices/[id]` mantiene `verifyB2BClientAccess`, `picked_quantity` para `B2BReportNoveltyModal`, y solo consulta columnas existentes en PostgreSQL (sin migración de BD).
   - `GC-6` *(Invariantes FruFresco & Compuertas)*: `'use client';` línea 1, 100% `lucide-react`, `#ID` (`accounting_id`) jamás `SKU`, cero `base_price`, `America/Bogota`, `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.
+
+---
+
+### Escenario 691 — Consumo Operativo Remisionado por Defecto y Exclusión Quirúrgica de Facturación Masiva Consolidada en Mi Consumo (`/api/b2b/consumption` & `B2BConsumptionTab`) (2026-12-28)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO (2026-12-28)`
+- **Contexto / Hallazgo Forense en Gemba (BD real CESAP + cartera completa):**
+  - En **CESAP**, `62` entregas operativas reales suman `$117.618.967` (`20` ya con factura FV = `$35.340.667` + `42` pendientes de facturar = `$82.278.300`, con ritmo semanal real de `~$10M–$22M`), mientras `4` cargas masivas de facturación (`#3219, #3229, #3242, #3247` = `$97.568.271`, subidas vía `file_upload` la tarde del `2026-12-14` en `pending_approval` y facturadas de inmediato como `FV-70940..42, FV-71022`) disparaban la semana del `14 dic` a `$117,2M` y distorsionaban el promedio semanal (`$26,8M`), KPIs y Pareto.
+  - No debe filtrarse simplemente por `!hasValidInvoice` (borraría entregas operativas reales ya facturadas, como las `20` de noviembre en CESAP) ni por `origin_source === 'file_upload' && itemCount >= 40` a secas (clientes como Colsubsidio `#3270`, Hotel Capital `#3742`, Hotel Wyndham `#1653` y Club Puerto Peñalisa `#3725` cargan pedidos diarios reales vía Excel el día anterior).
+- **Contratos Exactos por Archivo (sin cambios de esquema ni migración BD):**
+  1. **`src/lib/dateUtils.ts` & `scripts/audit-bogota-dates.mjs`:**
+     - Exportar `getBogotaHour(input?: Date | string | null): number | null`:
+       - Retorna explícitamente `null` cuando `input === undefined || input === null` (JAMÁS hace fallback a `new Date()`).
+       - Si `typeof input === 'string'`: ejecutar `const trimmed = input.trim();`; retornar `null` si `!trimmed || DATE_ONLY_REGEX.test(trimmed)` (excluye cadenas date-only sin componente horario). Parsear `const ms = new Date(trimmed).getTime();`, retornar `null` si `Number.isNaN(ms)` y devolver `new Date(ms - BOGOTA_OFFSET_MS).getUTCHours()` (`0..23`) en caso válido.
+       - Si `input instanceof Date`: validar `!Number.isNaN(input.getTime())` y devolver `new Date(input.getTime() - BOGOTA_OFFSET_MS).getUTCHours()`; retornar `null` en cualquier otro caso.
+     - Añadir aserciones Dual-TZ (`TZ=UTC` y `TZ=America/Bogota`) para `getBogotaHour` dentro de `runTestWorker` en `scripts/audit-bogota-dates.mjs`: `undefined -> null`, `null -> null`, `'' -> null`, `'  2026-12-14  ' -> null`, `'2026-12-14T16:59:59Z' -> 11`, `'2026-12-14T17:00:00Z' -> 12`, `'2026-12-14T20:02:22.977Z' -> 15`, `'2026-12-15T04:59:59Z' -> 23`, `'2026-12-15T05:00:00Z' -> 0`, `new Date('invalid') -> null`.
+     - El helper privado `getBogotaHour` en `src/lib/orders/ordersCopilotAnalyticsTools.ts:22` permanece local sin cambios (sin colisión de exports).
+  2. **`src/lib/b2b/b2bDashboardTypes.ts`:**
+     - Actualizar `export type B2BConsumptionDocScope = 'remissioned' | 'invoiced';`.
+     - Añadir a `B2BConsumptionKpis` y `DEFAULT_B2B_CONSUMPTION_KPIS`: `excludedBulkCount: number` (default `0`) y `excludedBulkCop: number` (default `0`).
+  3. **`src/lib/b2b/b2bConsumptionAnalytics.ts`:**
+     - Exportar interfaz `BulkBillingOrderCheckInput`:
+       ```ts
+       export interface BulkBillingOrderCheckInput {
+           originSource?: string | null;
+           status?: string | null;
+           hasValidInvoice: boolean;
+           itemCount: number;
+           createdAt?: string | null;
+           effectiveDate: string;
+           hasExplicitDeliveryDate?: boolean;
+           logisticsData?: Record<string, any> | null;
+       }
+       ```
+     - Exportar `isConsolidatedBulkBillingOrder(input: BulkBillingOrderCheckInput): boolean`: retorna `true` si `Boolean(input.logisticsData?.is_bulk_billing_import)` (override opcional reservado para uso futuro; actualmente sin productor en `src/` ni `supabase/`) **O** si se cumplen simultáneamente las 6 condiciones:
+       1. `input.originSource === 'file_upload'`
+       2. `input.hasValidInvoice === true`
+       3. `input.status === 'pending_approval'`
+       4. `input.itemCount >= 40`
+       5. `input.hasExplicitDeliveryDate !== false`, `const effectiveDateTrimmed = (input.effectiveDate || '').trim();` cumple `/^\d{4}-\d{2}-\d{2}$/.test(effectiveDateTrimmed)`, y `createdDateBogota !== '' && createdDateBogota >= effectiveDateTrimmed` (`getBogotaDateString(input.createdAt)`)
+       6. `createdHourBogota !== null && createdHourBogota >= 12` (`getBogotaHour(input.createdAt)`)
+     - Conservar `isOutlier` en `B2BConsumptionHistoryPoint` / `b2bConsumptionAnalytics.ts:196` como campo legado retrocompatible (verificado por `tests/b2b/b2bConsumption688.test.ts:48-49`).
+  4. **`src/app/api/b2b/consumption/route.ts`:**
+     - `parseDocScope(raw)`: `'invoiced'` $\rightarrow$ `'invoiced'`; `'remissioned'`, `'effective'`, `null` u otro $\rightarrow$ `'remissioned'` (mantiene retrocompatibilidad con `ClientsModule.tsx:5614` que no envía `docScope` y con alias legacy `'effective'`).
+     - En el filtro de `candidateOrders`, asignar también `o.__hasExplicitDeliveryDate = DATE_ONLY_RE.test(rawDel)`.
+     - En el bucle por orden de `candidateOrders`, **antes** de mutar cualquier acumulador (`effectiveOrders`, `includedItems`, `totalKg`, `totalLinesCount`, `pricedAgreementLinesCount`, `netSavingsRaw`, `categoryMap`, `productMap`, `dailyBucketMap`, `branchMap`, `grossCop`, `creditNotesCop`, `netCop`):
+       - Resolver de forma pura: `orderItems = itemsByOrder.get(ord.id) || []`, `precomputedOrderTotal = ord.total !== null && ord.total !== undefined ? Number(ord.total) : orderItems.reduce((sum, it) => sum + Number(it.quantity || 0) * Number(it.unit_price || 0), 0)`, y `const { creditNoteTotal, netTotal } = computeOrderCreditNotesAndNet(precomputedOrderTotal, billingCreditNotes, orderReturns)`.
+       - Evaluar `isBulkBilling = isConsolidatedBulkBillingOrder({ originSource: ord.origin_source, status: ord.status, hasValidInvoice, itemCount: orderItems.length, createdAt: ord.created_at, effectiveDate: ord.__effectiveDate, hasExplicitDeliveryDate: ord.__hasExplicitDeliveryDate, logisticsData: ord.logistics_data })`.
+       - Si `docScope === 'remissioned'` y `isBulkBilling === true`: incrementar `excludedBulkCount += 1` y `excludedBulkCop += netTotal`, y ejecutar `continue` sin mutar ningún acumulador.
+       - Si `docScope === 'invoiced'`: filtrar estrictamente con `if (documentKind !== 'invoice') continue;` (alineado con `invoices/route.ts:319`, excluyendo `remission_zero` aun si tiene `invoice_number`; `excludedBulkCount = 0`, `excludedBulkCop = 0`).
+       - Reemplazar `route.ts:473` (`const isBulkImport = ord.origin_source === 'file_upload' && orderItems.length >= 40;`) por `isBulkBilling` al asignar `existingDay.hasBulkImport`.
+     - Actualizar `emptyResponse(isMultiBranchScope, excludedBulkCount = 0, excludedBulkCop = 0)` y la llamada en `route.ts:479` (`return emptyResponse(isMultiBranchScope, excludedBulkCount, excludedBulkCop);`) para retornar `kpis: { ...DEFAULT_B2B_CONSUMPTION_KPIS, excludedBulkCount, excludedBulkCop: Math.round(excludedBulkCop) }`.
+     - En la respuesta normal, retornar `excludedBulkCount` y `excludedBulkCop: Math.round(excludedBulkCop)` dentro de `kpis`.
+  5. **`src/hooks/useB2BDashboardData.ts` & `src/app/b2b/dashboard/page.tsx`:**
+     - En `useB2BDashboardData.ts`: cambiar estado inicial `consumptionDocScope` de `'effective'` a `'remissioned'` (`B2BConsumptionDocScope`).
+     - En `src/app/b2b/dashboard/page.tsx:567-575`: extender `onOpenInvoices` a `(from?: string | null, to?: string | null, docType?: 'all' | 'invoice') => void` actualizando `docType: docType || 'all'` dentro de `setInvoicesQuery`.
+  6. **`src/components/b2b/B2BConsumptionChart.tsx`:**
+     - Eliminar el estado `isolateOutliers`, `hasOutlierOrBulk`, `effectiveHistory`, el botón amarillo `"Aislar cargas masivas"`, la dependencia `isolateOutliers` en `useEffect` (`L192`) y el import `AlertCircle` (`L6`); calcular `chartModel` directamente sobre `consumptionHistory`. Conservar el punto ámbar + nota en tooltip si un bucket trae `hasBulkImport === true` (visible al cambiar a `Facturado (FV)`).
+  7. **`src/components/b2b/B2BConsumptionTab.tsx`:**
+     - Actualizar `onOpenInvoices?: (from?: string | null, to?: string | null, docType?: 'all' | 'invoice') => void;` y al llamarlo pasar `consumptionDocScope === 'invoiced' ? 'invoice' : 'all'`.
+     - Cambiar las 2 opciones del selector de alcance a:
+       - `'remissioned'` $\rightarrow$ `'Remisionado'` (`'Remissioned'`)
+       - `'invoiced'` $\rightarrow$ `'Facturado (FV)'` (`'Invoiced (FV)'`)
+     - Cuando `consumptionDocScope === 'remissioned' && consumptionKpis.excludedBulkCount > 0`, mostrar una nota discreta con enlace 1-clic `"Ver en Facturado (FV)"` (`setConsumptionDocScope('invoiced')`): `"Se excluyen N carga(s) masiva(s) de facturación ($X) para preservar la tendencia operativa real."`
+     - En estado vacío (`consumptionData.length === 0 && consumptionKpis.totalCop === 0`), si `consumptionDocScope === 'remissioned' && consumptionKpis.excludedBulkCount > 0`, ofrecer botón `"Ver Facturado (FV)"` para evitar pantalla vacía sin salida.
+     - En exportación Excel (`Resumen_Ejecutivo`), añadir filas `{ Métrica: 'Alcance', Valor: consumptionDocScope === 'invoiced' ? 'Facturado (FV)' : 'Remisionado' }`, `{ Métrica: 'Cargas Masivas Excluidas', Valor: consumptionKpis.excludedBulkCount }`, `{ Métrica: 'Monto Cargas Masivas Excluidas ($ COP)', Valor: consumptionKpis.excludedBulkCop }`.
+     - En el pie de la vista (`L1070-1071`), reflejar el alcance activo: en `'remissioned'` indicar cifras remisionadas excluyendo facturación masiva consolidada; en `'invoiced'` indicar cifras facturadas (`FV`).
+  8. **`src/components/ClientsModule.tsx` (`L5601`, `L5614`, `L7889-7894`):**
+     - Mantener `/api/b2b/consumption` en su alcance por defecto `'remissioned'` para limpiar el Pareto Admin de distorsiones de facturación masiva.
+     - Extender el tipo local de `paretoData.kpis` en `L5601` con `excludedBulkCount?: number; excludedBulkCop?: number;`.
+     - Renombrar la etiqueta `"Facturación Total"` (`L7889`) a `"Consumo Remisionado"`, y en el subtítulo (`L7894`) mostrar `· Excl. N fact. masiva(s)` cuando `(paretoData.kpis.excludedBulkCount || 0) > 0`.
+  9. **`tests/b2b/b2bConsumption688.test.ts`:**
+     - Agregar pruebas unitarias de `getBogotaHour` y `isConsolidatedBulkBillingOrder` con payloads explícitos:
+       - CESAP `#3219` (`originSource: 'file_upload', status: 'pending_approval', hasValidInvoice: true, itemCount: 88, createdAt: '2026-12-14T20:02:22.977Z', effectiveDate: '2026-12-14', hasExplicitDeliveryDate: true`) $\rightarrow$ `true`.
+       - Frontera horaria `11:59` COT (`createdAt: '2026-12-14T16:59:59Z'`) $\rightarrow$ `false` vs `12:00` COT (`createdAt: '2026-12-14T17:00:00Z'`) $\rightarrow$ `true`.
+       - Colsubsidio `#3270` (`originSource: 'file_upload', status: 'para_compra', hasValidInvoice: true, itemCount: 65, createdAt: '2026-12-14T23:01:00.000Z', effectiveDate: '2026-12-15'`) $\rightarrow$ `false`.
+       - Hotel Capital `#3742` (`originSource: 'file_upload', status: 'pending_approval', hasValidInvoice: true, itemCount: 74, createdAt: '2026-12-27T21:50:00.000Z', effectiveDate: '2026-12-28'`) $\rightarrow$ `false`.
+       - Hotel Tequendama `#1884` (`originSource: 'file_upload', status: 'pending_approval', hasValidInvoice: true, itemCount: 47, createdAt: '2026-11-18T16:15:00.000Z', effectiveDate: '2026-11-18'`) $\rightarrow$ `false`.
+       - CESNE `#3353` (`originSource: 'file_upload', status: 'pending_approval', hasValidInvoice: true, itemCount: 30, createdAt: '2026-12-16T21:10:00.000Z', effectiveDate: '2026-12-16'`) $\rightarrow$ `false`.
+       - `hasExplicitDeliveryDate: false` (orden sin `delivery_date` explícita) $\rightarrow$ `false`.
+       - `logisticsData: { is_bulk_billing_import: true }` $\rightarrow$ `true`.
+- **Criterios de Aceptación (`GC-1` a `GC-6`):**
+  - `GC-1` *(Precisión 4/4 y 0% Falsos Positivos)*: en CESAP excluye exactamente `#3219, #3229, #3242, #3247` (`4` cargas masivas = `$97.568.271`) en `Remisionado`, conservando las `62` remisiones operativas (`$117.618.967`), y no excluye pedidos Excel diarios cargados el día previo, en la mañana o con `< 40` ítems.
+  - `GC-2` *(Preservación de Remisiones ya Facturadas)*: en `Remisionado` conserva entregas operativas normales que ya recibieron `FV` posterior (ej. las `20` entregas de noviembre en CESAP).
+  - `GC-3` *(Conciliación Acotada en Facturado FV)*: al cambiar al modo `Facturado (FV)`, incluye las órdenes con `documentKind === 'invoice'` (excluyendo `remission_zero`, `gift`, `replacement`, `draft`, `cancelled` y fechas futuras `> todayBogota`), conciliando exactamente con `Mis Facturas` $\rightarrow$ `Facturas` sobre ese subconjunto comparable (`invoices/route.ts` no se modifica en este escenario), y el enlace `onOpenInvoices` abre `Mis Facturas` pre-filtrado con `docType: 'invoice'`.
+  - `GC-4` *(Limpieza Visual)*: desaparece el botón `"Aislar cargas masivas"` de `B2BConsumptionChart.tsx` y aparece la nota informativa con acceso 1-clic a `Facturado (FV)` cuando `excludedBulkCount > 0`.
+  - `GC-5` *(Consistencia Admin & Retrocompatibilidad)*: `ClientsModule.tsx` renombra `"Facturación Total"` a `"Consumo Remisionado"`, muestra `excludedBulkCount` cuando `> 0`, y las llamadas sin `docScope` mantienen shape compatible con `DEFAULT_B2B_CONSUMPTION_KPIS`.
+  - `GC-6` *(Compuertas & Invariantes)*: `America/Bogota` vía `@/lib/dateUtils`, `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard` (incluyendo `audit-bogota-dates.mjs --test` Dual-TZ con `getBogotaHour`) y `node scripts/run-unit-tests.mjs` en verde.

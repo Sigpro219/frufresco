@@ -102,7 +102,7 @@ export function useB2BDashboardData() {
     const [consumptionError, setConsumptionError] = useState<string | null>(null);
     const [consumptionKpis, setConsumptionKpis] = useState<B2BConsumptionKpis>(DEFAULT_B2B_CONSUMPTION_KPIS);
     const [consumptionTimeRange, setConsumptionTimeRange] = useState<B2BConsumptionTimeRange>('3months');
-    const [consumptionDocScope, setConsumptionDocScope] = useState<B2BConsumptionDocScope>('effective');
+    const [consumptionDocScope, setConsumptionDocScope] = useState<B2BConsumptionDocScope>('remissioned');
 
     const [agreements, setAgreements] = useState<any[]>([]);
     const [isLoadingAgreements, setIsLoadingAgreements] = useState(false);

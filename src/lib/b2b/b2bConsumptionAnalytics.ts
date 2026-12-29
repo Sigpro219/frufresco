@@ -1,5 +1,11 @@
 import { CATEGORY_MAP } from '@/lib/constants';
-import { addBogotaDays, diffBogotaDays, parseBogotaDate } from '@/lib/dateUtils';
+import {
+    addBogotaDays,
+    diffBogotaDays,
+    getBogotaDateString,
+    getBogotaHour,
+    parseBogotaDate,
+} from '@/lib/dateUtils';
 import type {
     B2BConsumptionGranularity,
     B2BConsumptionHistoryPoint,
@@ -323,4 +329,41 @@ export function buildMonotoneCubicSvgPath(
     }
 
     return path;
+}
+
+export interface BulkBillingOrderCheckInput {
+    originSource?: string | null;
+    status?: string | null;
+    hasValidInvoice: boolean;
+    itemCount: number;
+    createdAt?: string | null;
+    effectiveDate: string;
+    hasExplicitDeliveryDate?: boolean;
+    logisticsData?: Record<string, any> | null;
+}
+
+/**
+ * Identifies consolidated bulk billing Excel uploads (e.g. FACT_1..4) vs normal daily
+ * file_upload orders placed the day before or with fewer items.
+ */
+export function isConsolidatedBulkBillingOrder(input: BulkBillingOrderCheckInput): boolean {
+    if (Boolean(input.logisticsData?.is_bulk_billing_import)) {
+        return true;
+    }
+    if (input.originSource !== 'file_upload') return false;
+    if (input.hasValidInvoice !== true) return false;
+    if (input.status !== 'pending_approval') return false;
+    if (input.itemCount < 40) return false;
+    if (input.hasExplicitDeliveryDate === false) return false;
+
+    const effectiveDateTrimmed = (input.effectiveDate || '').trim();
+    if (!DATE_ONLY_RE.test(effectiveDateTrimmed)) return false;
+
+    const createdDateBogota = getBogotaDateString(input.createdAt);
+    if (!createdDateBogota || createdDateBogota < effectiveDateTrimmed) return false;
+
+    const createdHourBogota = getBogotaHour(input.createdAt);
+    if (createdHourBogota === null || createdHourBogota < 12) return false;
+
+    return true;
 }

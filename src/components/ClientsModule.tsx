@@ -7887,11 +7887,14 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                 {/* KPI Banner */}
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.8rem', marginBottom: '1.2rem' }}>
                                     <div style={{ backgroundColor: '#F8FAFC', padding: '0.9rem 1.1rem', borderRadius: '16px', border: '1px solid #E2E8F0' }}>
-                                        <span style={{ fontSize: '0.65rem', fontWeight: '800', color: '#64748B', display: 'block', textTransform: 'uppercase' }}>Facturación Total</span>
+                                        <span style={{ fontSize: '0.65rem', fontWeight: '800', color: '#64748B', display: 'block', textTransform: 'uppercase' }}>Consumo Remisionado</span>
                                         <div style={{ fontSize: '1.15rem', fontWeight: '900', color: '#0F172A', marginTop: '2px' }}>
                                             {formatMoney(paretoData.kpis.totalCop || 0)}
                                         </div>
-                                        <span style={{ fontSize: '0.65rem', color: '#64748B' }}>{paretoData.kpis.totalOrders || 0} órdenes despachadas</span>
+                                        <span style={{ fontSize: '0.65rem', color: '#64748B' }}>
+                                            {paretoData.kpis.totalOrders || 0} órdenes despachadas
+                                            {(paretoData.kpis.excludedBulkCount || 0) > 0 ? ` · Excl. ${paretoData.kpis.excludedBulkCount} fact. masiva(s)` : ''}
+                                        </span>
                                     </div>
 
                                     <div style={{ backgroundColor: '#F8FAFC', padding: '0.9rem 1.1rem', borderRadius: '16px', border: '1px solid #E2E8F0' }}>

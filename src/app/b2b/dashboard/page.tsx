@@ -564,9 +564,10 @@ export default function B2BDashboard() {
                         setQuickAddQuantities={cart.setQuickAddQuantities}
                         handleQuickAdd={cart.handleQuickAdd}
                         onSelectBranch={(branchId) => data.setSelectedBranchId(branchId)}
-                        onOpenInvoices={(from, to) => {
+                        onOpenInvoices={(from, to, docType) => {
                             data.setInvoicesQuery((prev) => ({
                                 ...prev,
+                                docType: docType || 'all',
                                 from: from || '',
                                 to: to || '',
                                 page: 1,
