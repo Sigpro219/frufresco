@@ -68,6 +68,7 @@ export interface OrderCancellationRecord {
     cancelled_by_name?: string | null;
     cancelled_at?: string | null;
     previous_status?: string | null;
+    source?: string | null;
 }
 
 export type OrderCancellationCheckResult =
@@ -233,6 +234,7 @@ export function extractOrderCancellationInfo(
         cancelled_by_name: typeof rec.cancelled_by_name === 'string' ? rec.cancelled_by_name : null,
         cancelled_at: typeof rec.cancelled_at === 'string' ? rec.cancelled_at : null,
         previous_status: typeof rec.previous_status === 'string' ? rec.previous_status : null,
+        source: typeof rec.source === 'string' && rec.source.trim() ? rec.source.trim() : null,
     };
 }
 

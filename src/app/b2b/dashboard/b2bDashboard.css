@@ -455,7 +455,7 @@
         display: none !important;
     }
      /* Force table scroll area to expand */
-    #printable-summary-modal > div:nth-child(2) {
+    #printable-summary-modal .b2b-summary-print-table-wrap {
         overflow: visible !important;
         border: none !important;
     }

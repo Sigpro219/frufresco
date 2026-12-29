@@ -19,9 +19,13 @@ import {
     ArrowDownAZ,
     Sparkles,
     BookmarkCheck,
+    Edit3,
+    RotateCcw,
 } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import { B2BOrderItem, formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
+import { buildB2BLineKey } from '@/lib/b2b/b2bSelfServiceEditGuard';
+import type { B2BEditingOrderState } from '@/hooks/useB2BCartAndSearch';
 import {
     buildHistoricalOrderSummaries,
     filterHistoricalOrdersByWeekday,
@@ -58,6 +62,11 @@ interface B2BOrderCartPanelProps {
     setSelectedCategory: (cat: string | null) => void;
     activeProfile: any;
     profile: any;
+    editingOrder?: B2BEditingOrderState | null;
+    hasUnsavedEditChanges?: boolean;
+    onDiscardEditing?: () => void;
+    onRestoreOriginalEditingItems?: () => void;
+    onCancelEditingOrder?: () => void;
 }
 
 export default function B2BOrderCartPanel({
@@ -89,6 +98,11 @@ export default function B2BOrderCartPanel({
     setSelectedCategory,
     activeProfile,
     profile,
+    editingOrder = null,
+    hasUnsavedEditChanges = false,
+    onDiscardEditing,
+    onRestoreOriginalEditingItems,
+    onCancelEditingOrder,
 }: B2BOrderCartPanelProps) {
     const isEn = locale === 'en';
     const [isRepeatDropdownOpen, setIsRepeatDropdownOpen] = useState(false);
@@ -146,13 +160,33 @@ export default function B2BOrderCartPanel({
         };
     }, [isRepeatDropdownOpen]);
 
+    const isEditingMode = Boolean(editingOrder);
+    const originalQtyByLineKey = useMemo(() => {
+        const map = new Map<string, { quantity: number; unit: string }>();
+        if (!editingOrder) return map;
+        for (const orig of editingOrder.originalItems) {
+            const lk = buildB2BLineKey(orig.product_id, orig.variant_label);
+            const prev = map.get(lk);
+            map.set(lk, {
+                quantity: (prev?.quantity || 0) + Number(orig.quantity || 0),
+                unit: orig.unit || 'Kg',
+            });
+        }
+        return map;
+    }, [editingOrder]);
+
     const activeItemsCount = orderItems.filter((i) => i.quantity > 0).length;
     const totalSubtotal = orderItems.reduce(
         (acc, i) => acc + Number(i.quantity || 0) * Number(i.unit_price ?? agreementPricesMap[i.product_id] ?? 0),
         0
     );
-    const isSubmitDisabled = !canOrder || isUnpricedNoAgreement || submitting || activeItemsCount === 0;
-    const showUtilityBar = orderSummaries.length > 0 || orderItems.length > 1;
+    const isSubmitDisabled =
+        !canOrder ||
+        isUnpricedNoAgreement ||
+        submitting ||
+        activeItemsCount === 0 ||
+        (isEditingMode && (!hasUnsavedEditChanges || storeStatus === 'closed'));
+    const showUtilityBar = (!isEditingMode && orderSummaries.length > 0) || orderItems.length > 1;
     const selectedDateLabel = selectedOrderSummary
         ? [selectedOrderSummary.weekdayShort, selectedOrderSummary.dateShort].filter(Boolean).join(' ')
         : '';
@@ -166,13 +200,17 @@ export default function B2BOrderCartPanel({
               : `Repetir pedido anterior (${orderSummaries.length})`;
 
     return (
-        <div className="b2b-cart-sidebar">
-            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, boxShadow: THEME.shadow.md, border: `1px solid ${THEME.colors.border}`, overflow: 'visible' }}>
-                <div className="b2b-sticky-cart-header" style={{ position: 'relative', zIndex: 30, backgroundColor: '#F8FAFC', padding: '0.55rem 1rem', borderBottom: `1px solid ${THEME.colors.border}`, borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`, flexShrink: 0 }}>
+        <div id="b2b-cart-sidebar" className="b2b-cart-sidebar">
+            <div style={{ backgroundColor: THEME.colors.surface, borderRadius: THEME.radius.lg, boxShadow: THEME.shadow.md, border: isEditingMode ? '2px solid #F59E0B' : `1px solid ${THEME.colors.border}`, overflow: 'visible' }}>
+                <div className="b2b-sticky-cart-header" style={{ position: 'relative', zIndex: 30, backgroundColor: isEditingMode ? '#FFFBEB' : '#F8FAFC', padding: '0.55rem 1rem', borderBottom: `1px solid ${isEditingMode ? '#FDE68A' : THEME.colors.border}`, borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`, flexShrink: 0 }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
                         <h3 style={{ fontFamily: THEME.typography.fontFamilyMain, fontSize: '0.98rem', fontWeight: '800', margin: 0, display: 'flex', alignItems: 'center', gap: '6px', color: THEME.colors.textMain }}>
-                            <ShoppingCart size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} />
-                            <span>{t.b2b.dashboard.cardTitle}</span>
+                            {isEditingMode ? (
+                                <Edit3 size={17} strokeWidth={2.2} style={{ color: '#D97706' }} />
+                            ) : (
+                                <ShoppingCart size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} />
+                            )}
+                            <span>{isEditingMode ? `Editando #${editingOrder?.friendlyId}` : t.b2b.dashboard.cardTitle}</span>
                             {activeItemsCount > 0 && (
                                 <span
                                     style={{
@@ -224,7 +262,7 @@ export default function B2BOrderCartPanel({
 
                     {showUtilityBar && (
                         <div style={{ marginTop: '0.45rem', paddingTop: '0.45rem', borderTop: '1px solid #E2E8F0', display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '0.4rem' }}>
-                            {orderSummaries.length > 0 && (
+                            {!isEditingMode && orderSummaries.length > 0 && (
                                 <div ref={repeatDropdownRef} style={{ flex: '1 1 160px', minWidth: 0 }}>
                                     <button
                                         type="button"
@@ -469,10 +507,15 @@ export default function B2BOrderCartPanel({
                                 const pastPurchases = historicalOrders
                                     .flatMap((o) => o.order_items || o.items || [])
                                     .filter((i: any) => (i.product_id && i.product_id === item.product_id) || (i.product_name && i.product_name === item.product_name));
-                                const isNewItem = pastPurchases.length === 0;
+                                const isNewItem = !isEditingMode && pastPurchases.length === 0;
                                 const totalQtyBought = pastPurchases.reduce((acc: number, curr: any) => acc + Number(curr.quantity || 0), 0);
                                 const avgQtyBought = pastPurchases.length > 0 ? totalQtyBought / pastPurchases.length : 0;
-                                const isUnusualQty = pastPurchases.length > 0 && item.quantity > avgQtyBought * 3.0;
+                                const isUnusualQty = !isEditingMode && pastPurchases.length > 0 && item.quantity > avgQtyBought * 3.0;
+                                const origEntry = isEditingMode
+                                    ? originalQtyByLineKey.get(buildB2BLineKey(item.product_id, item.variant_label))
+                                    : undefined;
+                                const isNewInEdit = isEditingMode && !origEntry;
+                                const isModifiedInEdit = isEditingMode && origEntry && Math.abs(origEntry.quantity - item.quantity) > 0.0001;
 
                                 return (
                                     <div key={item.id} className="cart-item-row" style={{ display: 'flex', gap: '0.6rem', padding: '0.5rem 1rem', borderBottom: '1px solid #F1F5F9', alignItems: 'center' }}>
@@ -500,6 +543,16 @@ export default function B2BOrderCartPanel({
                                                 <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontWeight: '600', fontVariantNumeric: 'tabular-nums' }}>
                                                     ${formatB2BPrice(uPrice)} / {item.unit}
                                                 </span>
+                                                {isNewInEdit && (
+                                                    <span style={{ fontSize: '0.6rem', fontWeight: '800', color: '#065F46', backgroundColor: '#D1FAE5', padding: '1px 5px', borderRadius: '4px', border: '1px solid #A7F3D0' }}>
+                                                        Nuevo en edición
+                                                    </span>
+                                                )}
+                                                {isModifiedInEdit && origEntry && (
+                                                    <span style={{ fontSize: '0.6rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '1px 5px', borderRadius: '4px', border: '1px solid #FDE68A' }}>
+                                                        Antes: {origEntry.quantity} {origEntry.unit}
+                                                    </span>
+                                                )}
                                                 {isNewItem && (
                                                     <span style={{ fontSize: '0.6rem', fontWeight: '800', color: '#6D28D9', backgroundColor: '#F3E8FF', padding: '1px 5px', borderRadius: '4px', border: '1px solid #DDD6FE', display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
                                                         <Sparkles size={10} strokeWidth={2} /> Nuevo
@@ -609,14 +662,26 @@ export default function B2BOrderCartPanel({
                                     <span>{cartNotice}</span>
                                 </div>
                             )}
+                            {isEditingMode && storeStatus === 'closed' && (
+                                <div style={{ padding: '0.55rem 0.75rem', borderRadius: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FCA5A5', color: '#991B1B', fontSize: '0.78rem', fontWeight: '700', marginBottom: '0.65rem', textAlign: 'left' }}>
+                                    La planta está en receso operativo y no permite guardar modificaciones en este momento.
+                                </div>
+                            )}
                             <button
                                 onClick={handleSubmit}
                                 disabled={isSubmitDisabled}
                                 className="btn-premium"
-                                style={{ width: '100%', fontSize: '0.9rem', padding: '0.6rem 1rem', backgroundColor: isSubmitDisabled ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)', color: 'white', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', border: storeStatus === 'closed' ? '1px solid #F59E0B' : 'none', borderRadius: '10px', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '900', boxShadow: '0 4px 12px rgba(26, 77, 46, 0.16)' }}
+                                style={{ width: '100%', fontSize: '0.9rem', padding: '0.6rem 1rem', backgroundColor: isSubmitDisabled ? '#cbd5e1' : isEditingMode ? '#D97706' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)', color: 'white', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', border: !isEditingMode && storeStatus === 'closed' ? '1px solid #F59E0B' : 'none', borderRadius: '10px', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '900', boxShadow: '0 4px 12px rgba(26, 77, 46, 0.16)' }}
                             >
                                 {submitting ? (
                                     t.b2b.dashboard.submitting
+                                ) : isEditingMode ? (
+                                    <>
+                                        <Edit3 size={17} strokeWidth={2.5} />
+                                        {hasUnsavedEditChanges
+                                            ? `Revisar y guardar cambios (#${editingOrder?.friendlyId})`
+                                            : `Sin cambios por guardar (#${editingOrder?.friendlyId})`}
+                                    </>
                                 ) : storeStatus === 'closed' ? (
                                     b2bCartSavedNotice ? (
                                         <>
@@ -633,6 +698,47 @@ export default function B2BOrderCartPanel({
                                     </>
                                 )}
                             </button>
+                            {isEditingMode && onDiscardEditing && (
+                                <button
+                                    type="button"
+                                    onClick={onDiscardEditing}
+                                    style={{ marginTop: '0.45rem', width: '100%', padding: '0.45rem', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#475569', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
+                                >
+                                    Descartar edición y volver a mi borrador
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                ) : isEditingMode ? (
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: '1.8rem 1.3rem', textAlign: 'center', borderRadius: `0 0 ${THEME.radius.lg} ${THEME.radius.lg}` }}>
+                        <div style={{ backgroundColor: '#FEF3C7', width: '56px', height: '56px', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
+                            <AlertTriangle size={26} color="#D97706" />
+                        </div>
+                        <h4 style={{ margin: '0 0 0.4rem', fontSize: '0.96rem', fontWeight: 800, color: '#0F172A' }}>
+                            Tu pedido #{editingOrder?.friendlyId} quedó sin productos
+                        </h4>
+                        <p style={{ fontSize: '0.82rem', color: '#475569', margin: '0 0 1.1rem', lineHeight: 1.45 }}>
+                            Agrega al menos un producto desde el catálogo, restaura los insumos originales o cancela el pedido por completo.
+                        </p>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                            {onRestoreOriginalEditingItems && (
+                                <button
+                                    type="button"
+                                    onClick={onRestoreOriginalEditingItems}
+                                    style={{ padding: '0.55rem 1rem', borderRadius: '10px', border: '1px solid #0D7A57', backgroundColor: '#ECFDF5', color: '#065F46', fontSize: '0.82rem', fontWeight: 800, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                                >
+                                    <RotateCcw size={15} /> Restaurar productos originales
+                                </button>
+                            )}
+                            {onCancelEditingOrder && (
+                                <button
+                                    type="button"
+                                    onClick={onCancelEditingOrder}
+                                    style={{ padding: '0.55rem 1rem', borderRadius: '10px', border: '1px solid #FCA5A5', backgroundColor: '#FEF2F2', color: '#991B1B', fontSize: '0.82rem', fontWeight: 800, cursor: 'pointer' }}
+                                >
+                                    Cancelar pedido completo
+                                </button>
+                            )}
                         </div>
                     </div>
                 ) : (

@@ -32,10 +32,13 @@ export async function GET(request: Request) {
                     unit_price,
                     unit,
                     nickname,
+                    variant_label,
+                    selected_options,
                     products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url)
                 )
             `)
             .in('profile_id', access.targetProfileIds)
+            .neq('status', 'cancelled')
             .order('created_at', { ascending: false })
             .limit(20);
 

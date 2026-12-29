@@ -8,6 +8,7 @@ export interface B2BOrderItem {
     unit: string;
     unit_price?: number;
     variant_label?: string;
+    selected_options?: Record<string, string> | null;
     added_at?: number;
 }
 

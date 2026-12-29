@@ -2,6 +2,17 @@ import { NextResponse } from 'next/server';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { getLaunchCutoffSettingKey } from '@/lib/orders/dispatchSnapshot';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
+import {
+    evaluateB2BSelfServiceEditability,
+    isOperationalLaunchCutoffActive,
+    parseB2BCutoffHour,
+} from '@/lib/b2b/b2bSelfServiceEditGuard';
+import {
+    calculateStandardMinDeliveryDate,
+    parseStoreVacationConfig,
+} from '@/lib/colombianHolidays';
 import { classifyB2BDocumentKind, computeOrderCreditNotesAndNet } from '@/lib/b2b/b2bInvoiceStatus';
 
 export const dynamic = 'force-dynamic';
@@ -51,7 +62,10 @@ export async function GET(
                 subtotal,
                 tax,
                 total,
+                total_weight_kg,
                 invoice_id,
+                billing_cut_id,
+                assigned_route_id,
                 admin_notes,
                 logistics_data,
                 document_url,
@@ -76,7 +90,14 @@ export async function GET(
             );
         }
 
-        const [itemsRes, billingByOrderRes, billingByIdRes, returnsRes, pqrsRes] = await Promise.all([
+        const effectiveDate =
+            order.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(String(order.delivery_date).trim())
+                ? String(order.delivery_date).trim()
+                : getBogotaDateString(order.created_at);
+        const todayBogota = getBogotaDateString();
+        const launchCutoffKey = getLaunchCutoffSettingKey(effectiveDate);
+
+        const [itemsRes, billingByOrderRes, billingByIdRes, returnsRes, pqrsRes, settingsRes, splitRes] = await Promise.all([
             access.supabaseAdmin
                 .from('order_items')
                 .select(`
@@ -112,6 +133,23 @@ export async function GET(
                 .select('id, status, category, subject, created_at, resolved_at, resolution_notes')
                 .eq('order_id', id)
                 .order('created_at', { ascending: false }),
+            access.supabaseAdmin
+                .from('app_settings')
+                .select('key, value')
+                .in('key', [
+                    'enable_cutoff_rules',
+                    'cutoff_hour_public',
+                    'allow_sunday_deliveries',
+                    'allow_holiday_deliveries',
+                    'store_vacation_config',
+                    launchCutoffKey,
+                ]),
+            access.supabaseAdmin
+                .from('orders')
+                .select('id, logistics_data')
+                .in('profile_id', access.targetProfileIds)
+                .neq('status', 'cancelled')
+                .eq('logistics_data->>is_off_agreement_split', 'true'),
         ]);
 
         if (itemsRes.error) {
@@ -149,15 +187,61 @@ export async function GET(
             invoiceNumber
         );
 
-        const effectiveDate =
-            order.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(String(order.delivery_date).trim())
-                ? String(order.delivery_date).trim()
-                : getBogotaDateString(order.created_at);
-
         const mergedInvoices = [...orderInvoices];
         if (linkedInvoice && !mergedInvoices.some((b: any) => b.id === linkedInvoice.id)) {
             mergedInvoices.push(linkedInvoice);
         }
+
+        const settingsMap: Record<string, string> = {};
+        (settingsRes.data || []).forEach((r: any) => {
+            settingsMap[r.key] = r.value;
+        });
+        const cutoffEnabled = settingsMap.enable_cutoff_rules !== 'false';
+        const cutoffHour = parseB2BCutoffHour(settingsMap.cutoff_hour_public);
+        const allowSundays = settingsMap.allow_sunday_deliveries === 'true';
+        const allowHolidays = settingsMap.allow_holiday_deliveries === 'true';
+        const vacationConfig = parseStoreVacationConfig(settingsMap.store_vacation_config);
+        const minDeliveryDate = calculateStandardMinDeliveryDate(
+            cutoffEnabled,
+            cutoffHour,
+            allowSundays,
+            allowHolidays,
+            vacationConfig
+        );
+        const hasOperationalLaunchCutoff = isOperationalLaunchCutoffActive(settingsMap[launchCutoffKey]);
+        const hasLinkedSplitOrder = (splitRes.data || []).some(
+            (cand: any) => cand.id !== order.id && getSplitParentOrderId(cand.logistics_data) === order.id
+        );
+
+        const selfServiceEdit = evaluateB2BSelfServiceEditability(
+            {
+                id: order.id,
+                sequence_id: order.sequence_id != null ? Number(order.sequence_id) : null,
+                status: order.status,
+                origin_source: order.origin_source,
+                delivery_date: order.delivery_date || null,
+                created_at: order.created_at,
+                invoice_id: order.invoice_id || primaryOrderFv?.id || null,
+                billing_cut_id: order.billing_cut_id || null,
+                assigned_route_id: order.assigned_route_id || null,
+                payment_method: order.payment_method || null,
+                payment_status: order.payment_status || null,
+                logistics_data: order.logistics_data || null,
+            },
+            {
+                canOrder: access.canOrder,
+                isStaffInspector: access.isStaffInspector,
+                todayBogota,
+                minDeliveryDate,
+                cutoffEnabled,
+                cutoffHour,
+                allowSundays,
+                allowHolidays,
+                vacationConfig,
+                hasOperationalLaunchCutoff,
+                hasLinkedSplitOrder,
+            }
+        );
 
         return NextResponse.json({
             invoice: {
@@ -183,6 +267,7 @@ export async function GET(
                     const st = String(p.status || '').toLowerCase();
                     return st === 'pending' || st === 'in_progress';
                 }).length,
+                self_service_edit: selfServiceEdit,
             },
         });
     } catch (err: any) {

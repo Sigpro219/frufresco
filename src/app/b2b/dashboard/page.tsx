@@ -13,9 +13,13 @@ import {
     Columns,
     AlertTriangle,
     Building2,
+    Edit3,
+    ArrowDown,
 } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import { CATEGORY_MAP } from '@/lib/constants';
+import { formatBogotaDate } from '@/lib/dateUtils';
+import type { B2BInvoiceListRow } from '@/lib/b2b/b2bInvoiceStatus';
 import { translations, Locale } from '@/lib/translations';
 import { useB2BDashboardData } from '@/hooks/useB2BDashboardData';
 import { useB2BCartAndSearch } from '@/hooks/useB2BCartAndSearch';
@@ -28,7 +32,8 @@ const B2BCratesTab = dynamic(() => import('@/components/b2b/B2BCratesTab'), { ss
 import B2BProductModal from '@/components/b2b/B2BProductModal';
 import B2BOrderSummaryModal from '@/components/b2b/B2BOrderSummaryModal';
 import B2BAuxModals from '@/components/b2b/B2BAuxModals';
-import { SplitOrderSpecialCloseModal } from '@/components/orders/SplitOrderSpecialCloseModal';
+import B2BOrderConfirmationModal from '@/components/b2b/B2BOrderConfirmationModal';
+import B2BOrderCancelModal from '@/components/b2b/B2BOrderCancelModal';
 import './b2bDashboard.css';
 
 export default function B2BDashboard() {
@@ -45,6 +50,8 @@ export default function B2BDashboard() {
     const [isReportNoveltyOpen, setIsReportNoveltyOpen] = useState<boolean>(false);
     const [isHelpModalOpen, setIsHelpModalOpen] = useState<boolean>(false);
     const [b2bSubbarEl, setB2bSubbarEl] = useState<HTMLDivElement | null>(null);
+    const [cancelOrderTarget, setCancelOrderTarget] = useState<B2BInvoiceListRow | null>(null);
+    const [pendingExitAction, setPendingExitAction] = useState<(() => void) | null>(null);
 
     useEffect(() => {
         if (!b2bSubbarEl) {
@@ -72,6 +79,7 @@ export default function B2BDashboard() {
         t,
         userId: data.user?.id,
         activeProfile: data.activeProfile,
+        selectedBranchId: data.selectedBranchId,
         canOrder: data.canOrder,
         isUnpricedNoAgreement: data.isUnpricedNoAgreement,
         agreementPricesMap: data.agreementPricesMap,
@@ -85,8 +93,38 @@ export default function B2BDashboard() {
         allowHolidays: data.allowHolidays,
         getAuthHeaders: data.getAuthHeaders,
         setActiveTab: data.setActiveTab,
+        invalidateInvoicesCache: data.invalidateInvoicesCache,
+        refreshHistoricalOrders: data.refreshHistoricalOrders,
         scarcityLockedMap: data.scarcityLockedMap,
     });
+
+    const guardUnsavedEditTransition = (action: () => void) => {
+        if (cart.editingOrder && cart.hasUnsavedEditChanges) {
+            setPendingExitAction(() => action);
+            return;
+        }
+        if (cart.editingOrder) {
+            cart.discardEditingOrder();
+        }
+        action();
+    };
+
+    const handleStartEditOrderById = async (orderId: string) => {
+        const detail = await data.fetchInvoiceDetail(orderId, { forceRefresh: true });
+        if (!detail) {
+            (window as any).showToast?.('No fue posible cargar el pedido para editar.', 'error');
+            return;
+        }
+        if (!detail.self_service_edit?.canEdit) {
+            (window as any).showToast?.(
+                detail.self_service_edit?.lockReasonMessage || 'Este pedido ya no admite cambios en línea.',
+                'warning'
+            );
+            data.invalidateInvoicesCache();
+            return;
+        }
+        cart.startEditingOrder(detail);
+    };
 
     if (data.authLoading || data.loading) {
         return (
@@ -195,8 +233,11 @@ export default function B2BDashboard() {
                                     <select
                                         value={data.simulatedClientId}
                                         onChange={(e) => {
-                                            data.setSimulatedClientId(e.target.value);
-                                            data.setSelectedBranchId('');
+                                            const val = e.target.value;
+                                            guardUnsavedEditTransition(() => {
+                                                data.setSimulatedClientId(val);
+                                                data.setSelectedBranchId('');
+                                            });
                                         }}
                                         style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
                                     >
@@ -209,7 +250,10 @@ export default function B2BDashboard() {
                                 ) : data.activeMembership?.scope === 'parent_and_branches' ? (
                                     <select
                                         value={data.selectedBranchId}
-                                        onChange={(e) => data.setSelectedBranchId(e.target.value)}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            guardUnsavedEditTransition(() => data.setSelectedBranchId(val));
+                                        }}
                                         style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
                                     >
                                         <option value="">Matriz Consolidada (Todas las Sedes)</option>
@@ -222,7 +266,10 @@ export default function B2BDashboard() {
                                 ) : (
                                     <select
                                         value={data.simulatedClientId}
-                                        onChange={(e) => data.setSimulatedClientId(e.target.value)}
+                                        onChange={(e) => {
+                                            const val = e.target.value;
+                                            guardUnsavedEditTransition(() => data.setSimulatedClientId(val));
+                                        }}
                                         style={{ fontSize: '0.75rem', fontWeight: 700, color: '#1E293B', backgroundColor: 'white', border: '1px solid #93C5FD', borderRadius: '6px', padding: '2px 6px', cursor: 'pointer', outline: 'none', maxWidth: '240px' }}
                                     >
                                         {data.b2bMemberships.map((m: any) => (
@@ -257,7 +304,7 @@ export default function B2BDashboard() {
                             ].map((tab) => (
                                 <button
                                     key={tab.key}
-                                    onClick={() => data.setActiveTab(tab.key as any)}
+                                    onClick={() => guardUnsavedEditTransition(() => data.setActiveTab(tab.key as any))}
                                     style={{
                                         display: 'flex',
                                         alignItems: 'center',
@@ -390,6 +437,83 @@ export default function B2BDashboard() {
 
                 {data.activeTab === 'order' && (
                     <>
+                        {cart.editingOrder && (
+                            <div
+                                style={{
+                                    marginBottom: '0.85rem',
+                                    padding: '0.75rem 1rem',
+                                    borderRadius: THEME.radius.md,
+                                    backgroundColor: '#FFFBEB',
+                                    border: '1.5px solid #F59E0B',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'space-between',
+                                    flexWrap: 'wrap',
+                                    gap: '0.65rem',
+                                }}
+                            >
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                                    <Edit3 size={18} style={{ color: '#D97706', flexShrink: 0 }} />
+                                    <div style={{ fontSize: '0.84rem', color: '#78350F', lineHeight: 1.35 }}>
+                                        <strong style={{ fontWeight: 900, color: '#92400E' }}>
+                                            Editando pedido #{cart.editingOrder.friendlyId}
+                                        </strong>{' '}
+                                        <span>
+                                            · Entrega:{' '}
+                                            {formatBogotaDate(
+                                                data.deliveryDate,
+                                                { weekday: 'short', day: 'numeric', month: 'short' },
+                                                data.deliveryDate
+                                            )}
+                                        </span>
+                                        {cart.editingOrder.deadlineLabel && (
+                                            <span style={{ marginLeft: '6px', fontSize: '0.76rem', fontWeight: 700, color: '#B45309' }}>
+                                                (ventana abierta {cart.editingOrder.deadlineLabel})
+                                            </span>
+                                        )}
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            document.getElementById('b2b-cart-sidebar')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                        }}
+                                        style={{
+                                            padding: '0.4rem 0.75rem',
+                                            borderRadius: '8px',
+                                            border: '1px solid #F59E0B',
+                                            backgroundColor: '#FEF3C7',
+                                            color: '#92400E',
+                                            fontSize: '0.76rem',
+                                            fontWeight: 800,
+                                            cursor: 'pointer',
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '4px',
+                                        }}
+                                    >
+                                        <ArrowDown size={13} /> Ver canasta ({cart.orderItems.filter((i) => i.quantity > 0).length})
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => guardUnsavedEditTransition(() => {})}
+                                        style={{
+                                            padding: '0.4rem 0.8rem',
+                                            borderRadius: '8px',
+                                            border: '1px solid #CBD5E1',
+                                            backgroundColor: '#FFFFFF',
+                                            color: '#334155',
+                                            fontSize: '0.76rem',
+                                            fontWeight: 800,
+                                            cursor: 'pointer',
+                                        }}
+                                    >
+                                        Descartar edición
+                                    </button>
+                                </div>
+                            </div>
+                        )}
                         {data.isUnpricedNoAgreement && (
                             <div
                                 style={{
@@ -469,7 +593,9 @@ export default function B2BDashboard() {
                                 historicalOrders={data.historicalOrders}
                                 selectedHistoricalOrderId={data.selectedHistoricalOrderId}
                                 setSelectedHistoricalOrderId={data.setSelectedHistoricalOrderId}
-                                applyHistoricalOrderToCart={cart.applyHistoricalOrderToCart}
+                                applyHistoricalOrderToCart={(ord) =>
+                                    guardUnsavedEditTransition(() => cart.applyHistoricalOrderToCart(ord))
+                                }
                                 agreementPricesMap={data.agreementPricesMap}
                                 itemInputs={cart.itemInputs}
                                 setItemInputs={cart.setItemInputs}
@@ -488,6 +614,23 @@ export default function B2BDashboard() {
                                 setSelectedCategory={cart.setSelectedCategory}
                                 activeProfile={data.activeProfile}
                                 profile={data.profile}
+                                editingOrder={cart.editingOrder}
+                                hasUnsavedEditChanges={cart.hasUnsavedEditChanges}
+                                onDiscardEditing={() => guardUnsavedEditTransition(() => {})}
+                                onRestoreOriginalEditingItems={cart.restoreOriginalEditingItems}
+                                onCancelEditingOrder={() => {
+                                    if (!cart.editingOrder) return;
+                                    const invMatch =
+                                        data.invoices.find((r) => r.id === cart.editingOrder?.id) ||
+                                        ({
+                                            id: cart.editingOrder.id,
+                                            friendly_id: cart.editingOrder.friendlyId,
+                                            effective_date: cart.editingOrder.originalDeliveryDate,
+                                            net_total: cart.editingOrder.originalTotal,
+                                            items_count: cart.editingOrder.originalItems.length,
+                                        } as B2BInvoiceListRow);
+                                    setCancelOrderTarget(invMatch);
+                                }}
                             />
                         </div>
                     </>
@@ -532,10 +675,14 @@ export default function B2BDashboard() {
                         onReorder={async (inv) => {
                             const detail = await data.fetchInvoiceDetail(inv.id);
                             if (detail) {
-                                cart.applyHistoricalOrderToCart(detail);
-                                data.setActiveTab('order');
+                                guardUnsavedEditTransition(() => {
+                                    cart.applyHistoricalOrderToCart(detail);
+                                    data.setActiveTab('order');
+                                });
                             }
                         }}
+                        onEditOrder={(inv) => void handleStartEditOrderById(inv.id)}
+                        onCancelOrder={(inv) => setCancelOrderTarget(inv)}
                         setActiveTab={data.setActiveTab}
                     />
                 )}
@@ -663,6 +810,9 @@ export default function B2BDashboard() {
                 setSubmitError={cart.setSubmitError}
                 submitting={cart.submitting}
                 handleFinalSubmit={cart.handleFinalSubmit}
+                editingOrder={cart.editingOrder}
+                editDiff={cart.editDiff}
+                editLockConflict={cart.editLockConflict}
             />
 
             <B2BAuxModals
@@ -704,11 +854,128 @@ export default function B2BDashboard() {
                 isSubmittingPickup={data.isSubmittingPickup}
                 onSubmitCratePickup={data.onSubmitCratePickup}
             />
-            <SplitOrderSpecialCloseModal
-                data={cart.splitSpecialClose}
-                confirmLabel="Entendido"
-                onConfirm={cart.confirmSplitSpecialClose}
+            <B2BOrderConfirmationModal
+                data={cart.orderConfirmationData}
+                locale={locale}
+                onClose={() => cart.setOrderConfirmationData(null)}
+                onViewReceipt={async (orderId) => {
+                    const detail = await data.fetchInvoiceDetail(orderId, { forceRefresh: true });
+                    if (!detail) return false;
+                    setSelectedInvoiceOrder(detail);
+                    setIsInvoiceModalOpen(true);
+                    return true;
+                }}
+                onGoToInvoices={() => {
+                    cart.setOrderConfirmationData(null);
+                    data.invalidateInvoicesCache();
+                    data.setActiveTab('invoices');
+                }}
+                onNewOrder={() => {
+                    cart.setOrderConfirmationData(null);
+                    data.setActiveTab('order');
+                }}
             />
+
+            <B2BOrderCancelModal
+                order={cancelOrderTarget}
+                clientId={data.activeProfile?.id || data.user?.id || ''}
+                branchId={data.selectedBranchId}
+                getAuthHeaders={data.getAuthHeaders}
+                onClose={() => setCancelOrderTarget(null)}
+                onSwitchToEdit={(inv) => handleStartEditOrderById(inv.id)}
+                onCancelledSuccess={(friendlyId) => {
+                    if (cart.editingOrder?.id === cancelOrderTarget?.id) {
+                        cart.discardEditingOrder();
+                    }
+                    setCancelOrderTarget(null);
+                    data.invalidateInvoicesCache();
+                    void data.refreshHistoricalOrders();
+                    (window as any).showToast?.(
+                        `Pedido #${friendlyId} cancelado correctamente.`,
+                        'success'
+                    );
+                }}
+            />
+
+            {pendingExitAction && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    onClick={() => setPendingExitAction(null)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                        backdropFilter: 'blur(4px)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 2300,
+                        padding: '1rem',
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: '18px',
+                            maxWidth: '430px',
+                            width: '100%',
+                            padding: '1.35rem',
+                            border: '1px solid #FDE68A',
+                            boxShadow: '0 20px 40px rgba(15, 23, 42, 0.25)',
+                        }}
+                    >
+                        <h3 style={{ margin: '0 0 0.45rem', fontSize: '1.05rem', fontWeight: 900, color: '#0F172A' }}>
+                            Tienes cambios sin guardar en #{cart.editingOrder?.friendlyId}
+                        </h3>
+                        <p style={{ margin: '0 0 1.1rem', fontSize: '0.84rem', color: '#475569', lineHeight: 1.5 }}>
+                            Si sales ahora del modo edición, descartaremos estos ajustes y el pedido conservará su versión anterior.
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                            <button
+                                type="button"
+                                onClick={() => setPendingExitAction(null)}
+                                style={{
+                                    flex: 1,
+                                    minHeight: '42px',
+                                    borderRadius: '10px',
+                                    border: '1px solid #0D7A57',
+                                    backgroundColor: '#0D7A57',
+                                    color: '#FFFFFF',
+                                    fontWeight: 800,
+                                    fontSize: '0.83rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Seguir editando
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const nextFn = pendingExitAction;
+                                    setPendingExitAction(null);
+                                    cart.discardEditingOrder();
+                                    nextFn();
+                                }}
+                                style={{
+                                    flex: 1,
+                                    minHeight: '42px',
+                                    borderRadius: '10px',
+                                    border: '1px solid #FCA5A5',
+                                    backgroundColor: '#FEF2F2',
+                                    color: '#991B1B',
+                                    fontWeight: 800,
+                                    fontSize: '0.83rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Descartar cambios
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </main>
     );
 }

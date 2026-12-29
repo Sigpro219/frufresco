@@ -7,18 +7,39 @@ import {
     isValidDeliveryDate,
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
-import { triggerStagingSpaceRebalance } from '@/lib/stagingSpaceAllocator';
 import { Locale } from '@/lib/translations';
 import { B2BOrderItem } from '@/lib/b2b/b2bDashboardTypes';
+import { isDiscreteUnitName } from '@/lib/orders/unitConversionEngine';
+import {
+    buildB2BLineKey,
+    computeB2BOrderEditDiff,
+    type B2BOrderEditDiffSummary,
+} from '@/lib/b2b/b2bSelfServiceEditGuard';
+import type { B2BOrderConfirmationData } from '@/components/b2b/B2BOrderConfirmationModal';
 import { B2BTab } from './useB2BDashboardData';
 import { useB2BCatalogSearch } from './useB2BCatalogSearch';
-import type { SplitSpecialCloseData } from '@/components/orders/SplitOrderSpecialCloseModal';
+
+export interface B2BEditingOrderState {
+    id: string;
+    friendlyId: string;
+    originalDeliveryDate: string;
+    originalItems: B2BOrderItem[];
+    originalTotal: number;
+    deadlineLabel: string | null;
+}
+
+export interface B2BEditLockConflict {
+    friendlyId: string;
+    message: string;
+    deliveryDate: string;
+}
 
 interface UseB2BCartAndSearchParams {
     locale: Locale;
     t: any;
     userId?: string;
     activeProfile: any;
+    selectedBranchId?: string;
     canOrder: boolean;
     isUnpricedNoAgreement: boolean;
     agreementPricesMap: Record<string, number>;
@@ -32,6 +53,8 @@ interface UseB2BCartAndSearchParams {
     allowHolidays: boolean;
     getAuthHeaders: () => Promise<Record<string, string>>;
     setActiveTab: (tab: B2BTab) => void;
+    invalidateInvoicesCache?: () => void;
+    refreshHistoricalOrders?: () => Promise<void>;
     scarcityLockedMap?: Record<string, { id: string; sku: string; name: string; disabledAt: string; message: string; disabledBy: string }>;
 }
 
@@ -40,6 +63,7 @@ export function useB2BCartAndSearch({
     t,
     userId,
     activeProfile,
+    selectedBranchId,
     canOrder,
     isUnpricedNoAgreement,
     agreementPricesMap,
@@ -53,6 +77,8 @@ export function useB2BCartAndSearch({
     allowHolidays,
     getAuthHeaders,
     setActiveTab,
+    invalidateInvoicesCache,
+    refreshHistoricalOrders,
     scarcityLockedMap = {},
 }: UseB2BCartAndSearchParams) {
     const [focusMode, setFocusMode] = useState<'split' | 'catalog' | 'cart'>('split');
@@ -68,7 +94,11 @@ export function useB2BCartAndSearch({
     const [quickAddQuantities, setQuickAddQuantities] = useState<Record<string, any>>({});
 
     const [isSummaryModalOpen, setIsSummaryModalOpen] = useState(false);
-    const [splitSpecialClose, setSplitSpecialClose] = useState<SplitSpecialCloseData | null>(null);
+    const [orderConfirmationData, setOrderConfirmationData] = useState<B2BOrderConfirmationData | null>(null);
+    const [editingOrder, setEditingOrder] = useState<B2BEditingOrderState | null>(null);
+    const [stashedDraftCart, setStashedDraftCart] = useState<B2BOrderItem[] | null>(null);
+    const [stashedDraftDeliveryDate, setStashedDraftDeliveryDate] = useState<string | null>(null);
+    const [editLockConflict, setEditLockConflict] = useState<B2BEditLockConflict | null>(null);
     const [cartNotice, setCartNotice] = useState<string | null>(null);
     const [submitError, setSubmitError] = useState<string | null>(null);
     const [confirmClearCart, setConfirmClearCart] = useState<boolean>(false);
@@ -145,11 +175,100 @@ export function useB2BCartAndSearch({
                 unit_price: Number(unitPrice || 0),
                 unit: item.unit || p?.unit_of_measure || 'Kg',
                 variant_label: item.variant_label || undefined,
+                selected_options:
+                    item.selected_options && typeof item.selected_options === 'object'
+                        ? item.selected_options
+                        : null,
                 added_at: now + idx,
             };
         });
 
         setOrderItems(items);
+    };
+
+    const editDiff: B2BOrderEditDiffSummary | null = useMemo(() => {
+        if (!editingOrder) return null;
+        return computeB2BOrderEditDiff(editingOrder.originalItems, orderItems);
+    }, [editingOrder, orderItems]);
+
+    const hasUnsavedEditChanges = useMemo(() => {
+        if (!editingOrder) return false;
+        const dateChanged = Boolean(deliveryDate && deliveryDate !== editingOrder.originalDeliveryDate);
+        return Boolean(editDiff?.hasItemChanges || dateChanged);
+    }, [editingOrder, editDiff, deliveryDate]);
+
+    const startEditingOrder = (detail: any) => {
+        if (!detail || !detail.id) return;
+        const now = Date.now();
+        const origItems: B2BOrderItem[] = (detail.order_items || []).map((item: any, idx: number) => {
+            const p = Array.isArray(item.products) ? item.products[0] : item.products;
+            const pId = item.product_id || p?.id;
+            const priceFromMap = agreementPricesMap && pId ? agreementPricesMap[pId] : undefined;
+            const unitPrice = priceFromMap !== undefined ? priceFromMap : Number(item.unit_price || 0);
+            return {
+                id: item.id || Math.random().toString(36).substr(2, 9),
+                product_id: pId,
+                product_name: p?.name || item.nickname || 'Producto',
+                product_name_en: p?.name_en,
+                product_image: p?.image_url || '',
+                quantity: Number(item.quantity || 0),
+                unit_price: Number(unitPrice || 0),
+                unit: item.unit || p?.unit_of_measure || 'Kg',
+                variant_label: item.variant_label || undefined,
+                selected_options:
+                    item.selected_options && typeof item.selected_options === 'object'
+                        ? item.selected_options
+                        : null,
+                added_at: now + idx,
+            };
+        });
+
+        const origDate = String(detail.effective_date || detail.delivery_date || deliveryDate).slice(0, 10);
+        const origTotal = origItems.reduce((acc, it) => acc + it.quantity * Number(it.unit_price || 0), 0);
+
+        if (!editingOrder) {
+            setStashedDraftCart([...orderItems]);
+            setStashedDraftDeliveryDate(deliveryDate);
+        }
+
+        setEditingOrder({
+            id: detail.id,
+            friendlyId: detail.friendly_id || String(detail.id).slice(0, 8),
+            originalDeliveryDate: origDate,
+            originalItems: origItems.map((i) => ({ ...i })),
+            originalTotal: Math.round(origTotal),
+            deadlineLabel: detail.self_service_edit?.deadlineLabel || null,
+        });
+        setOrderItems(origItems);
+        if (origDate) setDeliveryDate(origDate);
+        setEditLockConflict(null);
+        setSubmitError(null);
+        setCartNotice(null);
+        setIsSummaryModalOpen(false);
+        setActiveTab('order');
+    };
+
+    const discardEditingOrder = () => {
+        if (stashedDraftCart !== null) {
+            setOrderItems(stashedDraftCart);
+        }
+        if (stashedDraftDeliveryDate) {
+            setDeliveryDate(stashedDraftDeliveryDate);
+        }
+        setStashedDraftCart(null);
+        setStashedDraftDeliveryDate(null);
+        setEditingOrder(null);
+        setEditLockConflict(null);
+        setSubmitError(null);
+        setCartNotice(null);
+        setIsSummaryModalOpen(false);
+    };
+
+    const restoreOriginalEditingItems = () => {
+        if (!editingOrder) return;
+        setOrderItems(editingOrder.originalItems.map((i) => ({ ...i })));
+        setDeliveryDate(editingOrder.originalDeliveryDate);
+        setCartNotice(null);
     };
 
     useEffect(() => {
@@ -196,7 +315,7 @@ export function useB2BCartAndSearch({
                 resolvedUnit = String(v).includes('|') ? String(v).split('|')[0] : String(v);
             }
         });
-        const isDiscreteUnit = !['kg', 'kilo', 'kilos'].includes(resolvedUnit.trim().toLowerCase());
+        const isDiscreteUnit = isDiscreteUnitName(resolvedUnit);
         if (isDiscreteUnit && (!Number.isInteger(numericModalQty) || numericModalQty < 1)) {
             if (typeof window !== 'undefined' && (window as any).showToast) {
                 (window as any).showToast('Para esta presentación la cantidad debe ser un número entero (1, 2, 3...)', 'error');
@@ -219,7 +338,11 @@ export function useB2BCartAndSearch({
             finalName = `${baseName} (${optionValues.join(', ')})`;
         }
 
-        const exists = orderItems.find((item) => item.product_name === finalName && item.product_id === product.id);
+        const variantLabelStr = optionValues.join(', ') || null;
+        const targetLineKey = buildB2BLineKey(product.id, variantLabelStr);
+        const exists = orderItems.find(
+            (item) => buildB2BLineKey(item.product_id, item.variant_label) === targetLineKey
+        );
 
         if (exists) {
             const newTotal = Math.round((exists.quantity + numericModalQty) * 100) / 100;
@@ -241,9 +364,11 @@ export function useB2BCartAndSearch({
                 product_name_en: product.name_en,
                 product_image: product.image_url || '',
                 quantity: numericModalQty,
-                unit: product.unit_of_measure || 'kg',
+                unit: resolvedUnit || 'kg',
                 unit_price: resolvedPrice,
-                variant_label: optionValues.join(', ') || undefined,
+                variant_label: variantLabelStr || undefined,
+                selected_options:
+                    Object.keys(selectedOptions).length > 0 ? { ...selectedOptions } : null,
                 added_at: Date.now(),
             };
             setOrderItems((prev) => [...prev, newItem]);
@@ -284,16 +409,16 @@ export function useB2BCartAndSearch({
         }
 
         const unitStr = String(product.unit_of_measure || 'Kg');
-        const normalizedUnit = unitStr.trim().toLowerCase();
-        const isDiscrete = ['unidad', 'unidades', 'und', 'paquete', 'paquetes', 'atado', 'bandeja', 'canastilla', 'bulto'].some((u) =>
-            normalizedUnit.includes(u)
-        );
+        const isDiscrete = isDiscreteUnitName(unitStr);
         const safeQty = isDiscrete ? Math.max(1, Math.round(qty)) : qty;
         if (isDiscrete && safeQty !== qty && typeof window !== 'undefined' && (window as any).showToast) {
             (window as any).showToast(`${baseName} se pide por ${unitStr} entero (${safeQty})`, 'info');
         }
 
-        const exists = orderItems.find((item) => item.product_id === product.id);
+        const quickLineKey = buildB2BLineKey(product.id, null);
+        const exists = orderItems.find(
+            (item) => buildB2BLineKey(item.product_id, item.variant_label) === quickLineKey
+        );
 
         if (exists) {
             const newTotal = Math.round((exists.quantity + safeQty) * 100) / 100;
@@ -321,6 +446,7 @@ export function useB2BCartAndSearch({
                 quantity: safeQty,
                 unit: unitStr,
                 unit_price: resolvedPrice,
+                selected_options: null,
                 added_at: Date.now(),
             };
             setOrderItems((prev) => [...prev, newItem]);
@@ -360,6 +486,14 @@ export function useB2BCartAndSearch({
         }
 
         if (storeStatus === 'closed') {
+            if (editingOrder) {
+                const msg = `La planta está en receso operativo (${vacationConfig?.reasonTitle || 'Modo Vitrina'}) y no permite guardar modificaciones en este momento.`;
+                setCartNotice(msg);
+                if (typeof window !== 'undefined' && (window as any).showToast) {
+                    (window as any).showToast(msg, 'warning');
+                }
+                return;
+            }
             if (typeof window !== 'undefined') {
                 localStorage.setItem(
                     'frufresco_b2b_saved_cart_reopen',
@@ -431,6 +565,82 @@ export function useB2BCartAndSearch({
         try {
             const targetProfileId = activeProfile?.id || userId || '';
             const authHeaders = await getAuthHeaders();
+            const payloadItems = itemsToSubmit.map((item) => ({
+                product_id: item.product_id,
+                quantity: item.quantity,
+                unit: item.unit || 'Kg',
+                variant_label: item.variant_label || null,
+                ...(item.selected_options && Object.keys(item.selected_options).length > 0
+                    ? { selected_options: item.selected_options }
+                    : {}),
+            }));
+
+            if (editingOrder) {
+                const res = await fetch(`/api/b2b/orders/${encodeURIComponent(editingOrder.id)}`, {
+                    method: 'PATCH',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHeaders,
+                    },
+                    body: JSON.stringify({
+                        clientId: targetProfileId,
+                        ...(selectedBranchId ? { branchId: selectedBranchId } : {}),
+                        deliveryDate,
+                        items: payloadItems,
+                    }),
+                });
+                const json = await res.json().catch(() => ({}));
+                if (res.status === 409 || json.isLocked) {
+                    const conflictMsg =
+                        json.error ||
+                        `El pedido #${editingOrder.friendlyId} ya entró a preparación y no admite cambios en línea.`;
+                    setEditLockConflict({
+                        friendlyId: json.friendlyId || editingOrder.friendlyId,
+                        message: conflictMsg,
+                        deliveryDate: json.deliveryDate || deliveryDate,
+                    });
+                    setSubmitError(conflictMsg);
+                    return;
+                }
+                if (!res.ok) {
+                    throw new Error(json.error || 'Error al guardar cambios del pedido');
+                }
+
+                if (stashedDraftCart !== null) {
+                    setOrderItems(stashedDraftCart);
+                } else {
+                    setOrderItems([]);
+                }
+                if (stashedDraftDeliveryDate) {
+                    setDeliveryDate(stashedDraftDeliveryDate);
+                }
+                setStashedDraftCart(null);
+                setStashedDraftDeliveryDate(null);
+                setEditingOrder(null);
+                setEditLockConflict(null);
+                setIsSummaryModalOpen(false);
+                invalidateInvoicesCache?.();
+                void refreshHistoricalOrders?.();
+
+                setOrderConfirmationData({
+                    mode: 'updated',
+                    orderId: json.orderId,
+                    friendlyId: json.friendlyId,
+                    status: json.status || 'pending_approval',
+                    canEdit: Boolean(json.canEdit ?? true),
+                    lockReasonCode: json.lockReasonCode || null,
+                    deliveryDate: json.deliveryDate || deliveryDate,
+                    branchName: json.branchName || activeProfile?.company_name || 'Cliente B2B',
+                    shippingAddress: json.shippingAddress || '',
+                    itemsCount: Number(json.itemsCount ?? itemsToSubmit.length),
+                    totalWeightKg: Number(json.totalWeightKg ?? 0),
+                    total: Number(json.total ?? 0),
+                    agreedTotal: Number(json.total ?? 0),
+                    previousTotal: json.previousTotal != null ? Number(json.previousTotal) : undefined,
+                    editWindowDeadlineLabel: json.editWindowDeadlineLabel ?? null,
+                });
+                return;
+            }
 
             const res = await fetch('/api/b2b/orders/create', {
                 method: 'POST',
@@ -440,13 +650,9 @@ export function useB2BCartAndSearch({
                 },
                 body: JSON.stringify({
                     clientId: targetProfileId,
+                    ...(selectedBranchId ? { branchId: selectedBranchId } : {}),
                     deliveryDate,
-                    items: itemsToSubmit.map((item) => ({
-                        product_id: item.product_id,
-                        quantity: item.quantity,
-                        unit: item.unit || 'Kg',
-                        variant_label: item.variant_label || null,
-                    })),
+                    items: payloadItems,
                 }),
             });
 
@@ -455,45 +661,31 @@ export function useB2BCartAndSearch({
                 throw new Error(json.error || 'Error al radicar el pedido');
             }
 
-            void triggerStagingSpaceRebalance([deliveryDate]);
+            setOrderItems([]);
+            setIsSummaryModalOpen(false);
+            invalidateInvoicesCache?.();
+            void refreshHistoricalOrders?.();
 
-            const offCartItems = itemsToSubmit.filter((it) => {
-                const p = agreementPricesMap[it.product_id];
-                return p === undefined || p === null || Number(p) <= 0;
+            setOrderConfirmationData({
+                mode: 'created',
+                orderId: json.orderId,
+                friendlyId: json.friendlyId || (json.sequenceId ? String(json.sequenceId) : String(json.orderId).slice(0, 8)),
+                status: json.status || 'pending_approval',
+                canEdit: Boolean(json.canEdit),
+                lockReasonCode: json.lockReasonCode || null,
+                deliveryDate: json.deliveryDate || deliveryDate,
+                branchName: json.branchName || activeProfile?.company_name || activeProfile?.contact_name || 'Cliente B2B',
+                shippingAddress: json.shippingAddress || '',
+                itemsCount: Number(json.itemsCount ?? itemsToSubmit.length),
+                totalWeightKg: Number(json.totalWeightKg ?? 0),
+                total: Number(json.total ?? 0),
+                agreedTotal: Number(json.agreedTotal ?? json.total ?? 0),
+                editWindowDeadlineLabel: json.editWindowDeadlineLabel ?? null,
+                splitOrderId: json.splitOrderId || null,
+                splitFriendlyId: json.splitFriendlyId || null,
+                isOffAgreementOnly: Boolean(json.isOffAgreementOnly),
+                offAgreementItems: Array.isArray(json.offAgreementItems) ? json.offAgreementItems : [],
             });
-            const agreedCartCount = itemsToSubmit.length - offCartItems.length;
-
-            if (json.splitOrderId || (offCartItems.length > 0 && agreedCartCount === 0)) {
-                const isMixed = Boolean(json.splitOrderId) && agreedCartCount > 0;
-                const agreedLabel = json.sequenceId ? `#${json.sequenceId}` : `#${String(json.orderId).slice(0, 8)}`;
-                const offLabel = isMixed
-                    ? (json.splitSequenceId ? `#${json.splitSequenceId}` : `#${String(json.splitOrderId).slice(0, 8)}`)
-                    : agreedLabel;
-                setOrderItems([]);
-                setIsSummaryModalOpen(false);
-                setSplitSpecialClose({
-                    mode: isMixed ? 'mixed' : 'all_off_agreement',
-                    clientName: activeProfile?.company_name || activeProfile?.contact_name || 'Cliente Institucional',
-                    agreedOrderLabel: isMixed ? agreedLabel : null,
-                    agreedItemsCount: isMixed ? agreedCartCount : 0,
-                    offOrderLabel: offLabel,
-                    offAgreementItems: offCartItems.map((it) => ({
-                        accountingId: null,
-                        name: it.product_name,
-                        quantity: Number(it.quantity),
-                        unit: it.unit || 'Kg',
-                    })),
-                });
-            } else {
-                const refLabel = json.sequenceId ? `#${json.sequenceId}` : '';
-                const msg = `${t.b2b?.dashboard?.successMsg || 'Pedido institucional radicado exitosamente'} ${refLabel}`.trim();
-                if (typeof window !== 'undefined' && (window as any).showToast) {
-                    (window as any).showToast(msg, 'success');
-                }
-                setOrderItems([]);
-                setIsSummaryModalOpen(false);
-                setActiveTab('invoices');
-            }
         } catch (error: any) {
             console.error('Error submitting B2B order:', error);
             setSubmitError(error.message || 'Error al radicar el pedido');
@@ -529,11 +721,16 @@ export function useB2BCartAndSearch({
         setQuickAddQuantities,
         isSummaryModalOpen,
         setIsSummaryModalOpen,
-        splitSpecialClose,
-        confirmSplitSpecialClose: () => {
-            setSplitSpecialClose(null);
-            setActiveTab('invoices');
-        },
+        orderConfirmationData,
+        setOrderConfirmationData,
+        editingOrder,
+        editDiff,
+        hasUnsavedEditChanges,
+        editLockConflict,
+        setEditLockConflict,
+        startEditingOrder,
+        discardEditingOrder,
+        restoreOriginalEditingItems,
         cartNotice,
         setCartNotice,
         submitError,

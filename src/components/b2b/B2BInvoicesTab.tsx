@@ -23,7 +23,13 @@ import {
     Calendar,
     SlidersHorizontal,
     X,
+    Edit3,
+    PackageX,
+    Lock,
+    Clock,
+    MessageCircle,
 } from 'lucide-react';
+import { B2B_SUPPORT_WHATSAPP_E164 } from '@/lib/constants';
 import { THEME } from '@/lib/adminTheme';
 import { formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
 import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
@@ -60,6 +66,8 @@ interface B2BInvoicesTabProps {
     onViewInvoice: (inv: B2BInvoiceListRow) => void | Promise<void>;
     onReportNovelty: (inv: B2BInvoiceListRow) => void | Promise<void>;
     onReorder: (inv: B2BInvoiceListRow) => void | Promise<void>;
+    onEditOrder?: (inv: B2BInvoiceListRow) => void | Promise<void>;
+    onCancelOrder?: (inv: B2BInvoiceListRow) => void;
     setActiveTab: (tab: B2BTab) => void;
 }
 
@@ -105,11 +113,14 @@ export default function B2BInvoicesTab({
     onViewInvoice,
     onReportNovelty,
     onReorder,
+    onEditOrder,
+    onCancelOrder,
     setActiveTab,
 }: B2BInvoicesTabProps) {
     const isEn = locale === 'en';
     const [searchInput, setSearchInput] = useState(query.q || '');
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const [lockedModalInv, setLockedModalInv] = useState<B2BInvoiceListRow | null>(null);
     const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
     const [periodPreset, setPeriodPreset] = useState<PeriodPreset>(() =>
         query.from || query.to ? 'custom' : 'all'
@@ -1153,6 +1164,9 @@ export default function B2BInvoicesTab({
                                               ? `${inv.items_count} items`
                                               : `${inv.items_count} ítems`;
                                     const openMenuUp = idx >= invoices.length - 2 && invoices.length > 2;
+                                    const editMeta = inv.self_service_edit;
+                                    const isEditableRow = editMeta?.uiVisibility === 'editable';
+                                    const isLockedRecentRow = editMeta?.uiVisibility === 'locked_recent';
 
                                     return (
                                         <tr
@@ -1167,7 +1181,13 @@ export default function B2BInvoicesTab({
                                             onMouseOver={(e) => (e.currentTarget.style.backgroundColor = '#F8FAFC')}
                                             onMouseOut={(e) => (e.currentTarget.style.backgroundColor = '#FFFFFF')}
                                         >
-                                            <td style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0' }}>
+                                            <td
+                                                style={{
+                                                    padding: '0.85rem',
+                                                    borderBottom: '1px solid #E2E8F0',
+                                                    borderLeft: isEditableRow ? '3px solid #0D7A57' : undefined,
+                                                }}
+                                            >
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                     <span
                                                         style={{
@@ -1205,6 +1225,11 @@ export default function B2BInvoicesTab({
                                                     {inv.invoice_number ? `Pedido ${inv.friendly_id} · ${itemsLabel}` : itemsLabel}
                                                     {inv.purchase_order_number ? ` · OC ${inv.purchase_order_number}` : ''}
                                                 </div>
+                                                {isEditableRow && editMeta?.deadlineLabel && (
+                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.7rem', fontWeight: 800, color: '#065F46', marginTop: '3px' }}>
+                                                        <Clock size={12} /> Abierto a cambios · {editMeta.deadlineLabel}
+                                                    </div>
+                                                )}
                                             </td>
 
                                             {isMultiBranchScope && (
@@ -1245,6 +1270,28 @@ export default function B2BInvoicesTab({
                                                 onClick={(e) => e.stopPropagation()}
                                             >
                                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                                                    {isEditableRow && onEditOrder && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => onEditOrder(inv)}
+                                                            style={{
+                                                                padding: '0.42rem 0.78rem',
+                                                                borderRadius: THEME.radius.md,
+                                                                border: '1px solid #A7F3D0',
+                                                                backgroundColor: '#ECFDF5',
+                                                                color: '#065F46',
+                                                                fontWeight: 800,
+                                                                cursor: 'pointer',
+                                                                fontSize: '0.78rem',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '5px',
+                                                            }}
+                                                        >
+                                                            <Edit3 size={14} strokeWidth={2.2} /> {isEn ? 'Edit' : 'Modificar'}
+                                                        </button>
+                                                    )}
+
                                                     <button
                                                         type="button"
                                                         onClick={() => onViewInvoice(inv)}
@@ -1374,6 +1421,58 @@ export default function B2BInvoicesTab({
                                                                         <RotateCcw size={14} /> {t.b2b.dashboard.reorder}
                                                                     </button>
                                                                 )}
+
+                                                                {isEditableRow && onCancelOrder && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setOpenMenuId(null);
+                                                                            onCancelOrder(inv);
+                                                                        }}
+                                                                        style={{
+                                                                            width: '100%',
+                                                                            padding: '0.55rem 0.7rem',
+                                                                            border: 'none',
+                                                                            background: 'transparent',
+                                                                            color: '#991B1B',
+                                                                            fontWeight: 700,
+                                                                            fontSize: '0.8rem',
+                                                                            borderRadius: '6px',
+                                                                            cursor: 'pointer',
+                                                                            display: 'flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '8px',
+                                                                        }}
+                                                                    >
+                                                                        <PackageX size={14} /> {isEn ? 'Cancel order' : 'Cancelar pedido'}
+                                                                    </button>
+                                                                )}
+
+                                                                {isLockedRecentRow && (
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setOpenMenuId(null);
+                                                                            setLockedModalInv(inv);
+                                                                        }}
+                                                                        style={{
+                                                                            width: '100%',
+                                                                            padding: '0.55rem 0.7rem',
+                                                                            border: 'none',
+                                                                            background: 'transparent',
+                                                                            color: '#475569',
+                                                                            fontWeight: 700,
+                                                                            fontSize: '0.8rem',
+                                                                            borderRadius: '6px',
+                                                                            cursor: 'pointer',
+                                                                            display: 'flex',
+                                                                            alignItems: 'center',
+                                                                            gap: '8px',
+                                                                        }}
+                                                                    >
+                                                                        <Lock size={14} /> {isEn ? 'Changes closed' : 'Cambios cerrados'}
+                                                                    </button>
+                                                                )}
                                                             </div>
                                                         )}
                                                     </div>
@@ -1408,6 +1507,10 @@ export default function B2BInvoicesTab({
                                       ? `${inv.items_count} items`
                                       : `${inv.items_count} ítems`;
 
+                            const editMeta = inv.self_service_edit;
+                            const isEditableRow = editMeta?.uiVisibility === 'editable';
+                            const isLockedRecentRow = editMeta?.uiVisibility === 'locked_recent';
+
                             return (
                                 <div
                                     key={inv.id}
@@ -1415,6 +1518,7 @@ export default function B2BInvoicesTab({
                                     style={{
                                         backgroundColor: '#F8FAFC',
                                         border: '1px solid #E2E8F0',
+                                        borderLeft: isEditableRow ? '4px solid #0D7A57' : '1px solid #E2E8F0',
                                         borderRadius: '14px',
                                         padding: '1rem',
                                         display: 'flex',
@@ -1559,6 +1663,78 @@ export default function B2BInvoicesTab({
                                                 <RotateCcw size={15} /> {t.b2b.dashboard.reorder}
                                             </button>
                                         )}
+
+                                        {isEditableRow && onEditOrder && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onEditOrder(inv)}
+                                                style={{
+                                                    flex: 1,
+                                                    minHeight: '44px',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid #0D7A57',
+                                                    backgroundColor: '#0D7A57',
+                                                    color: '#FFFFFF',
+                                                    fontWeight: 800,
+                                                    fontSize: '0.82rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '6px',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                <Edit3 size={15} /> {isEn ? 'Edit' : 'Modificar'}
+                                            </button>
+                                        )}
+
+                                        {isEditableRow && onCancelOrder && (
+                                            <button
+                                                type="button"
+                                                onClick={() => onCancelOrder(inv)}
+                                                style={{
+                                                    flex: 1,
+                                                    minHeight: '44px',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid #FCA5A5',
+                                                    backgroundColor: '#FEF2F2',
+                                                    color: '#991B1B',
+                                                    fontWeight: 800,
+                                                    fontSize: '0.82rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '6px',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                <PackageX size={15} /> {isEn ? 'Cancel' : 'Cancelar'}
+                                            </button>
+                                        )}
+
+                                        {isLockedRecentRow && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setLockedModalInv(inv)}
+                                                style={{
+                                                    flex: 1,
+                                                    minHeight: '44px',
+                                                    borderRadius: '10px',
+                                                    border: '1px solid #CBD5E1',
+                                                    backgroundColor: '#FFFFFF',
+                                                    color: '#475569',
+                                                    fontWeight: 800,
+                                                    fontSize: '0.82rem',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'center',
+                                                    gap: '6px',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                <Lock size={15} /> {isEn ? 'Changes closed' : 'Cambios cerrados'}
+                                            </button>
+                                        )}
                                     </div>
                                 </div>
                             );
@@ -1681,6 +1857,121 @@ export default function B2BInvoicesTab({
                             {t.b2b.dashboard.makeOrder}
                         </button>
                     )}
+                </div>
+            )}
+
+            {lockedModalInv && (
+                <div
+                    role="dialog"
+                    aria-modal="true"
+                    onClick={() => setLockedModalInv(null)}
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(15, 23, 42, 0.6)',
+                        backdropFilter: 'blur(4px)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        zIndex: 2250,
+                        padding: '1rem',
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: '18px',
+                            maxWidth: '460px',
+                            width: '100%',
+                            padding: '1.4rem',
+                            border: '1px solid #E2E8F0',
+                            boxShadow: '0 20px 40px rgba(15, 23, 42, 0.25)',
+                            position: 'relative',
+                        }}
+                    >
+                        <button
+                            type="button"
+                            aria-label="Cerrar"
+                            onClick={() => setLockedModalInv(null)}
+                            style={{
+                                position: 'absolute',
+                                top: '0.9rem',
+                                right: '0.9rem',
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '50%',
+                                border: '1px solid #E2E8F0',
+                                backgroundColor: '#F8FAFC',
+                                color: '#475569',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            <X size={15} />
+                        </button>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '0.75rem' }}>
+                            <div style={{ width: '38px', height: '38px', borderRadius: '10px', backgroundColor: '#FEF3C7', color: '#B45309', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                <Lock size={18} />
+                            </div>
+                            <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 900, color: '#0F172A' }}>
+                                {lockedModalInv.self_service_edit?.lockReasonCode === 'SPLIT_ORDER_SUPPORT_ONLY'
+                                    ? `Pedido #${lockedModalInv.friendly_id} con ajuste asistido`
+                                    : `El pedido #${lockedModalInv.friendly_id} ya entró a preparación`}
+                            </h3>
+                        </div>
+                        <p style={{ margin: '0 0 1rem', fontSize: '0.85rem', color: '#475569', lineHeight: 1.5 }}>
+                            {lockedModalInv.self_service_edit?.lockReasonCode === 'SPLIT_ORDER_SUPPORT_ONLY'
+                                ? 'Este pedido incluye ítems fuera de convenio y requiere ajuste por Soporte B2B.'
+                                : lockedModalInv.self_service_edit?.lockReasonMessage ||
+                                  'Este pedido ya inició alistamiento u operación y no puede modificarse en línea. Si necesitas un cambio urgente, nuestro equipo te ayuda.'}
+                        </p>
+                        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap' }}>
+                            <a
+                                href={`https://wa.me/${B2B_SUPPORT_WHATSAPP_E164}?text=${encodeURIComponent(
+                                    `Hola equipo FruFresco, necesito apoyo para ajustar el pedido #${lockedModalInv.friendly_id} (${lockedModalInv.effective_date}).`
+                                )}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                style={{
+                                    flex: 1,
+                                    minHeight: '44px',
+                                    padding: '0.6rem 1rem',
+                                    borderRadius: '10px',
+                                    backgroundColor: '#0D7A57',
+                                    color: '#FFFFFF',
+                                    fontWeight: 800,
+                                    fontSize: '0.84rem',
+                                    textDecoration: 'none',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    gap: '6px',
+                                }}
+                            >
+                                <MessageCircle size={15} /> Escribir a Soporte B2B
+                            </a>
+                            <button
+                                type="button"
+                                onClick={() => setLockedModalInv(null)}
+                                style={{
+                                    minHeight: '44px',
+                                    padding: '0.6rem 1rem',
+                                    borderRadius: '10px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#F8FAFC',
+                                    color: '#334155',
+                                    fontWeight: 700,
+                                    fontSize: '0.84rem',
+                                    cursor: 'pointer',
+                                }}
+                            >
+                                Entendido
+                            </button>
+                        </div>
+                    </div>
                 </div>
             )}
         </div>

@@ -6,6 +6,7 @@ import {
 } from '@/lib/commercial/billingOrderUtils';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import type { B2BSelfServiceEditMeta } from '@/lib/b2b/b2bSelfServiceEditGuard';
 
 export type B2BDocumentKind =
     | 'invoice'
@@ -61,6 +62,7 @@ export interface B2BInvoiceListRow {
     can_report_novelty: boolean;
     items_count: number;
     document_url: string | null;
+    self_service_edit?: B2BSelfServiceEditMeta;
 }
 
 export interface B2BInvoicesSummaryKpis {

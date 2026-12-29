@@ -3,6 +3,17 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { getLaunchCutoffSettingKey } from '@/lib/orders/dispatchSnapshot';
+import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
+import {
+    evaluateB2BSelfServiceEditability,
+    isOperationalLaunchCutoffActive,
+    parseB2BCutoffHour,
+} from '@/lib/b2b/b2bSelfServiceEditGuard';
+import {
+    calculateStandardMinDeliveryDate,
+    parseStoreVacationConfig,
+} from '@/lib/colombianHolidays';
 import {
     classifyB2BDocumentKind,
     computeB2BInvoicePillCounts,
@@ -122,6 +133,9 @@ export async function GET(request: Request) {
                 tax,
                 total,
                 invoice_id,
+                billing_cut_id,
+                assigned_route_id,
+                payment_method,
                 admin_notes,
                 logistics_data,
                 document_url,
@@ -156,8 +170,29 @@ export async function GET(request: Request) {
         const linkedInvoiceIds = Array.from(
             new Set(rawOrders.map((o: any) => o.invoice_id).filter(Boolean))
         ) as string[];
+        const todayBogota = getBogotaDateString();
+        const futureDates = Array.from(
+            new Set(
+                rawOrders
+                    .map((o: any) =>
+                        o.delivery_date && DATE_ONLY_REGEX.test(String(o.delivery_date).trim())
+                            ? String(o.delivery_date).trim()
+                            : getBogotaDateString(o.created_at)
+                    )
+                    .filter((d: string) => d >= todayBogota)
+            )
+        );
+        const launchSettingKeys = futureDates.map((d) => getLaunchCutoffSettingKey(d));
+        const settingsKeysToFetch = [
+            'enable_cutoff_rules',
+            'cutoff_hour_public',
+            'allow_sunday_deliveries',
+            'allow_holiday_deliveries',
+            'store_vacation_config',
+            ...launchSettingKeys,
+        ];
 
-        const [invoicesByOrder, invoicesById, returnsRows, pqrRows] = await Promise.all([
+        const [invoicesByOrder, invoicesById, returnsRows, pqrRows, settingsRes, splitRes] = await Promise.all([
             fetchInChunks<any>(
                 access.supabaseAdmin,
                 'billing_invoices',
@@ -186,7 +221,40 @@ export async function GET(request: Request) {
                 'order_id',
                 orderIds
             ),
+            access.supabaseAdmin
+                .from('app_settings')
+                .select('key, value')
+                .in('key', settingsKeysToFetch),
+            access.supabaseAdmin
+                .from('orders')
+                .select('id, logistics_data')
+                .in('profile_id', access.targetProfileIds)
+                .neq('status', 'cancelled')
+                .eq('logistics_data->>is_off_agreement_split', 'true'),
         ]);
+
+        const settingsMap: Record<string, string> = {};
+        (settingsRes.data || []).forEach((r: any) => {
+            settingsMap[r.key] = r.value;
+        });
+        const cutoffEnabled = settingsMap.enable_cutoff_rules !== 'false';
+        const cutoffHour = parseB2BCutoffHour(settingsMap.cutoff_hour_public);
+        const allowSundays = settingsMap.allow_sunday_deliveries === 'true';
+        const allowHolidays = settingsMap.allow_holiday_deliveries === 'true';
+        const vacationConfig = parseStoreVacationConfig(settingsMap.store_vacation_config);
+        const minDeliveryDate = calculateStandardMinDeliveryDate(
+            cutoffEnabled,
+            cutoffHour,
+            allowSundays,
+            allowHolidays,
+            vacationConfig
+        );
+
+        const linkedSplitParentIds = new Set<string>();
+        for (const cand of splitRes.data || []) {
+            const parentId = getSplitParentOrderId(cand.logistics_data);
+            if (parentId) linkedSplitParentIds.add(parentId);
+        }
 
         const invoicesByOrderMap = new Map<string, any[]>();
         for (const bi of invoicesByOrder) {
@@ -268,6 +336,39 @@ export async function GET(request: Request) {
                 ? ord.order_items[0]?.count
                 : ord.order_items?.count;
 
+            const hasLaunchCutoff = isOperationalLaunchCutoffActive(
+                settingsMap[getLaunchCutoffSettingKey(effectiveDate)]
+            );
+            const selfServiceEdit = evaluateB2BSelfServiceEditability(
+                {
+                    id: ord.id,
+                    sequence_id: ord.sequence_id != null ? Number(ord.sequence_id) : null,
+                    status: ord.status,
+                    origin_source: ord.origin_source,
+                    delivery_date: ord.delivery_date || null,
+                    created_at: ord.created_at,
+                    invoice_id: ord.invoice_id || primaryOrderFv?.id || null,
+                    billing_cut_id: ord.billing_cut_id || null,
+                    assigned_route_id: ord.assigned_route_id || null,
+                    payment_method: ord.payment_method || null,
+                    payment_status: ord.payment_status || null,
+                    logistics_data: ord.logistics_data || null,
+                },
+                {
+                    canOrder: access.canOrder,
+                    isStaffInspector: access.isStaffInspector,
+                    todayBogota,
+                    minDeliveryDate,
+                    cutoffEnabled,
+                    cutoffHour,
+                    allowSundays,
+                    allowHolidays,
+                    vacationConfig,
+                    hasOperationalLaunchCutoff: hasLaunchCutoff,
+                    hasLinkedSplitOrder: linkedSplitParentIds.has(ord.id),
+                }
+            );
+
             return {
                 id: ord.id,
                 sequence_id: ord.sequence_id != null ? Number(ord.sequence_id) : null,
@@ -301,6 +402,7 @@ export async function GET(request: Request) {
                 }),
                 items_count: Number(itemsCountRaw || 0),
                 document_url: ord.document_url || null,
+                self_service_edit: selfServiceEdit,
             };
         });
 

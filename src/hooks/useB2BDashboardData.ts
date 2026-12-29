@@ -12,6 +12,7 @@ import {
     resolveEffectiveStoreStatus,
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
+import { parseB2BCutoffHour } from '@/lib/b2b/b2bSelfServiceEditGuard';
 import type { B2BClientBillingMeta } from '@/lib/b2b/b2bAgreementUtils';
 import type { B2BCrateBranchSummary, B2BCratePendingPickup } from '@/lib/b2b/b2bCratesUtils';
 import {
@@ -56,6 +57,8 @@ export function useB2BDashboardData() {
     const [vacationConfig, setVacationConfig] = useState<StoreVacationConfig | null>(null);
     const [allowSundays, setAllowSundays] = useState<boolean>(false);
     const [allowHolidays, setAllowHolidays] = useState<boolean>(false);
+    const [cutoffEnabled, setCutoffEnabled] = useState<boolean>(true);
+    const [cutoffHour, setCutoffHour] = useState<number>(17);
 
     const [simulatedClientId, setSimulatedClientId] = useState<string>('');
     const [simulatedProfiles, setSimulatedProfiles] = useState<any[]>([]);
@@ -280,14 +283,16 @@ export function useB2BDashboardData() {
                     console.error('Error parsing scarcity_locked_skus in b2b dashboard:', scarcityErr);
                 }
 
-                const cutoffEnabled = settingsData?.find((s) => s.key === 'enable_cutoff_rules')?.value !== 'false';
+                const nextCutoffEnabled = settingsData?.find((s) => s.key === 'enable_cutoff_rules')?.value !== 'false';
                 const cutoffHourRaw = settingsData?.find((s) => s.key === 'cutoff_hour_public')?.value;
-                const cutoffHour = cutoffHourRaw ? parseInt(cutoffHourRaw, 10) || 17 : 17;
+                const nextCutoffHour = parseB2BCutoffHour(cutoffHourRaw);
                 const sundaysAllowed = settingsData?.find((s) => s.key === 'allow_sunday_deliveries')?.value === 'true';
                 const holidaysAllowed = settingsData?.find((s) => s.key === 'allow_holiday_deliveries')?.value === 'true';
                 const rawStatus = settingsData?.find((s) => s.key === 'store_status')?.value;
                 const parsedVac = parseStoreVacationConfig(settingsData?.find((s) => s.key === 'store_vacation_config')?.value);
 
+                setCutoffEnabled(nextCutoffEnabled);
+                setCutoffHour(nextCutoffHour);
                 setAllowSundays(sundaysAllowed);
                 setAllowHolidays(holidaysAllowed);
                 setVacationConfig(parsedVac);
@@ -295,8 +300,8 @@ export function useB2BDashboardData() {
                 setStoreStatus(effectiveStatus);
 
                 const minDateStr = calculateStandardMinDeliveryDate(
-                    cutoffEnabled,
-                    cutoffHour,
+                    nextCutoffEnabled,
+                    nextCutoffHour,
                     sundaysAllowed,
                     holidaysAllowed,
                     parsedVac
@@ -443,14 +448,16 @@ export function useB2BDashboardData() {
     }, []);
 
     const fetchInvoiceDetail = useCallback(
-        async (orderId: string): Promise<any | null> => {
+        async (orderId: string, options?: { forceRefresh?: boolean }): Promise<any | null> => {
             const targetProfileId = activeProfile?.id || user?.id;
             if (!targetProfileId || !orderId) return null;
 
             const cacheKey = `${targetProfileId}|${selectedBranchId || ''}|${orderId}`;
-            const cached = invoiceDetailCacheRef.current.get(cacheKey);
-            if (cached && Date.now() - cached.ts < 60_000) {
-                return cached.data;
+            if (!options?.forceRefresh) {
+                const cached = invoiceDetailCacheRef.current.get(cacheKey);
+                if (cached && Date.now() - cached.ts < 60_000) {
+                    return cached.data;
+                }
             }
 
             setIsLoadingInvoiceDetail(true);
@@ -908,6 +915,25 @@ export function useB2BDashboardData() {
         [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]
     );
 
+    const refreshHistoricalOrders = useCallback(async () => {
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (!targetProfileId) return;
+        try {
+            const authHeaders = await getAuthHeaders();
+            const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+            const res = await fetch(
+                `/api/b2b/orders?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                { headers: authHeaders }
+            );
+            if (!res.ok || !isMounted.current) return;
+            const json = await res.json();
+            const list = Array.isArray(json.orders) ? json.orders : [];
+            setHistoricalOrders(list);
+        } catch (err) {
+            console.warn('Error refreshing B2B historical orders:', err);
+        }
+    }, [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]);
+
     return {
         user,
         profile,
@@ -922,6 +948,8 @@ export function useB2BDashboardData() {
         vacationConfig,
         allowSundays,
         allowHolidays,
+        cutoffEnabled,
+        cutoffHour,
         simulatedClientId,
         setSimulatedClientId,
         simulatedProfiles,
@@ -939,6 +967,7 @@ export function useB2BDashboardData() {
         selectedHistoricalOrderId,
         setSelectedHistoricalOrderId,
         initialCartSeed,
+        refreshHistoricalOrders,
         invoices,
         invoicesTotalCount,
         invoicesHasMore,

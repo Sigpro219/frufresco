@@ -2,8 +2,19 @@ import { NextResponse } from 'next/server';
 import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { resolveAgreementPricingServer } from '@/lib/orders/resolveAgreementPricingServer';
-import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { computeLineWeightKg, isDiscreteUnitName } from '@/lib/orders/unitConversionEngine';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { getFriendlyOrderId } from '@/lib/orderUtils';
+import {
+    getLaunchCutoffSettingKey,
+    resolveInitialOrderStatusForDeliveryDate,
+} from '@/lib/orders/dispatchSnapshot';
+import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
+import {
+    evaluateB2BSelfServiceEditability,
+    isOperationalLaunchCutoffActive,
+    parseB2BCutoffHour,
+} from '@/lib/b2b/b2bSelfServiceEditGuard';
 import {
     calculateStandardMinDeliveryDate,
     isValidDeliveryDate,
@@ -30,15 +41,22 @@ export async function POST(request: Request) {
     try {
         const body = await request.json();
         const clientId = String(body.clientId || '').trim();
+        const branchId = body.branchId ? String(body.branchId).trim() : null;
         const deliveryDate = String(body.deliveryDate || '').trim();
         const rawItems: B2BOrderCreateItem[] = Array.isArray(body.items) ? body.items : [];
         const purchaseOrderNumber = body.purchaseOrderNumber ? String(body.purchaseOrderNumber).trim() : '';
         const specialNotesInput = body.specialNotes ? String(body.specialNotes).trim() : '';
 
         // 1. Verificar sesión, pertenencia y permiso can_order === true
-        const access = await verifyB2BClientAccess(request, clientId, { requireOrderPermission: true });
+        const access = await verifyB2BClientAccess(request, clientId, {
+            branchId,
+            requireOrderPermission: true,
+        });
         if (!access.ok) {
             return NextResponse.json({ error: access.error }, { status: access.status });
+        }
+        if (access.isStaffInspector) {
+            return NextResponse.json({ error: 'Modo Inspector: solo lectura.' }, { status: 403 });
         }
 
         const items = rawItems.filter(it => it && it.product_id && Number(it.quantity) > 0);
@@ -48,6 +66,8 @@ export async function POST(request: Request) {
 
         const supabaseAdmin = access.supabaseAdmin;
         const targetProfileId = access.effectiveProfileId;
+        const todayBogota = getBogotaDateString();
+        const launchCutoffKey = getLaunchCutoffSettingKey(deliveryDate);
 
         // 1b. Validar estado operativo de tienda, fecha mínima/hábil de entrega y escasez en servidor
         const { data: settingsRows } = await supabaseAdmin
@@ -61,6 +81,7 @@ export async function POST(request: Request) {
                 'store_status',
                 'store_vacation_config',
                 'scarcity_locked_skus',
+                launchCutoffKey,
             ]);
 
         const settingsMap: Record<string, string> = {};
@@ -72,7 +93,7 @@ export async function POST(request: Request) {
         const { effectiveStatus } = resolveEffectiveStoreStatus(
             settingsMap.store_status,
             vacationConfig,
-            getBogotaDateString()
+            todayBogota
         );
 
         if (effectiveStatus === 'closed') {
@@ -83,9 +104,10 @@ export async function POST(request: Request) {
         }
 
         const cutoffEnabled = settingsMap.enable_cutoff_rules !== 'false';
-        const cutoffHour = Number(settingsMap.cutoff_hour_public ?? 17) || 17;
+        const cutoffHour = parseB2BCutoffHour(settingsMap.cutoff_hour_public);
         const allowSundays = settingsMap.allow_sunday_deliveries === 'true';
         const allowHolidays = settingsMap.allow_holiday_deliveries === 'true';
+        const hasLaunchCutoffForDate = isOperationalLaunchCutoffActive(settingsMap[launchCutoffKey]);
 
         const minDeliveryDate = calculateStandardMinDeliveryDate(
             cutoffEnabled,
@@ -133,7 +155,7 @@ export async function POST(request: Request) {
             targetProfileId,
             deliveryDate,
             'B2B',
-            getBogotaDateString()
+            todayBogota
         );
 
         if (pricingRes.status !== 200 || !pricingRes.data?.success) {
@@ -156,11 +178,11 @@ export async function POST(request: Request) {
         const [{ data: productsData }, { data: targetProfile }] = await Promise.all([
             supabaseAdmin
                 .from('products')
-                .select('id, name, unit_of_measure, weight_kg')
+                .select('id, accounting_id, name, unit_of_measure, weight_kg')
                 .in('id', productIds),
             supabaseAdmin
                 .from('profiles')
-                .select('id, parent_id, address, address_main, company_name')
+                .select('id, parent_id, address, address_complement, company_name, contact_name')
                 .eq('id', targetProfileId)
                 .maybeSingle(),
         ]);
@@ -169,14 +191,23 @@ export async function POST(request: Request) {
         (productsData || []).forEach((p: any) => prodMap.set(p.id, p));
 
         const agreedItems: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number }> = [];
-        const offAgreementItems: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number; name: string }> = [];
+        const offAgreementItems: Array<B2BOrderCreateItem & { unit_price: number; weight_kg: number; name: string; accounting_id: number | string | null }> = [];
 
         for (const item of items) {
             const prod = prodMap.get(item.product_id);
+            const qty = Number(item.quantity);
             const agreedPrice = Number(contractPrices[item.product_id] || 0);
             const unit = item.unit || prod?.unit_of_measure || 'Kg';
+
+            if (isDiscreteUnitName(unit) && (!Number.isInteger(qty) || qty < 1)) {
+                return NextResponse.json({
+                    error: `El producto "${prod?.name || item.product_id}" se mide en ${unit} y requiere una cantidad entera positiva.`,
+                    code: 'INVALID_DISCRETE_QUANTITY',
+                }, { status: 400 });
+            }
+
             const lineWeightKg = computeLineWeightKg({
-                quantity: Number(item.quantity),
+                quantity: qty,
                 billingUnit: unit,
                 productUnitOfMeasure: prod?.unit_of_measure || unit,
                 productWeightKg: prod?.weight_kg ?? null,
@@ -185,6 +216,7 @@ export async function POST(request: Request) {
             if (agreedPrice > 0) {
                 agreedItems.push({
                     ...item,
+                    quantity: qty,
                     unit,
                     unit_price: agreedPrice,
                     weight_kg: lineWeightKg,
@@ -192,10 +224,12 @@ export async function POST(request: Request) {
             } else {
                 offAgreementItems.push({
                     ...item,
+                    quantity: qty,
                     unit,
                     unit_price: 0,
                     weight_kg: lineWeightKg,
                     name: prod?.name || item.product_id,
+                    accounting_id: prod?.accounting_id ?? null,
                 });
             }
         }
@@ -208,7 +242,30 @@ export async function POST(request: Request) {
             }, { status: 422 });
         }
 
-        const shippingAddr = targetProfile?.address || targetProfile?.address_main || 'Dirección registrada';
+        const buildProfileAddress = (p: any): string => {
+            if (!p) return '';
+            return [p.address, p.address_complement]
+                .map((s) => String(s || '').trim())
+                .filter(Boolean)
+                .join(' · ');
+        };
+
+        let shippingAddr = buildProfileAddress(targetProfile);
+        if (!shippingAddr && targetProfile?.parent_id && targetProfile.parent_id !== targetProfile.id) {
+            const { data: parentProf } = await supabaseAdmin
+                .from('profiles')
+                .select('address, address_complement')
+                .eq('id', targetProfile.parent_id)
+                .maybeSingle();
+            shippingAddr = buildProfileAddress(parentProf);
+        }
+        if (!shippingAddr) {
+            shippingAddr = 'Dirección por confirmar';
+        }
+        const branchName = String(
+            targetProfile?.company_name || targetProfile?.contact_name || 'Cliente B2B'
+        ).trim();
+
         const nicknamesMap = await fetchNicknamesMap(
             supabaseAdmin,
             [targetProfileId, targetProfile?.parent_id],
@@ -218,6 +275,19 @@ export async function POST(request: Request) {
         if (purchaseOrderNumber) noteParts.push(`OC: ${purchaseOrderNumber}`);
         if (specialNotesInput) noteParts.push(specialNotesInput);
         const baseNotes = noteParts.join(' | ');
+
+        const initialStatus = resolveInitialOrderStatusForDeliveryDate({
+            deliveryDate,
+            todayBogota,
+            hasLaunchCutoffForDate,
+        });
+        const b2bCreatedBy = {
+            user_id: access.user.id,
+            email: access.user.email || null,
+            b2b_role: access.b2bRole || null,
+            is_staff_inspector: access.isStaffInspector,
+            created_at: new Date().toISOString(),
+        };
 
         let primaryOrder: any = null;
         let splitOrder: any = null;
@@ -229,13 +299,18 @@ export async function POST(request: Request) {
         ) => {
             const subtotal = orderItemsList.reduce((acc, it) => acc + (Number(it.quantity) * Number(it.unit_price)), 0);
             const totalWeightKg = Math.round(orderItemsList.reduce((acc, it) => acc + it.weight_kg, 0) * 1000) / 1000;
+            const mergedLogistics = {
+                ...(logisticsData || {}),
+                b2b_created_by: b2bCreatedBy,
+            };
 
             const { data: createdOrder, error: orderErr } = await supabaseAdmin
                 .from('orders')
                 .insert({
                     profile_id: targetProfileId,
                     type: 'b2b',
-                    status: 'pending_approval',
+                    status: initialStatus,
+                    origin: 'Portal B2B',
                     origin_source: 'web_b2b',
                     delivery_date: deliveryDate,
                     shipping_address: shippingAddr,
@@ -243,9 +318,9 @@ export async function POST(request: Request) {
                     total: subtotal,
                     total_weight_kg: totalWeightKg,
                     special_notes: extraNote ? `${baseNotes} | ${extraNote}` : baseNotes,
-                    ...(logisticsData ? { logistics_data: logisticsData } : {}),
+                    logistics_data: mergedLogistics,
                 })
-                .select('id, sequence_id, total')
+                .select('id, sequence_id, total, total_weight_kg, created_at')
                 .single();
 
             if (orderErr || !createdOrder) {
@@ -312,13 +387,101 @@ export async function POST(request: Request) {
             }
         }
 
+        // Bitácora no-fatal en order_audit_logs
+        const createdOrdersForAudit = [primaryOrder, splitOrder].filter(Boolean);
+        for (const ord of createdOrdersForAudit) {
+            try {
+                await supabaseAdmin.from('order_audit_logs').insert({
+                    order_id: ord.id,
+                    action: 'b2b_order_created',
+                    old_data: null,
+                    new_data: {
+                        actor_id: access.user.id,
+                        actor_email: access.user.email || null,
+                        b2b_role: access.b2bRole || null,
+                        is_staff_inspector: access.isStaffInspector,
+                        delivery_date: deliveryDate,
+                        total: Number(ord.total || 0),
+                    },
+                });
+            } catch (auditErr) {
+                console.warn('[b2b/orders/create] Non-fatal audit log error:', auditErr);
+            }
+        }
+
+        // Rebalanceo server-side de bahías (no-fatal para no abortar pedido ya creado)
+        try {
+            await rebalanceStagingSpacesForDates(supabaseAdmin, [deliveryDate]);
+        } catch (rebalanceErr) {
+            console.warn('[b2b/orders/create] Non-fatal staging rebalance error:', rebalanceErr);
+        }
+
+        const isOffAgreementOnly = agreedItems.length === 0 && offAgreementItems.length > 0;
+        const primaryFriendlyId = getFriendlyOrderId(primaryOrder);
+        const splitFriendlyId = splitOrder ? getFriendlyOrderId(splitOrder) : null;
+        const agreedTotal = agreedItems.length > 0 ? Number(primaryOrder.total || 0) : 0;
+        const consolidatedTotal = agreedTotal + (splitOrder ? Number(splitOrder.total || 0) : 0);
+        const consolidatedWeightKg =
+            Math.round(
+                (Number(primaryOrder.total_weight_kg || 0) + Number(splitOrder?.total_weight_kg || 0)) *
+                    1000
+            ) / 1000;
+
+        const editMeta = evaluateB2BSelfServiceEditability(
+            {
+                id: primaryOrder.id,
+                sequence_id: primaryOrder.sequence_id ?? null,
+                status: initialStatus,
+                origin_source: 'web_b2b',
+                delivery_date: deliveryDate,
+                created_at: primaryOrder.created_at || new Date().toISOString(),
+                logistics_data: isOffAgreementOnly ? { is_off_agreement_split: true } : null,
+            },
+            {
+                canOrder: true,
+                isStaffInspector: access.isStaffInspector,
+                todayBogota,
+                minDeliveryDate,
+                cutoffEnabled,
+                cutoffHour,
+                allowSundays,
+                allowHolidays,
+                vacationConfig,
+                hasOperationalLaunchCutoff: hasLaunchCutoffForDate,
+                hasLinkedSplitOrder: Boolean(splitOrder) || isOffAgreementOnly,
+            }
+        );
+
         return NextResponse.json({
             success: true,
             orderId: primaryOrder.id,
             sequenceId: primaryOrder.sequence_id || null,
+            friendlyId: primaryFriendlyId,
+            status: initialStatus,
+            canEdit: editMeta.canEdit,
+            lockReasonCode: editMeta.lockReasonCode,
             splitOrderId: splitOrder?.id || null,
             splitSequenceId: splitOrder?.sequence_id || null,
-            total: Number(primaryOrder.total || 0),
+            splitFriendlyId,
+            isOffAgreementOnly,
+            offAgreementItems: offAgreementItems.map((i) => ({
+                product_id: i.product_id,
+                accounting_id: i.accounting_id ?? null,
+                name: i.name,
+                quantity: i.quantity,
+                unit: i.unit,
+            })),
+            total: consolidatedTotal,
+            agreedTotal,
+            totalWeightKg: consolidatedWeightKg,
+            itemsCount: agreedItems.length + offAgreementItems.length,
+            deliveryDate,
+            shippingAddress: shippingAddr,
+            branchName,
+            cutoffHour,
+            cutoffEnabled,
+            editWindowDeadlineLabel: editMeta.canEdit ? editMeta.deadlineLabel : null,
+            createdAt: primaryOrder.created_at || new Date().toISOString(),
         }, { status: 201 });
     } catch (err: any) {
         console.error('Error en POST /api/b2b/orders/create:', err);
