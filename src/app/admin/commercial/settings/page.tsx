@@ -2183,9 +2183,9 @@ export default function PricingSettingsPage({
                                     <button
                                         onClick={() => {
                                             setEditModelData({
-                                                name: selectedModel.name,
-                                                description: selectedModel.description,
-                                                margin: selectedModel.base_margin_percent,
+                                                name: selectedModel.name ?? '',
+                                                description: selectedModel.description ?? '',
+                                                margin: Number(selectedModel.base_margin_percent ?? 0),
                                                 color_tag: selectedModel.color_tag || null
                                             });
                                             setIsEditingModel(true);
@@ -2503,7 +2503,7 @@ export default function PricingSettingsPage({
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Nombre del Modelo</label>
                                     <input
-                                        value={editModelData.name}
+                                        value={editModelData.name ?? ''}
                                         onChange={e => setEditModelData({ ...editModelData, name: e.target.value })}
                                         style={{ width: '100%', padding: '0.5rem', fontSize: '0.9rem', fontWeight: 'bold', border: `1px solid ${THEME.colors.border}`, borderRadius: '6px' }}
                                     />
@@ -2511,7 +2511,7 @@ export default function PricingSettingsPage({
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Uso / Descripción</label>
                                     <input
-                                        value={editModelData.description}
+                                        value={editModelData.description ?? ''}
                                         onChange={e => setEditModelData({ ...editModelData, description: e.target.value })}
                                         style={{ width: '100%', padding: '0.5rem', border: `1px solid ${THEME.colors.border}`, borderRadius: '6px', fontSize: '0.85rem' }}
                                     />
