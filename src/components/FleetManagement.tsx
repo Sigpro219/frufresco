@@ -122,7 +122,7 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
     const fetchDrivers = useCallback(async () => {
         try {
             const { data, error } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name')
                 .eq('role', 'CONDUCTOR')
                 .order('contact_name');
@@ -155,7 +155,7 @@ export default function FleetManagement({ readOnly = false }: { readOnly?: boole
 
             // Fetch drivers (collaborators) to map in memory
             const { data: driversData } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name')
                 .eq('role', 'CONDUCTOR');
 

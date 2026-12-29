@@ -87,8 +87,8 @@ export default function ConductorPanel({ readOnly = false }: { readOnly?: boolea
         setLoading(true);
         try {
             const { data, error } = await supabase
-                .from('collaborators')
-                .select('*')
+                .from('collaborators_directory_public')
+                .select('id, contact_name, role, specialty, phone, email, is_active, avatar_url')
                 .eq('role', 'CONDUCTOR')
                 .order('contact_name');
 

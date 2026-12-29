@@ -175,10 +175,15 @@ export async function POST(request: Request) {
                 return NextResponse.json({ error: 'Colaborador no encontrado' }, { status: 404 });
             }
 
-            // 1b. Dynamically fetch roles from database to match the collaborator's role
-            const { data: roles } = await adminSupabase.from('roles').select('id, name');
-            const matchedRole = roles?.find(r => r.name.toLowerCase() === (collaborator.role || '').toLowerCase());
-            const matchedRoleId = matchedRole ? matchedRole.id : null;
+            // 1b. Resolver rol canónico desde app_settings.system_roles (sin split-brain con tabla roles)
+            const { data: sysRolesRow } = await adminSupabase
+                .from('app_settings')
+                .select('value')
+                .eq('key', 'system_roles')
+                .maybeSingle();
+            const sysRoles = parseSystemRolesSetting(sysRolesRow?.value);
+            const matchedRole = sysRoles.find((r) => String(r.value || '').toLowerCase() === (collaborator.role || '').toLowerCase());
+            const resolvedRoleValue = matchedRole ? matchedRole.value : (collaborator.role || 'STAFF');
 
             // 2. Check if a profile already exists for this collaborator
             const { data: existingProfile, error: pError } = await adminSupabase
@@ -243,10 +248,9 @@ export async function POST(request: Request) {
                         .from('profiles')
                         .update({
                             collaborator_id: collaboratorId,
-                            role_id: matchedRoleId,
                             contact_name: collaborator.contact_name,
                             phone: collaborator.phone,
-                            role: collaborator.role || 'employee',
+                            role: resolvedRoleValue,
                             is_active: true,
                             needs_password_change: true
                         })
@@ -263,11 +267,10 @@ export async function POST(request: Request) {
                         .insert([{
                             id: existingAuthUser.id,
                             collaborator_id: collaboratorId,
-                            role_id: matchedRoleId,
                             email: email,
                             contact_name: collaborator.contact_name,
                             phone: collaborator.phone,
-                            role: collaborator.role || 'employee',
+                            role: resolvedRoleValue,
                             is_active: true,
                             needs_password_change: true
                         }]);
@@ -321,11 +324,10 @@ export async function POST(request: Request) {
                 .insert([{
                     id: authData.user.id,
                     collaborator_id: collaboratorId,
-                    role_id: matchedRoleId,
                     email: email,
                     contact_name: collaborator.contact_name,
                     phone: collaborator.phone,
-                    role: collaborator.role || 'employee',
+                    role: resolvedRoleValue,
                     is_active: true,
                     needs_password_change: true
                 }]);
@@ -591,25 +593,28 @@ export async function POST(request: Request) {
                 }
             }
 
-            const { data: roleRow } = await adminSupabase
-                .from('roles')
-                .select('id')
-                .ilike('name', cleanRole)
+            const { data: sysRolesRow } = await adminSupabase
+                .from('app_settings')
+                .select('value')
+                .eq('key', 'system_roles')
                 .maybeSingle();
+            const sysRoles = parseSystemRolesSetting(sysRolesRow?.value);
+            const matchedSystemRole = sysRoles.find((r) => String(r.value || '').trim().toLowerCase() === cleanRole.toLowerCase());
+            const canonicalRole = matchedSystemRole ? String(matchedSystemRole.value).trim() : cleanRole;
 
             const { error: pError } = await adminSupabase
                 .from('profiles')
-                .update({ role: cleanRole, ...(roleRow?.id ? { role_id: roleRow.id } : {}) })
+                .update({ role: canonicalRole })
                 .eq('id', profileId);
 
             if (pError) {
                 return NextResponse.json({ error: pError.message }, { status: 500 });
             }
 
-            if (collaboratorId) {
+            if (collaboratorId && actor.canManageGovernance) {
                 await adminSupabase
                     .from('collaborators')
-                    .update({ role: cleanRole })
+                    .update({ role: canonicalRole })
                     .eq('id', collaboratorId);
             }
 

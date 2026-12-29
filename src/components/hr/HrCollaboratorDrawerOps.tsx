@@ -1,0 +1,379 @@
+'use client';
+
+import React, { useState } from 'react';
+import { Upload, Trash2, ExternalLink, RotateCcw } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { THEME } from '@/lib/adminTheme';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import {
+    HR_DOCUMENT_TYPES,
+    getDocumentExpiryStatus,
+    type HrDocumentType,
+} from '@/lib/hr/hrCatalogs';
+
+interface Props {
+    collaboratorId: string;
+    collab: any;
+    section: 'documentos' | 'roles' | 'retiro';
+    canOperate: boolean;
+    isManager: boolean;
+    documents: any[];
+    history: any[];
+    opRoles: any[];
+    linkedProfile: any;
+    onReload: () => Promise<void>;
+    onSaved: () => void;
+    onNotify: (msg: string, type?: 'success' | 'error' | 'warning') => void;
+}
+
+export default function HrCollaboratorDrawerOps({
+    collaboratorId,
+    collab,
+    section,
+    canOperate,
+    isManager,
+    documents,
+    history,
+    opRoles,
+    linkedProfile,
+    onReload,
+    onSaved,
+    onNotify,
+}: Props) {
+    const [docType, setDocType] = useState<HrDocumentType>('medical_exam');
+    const [docSubtype, setDocSubtype] = useState('');
+    const [docExpiresAt, setDocExpiresAt] = useState('');
+    const [docFile, setDocFile] = useState<File | null>(null);
+    const [uploadingDoc, setUploadingDoc] = useState(false);
+
+    const [newRoleKey, setNewRoleKey] = useState('ops.compras');
+    const [newRoleSource, setNewRoleSource] = useState<'hr' | 'ops_backup'>('ops_backup');
+    const [newRoleExpires, setNewRoleExpires] = useState('');
+    const [newRoleReason, setNewRoleReason] = useState('');
+
+    const [saving, setSaving] = useState(false);
+    const [phase1Reason, setPhase1Reason] = useState('');
+    const [termDate, setTermDate] = useState(getBogotaDateString());
+    const [termReason, setTermReason] = useState('');
+    const [loanMode, setLoanMode] = useState<'settled_on_termination' | 'cash_extraordinary'>('settled_on_termination');
+    const [rncMode, setRncMode] = useState<'settled_on_termination' | 'waived'>('settled_on_termination');
+    const [rehireDate, setRehireDate] = useState(getBogotaDateString());
+    const [rehireSalary, setRehireSalary] = useState('');
+
+    const todayBogota = getBogotaDateString();
+
+    const getAuthHeaders = async () => {
+        const { data } = await supabase.auth.getSession();
+        const token = data?.session?.access_token;
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    };
+
+    const handleUploadDoc = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!docFile || !canOperate) return;
+        setUploadingDoc(true);
+        try {
+            const headers = await getAuthHeaders();
+            const fd = new FormData();
+            fd.append('file', docFile);
+            fd.append('collaboratorId', collaboratorId);
+            fd.append('docType', docType);
+            if (docSubtype.trim()) fd.append('subtypeLabel', docSubtype.trim());
+            if (docExpiresAt) fd.append('expiresAt', docExpiresAt);
+
+            const res = await fetch('/api/hr/documents', { method: 'POST', headers, body: fd });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error subiendo documento');
+            onNotify('Documento archivado en bóveda privada.', 'success');
+            setDocFile(null);
+            setDocSubtype('');
+            setDocExpiresAt('');
+            await onReload();
+            onSaved();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error subiendo documento', 'error');
+        } finally {
+            setUploadingDoc(false);
+        }
+    };
+
+    const handleDeleteDoc = async (docId: string) => {
+        if (!canOperate) return;
+        try {
+            const headers = await getAuthHeaders();
+            const res = await fetch(`/api/hr/documents?id=${docId}`, { method: 'DELETE', headers });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error eliminando documento');
+            onNotify('Documento dado de baja.', 'success');
+            await onReload();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error eliminando', 'error');
+        }
+    };
+
+    const handleGrantRole = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!isManager) return;
+        try {
+            const headers = await getAuthHeaders();
+            const res = await fetch('/api/hr/operational-roles', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify({
+                    collaboratorId,
+                    roleKey: newRoleKey,
+                    source: newRoleSource,
+                    expiresAt: newRoleExpires ? new Date(`${newRoleExpires}T23:59:59-05:00`).toISOString() : null,
+                    reason: newRoleReason || null,
+                }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error asignando rol');
+            onNotify('Rol operacional asignado (Realtime activo).', 'success');
+            setNewRoleReason('');
+            await onReload();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error asignando rol', 'error');
+        }
+    };
+
+    const handleRevokeRole = async (roleId: string) => {
+        if (!isManager) return;
+        try {
+            const headers = await getAuthHeaders();
+            const res = await fetch(`/api/hr/operational-roles?id=${roleId}`, { method: 'DELETE', headers });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error revocando rol');
+            onNotify('Rol operacional revocado.', 'success');
+            await onReload();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error revocando rol', 'error');
+        }
+    };
+
+    const handleLifecycle = async (payload: Record<string, unknown>) => {
+        if (!isManager) return;
+        setSaving(true);
+        try {
+            const headers = await getAuthHeaders();
+            const res = await fetch(`/api/hr/collaborators/${collaboratorId}/lifecycle`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify(payload),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error en ciclo de vida');
+            if (json.vehicleReassignmentWarning) onNotify(json.vehicleReassignmentWarning, 'warning');
+            else onNotify('Estado laboral actualizado.', 'success');
+            await onReload();
+            onSaved();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error en lifecycle', 'error');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const inputStyle: React.CSSProperties = {
+        width: '100%',
+        padding: '7px 10px',
+        borderRadius: '8px',
+        border: '1px solid #CBD5E1',
+        fontSize: '0.84rem',
+        color: '#0F172A',
+        backgroundColor: canOperate ? '#FFFFFF' : '#F8FAFC',
+        boxSizing: 'border-box',
+    };
+
+    const labelStyle: React.CSSProperties = {
+        display: 'block',
+        fontSize: '0.73rem',
+        fontWeight: 700,
+        color: '#475569',
+        marginBottom: '4px',
+        textTransform: 'uppercase',
+    };
+
+    if (section === 'documentos') {
+        return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                {canOperate && (
+                    <form onSubmit={handleUploadDoc} style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                        <div>
+                            <label style={labelStyle}>Tipo de Documento (22)</label>
+                            <select style={inputStyle} value={docType} onChange={(e) => setDocType(e.target.value as HrDocumentType)}>
+                                {HR_DOCUMENT_TYPES.map((dt) => <option key={dt.type} value={dt.type}>{dt.label}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Subtipo / Etiqueta (Opcional)</label>
+                            <input style={inputStyle} value={docSubtype} onChange={(e) => setDocSubtype(e.target.value)} placeholder="Ej. Policía / Procuraduría" />
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Fecha Vencimiento (Si aplica)</label>
+                            <input type="date" style={inputStyle} value={docExpiresAt} onChange={(e) => setDocExpiresAt(e.target.value)} />
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Archivo (PDF/JPG/PNG/WebP ≤ 10MB)</label>
+                            <input type="file" accept=".pdf,image/jpeg,image/png,image/webp" onChange={(e) => setDocFile(e.target.files?.[0] || null)} style={{ fontSize: '0.78rem' }} />
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            <button type="submit" disabled={!docFile || uploadingDoc} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                                <Upload size={14} /> {uploadingDoc ? 'Subiendo...' : 'Archivar en Bóveda Privada'}
+                            </button>
+                        </div>
+                    </form>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {documents.length === 0 ? (
+                        <div style={{ color: '#64748B', fontSize: '0.84rem', padding: '1rem 0' }}>Sin documentos cargados aún.</div>
+                    ) : documents.map((d) => {
+                        const meta = HR_DOCUMENT_TYPES.find((t) => t.type === d.doc_type);
+                        const expSt = getDocumentExpiryStatus(d.expires_at, todayBogota);
+                        return (
+                            <div key={d.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                                <div>
+                                    <div style={{ fontSize: '0.83rem', fontWeight: 700, color: '#0F172A' }}>
+                                        {meta?.label || d.doc_type} {d.subtype_label ? `(${d.subtype_label})` : ''} · v{d.version}
+                                    </div>
+                                    <div style={{ fontSize: '0.73rem', color: expSt === 'expired' ? '#DC2626' : expSt === 'expiring_soon' ? '#D97706' : '#64748B' }}>
+                                        {d.expires_at ? `Vence: ${d.expires_at} (${expSt})` : 'Sin vencimiento'}
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', gap: '6px' }}>
+                                    {d.signedUrl && (
+                                        <a href={d.signedUrl} target="_blank" rel="noopener noreferrer" style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', color: '#0F172A', fontSize: '0.75rem', fontWeight: 700, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                            <ExternalLink size={13} /> Ver
+                                        </a>
+                                    )}
+                                    {canOperate && (
+                                        <button type="button" onClick={() => handleDeleteDoc(d.id)} style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', cursor: 'pointer' }}>
+                                            <Trash2 size={13} />
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            </div>
+        );
+    }
+
+    if (section === 'roles') {
+        return (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <div style={{ padding: '0.85rem', borderRadius: '10px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC' }}>
+                    <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#0F172A', marginBottom: '4px' }}>Estado de Acceso al Sistema</div>
+                    {linkedProfile ? (
+                        <div style={{ fontSize: '0.82rem', color: '#334155' }}>
+                            Perfil vinculado: <b>{linkedProfile.email}</b> · Rol: <b>{linkedProfile.role}</b> · Estado: <b style={{ color: linkedProfile.is_active !== false ? '#059669' : '#DC2626' }}>{linkedProfile.is_active !== false ? 'Activo' : 'Revocado'}</b>
+                        </div>
+                    ) : (
+                        <div style={{ fontSize: '0.82rem', color: '#64748B' }}>Sin perfil de sistema vinculado (usar Herramientas Día Cero si ya existe cuenta).</div>
+                    )}
+                </div>
+                {isManager && linkedProfile && (
+                    <form onSubmit={handleGrantRole} style={{ padding: '0.85rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
+                        <div>
+                            <label style={labelStyle}>Permiso / Rol Operacional</label>
+                            <input style={inputStyle} value={newRoleKey} onChange={(e) => setNewRoleKey(e.target.value)} placeholder="ops.compras o admin.hr.overtime.approve" />
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Origen</label>
+                            <select style={inputStyle} value={newRoleSource} onChange={(e) => setNewRoleSource(e.target.value as any)}>
+                                <option value="ops_backup">Backup OPS</option>
+                                <option value="hr">Talento Humano</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Expira (Opcional; obligatorio en extras)</label>
+                            <input type="date" style={inputStyle} value={newRoleExpires} onChange={(e) => setNewRoleExpires(e.target.value)} />
+                        </div>
+                        <div>
+                            <label style={labelStyle}>Motivo</label>
+                            <input style={inputStyle} value={newRoleReason} onChange={(e) => setNewRoleReason(e.target.value)} placeholder="Ej. Cubre vacaciones" />
+                        </div>
+                        <div style={{ gridColumn: '1 / -1' }}>
+                            <button type="submit" style={{ padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                                Otorgar Rol Temporal
+                            </button>
+                        </div>
+                    </form>
+                )}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {opRoles.filter((r) => !r.revoked_at).map((r) => (
+                        <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
+                            <div>
+                                <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>{r.role_key}</div>
+                                <div style={{ fontSize: '0.73rem', color: '#64748B' }}>
+                                    {r.source} {r.expires_at ? `· Expira: ${getBogotaDateString(r.expires_at)}` : '· Sin expiración'}
+                                </div>
+                            </div>
+                            {isManager && (
+                                <button type="button" onClick={() => handleRevokeRole(r.id)} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}>
+                                    Revocar
+                                </button>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            </div>
+        );
+    }
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ padding: '0.85rem', borderRadius: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', fontSize: '0.82rem', color: '#991B1B' }}>
+                Estado laboral actual: <b>{collab?.employment_status || 'active'}</b>. El retiro opera en 2 fases sin eliminar históricos ni UUID.
+            </div>
+            {collab?.employment_status !== 'retiro_en_proceso' && collab?.employment_status !== 'retirado' && (
+                <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Fase 1: Corte Inmediato de Acceso & Biometría</div>
+                    <input style={inputStyle} value={phase1Reason} onChange={(e) => setPhase1Reason(e.target.value)} placeholder="Motivo del inicio de retiro..." />
+                    <button type="button" disabled={saving || phase1Reason.trim().length < 3} onClick={() => handleLifecycle({ action: 'phase1', reason: phase1Reason })} style={{ alignSelf: 'flex-start', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#D97706', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                        Ejecutar Fase 1 (Cortar Acceso)
+                    </button>
+                </div>
+            )}
+            {collab?.employment_status === 'retiro_en_proceso' && (
+                <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Fase 2: Cierre Definitivo & Paz y Salvo</div>
+                    <input type="date" style={inputStyle} value={termDate} onChange={(e) => setTermDate(e.target.value)} />
+                    <input style={inputStyle} value={termReason} onChange={(e) => setTermReason(e.target.value)} placeholder="Causa / observación de cierre..." />
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
+                        <select style={inputStyle} value={loanMode} onChange={(e) => setLoanMode(e.target.value as any)}>
+                            <option value="settled_on_termination">Préstamos: Descontar en liquidación</option>
+                            <option value="cash_extraordinary">Préstamos: Pagado en efectivo</option>
+                        </select>
+                        <select style={inputStyle} value={rncMode} onChange={(e) => setRncMode(e.target.value as any)}>
+                            <option value="settled_on_termination">RNC: Descontar en liquidación</option>
+                            <option value="waived">RNC: Condonado</option>
+                        </select>
+                    </div>
+                    <button type="button" disabled={saving || termReason.trim().length < 3} onClick={() => handleLifecycle({ action: 'phase2', termination_date: termDate, termination_reason: termReason, loanSettlementMode: loanMode, rncSettlementMode: rncMode })} style={{ alignSelf: 'flex-start', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                        Cerrar Definitivamente (Fase 2)
+                    </button>
+                </div>
+            )}
+            {collab?.employment_status === 'retirado' && (
+                <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+                    <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Reingreso Auditado (Conserva UUID)</div>
+                    <input type="date" style={inputStyle} value={rehireDate} onChange={(e) => setRehireDate(e.target.value)} />
+                    <input type="text" inputMode="decimal" style={inputStyle} value={rehireSalary} onChange={(e) => setRehireSalary(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="Nuevo salario base (COP)" />
+                    <button type="button" disabled={saving} onClick={() => handleLifecycle({ action: 'rehire', hire_date: rehireDate, contract_type: 'termino_indefinido', base_salary: Number(rehireSalary) || 0, reason: 'Reingreso autorizado' })} style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                        <RotateCcw size={14} /> Ejecutar Reingreso
+                    </button>
+                </div>
+            )}
+            <div>
+                <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '6px', textTransform: 'uppercase' }}>Historial Laboral</div>
+                {history.map((h) => (
+                    <div key={h.id} style={{ fontSize: '0.78rem', color: '#334155', padding: '5px 0', borderBottom: '1px solid #F1F5F9' }}>
+                        <b>{h.event_date}</b> · {h.event_type} · {h.reason || '-'}
+                    </div>
+                ))}
+            </div>
+        </div>
+    );
+}

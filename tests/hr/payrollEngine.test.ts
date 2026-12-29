@@ -56,9 +56,9 @@ test('Auxilio de transporte es $0 cuando salario supera 2 SMLV', () => {
     assert.equal(res.pensionDeduction, 72000);
 });
 
-test('calculateMonthlyCapCop usa salario base o SMLV de respaldo', () => {
+test('calculateMonthlyCapCop devuelve 0 si salario base es 0 (sin fallback a SMLV)', () => {
     assert.equal(calculateMonthlyCapCop(2000000, 1750905, 30), 600000);
-    assert.equal(calculateMonthlyCapCop(0, 1750905, 30), 525272);
+    assert.equal(calculateMonthlyCapCop(0, 1750905, 30), 0);
 });
 
 test('parsePayrollMovementAmountCop prioriza payroll_amount_cop y hace fallback a notes', () => {

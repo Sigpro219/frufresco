@@ -5,6 +5,8 @@ import { useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useCart } from '@/lib/cartContext';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
+import { supabase } from '@/lib/supabase';
+import { QRCodeCanvas } from 'qrcode.react';
 import {
     Copy,
     Check,
@@ -17,7 +19,9 @@ import {
     MessageCircle,
     Calendar,
     CreditCard,
-    RefreshCw
+    RefreshCw,
+    Download,
+    QrCode
 } from 'lucide-react';
 
 const TRANSIENT_CHECKOUT_KEYS = [
@@ -51,10 +55,23 @@ function ResultContent() {
     const transactionId = searchParams.get('id');
     const codStatus = searchParams.get('status');
     const reference = searchParams.get('reference');
+    const orderIdParam = searchParams.get('orderId') || reference;
     const sequence = searchParams.get('sequence');
     const createdAt = searchParams.get('created_at');
 
     const [status, setStatus] = useState<'loading' | 'success' | 'pending' | 'error'>('loading');
+    const [pickupVoucher, setPickupVoucher] = useState<{
+        orderId: string;
+        sequenceId: number | null;
+        fulfillmentMode: string;
+        paymentMethod: string;
+        paymentStatus: string;
+        deliveryDate: string;
+        total: number;
+        collaboratorName: string;
+        itemsCount: number;
+    } | null>(null);
+    const qrWrapperRef = useRef<HTMLDivElement | null>(null);
     const [transactionData, setTransactionData] = useState<{
         status: string;
         order_id: string;
@@ -140,6 +157,43 @@ function ResultContent() {
             if (timeoutId) clearTimeout(timeoutId);
         };
     }, [transactionId, codStatus, reference, sequence, createdAt, clearCart]);
+
+    useEffect(() => {
+        if (!orderIdParam) return;
+        let active = true;
+        const loadVoucher = async () => {
+            try {
+                const { data: sessionData } = await supabase.auth.getSession();
+                const token = sessionData?.session?.access_token;
+                const res = await fetch(`/api/checkout/pickup-voucher?orderId=${encodeURIComponent(orderIdParam)}`, {
+                    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                    cache: 'no-store',
+                });
+                if (!res.ok || !active) return;
+                const data = await res.json();
+                if (active && data?.orderId) {
+                    setPickupVoucher(data);
+                }
+            } catch {
+                // ignore
+            }
+        };
+        loadVoucher();
+        return () => {
+            active = false;
+        };
+    }, [orderIdParam]);
+
+    const handleDownloadQr = () => {
+        const canvas = qrWrapperRef.current?.querySelector('canvas');
+        if (!canvas) return;
+        const url = canvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        const label = pickupVoucher?.sequenceId ? `PED-${pickupVoucher.sequenceId}` : (pickupVoucher?.orderId?.slice(0, 8) || 'comprobante');
+        link.href = url;
+        link.download = `comprobante-bodega-${label}.png`;
+        link.click();
+    };
 
     const handleCopy = (text: string) => {
         navigator.clipboard.writeText(text);
@@ -308,6 +362,52 @@ function ResultContent() {
                             </div>
                         </div>
                     )}
+                </div>
+            )}
+
+            {(status === 'success' || codStatus === 'cod_success') && pickupVoucher?.fulfillmentMode === 'warehouse_pickup' && (
+                <div style={{
+                    backgroundColor: '#ECFDF5',
+                    border: '2px solid #10B981',
+                    borderRadius: '20px',
+                    padding: '1.4rem',
+                    marginBottom: '1.5rem',
+                    textAlign: 'center',
+                }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', color: '#065F46', fontWeight: 900, fontSize: '0.98rem', marginBottom: '0.75rem' }}>
+                        <QrCode size={20} /> Comprobante QR — Recogida en Bodega
+                    </div>
+                    <div ref={qrWrapperRef} style={{ display: 'flex', justifyContent: 'center', marginBottom: '0.85rem' }}>
+                        <div style={{ backgroundColor: '#FFFFFF', padding: '12px', borderRadius: '14px', border: '1px solid #A7F3D0' }}>
+                            <QRCodeCanvas
+                                value={pickupVoucher.sequenceId ? `#PED-${pickupVoucher.sequenceId}` : pickupVoucher.orderId}
+                                size={168}
+                                level="H"
+                            />
+                        </div>
+                    </div>
+                    <div style={{ fontSize: '0.86rem', color: '#064E3B', fontWeight: 700, marginBottom: '0.75rem' }}>
+                        {pickupVoucher.sequenceId ? `#PED-${pickupVoucher.sequenceId}` : `#${pickupVoucher.orderId.slice(0, 8).toUpperCase()}`} · {pickupVoucher.collaboratorName || 'Colaborador'} · ${pickupVoucher.total.toLocaleString('es-CO')} COP ({pickupVoucher.itemsCount} ítems)
+                    </div>
+                    <button
+                        type="button"
+                        onClick={handleDownloadQr}
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '0.6rem 1.2rem',
+                            borderRadius: '10px',
+                            border: 'none',
+                            backgroundColor: '#047857',
+                            color: '#FFFFFF',
+                            fontWeight: 800,
+                            fontSize: '0.84rem',
+                            cursor: 'pointer',
+                        }}
+                    >
+                        <Download size={16} /> Descargar / Guardar Comprobante QR
+                    </button>
                 </div>
             )}
 

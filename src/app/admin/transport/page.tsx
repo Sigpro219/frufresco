@@ -498,7 +498,7 @@ export default function TransportControlTower() {
 
             // Fetch collaborators separately to avoid relationship errors
             const { data: dData } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name, phone, specialty');
 
             const formatted: ActiveRoute[] = routes?.map(r => {

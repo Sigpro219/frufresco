@@ -101,8 +101,8 @@ export async function POST(req: Request) {
       await insertAuditLogSafe(supabaseAdmin, {
         action: 'DELETE_ORDER',
         module: 'ORDERS',
-        collaboratorId: auth.userId,
-        collaboratorName: auth.actorName,
+        collaboratorId: auth.collaboratorId || null,
+        collaboratorName: auth.actorName || 'Staff FruFresco',
         details: {
           order_id: orderId,
           friendly_id: friendlyId || null,
@@ -113,6 +113,13 @@ export async function POST(req: Request) {
     } catch (auditErr) {
       console.warn('[Order Delete API] Advertencia al registrar log de auditoría:', auditErr);
     }
+
+    // 1.b Escenario 695: Revertir movimientos employee_sale asociados al pedido eliminado
+    await supabaseAdmin
+      .from('inventory_movements')
+      .delete()
+      .eq('reference_type', 'employee_sale')
+      .eq('reference_id', orderId);
 
     // 2. Eliminar ítems asociados
     const { error: itemsErr } = await supabaseAdmin

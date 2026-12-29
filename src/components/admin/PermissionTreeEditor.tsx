@@ -136,7 +136,13 @@ export const permissionTree: TreeNode[] = [
       {
         id: 'admin.hr',
         label: '1.6 Talento Humano',
-        level: 2
+        level: 2,
+        children: [
+          { id: 'admin.hr.manager', label: '1.6.1 Jefe TH (Cierre, Config y Retiro)', level: 3 },
+          { id: 'admin.hr.assistant', label: '1.6.2 Auxiliar TH (Operación Diaria)', level: 3 },
+          { id: 'admin.hr.auditor', label: '1.6.3 Revisor TH (Solo Lectura)', level: 3 },
+          { id: 'admin.hr.overtime.approve', label: '1.6.4 Aprobación Excepcional Extras', level: 3 }
+        ]
       },
       {
         id: 'admin.customer-service',
@@ -226,6 +232,11 @@ export const permissionTree: TreeNode[] = [
         id: 'ops.inventory',
         label: '2.7 Cierre y Auditoría de Inventario de Piso',
         level: 2
+      },
+      {
+        id: 'ops.roles.delegate',
+        label: '2.8 Delegar Roles Temporales OPS',
+        level: 2
       }
     ]
   },
@@ -293,11 +304,44 @@ export default function PermissionTreeEditor({ initialPermissions, onChange, rol
     return ids;
   };
 
+  const isRuleExpired = (rule: string): boolean => {
+    const match = rule.match(/(?:#until:|#exp:|@until:|#expires:)([\w\-:.]+)/i);
+    if (match && match[1]) {
+      const expDate = new Date(match[1]).getTime();
+      if (!Number.isNaN(expDate) && Date.now() > expDate) return true;
+    }
+    return false;
+  };
+
   const matchesRule = (rule: string, target: string): boolean => {
-    const cleanRule = rule.replace(/^[-+]/, '');
+    if (isRuleExpired(rule)) return false;
+    const cleanRule = rule
+      .replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '')
+      .replace(/^[-+]/, '')
+      .trim();
+    const isTargetHr = target === 'admin.hr' || target.startsWith('admin.hr.');
+    if (isTargetHr) {
+      if (cleanRule === target) return true;
+      if (cleanRule.startsWith('admin.hr.') && (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':'))) {
+        return true;
+      }
+      return false;
+    }
     if (cleanRule === '*' || cleanRule === target) return true;
     if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
     if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) return true;
+    return false;
+  };
+
+  const matchesDenyRule = (rule: string, target: string): boolean => {
+    if (isRuleExpired(rule)) return false;
+    const cleanRule = rule
+      .replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '')
+      .replace(/^[-+]/, '')
+      .trim();
+    if (cleanRule === '*' || cleanRule === target) return true;
+    if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
+    if ((target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) && cleanRule !== 'admin.hr') return true;
     return false;
   };
 
@@ -306,7 +350,7 @@ export default function PermissionTreeEditor({ initialPermissions, onChange, rol
     if (overrides.has('-*')) return false;
 
     // 1. Check explicit denies first
-    const isDenied = Array.from(overrides).some(p => p.startsWith('-') && matchesRule(p, node.id));
+    const isDenied = Array.from(overrides).some(p => p.startsWith('-') && matchesDenyRule(p, node.id));
     if (isDenied) return false;
 
     // 2. Check explicit allows

@@ -222,11 +222,6 @@ export default function InventoryWasteModal({
             return;
         }
 
-        if (subtype === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE && !employeeName.trim() && !selectedProfileId) {
-            setErrorMessage('Por favor indica el nombre o selecciona el colaborador que realiza la compra.');
-            return;
-        }
-
         setSaving(true);
         try {
             // 1. Subir imagen a Supabase Storage si existe
@@ -285,16 +280,6 @@ export default function InventoryWasteModal({
 
             // Metadatos y notas
             let finalNote = `[${activeSubtypeInfo.label}]`;
-            if (subtype === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE) {
-                const emp = staffProfiles.find(p => p.id === selectedProfileId);
-                const empText = emp ? `${emp.contact_name} (${emp.email || 'Colaborador'})` : employeeName.trim();
-                finalNote += ` Empleado: ${empText}`;
-                const cost = selectedProduct.manual_cost || 0;
-                if (cost > 0) {
-                    const totalVal = Math.round(qtyNum * cost);
-                    finalNote += ` | Valor Nómina: $${totalVal.toLocaleString('es-CO')}`;
-                }
-            }
             if (notes.trim()) {
                 finalNote += ` | Detalle: ${notes.trim()}`;
             }
@@ -456,7 +441,9 @@ export default function InventoryWasteModal({
                             gridTemplateColumns: 'repeat(3, 1fr)',
                             gap: '0.5rem'
                         }}>
-                            {Object.entries(INVENTORY_SUBTYPE_LABELS).map(([key, info]) => {
+                            {Object.entries(INVENTORY_SUBTYPE_LABELS)
+                                .filter(([key]) => key !== INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE)
+                                .map(([key, info]) => {
                                 const isSelected = subtype === key;
                                 return (
                                     <button
@@ -695,56 +682,6 @@ export default function InventoryWasteModal({
                             </div>
                         </div>
                     </div>
-
-                    {/* Venta a Empleado - Colaborador */}
-                    {subtype === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE && (
-                        <div style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '10px', padding: '0.85rem' }}>
-                            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', fontWeight: '700', textTransform: 'uppercase', color: '#1D4ED8', marginBottom: '0.4rem', letterSpacing: '0.04em' }}>
-                                <User size={14} /> Colaborador para Deducción de Nómina *
-                            </label>
-                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
-                                <select
-                                    value={selectedProfileId}
-                                    onChange={e => {
-                                        setSelectedProfileId(e.target.value);
-                                        const p = staffProfiles.find(x => x.id === e.target.value);
-                                        if (p) setEmployeeName(p.contact_name);
-                                    }}
-                                    style={{
-                                        padding: '0.55rem',
-                                        borderRadius: '6px',
-                                        border: '1px solid #CBD5E1',
-                                        fontSize: '0.8rem',
-                                        backgroundColor: '#FFFFFF',
-                                        color: '#1E293B',
-                                        outline: 'none'
-                                    }}
-                                >
-                                    <option value="">-- Seleccionar de la lista --</option>
-                                    {staffProfiles.map(p => (
-                                        <option key={p.id} value={p.id}>
-                                            {p.contact_name} {p.email ? `(${p.email})` : ''}
-                                        </option>
-                                    ))}
-                                </select>
-                                <input
-                                    type="text"
-                                    placeholder="O escribe nombre del operario..."
-                                    value={employeeName}
-                                    onChange={e => setEmployeeName(e.target.value)}
-                                    style={{
-                                        padding: '0.55rem',
-                                        borderRadius: '6px',
-                                        border: '1px solid #CBD5E1',
-                                        fontSize: '0.8rem',
-                                        backgroundColor: '#FFFFFF',
-                                        color: '#1E293B',
-                                        outline: 'none'
-                                    }}
-                                />
-                            </div>
-                        </div>
-                    )}
 
                     {/* Captura de Evidencia Fotográfica (Báscula / Producto) */}
                     <div>

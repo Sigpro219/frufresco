@@ -1,0 +1,364 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { X, Save, FileText, UserX, Briefcase, Building2, KeyRound } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { THEME } from '@/lib/adminTheme';
+import { BANK_ACH_CATALOG, isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
+import HrCollaboratorDrawerOps from './HrCollaboratorDrawerOps';
+
+export type HrEffectiveRole = 'admin' | 'manager' | 'assistant' | 'auditor';
+
+interface Props {
+    collaboratorId: string;
+    hrRole: HrEffectiveRole;
+    socialSecurityEntities: Array<{ id: string; entity_type: string; name: string; nit: string }>;
+    onClose: () => void;
+    onSaved: () => void;
+    onNotify: (msg: string, type?: 'success' | 'error' | 'warning') => void;
+}
+
+type DrawerSection = 'datos' | 'ss_banco' | 'documentos' | 'roles' | 'retiro';
+
+export default function HrCollaboratorDrawer({
+    collaboratorId,
+    hrRole,
+    socialSecurityEntities,
+    onClose,
+    onSaved,
+    onNotify,
+}: Props) {
+    const canOperate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
+    const isManager = hrRole === 'admin' || hrRole === 'manager';
+
+    const [section, setSection] = useState<DrawerSection>('datos');
+    const [loading, setLoading] = useState(true);
+    const [saving, setSaving] = useState(false);
+    const [collab, setCollab] = useState<any>(null);
+    const [form, setForm] = useState<Record<string, any>>({});
+    const [documents, setDocuments] = useState<any[]>([]);
+    const [history, setHistory] = useState<any[]>([]);
+    const [opRoles, setOpRoles] = useState<any[]>([]);
+    const [linkedProfile, setLinkedProfile] = useState<any>(null);
+
+    const getAuthHeaders = useCallback(async () => {
+        const { data } = await supabase.auth.getSession();
+        const token = data?.session?.access_token;
+        return token ? { Authorization: `Bearer ${token}` } : {};
+    }, []);
+
+    const loadDetail = useCallback(async () => {
+        setLoading(true);
+        try {
+            const headers = await getAuthHeaders();
+            const [detRes, docsRes] = await Promise.all([
+                fetch(`/api/hr/collaborators/${collaboratorId}`, { headers, cache: 'no-store' }),
+                fetch(`/api/hr/documents?collaboratorId=${collaboratorId}`, { headers, cache: 'no-store' }),
+            ]);
+            const detJson = await detRes.json();
+            const docsJson = await docsRes.json();
+            if (!detRes.ok || !detJson.success) {
+                throw new Error(detJson.error || 'Error cargando expediente');
+            }
+            setCollab(detJson.collaborator);
+            setForm(detJson.collaborator);
+            setHistory(detJson.history || []);
+            setOpRoles(detJson.operationalRoles || []);
+            setLinkedProfile(detJson.linkedProfile || null);
+            setDocuments(docsJson.documents || detJson.documents || []);
+        } catch (err: any) {
+            onNotify(err?.message || 'Error cargando expediente', 'error');
+        } finally {
+            setLoading(false);
+        }
+    }, [collaboratorId, getAuthHeaders, onNotify]);
+
+    useEffect(() => {
+        loadDetail();
+    }, [loadDetail]);
+
+    const handleDecimalInput = (field: string, raw: string) => {
+        const clean = raw.replace(/[^0-9.,]/g, '').replace(',', '.');
+        setForm((prev) => ({ ...prev, [field]: clean }));
+    };
+
+    const handleSaveFields = async (fieldsToSend: string[]) => {
+        if (!canOperate) return;
+        setSaving(true);
+        try {
+            const payload: Record<string, any> = {};
+            const numericFields = new Set([
+                'base_salary',
+                'mobility_allowance_monthly',
+                'vacation_opening_balance_days',
+                'custom_store_cap_pct',
+                'arl_risk_class',
+                'children_count',
+            ]);
+            for (const f of fieldsToSend) {
+                let val = form[f];
+                if (numericFields.has(f)) {
+                    if (val === '' || val === null || val === undefined) {
+                        val = f === 'arl_risk_class' || f === 'custom_store_cap_pct' ? null : 0;
+                    } else {
+                        val = Number(String(val).replace(',', '.'));
+                    }
+                } else if (val === '') {
+                    val = null;
+                }
+                payload[f] = val;
+            }
+            const headers = await getAuthHeaders();
+            const res = await fetch(`/api/hr/collaborators/${collaboratorId}`, {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', ...headers },
+                body: JSON.stringify(payload),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error guardando cambios');
+            onNotify('Expediente actualizado correctamente.', 'success');
+            await loadDetail();
+            onSaved();
+        } catch (err: any) {
+            onNotify(err?.message || 'Error guardando', 'error');
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const readyCheck = collab ? isCollaboratorPayrollReady(form) : { ready: false, missingFields: [] };
+    const ssByType = (t: string) => socialSecurityEntities.filter((e) => e.entity_type === t);
+
+    const inputStyle: React.CSSProperties = {
+        width: '100%',
+        padding: '7px 10px',
+        borderRadius: '8px',
+        border: '1px solid #CBD5E1',
+        fontSize: '0.84rem',
+        color: '#0F172A',
+        backgroundColor: canOperate ? '#FFFFFF' : '#F8FAFC',
+        boxSizing: 'border-box',
+    };
+
+    const labelStyle: React.CSSProperties = {
+        display: 'block',
+        fontSize: '0.73rem',
+        fontWeight: 700,
+        color: '#475569',
+        marginBottom: '4px',
+        textTransform: 'uppercase',
+    };
+
+    return (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', zIndex: 9000, display: 'flex', justifyContent: 'flex-end' }}>
+            <div style={{ width: 'min(760px, 100vw)', height: '100%', backgroundColor: '#FFFFFF', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 32px rgba(15,23,42,0.18)' }}>
+                <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC' }}>
+                    <div>
+                        <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>{collab?.contact_name || 'Expediente 360°'}</div>
+                        <div style={{ fontSize: '0.78rem', color: '#64748B', display: 'flex', gap: '8px', alignItems: 'center', marginTop: '2px' }}>
+                            <span>{collab?.document_type || 'CC'} {collab?.document_id || 'Sin documento'}</span>
+                            <span>•</span>
+                            <span style={{ fontWeight: 700, color: readyCheck.ready ? '#059669' : '#D97706' }}>
+                                {readyCheck.ready ? 'Listo para Nómina' : `Incompleto (${readyCheck.missingFields.length})`}
+                            </span>
+                        </div>
+                    </div>
+                    <button type="button" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '6px' }}>
+                        <X size={20} />
+                    </button>
+                </div>
+
+                <div style={{ padding: '0.65rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', gap: '6px', flexWrap: 'wrap', backgroundColor: '#FFFFFF' }}>
+                    {[
+                        { id: 'datos' as const, label: 'Datos & Contrato', icon: <Briefcase size={14} /> },
+                        { id: 'ss_banco' as const, label: 'SS & Banco', icon: <Building2 size={14} /> },
+                        { id: 'documentos' as const, label: `22 Documentos (${documents.length})`, icon: <FileText size={14} /> },
+                        { id: 'roles' as const, label: 'Multi-Rol OPS & Acceso', icon: <KeyRound size={14} /> },
+                        ...(isManager ? [{ id: 'retiro' as const, label: 'Retiro / Reingreso', icon: <UserX size={14} /> }] : []),
+                    ].map((tab) => (
+                        <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() => setSection(tab.id)}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                padding: '6px 11px',
+                                borderRadius: '8px',
+                                fontSize: '0.78rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                border: section === tab.id ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
+                                backgroundColor: section === tab.id ? '#ECFDF5' : '#FFFFFF',
+                                color: section === tab.id ? '#065F46' : '#475569',
+                            }}
+                        >
+                            {tab.icon} {tab.label}
+                        </button>
+                    ))}
+                </div>
+
+                <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem' }}>
+                    {loading ? (
+                        <div style={{ textAlign: 'center', padding: '3rem', color: '#64748B', fontSize: '0.88rem' }}>Cargando expediente...</div>
+                    ) : section === 'datos' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                                <div><label style={labelStyle}>Nombre Completo *</label><input style={inputStyle} disabled={!canOperate} value={form.contact_name || ''} onChange={(e) => setForm({ ...form, contact_name: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Cargo *</label><input style={inputStyle} disabled={!canOperate} value={form.role || ''} onChange={(e) => setForm({ ...form, role: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Nombres (PILA/Banco)</label><input style={inputStyle} disabled={!canOperate} value={form.first_names || ''} onChange={(e) => setForm({ ...form, first_names: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Apellidos (PILA/Banco)</label><input style={inputStyle} disabled={!canOperate} value={form.last_names || ''} onChange={(e) => setForm({ ...form, last_names: e.target.value })} /></div>
+                                <div>
+                                    <label style={labelStyle}>Tipo Documento</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.document_type || 'CC'} onChange={(e) => setForm({ ...form, document_type: e.target.value })}>
+                                        <option value="CC">CC</option><option value="CE">CE</option><option value="PPT">PPT</option>
+                                    </select>
+                                </div>
+                                <div><label style={labelStyle}>Número Documento *</label><input style={inputStyle} disabled={!canOperate} value={form.document_id || ''} onChange={(e) => setForm({ ...form, document_id: e.target.value })} /></div>
+                                <div>
+                                    <label style={labelStyle}>Tipo de Contrato *</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.contract_type || 'termino_indefinido'} onChange={(e) => setForm({ ...form, contract_type: e.target.value })}>
+                                        <option value="termino_indefinido">Término Indefinido</option>
+                                        <option value="aprendizaje">Aprendizaje SENA</option>
+                                    </select>
+                                </div>
+                                {form.contract_type === 'aprendizaje' && (
+                                    <div>
+                                        <label style={labelStyle}>Etapa SENA</label>
+                                        <select style={inputStyle} disabled={!canOperate} value={form.apprenticeship_stage || 'lectiva'} onChange={(e) => setForm({ ...form, apprenticeship_stage: e.target.value })}>
+                                            <option value="lectiva">Lectiva</option><option value="practica">Práctica</option>
+                                        </select>
+                                    </div>
+                                )}
+                                <div><label style={labelStyle}>Fecha de Ingreso *</label><input type="date" style={inputStyle} disabled={!canOperate} value={form.hire_date || ''} onChange={(e) => setForm({ ...form, hire_date: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Fecha Nacimiento</label><input type="date" style={inputStyle} disabled={!canOperate} value={form.birth_date || ''} onChange={(e) => setForm({ ...form, birth_date: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Salario Base Mensual (COP) *</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.base_salary ?? ''} onChange={(e) => handleDecimalInput('base_salary', e.target.value)} /></div>
+                                <div>
+                                    <label style={labelStyle}>Modalidad Salarial</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.salary_modality || 'ordinario'} onChange={(e) => setForm({ ...form, salary_modality: e.target.value })}>
+                                        <option value="ordinario">Ordinario</option><option value="integral">Integral (Art. 132 CST)</option>
+                                    </select>
+                                </div>
+                                <div><label style={labelStyle}>Bono Movilidad Mensual (COP)</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.mobility_allowance_monthly ?? ''} onChange={(e) => handleDecimalInput('mobility_allowance_monthly', e.target.value)} /></div>
+                                <div><label style={labelStyle}>Saldo Inicial Vacaciones (Días)</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.vacation_opening_balance_days ?? ''} onChange={(e) => handleDecimalInput('vacation_opening_balance_days', e.target.value)} /></div>
+                                <div>
+                                    <label style={labelStyle}>Centro de Costos</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.cost_center || 'OPERACIONES'} onChange={(e) => setForm({ ...form, cost_center: e.target.value })}>
+                                        <option value="OPERACIONES">OPERACIONES</option><option value="ADMIN">ADMIN</option><option value="COMERCIAL">COMERCIAL</option>
+                                    </select>
+                                </div>
+                                <div><label style={labelStyle}>Teléfono / WhatsApp</label><input style={inputStyle} disabled={!canOperate} value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Correo Corporativo</label><input type="email" style={inputStyle} disabled={!canOperate} value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Dirección Residencia</label><input style={inputStyle} disabled={!canOperate} value={form.address || ''} onChange={(e) => setForm({ ...form, address: e.target.value })} /></div>
+                            </div>
+                            {canOperate && (
+                                <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                        handleSaveFields([
+                                            'contact_name', 'first_names', 'last_names', 'role', 'document_type', 'document_id',
+                                            'contract_type', 'apprenticeship_stage', 'hire_date', 'birth_date', 'base_salary',
+                                            'salary_modality', 'mobility_allowance_monthly', 'vacation_opening_balance_days',
+                                            'cost_center', 'phone', 'email', 'address',
+                                        ])
+                                    }
+                                    style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
+                                >
+                                    <Save size={15} /> {saving ? 'Guardando...' : 'Guardar Datos y Contrato'}
+                                </button>
+                            )}
+                        </div>
+                    ) : section === 'ss_banco' ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+                                <div>
+                                    <label style={labelStyle}>Banco (Catálogo ACH) *</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.bank_name || ''} onChange={(e) => setForm({ ...form, bank_name: e.target.value })}>
+                                        <option value="">-- Seleccionar Banco --</option>
+                                        {BANK_ACH_CATALOG.map((b) => <option key={b.code} value={b.name}>{b.name} ({b.code})</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Tipo Cuenta</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.bank_account_type || 'ahorros'} onChange={(e) => setForm({ ...form, bank_account_type: e.target.value })}>
+                                        <option value="ahorros">Ahorros</option><option value="corriente">Corriente</option><option value="billetera">Billetera Digital</option>
+                                    </select>
+                                </div>
+                                <div><label style={labelStyle}>Número de Cuenta *</label><input style={inputStyle} disabled={!canOperate} value={form.bank_account || ''} onChange={(e) => setForm({ ...form, bank_account: e.target.value })} /></div>
+                                <div>
+                                    <label style={labelStyle}>EPS *</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.eps_name || ''} onChange={(e) => setForm({ ...form, eps_name: e.target.value })}>
+                                        <option value="">-- Seleccionar EPS --</option>
+                                        {ssByType('eps').map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Fondo Pensiones (AFP)</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.afp_name || ''} onChange={(e) => setForm({ ...form, afp_name: e.target.value })}>
+                                        <option value="">-- Seleccionar AFP --</option>
+                                        {ssByType('afp').map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>ARL</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.arl_name || ''} onChange={(e) => setForm({ ...form, arl_name: e.target.value })}>
+                                        <option value="">-- Seleccionar ARL --</option>
+                                        {ssByType('arl').map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Nivel Riesgo ARL (1-5)</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.arl_risk_class ?? ''} onChange={(e) => setForm({ ...form, arl_risk_class: e.target.value })}>
+                                        <option value="">-- Riesgo --</option>
+                                        {[1, 2, 3, 4, 5].map((r) => <option key={r} value={r}>Clase {r}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Caja Compensación (CCF)</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.ccf_name || ''} onChange={(e) => setForm({ ...form, ccf_name: e.target.value })}>
+                                        <option value="">-- Seleccionar CCF --</option>
+                                        {ssByType('ccf').map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+                                    </select>
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Fondo Cesantías</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.cesantias_fund || ''} onChange={(e) => setForm({ ...form, cesantias_fund: e.target.value })}>
+                                        <option value="">-- Seleccionar Fondo --</option>
+                                        {ssByType('cesantias').map((e) => <option key={e.id} value={e.name}>{e.name}</option>)}
+                                    </select>
+                                </div>
+                            </div>
+                            {canOperate && (
+                                <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => handleSaveFields(['bank_name', 'bank_account_type', 'bank_account', 'eps_name', 'afp_name', 'arl_name', 'arl_risk_class', 'ccf_name', 'cesantias_fund'])}
+                                    style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
+                                >
+                                    <Save size={15} /> {saving ? 'Guardando...' : 'Guardar Seguridad Social y Banco'}
+                                </button>
+                            )}
+                        </div>
+                    ) : (
+                        <HrCollaboratorDrawerOps
+                            collaboratorId={collaboratorId}
+                            collab={collab}
+                            section={section}
+                            canOperate={canOperate}
+                            isManager={isManager}
+                            documents={documents}
+                            history={history}
+                            opRoles={opRoles}
+                            linkedProfile={linkedProfile}
+                            onReload={loadDetail}
+                            onSaved={onSaved}
+                            onNotify={onNotify}
+                        />
+                    )}
+                </div>
+            </div>
+        </div>
+    );
+}

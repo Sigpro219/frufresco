@@ -63,10 +63,12 @@ export default function Navbar() {
         // Chequear configuración al montar
         const checkSettings = async () => {
             try {
+                const publicKeys = ['enable_b2b_lead_capture', 'app_logo_url', 'app_name', 'primary_color', 'secondary_color', 'last_core_sync'];
+                const keysToFetch = user?.id ? [...publicKeys, 'system_roles'] : publicKeys;
                 const { data: settings, error } = await supabase
                     .from('app_settings')
                     .select('key, value')
-                    .in('key', ['enable_b2b_lead_capture', 'app_logo_url', 'app_name', 'system_roles', 'primary_color', 'secondary_color', 'last_core_sync']);
+                    .in('key', keysToFetch);
                     
                 if (!isMounted) return;
                 
@@ -132,7 +134,7 @@ export default function Navbar() {
         return () => {
             isMounted = false;
         };
-    }, []);
+    }, [user?.id]);
 
     useEffect(() => {
         if (appName && typeof document !== 'undefined') {
@@ -192,10 +194,16 @@ export default function Navbar() {
     const hasPermission = (moduleKey: string) => {
         // Map legacy short keys checked in Navbar to tree-editor full keys
         let key = moduleKey;
+        if (moduleKey === 'hr') {
+            return (
+                checkUserPermission(profile, 'admin.hr.manager', roles) ||
+                checkUserPermission(profile, 'admin.hr.assistant', roles) ||
+                checkUserPermission(profile, 'admin.hr.auditor', roles)
+            );
+        }
         if (moduleKey === 'dashboard') key = 'admin.dashboard';
         else if (moduleKey === 'commercial') key = 'admin.commercial';
         else if (moduleKey === 'transport') key = 'admin.transport';
-        else if (moduleKey === 'hr') key = 'admin.hr';
         else if (moduleKey === 'inventory') key = 'admin.commercial.inventory';
         else if (moduleKey === 'maintenance') key = 'admin.transport.maintenance';
         else if (moduleKey === 'command_center') key = 'admin.dashboard';

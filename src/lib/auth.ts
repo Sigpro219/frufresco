@@ -1,5 +1,6 @@
 import { createClient as createSupabaseClient } from '@supabase/supabase-js';
 import { createServerSideClient } from '@/lib/supabase/server';
+import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
 
 export interface AuthResult {
   authorized: boolean;
@@ -176,71 +177,47 @@ async function checkUserPermissionBackend(user: any, requiredPermission: string)
     // 1. Fetch user profile
     const { data: profile, error: profileError } = await adminClient
       .from('profiles')
-      .select('role, custom_permissions')
+      .select('role, custom_permissions, is_active')
       .eq('id', user.id)
       .single();
 
     if (profileError || !profile) {
       return { authorized: false, error: 'User profile not found or read error' };
     }
-
-    // 2. Super admins have full bypass
-    if (profile.role === 'admin' || profile.role === 'sys_admin') {
-      return { authorized: true, user };
+    if (profile.is_active === false) {
+      return { authorized: false, error: 'User account is inactive' };
     }
 
-    const userPerms: string[] = profile.custom_permissions || [];
-
-    // Helper matching function
-    const matches = (rule: string, target: string): boolean => {
-      const cleanRule = rule.replace(/^[-+]/, '');
-      if (cleanRule === '*' || cleanRule === target) return true;
-      if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
-      if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) return true;
-      if ((cleanRule === 'admin.commercial.clients' || cleanRule.startsWith('admin.commercial.clients.')) && target.startsWith('admin.clients')) return true;
-      if ((cleanRule === 'admin.clients' || cleanRule.startsWith('admin.clients.')) && target.startsWith('admin.commercial.clients')) return true;
-      return false;
-    };
-
-    // 3. Check explicit denies first (prefix '-')
-    const hasDeny = userPerms.some(p => p.startsWith('-') && matches(p, requiredPermission));
-    if (hasDeny) {
-      return { authorized: false, error: `Access to '${requiredPermission}' is explicitly denied` };
-    }
-
-    // 4. Check explicit allows (prefix '+' or no prefix)
-    const hasAllow = userPerms.some(p => {
-      if (p.startsWith('-')) return false;
-      const cleanP = p.replace(/^[+]/, '');
-      if (matches(p, requiredPermission)) return true;
-      if (cleanP.startsWith(requiredPermission + '.') || cleanP.startsWith(requiredPermission + ':')) return true;
-      return false;
-    });
-    if (hasAllow) {
-      return { authorized: true, user };
-    }
-
-    // 5. Fallback to Role base configuration from app_settings
+    // 2. Load system_roles (tolerante a JSONB o TEXT)
     const { data: settingData } = await adminClient
       .from('app_settings')
       .select('value')
       .eq('key', 'system_roles')
       .maybeSingle();
 
+    let rolesConfig: RoleConfigLike[] = [];
     if (settingData?.value) {
       try {
-        const roles = JSON.parse(settingData.value);
-        const userRole = roles.find((r: any) => r.value === profile.role);
-        if (userRole) {
-          const rolePerms: string[] = userRole.permissions || [];
-          const hasRoleAllow = rolePerms.some(p => matches(p, requiredPermission));
-          if (hasRoleAllow) {
-            return { authorized: true, user };
-          }
-        }
+        const parsed = typeof settingData.value === 'string'
+          ? JSON.parse(settingData.value)
+          : settingData.value;
+        if (Array.isArray(parsed)) rolesConfig = parsed as RoleConfigLike[];
       } catch (e) {
         console.error('Error parsing system_roles settings:', e);
       }
+    }
+
+    const allowed = checkUserPermission(
+      {
+        role: profile.role,
+        custom_permissions: Array.isArray(profile.custom_permissions) ? profile.custom_permissions : [],
+      },
+      requiredPermission,
+      rolesConfig
+    );
+
+    if (allowed) {
+      return { authorized: true, user };
     }
 
     return { authorized: false, error: `Access denied: missing permission '${requiredPermission}'` };

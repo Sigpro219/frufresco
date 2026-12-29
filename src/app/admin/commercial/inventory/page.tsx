@@ -658,7 +658,7 @@ export default function InventoryAdminPage() {
             // Cargar únicamente colaboradores activos de la planilla oficial de Talento Humano (/admin/hr)
             try {
                 const [{ data: colData }, { data: profData }] = await Promise.all([
-                    supabase.from('collaborators').select('id, contact_name, role, email, is_active').order('contact_name', { ascending: true }),
+                    supabase.from('collaborators_directory_public').select('id, contact_name, role, email, is_active').order('contact_name', { ascending: true }),
                     supabase.from('profiles').select('id, contact_name, company_name, role, email, is_active')
                 ]);
 

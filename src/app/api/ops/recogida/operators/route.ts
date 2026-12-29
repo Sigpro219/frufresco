@@ -14,7 +14,7 @@ export async function GET(request: Request) {
     const admin = createAdminClient();
     const [{ data: collaborators, error: colErr }, { data: profiles, error: profErr }] = await Promise.all([
       admin
-        .from('collaborators')
+        .from('collaborators_directory_public')
         .select('id, contact_name, role, email, specialty, is_active')
         .eq('is_active', true)
         .ilike('specialty', 'BODEGA'),

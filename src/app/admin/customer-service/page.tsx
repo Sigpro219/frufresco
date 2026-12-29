@@ -240,7 +240,7 @@ export default function CustomerServicePage({ initialTab }: { initialTab?: 'all'
                 setCollaboratorsList(Array.isArray(payload?.collaborators) ? payload.collaborators : []);
             } else {
                 const { data: colabsData } = await supabase
-                    .from('collaborators')
+                    .from('collaborators_directory_public')
                     .select('id, contact_name, role, phone, is_active')
                     .order('contact_name');
                 setCollaboratorsList(colabsData || []);

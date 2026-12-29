@@ -20,10 +20,12 @@ export function checkUserPermission(
 ): boolean {
     if (!profile) return false;
 
-    // Super admins always have full access
-    if (profile.role === 'admin' || profile.role === 'sys_admin') return true;
+    // Super admins always have full access (case-insensitive)
+    const normalizedProfileRole = String(profile.role || '').trim().toLowerCase();
+    if (normalizedProfileRole === 'admin' || normalizedProfileRole === 'sys_admin') return true;
 
     const userPerms = profile.custom_permissions || [];
+    const isReqHr = requiredPerm === 'admin.hr' || requiredPerm.startsWith('admin.hr.');
 
     const isRuleExpired = (rule: string): boolean => {
         const match = rule.match(/(?:#until:|#exp:|@until:|#expires:)([\w\-:.]+)/i);
@@ -37,15 +39,29 @@ export function checkUserPermission(
     };
 
     const cleanRuleString = (rule: string): string => {
-        return rule.replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '').replace(/^[-+]/, '');
+        return rule.replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '').replace(/^[-+]/, '').trim();
     };
 
     const matches = (rule: string, target: string): boolean => {
         if (isRuleExpired(rule)) return false;
         const cleanRule = cleanRuleString(rule);
-        if (cleanRule === '*' || cleanRule === target) return true;
-        if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
-        if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) return true;
+        const isTargetHr = target === 'admin.hr' || target.startsWith('admin.hr.');
+        // Prohibido bypass '*' / 'a*' / 'admin*' / 'admin.*' / 'admin.hr*' y literal 'admin' / 'admin.hr' sobre admin.hr.*
+        if (isTargetHr) {
+            if (cleanRule === target) return true;
+            if (cleanRule.startsWith('admin.hr.') && (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':'))) {
+                return true;
+            }
+            return false;
+        }
+        if (cleanRule === '*') return true;
+        if (cleanRule === target) return true;
+        if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) {
+            return true;
+        }
+        if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) {
+            return true;
+        }
         if ((cleanRule === 'admin.commercial.clients' || cleanRule.startsWith('admin.commercial.clients.')) && target.startsWith('admin.clients')) {
             if (cleanRule.endsWith('.view') && !target.endsWith('.view')) return false;
             return true;
@@ -57,8 +73,19 @@ export function checkUserPermission(
         return false;
     };
 
+    const matchesDeny = (rule: string, target: string): boolean => {
+        if (isRuleExpired(rule)) return false;
+        const cleanRule = cleanRuleString(rule);
+        if (cleanRule === '*' || cleanRule === target) return true;
+        if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
+        if ((target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) && cleanRule !== 'admin.hr') {
+            return true;
+        }
+        return false;
+    };
+
     // 1. Check explicit denies first (prefix '-')
-    const hasDeny = userPerms.some((p) => p.startsWith('-') && matches(p, requiredPerm));
+    const hasDeny = userPerms.some((p) => p.startsWith('-') && matchesDeny(p, requiredPerm));
     if (hasDeny) return false;
 
     // 2. Check custom profile-level explicit allows (prefix '+' or no prefix)
@@ -66,7 +93,12 @@ export function checkUserPermission(
         if (!p || p.startsWith('-') || isRuleExpired(p)) return false;
         const cleanP = cleanRuleString(p);
         if (matches(p, requiredPerm)) return true;
-        if (cleanP.startsWith(requiredPerm + '.') || cleanP.startsWith(requiredPerm + ':')) return true;
+        if (
+            (cleanP.startsWith(requiredPerm + '.') || cleanP.startsWith(requiredPerm + ':')) &&
+            !((requiredPerm === 'admin' || requiredPerm === 'admin.hr') && cleanP.startsWith('admin.hr.'))
+        ) {
+            return true;
+        }
         return false;
     });
     if (hasAllow) return true;
@@ -78,15 +110,21 @@ export function checkUserPermission(
         if (userRole) {
             const rolePerms = userRole.permissions || [];
             const hasRoleAllow = rolePerms.some((p) => {
-                if (isRuleExpired(p)) return false;
+                if (!p || p.startsWith('-') || isRuleExpired(p)) return false;
                 if (matches(p, requiredPerm)) return true;
                 const cleanP = cleanRuleString(p);
-                if (cleanP.startsWith(requiredPerm + '.') || cleanP.startsWith(requiredPerm + ':')) return true;
+                if (
+                    (cleanP.startsWith(requiredPerm + '.') || cleanP.startsWith(requiredPerm + ':')) &&
+                    !((requiredPerm === 'admin' || requiredPerm === 'admin.hr') && cleanP.startsWith('admin.hr.'))
+                ) {
+                    return true;
+                }
                 return false;
             });
             if (hasRoleAllow) return true;
         }
     }
+    void isReqHr;
 
     // 4. Default operational access for active buyer & pickup operator roles
     const normOperationalRole = String(profile.role || '').trim().toUpperCase();

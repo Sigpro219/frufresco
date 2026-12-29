@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { verifyStaffBearer, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { createAdminClient } from '@/lib/supabase';
 import { getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import {
@@ -7,6 +7,7 @@ import {
     DEFAULT_PAYROLL_PARAMS,
     parsePayrollMovementAmountCop,
 } from '@/lib/hr/payrollEngine';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,25 +21,30 @@ async function loadPayrollSettings(supabaseAdmin: ReturnType<typeof createAdminC
             'hr_payroll_health_employee_pct',
             'hr_payroll_pension_employee_pct',
             'hr_payroll_purchase_cap_pct',
+            'hr_payroll_cutover_date',
         ]);
-    const map = new Map<string, number>();
-    (data || []).forEach((r: any) => map.set(r.key, Number(r.value)));
+    const map = new Map<string, string>();
+    (data || []).forEach((r: any) => map.set(r.key, String(r.value || '')));
 
     return {
-        smlv: map.get('hr_payroll_smlv') || DEFAULT_PAYROLL_PARAMS.smlv,
-        transportAllowance: map.get('hr_payroll_transport_allowance') || DEFAULT_PAYROLL_PARAMS.transportAllowance,
-        healthPct: map.get('hr_payroll_health_employee_pct') || DEFAULT_PAYROLL_PARAMS.healthPct,
-        pensionPct: map.get('hr_payroll_pension_employee_pct') || DEFAULT_PAYROLL_PARAMS.pensionPct,
-        purchaseCapPct: map.get('hr_payroll_purchase_cap_pct') || DEFAULT_PAYROLL_PARAMS.purchaseCapPct,
+        smlv: Number(map.get('hr_payroll_smlv')) || DEFAULT_PAYROLL_PARAMS.smlv,
+        transportAllowance: Number(map.get('hr_payroll_transport_allowance')) || DEFAULT_PAYROLL_PARAMS.transportAllowance,
+        healthPct: Number(map.get('hr_payroll_health_employee_pct')) || DEFAULT_PAYROLL_PARAMS.healthPct,
+        pensionPct: Number(map.get('hr_payroll_pension_employee_pct')) || DEFAULT_PAYROLL_PARAMS.pensionPct,
+        purchaseCapPct: Number(map.get('hr_payroll_purchase_cap_pct')) || DEFAULT_PAYROLL_PARAMS.purchaseCapPct,
+        cutoverDate: map.get('hr_payroll_cutover_date') || null,
     };
 }
 
 export async function GET(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const auth = await verifyStaffBearer(req, supabaseAdmin);
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'read');
         if (!auth.ok) {
-            return NextResponse.json({ success: false, error: 'error' in auth ? auth.error : 'No autorizado' }, { status: 'status' in auth ? auth.status : 401 });
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
         }
 
         const { searchParams } = new URL(req.url);
@@ -74,18 +80,20 @@ export async function GET(req: Request) {
         }
 
         return NextResponse.json({ success: true, periods, payslips, activePeriodId: targetPeriodId });
-    } catch (err: any) {
-        console.error('[GET /api/hr/payslips]', err);
-        return NextResponse.json({ success: false, error: err?.message || 'Error interno' }, { status: 500 });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/payslips', { module: 'hr/payslips' });
     }
 }
 
 export async function POST(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const auth = await verifyStaffBearer(req, supabaseAdmin);
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
         if (!auth.ok) {
-            return NextResponse.json({ success: false, error: 'error' in auth ? auth.error : 'No autorizado' }, { status: 'status' in auth ? auth.status : 401 });
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
         }
 
         const body = await req.json();
@@ -106,9 +114,9 @@ export async function POST(req: Request) {
             .eq('period_end', periodEnd)
             .maybeSingle();
 
-        if (existingPeriod?.status === 'closed') {
+        if (existingPeriod?.status === 'closed' || existingPeriod?.status === 'voided') {
             return NextResponse.json(
-                { success: false, error: 'Este periodo ya está cerrado e inmutable.' },
+                { success: false, error: 'Este periodo ya está cerrado o anulado.' },
                 { status: 409 }
             );
         }
@@ -135,29 +143,52 @@ export async function POST(req: Request) {
             periodRecord = createdPeriod;
         }
 
-        const { data: collabs } = await supabaseAdmin
+        let collabs: any[] = [];
+        const cPrimary = await supabaseAdmin
             .from('collaborators')
-            .select('id, contact_name, document_id, base_salary, has_transport_allowance, is_active')
-            .eq('is_active', true)
+            .select('id, contact_name, document_id, base_salary, has_transport_allowance, is_active, employment_status')
+            .in('employment_status', ['active', 'incapacitated', 'vacation', 'retiro_en_proceso'])
             .order('contact_name', { ascending: true });
+        if (cPrimary.error && cPrimary.error.code === '42703') {
+            const cFb = await supabaseAdmin
+                .from('collaborators')
+                .select('id, contact_name, document_id, base_salary, has_transport_allowance, is_active')
+                .eq('is_active', true)
+                .order('contact_name', { ascending: true });
+            collabs = cFb.data || [];
+        } else {
+            collabs = cPrimary.data || [];
+        }
 
         const { startUtcIso } = getBogotaDayRangeUtcIso(periodStart);
         const { endUtcIso } = getBogotaDayRangeUtcIso(periodEnd);
 
-        const { data: empMovs } = await supabaseAdmin
-            .from('inventory_movements')
-            .select('id, notes, payroll_amount_cop, collaborator_id, reference_id, created_at')
-            .eq('reference_type', 'employee_sale')
-            .gte('created_at', startUtcIso)
-            .lte('created_at', endUtcIso);
+        const [empMovRes, { data: empOrders }, { data: segundasRows }] = await Promise.all([
+            supabaseAdmin
+                .from('inventory_movements')
+                .select('id, notes, payroll_amount_cop, collaborator_id, reference_id, created_at, payroll_include_pre_cutover')
+                .eq('reference_type', 'employee_sale')
+                .not('collaborator_id', 'is', null)
+                .or(`and(created_at.gte.${startUtcIso},created_at.lte.${endUtcIso}),payroll_include_pre_cutover.eq.true`),
+            supabaseAdmin
+                .from('orders')
+                .select('id, delivery_fee, status, logistics_data')
+                .eq('payment_method', 'payroll_deduction')
+                .gte('delivery_date', periodStart)
+                .lte('delivery_date', periodEnd)
+                .not('status', 'in', '("cancelled","rejected")'),
+            supabaseAdmin
+                .from('hr_segundas_sales')
+                .select('collaborator_id, total_cop')
+                .gte('sale_date', periodStart)
+                .lte('sale_date', periodEnd)
+                .is('voided_at', null),
+        ]);
 
-        const { data: empOrders } = await supabaseAdmin
-            .from('orders')
-            .select('id, delivery_fee, status, logistics_data')
-            .eq('payment_method', 'payroll_deduction')
-            .gte('delivery_date', periodStart)
-            .lte('delivery_date', periodEnd)
-            .not('status', 'in', '("cancelled","rejected")');
+        const empMovs = empMovRes.data || [];
+        const cutoverUtcIso = params.cutoverDate && /^\d{4}-\d{2}-\d{2}$/.test(params.cutoverDate)
+            ? getBogotaDayRangeUtcIso(params.cutoverDate).startUtcIso
+            : null;
 
         const { data: existingSlips } = await supabaseAdmin
             .from('payroll_payslips')
@@ -170,27 +201,31 @@ export async function POST(req: Request) {
         const rowsToUpsert = (collabs || []).map((c: any) => {
             const cName = String(c.contact_name || '').trim();
             const cDoc = String(c.document_id || '').trim();
-            const nameLower = cName.toLowerCase();
-            const docLower = cDoc.toLowerCase();
 
+            // Matching estricto por collaborator_id (cero notesLower.includes()) respetando cutoverDate
             let ordinaryMovs = 0;
             const orderIds = new Set<string>();
             for (const m of (empMovs || []) as any[]) {
-                const notesLower = String(m.notes || '').toLowerCase();
-                const matchId = m.collaborator_id && m.collaborator_id === c.id;
-                const matchDoc = docLower.length >= 4 && notesLower.includes(docLower);
-                const matchName = nameLower.length >= 3 && notesLower.includes(nameLower);
-                if (matchId || matchDoc || matchName) {
-                    ordinaryMovs += parsePayrollMovementAmountCop(m);
-                    if (m.reference_id) orderIds.add(String(m.reference_id));
+                if (m.collaborator_id !== c.id) continue;
+                if (String(m.notes || '').startsWith('[SIMULACIÓN]')) continue;
+                if (cutoverUtcIso && String(m.created_at || '') < cutoverUtcIso && m.payroll_include_pre_cutover !== true) {
+                    continue;
+                }
+                ordinaryMovs += parsePayrollMovementAmountCop(m);
+                if (m.reference_id) orderIds.add(String(m.reference_id));
+            }
+
+            let segundasTotal = 0;
+            for (const seg of (segundasRows || []) as any[]) {
+                if (seg.collaborator_id === c.id) {
+                    segundasTotal += Math.max(0, Math.round(Number(seg.total_cop) || 0));
                 }
             }
 
             let deliveryFees = 0;
             for (const ord of (empOrders || []) as any[]) {
                 const logId = ord.logistics_data?.collaborator_id;
-                const logDoc = String(ord.logistics_data?.collaborator_document_id || '').trim().toLowerCase();
-                if (orderIds.has(String(ord.id)) || logId === c.id || (docLower.length >= 4 && logDoc === docLower)) {
+                if (orderIds.has(String(ord.id)) || logId === c.id) {
                     deliveryFees += Math.max(0, Math.round(Number(ord.delivery_fee) || 0));
                 }
             }
@@ -202,7 +237,7 @@ export async function POST(req: Request) {
             const overtimeOrdinaryAmount = prev ? Number(prev.overtime_ordinary_amount) : 0;
             const salaryBonusesAmount = prev ? Number(prev.salary_bonuses_amount) : 0;
             const otherEarningsAmount = prev ? Number(prev.other_earnings_amount) : 0;
-            const ordinaryDeductionsAmount = ordinaryMovs + deliveryFees;
+            const ordinaryDeductionsAmount = ordinaryMovs + segundasTotal + deliveryFees;
             const cratesDeductionAmount = prev ? Number(prev.crates_deduction_amount) : 0;
             const payrollAdvancesAmount = prev ? Number(prev.payroll_advances_amount) : 0;
             const loanDeductionsAmount = prev ? Number(prev.loan_deductions_amount) : 0;
@@ -271,30 +306,70 @@ export async function POST(req: Request) {
             .order('collaborator_name', { ascending: true });
 
         return NextResponse.json({ success: true, period: periodRecord, payslips: finalSlips || [] });
-    } catch (err: any) {
-        console.error('[POST /api/hr/payslips]', err);
-        return NextResponse.json({ success: false, error: err?.message || 'Error interno' }, { status: 500 });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/payslips', { module: 'hr/payslips' });
     }
 }
 
 export async function PATCH(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const auth = await verifyStaffBearer(req, supabaseAdmin);
-        if (!auth.ok) {
-            return NextResponse.json({ success: false, error: 'error' in auth ? auth.error : 'No autorizado' }, { status: 'status' in auth ? auth.status : 401 });
-        }
-
         const body = await req.json();
+        const action = body?.action;
 
-        if (body?.action === 'close_period' && body?.periodId) {
-            const periodId = String(body.periodId);
+        if (action === 'close_period' || action === 'void_period') {
+            const auth = await verifyHrPermission(req, supabaseAdmin, 'manage_payroll');
+            if (!auth.ok) {
+                return NextResponse.json(
+                    { success: false, error: auth.error || 'No autorizado' },
+                    { status: auth.status || 401 }
+                );
+            }
+
+            const periodId = String(body?.periodId || '');
+            if (!periodId) {
+                return NextResponse.json({ success: false, error: 'Falta periodId.' }, { status: 400 });
+            }
             const nowIso = new Date().toISOString();
+
+            if (action === 'void_period') {
+                const voidReason = String(body?.voidReason || body?.reason || '').trim();
+                if (voidReason.length < 3) {
+                    return NextResponse.json({ success: false, error: 'Indique voidReason para anular el periodo.' }, { status: 400 });
+                }
+                const { error: vpErr } = await supabaseAdmin
+                    .from('payroll_periods')
+                    .update({
+                        status: 'voided',
+                        voided_at: nowIso,
+                        voided_by: auth.userId,
+                        void_reason: voidReason,
+                    })
+                    .eq('id', periodId)
+                    .neq('status', 'closed');
+                if (vpErr) return NextResponse.json({ success: false, error: vpErr.message }, { status: 500 });
+
+                await supabaseAdmin
+                    .from('payroll_payslips')
+                    .update({ status: 'voided', updated_at: nowIso })
+                    .eq('period_id', periodId);
+
+                await insertAuditLogSafe(supabaseAdmin, {
+                    action: 'HR_PAYROLL_PERIOD_VOIDED',
+                    module: 'PAYROLL',
+                    collaboratorId: auth.actorCollaboratorId || null,
+                    collaboratorName: auth.actorName || 'Staff FruFresco',
+                    details: { period_id: periodId, void_reason: voidReason },
+                });
+
+                return NextResponse.json({ success: true, status: 'voided' });
+            }
+
             const { error: cpErr } = await supabaseAdmin
                 .from('payroll_periods')
                 .update({ status: 'closed', closed_at: nowIso, closed_by: auth.userId })
                 .eq('id', periodId)
-                .eq('status', 'draft');
+                .in('status', ['draft', 'reopened']);
             if (cpErr) return NextResponse.json({ success: false, error: cpErr.message }, { status: 500 });
 
             await supabaseAdmin
@@ -304,13 +379,21 @@ export async function PATCH(req: Request) {
 
             await insertAuditLogSafe(supabaseAdmin, {
                 action: 'HR_PAYROLL_PERIOD_CLOSED',
-                module: 'HR',
-                collaboratorId: auth.userId,
-                collaboratorName: auth.actorName,
+                module: 'PAYROLL',
+                collaboratorId: auth.actorCollaboratorId || null,
+                collaboratorName: auth.actorName || 'Staff FruFresco',
                 details: { period_id: periodId },
             });
 
             return NextResponse.json({ success: true, status: 'closed' });
+        }
+
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
+        if (!auth.ok) {
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
         }
 
         const payslipId = String(body?.payslipId || '');
@@ -327,8 +410,8 @@ export async function PATCH(req: Request) {
         if (!slip) {
             return NextResponse.json({ success: false, error: 'Desprendible no encontrado.' }, { status: 404 });
         }
-        if (slip.status === 'closed' || slip.payroll_periods?.status === 'closed') {
-            return NextResponse.json({ success: false, error: 'Periodo cerrado; no admite cambios.' }, { status: 409 });
+        if (slip.status === 'closed' || slip.payroll_periods?.status === 'closed' || slip.payroll_periods?.status === 'voided') {
+            return NextResponse.json({ success: false, error: 'Periodo cerrado o anulado; no admite cambios.' }, { status: 409 });
         }
 
         const period = slip.payroll_periods;
@@ -387,8 +470,7 @@ export async function PATCH(req: Request) {
         if (uErr) return NextResponse.json({ success: false, error: uErr.message }, { status: 500 });
 
         return NextResponse.json({ success: true, payslip: updated });
-    } catch (err: any) {
-        console.error('[PATCH /api/hr/payslips]', err);
-        return NextResponse.json({ success: false, error: err?.message || 'Error interno' }, { status: 500 });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/payslips', { module: 'hr/payslips' });
     }
 }

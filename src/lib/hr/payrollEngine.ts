@@ -138,19 +138,34 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
 }
 
 /**
- * Calcula el tope máximo mensual de compras por nómina en COP.
- * Si el colaborador aún no tiene salario asignado (> 0), toma 1 SMLV como referencia de respaldo.
+ * Calcula el tope máximo mensual de compras por nómina en COP (Escenario 695 Bloque 4).
+ * Prohibido el fallback silencioso a 1 SMLV cuando baseSalary <= 0 en termino_indefinido.
  */
 export function calculateMonthlyCapCop(
     baseSalary: number,
     smlv: number = DEFAULT_PAYROLL_PARAMS.smlv,
-    capPct: number = DEFAULT_PAYROLL_PARAMS.purchaseCapPct
+    capPct: number = DEFAULT_PAYROLL_PARAMS.purchaseCapPct,
+    options?: {
+        contractType?: 'termino_indefinido' | 'aprendizaje' | string | null;
+        apprenticeshipStage?: 'lectiva' | 'practica' | string | null;
+        senaLectivaPct?: number;
+        senaPracticaPct?: number;
+    }
 ): number {
-    const cleanSalary = nonNegative(baseSalary);
     const cleanSmlv = nonNegative(smlv) || DEFAULT_PAYROLL_PARAMS.smlv;
     const cleanPct = nonNegative(capPct);
-    const refSalary = cleanSalary > 0 ? cleanSalary : cleanSmlv;
-    return Math.round(refSalary * (cleanPct / 100));
+
+    if (options?.contractType === 'aprendizaje') {
+        const senaPct = options.apprenticeshipStage === 'lectiva'
+            ? (nonNegative(options.senaLectivaPct) || 50)
+            : (nonNegative(options.senaPracticaPct) || 100);
+        const senaSupport = Math.round(cleanSmlv * (senaPct / 100));
+        return Math.round(senaSupport * (cleanPct / 100));
+    }
+
+    const cleanSalary = nonNegative(baseSalary);
+    if (cleanSalary <= 0) return 0;
+    return Math.round(cleanSalary * (cleanPct / 100));
 }
 
 /**

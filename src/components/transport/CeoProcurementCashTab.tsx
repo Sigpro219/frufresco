@@ -447,7 +447,7 @@ export default function CeoProcurementCashTab() {
           .select('id, contact_name, company_name, role, email')
           .not('role', 'in', '("b2b_client","b2c_client","client","customer")'),
         supabase
-          .from('collaborators')
+          .from('collaborators_directory_public')
           .select('id, contact_name, role, is_active')
           .eq('is_active', true),
         supabase

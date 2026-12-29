@@ -29,7 +29,7 @@ interface PayslipRow {
     loan_deductions_amount: number;
     total_deductions: number;
     net_pay: number;
-    status: 'draft' | 'closed';
+    status: 'draft' | 'closed' | 'reopened' | 'voided';
 }
 
 interface PeriodRow {
@@ -37,7 +37,7 @@ interface PeriodRow {
     period_start: string;
     period_end: string;
     half_label: '1Q' | '2Q';
-    status: 'draft' | 'closed';
+    status: 'draft' | 'closed' | 'reopened' | 'voided';
 }
 
 interface Props {
@@ -303,11 +303,12 @@ export default function HrPayslipsTab({ onNotify }: Props) {
                                 const editable = s.status === 'draft';
                                 const numInput = (field: keyof PayslipRow, val: number, w = 74) => (
                                     <input
-                                        type="number"
+                                        type="text"
+                                        inputMode="decimal"
                                         defaultValue={val}
                                         disabled={!editable}
                                         onBlur={(e) => {
-                                            const next = Number(e.target.value) || 0;
+                                            const next = parseFloat(e.target.value.replace(',', '.')) || 0;
                                             if (next !== Number(val)) handleFieldChange(s.id, field, next);
                                         }}
                                         style={{

@@ -1594,8 +1594,8 @@ function CreateOrderContent() {
             })();
 
             const fetchCollaborators = supabase
-                .from('collaborators')
-                .select('id, contact_name, document_id, role, specialty, phone, email, is_active')
+                .from('collaborators_directory_public')
+                .select('id, contact_name, role, specialty, phone, email, is_active')
                 .eq('is_active', true)
                 .order('contact_name', { ascending: true });
 
@@ -1906,12 +1906,8 @@ function CreateOrderContent() {
             saveToDirectory: true
         });
 
-        // Escenario 228: Detección automática si el cliente Hogar es un colaborador
+        // Escenario 228: Detección automática si el cliente Hogar es un colaborador (sin leer document_id en cliente)
         const matchedCollab = collaboratorsList.find(c => {
-            const docId = (c.document_id || '').toString().trim();
-            const clientNit = (client.nit || '').toString().trim();
-            if (docId && clientNit && docId === clientNit) return true;
-
             const collabPhone = (c.phone || '').toString().replace(/\D/g, '');
             const cPhone = (client.phone || client.contact_phone || '').toString().replace(/\D/g, '');
             if (collabPhone && cPhone && collabPhone.length >= 7 && cPhone.includes(collabPhone)) return true;
@@ -5735,10 +5731,10 @@ function CreateOrderContent() {
 ${primaryAdminNotes}`.trim();
             }
 
-            // Escenario 228: Metadatos de Colaborador y Deducción de Nómina
+            // Escenario 228: Metadatos de Colaborador y Deducción de Nómina (document_id resuelto en servidor)
             const isCollabPayroll = clientType === 'B2C' && isCollaboratorOrder && paymentMethod === 'payroll_deduction';
             const collabEmployeeName = selectedCollaboratorInfo?.contact_name || guestInfo.name || 'Colaborador FruFresco';
-            const collabDocId = selectedCollaboratorInfo?.document_id || guestInfo.nit || 'S/N';
+            const collabDocId = guestInfo.nit || 'S/N';
             const collabDiscountPct = (clientType === 'B2C' && isCollaboratorOrder) ? getCollaboratorDiscountPct() : 0;
             const collabDiscountMultiplier = 1 - (collabDiscountPct / 100);
 
@@ -5755,7 +5751,6 @@ ${primaryAdminNotes}`.trim();
                     is_employee_order: true,
                     collaborator_id: selectedCollaboratorInfo?.id || null,
                     collaborator_name: collabEmployeeName,
-                    collaborator_document_id: collabDocId,
                     collaborator_discount_pct: collabDiscountPct,
                     is_payroll_deduction: isCollabPayroll,
                     fulfillment_mode: collabFulfillmentMode,
@@ -5870,52 +5865,47 @@ ${primaryAdminNotes}`.trim();
                 throw new Error(itemsError.message);
             }
 
-            // Escenario 228: Si el colaborador paga vía Deducción de Nómina, generar los movimientos en inventory_movements vinculados a Nómina (Columna N / RRHH)
-            if (isCollabPayroll) {
+            // Escenario 695 Bloque 1 & 7: Registro server-side atómico en inventory_movements (employee_sale)
+            if (isCollabPayroll && selectedCollaboratorInfo?.id) {
                 try {
-                    let warehouseId = null;
-                    const { data: whData } = await supabase.from("warehouses").select("id").limit(1).single();
-                    if (whData?.id) warehouseId = whData.id;
-
-                    const orderTag = order.sequence_id ? `#PED-${order.sequence_id}` : `#${order.id.slice(0, 6).toUpperCase()}`;
-                    const deliveryIso = `${deliveryOnly}T17:00:00.000Z`;
-
-                    const payrollMovements = primaryCartItems.map(item => {
+                    const { data: sessionData } = await supabase.auth.getSession();
+                    const token = sessionData?.session?.access_token;
+                    const saleItems = primaryCartItems.map((item) => {
                         const qtyNum = parseFloat(item.qty.toString().replace(",", ".") || "0");
-                        // Escenario 437 SDD: Soberanía del Acuerdo Comercial sobre tarifas de memoria al persistir
-                const resolvedContractPrice = (item.product?.id && contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null && Number(contractPrices[item.product.id]) > 0)
-                    ? Number(contractPrices[item.product.id])
-                    : (Number(item.price) || 0);
-                const rawPrice = primaryForceZero ? 0 : resolvedContractPrice;
+                        const resolvedContractPrice = (item.product?.id && contractPrices[item.product.id] !== undefined && contractPrices[item.product.id] !== null && Number(contractPrices[item.product.id]) > 0)
+                            ? Number(contractPrices[item.product.id])
+                            : (Number(item.price) || 0);
+                        const rawPrice = primaryForceZero ? 0 : resolvedContractPrice;
                         const unitPrice = Math.round(rawPrice * collabDiscountMultiplier);
-                        const lineTotal = Math.round(qtyNum * unitPrice);
                         const uom = item.originalUnit || item.product?.unit_of_measure || "Kg";
-
                         return {
-                            product_id: item.product.id,
-                            warehouse_id: warehouseId,
-                            quantity: -qtyNum,
-                            type: "exit",
-                            reference_type: "employee_sale",
-                            reference_id: order.id,
-                            payroll_amount_cop: lineTotal,
-                            collaborator_id: selectedCollaboratorInfo?.id || null,
-                            notes: `[VENTA NÓMINA HOGAR] Pedido ${orderTag} | Columna N: ${formatNumber(qtyNum, 2)} ${uom} | Empleado: ${collabEmployeeName} (Doc: ${collabDocId}) | Valor Nómina: $${formatNumber(lineTotal)}`,
-                            created_at: deliveryIso
+                            productId: item.product.id,
+                            quantity: qtyNum,
+                            unit: uom,
+                            unitPrice,
                         };
                     });
 
-                    let { error: payrollErr } = await supabase
-                        .from("inventory_movements")
-                        .insert(payrollMovements);
-                    if (payrollErr && payrollErr.code === '42703') {
-                        const stripped = payrollMovements.map(({ payroll_amount_cop: _a, collaborator_id: _c, ...rest }) => rest);
-                        const fb = await supabase.from("inventory_movements").insert(stripped);
-                        payrollErr = fb.error;
-                    }
+                    const empSaleRes = await fetch('/api/orders/create-employee-sale', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                        },
+                        body: JSON.stringify({
+                            orderId: order.id,
+                            sequenceId: order.sequence_id || null,
+                            collaboratorId: selectedCollaboratorInfo.id,
+                            deliveryDate: deliveryOnly,
+                            items: saleItems,
+                        }),
+                    });
 
-                    if (payrollErr) {
-                        console.error("Error insertando movimientos de nómina de colaborador:", payrollErr);
+                    if (!empSaleRes.ok) {
+                        const errPayload = await empSaleRes.json().catch(() => ({}));
+                        const errMsg = errPayload?.error || empSaleRes.statusText;
+                        console.error("Error registrando employee_sale en servidor:", errMsg);
+                        showToast(`Pedido guardado, pero falló el registro en Columna N: ${errMsg}`, 'error');
                     }
                 } catch (payrollCatchErr) {
                     console.error("Catch error registrando deducción de nómina:", payrollCatchErr);
@@ -7402,7 +7392,7 @@ ${primaryAdminNotes}`.trim();
                                                                 </label>
                                                                 {isCollaboratorOrder && selectedCollaboratorInfo && (
                                                                     <span style={{ fontSize: '0.7rem', color: '#047857', fontWeight: '700' }}>
-                                                                        • {selectedCollaboratorInfo.role || 'Personal Planta'} (Doc: {selectedCollaboratorInfo.document_id})
+                                                                        • {selectedCollaboratorInfo.contact_name} ({selectedCollaboratorInfo.role || 'Personal Planta'})
                                                                     </span>
                                                                 )}
                                                             </div>

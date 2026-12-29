@@ -114,7 +114,7 @@ export default function MaintenanceManagement({ readOnly = false }: { readOnly?:
 
             // Also fetch drivers
             const { data: dData } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name')
                 .eq('role', 'CONDUCTOR')
                 .order('contact_name');
@@ -164,7 +164,7 @@ export default function MaintenanceManagement({ readOnly = false }: { readOnly?:
 
             // Fetch drivers to map in memory
             const { data: driversData } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name')
                 .eq('role', 'CONDUCTOR');
 

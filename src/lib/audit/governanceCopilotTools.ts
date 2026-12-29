@@ -1228,6 +1228,7 @@ export async function executeGovernanceTool(
             .select(
                 'id, period_id, collaborator_id, collaborator_name, days_worked, total_earnings, ordinary_deductions_amount, crates_deduction_amount, payroll_advances_amount, loan_deductions_amount, total_deductions, net_pay, status, created_at'
             )
+            .neq('status', 'voided')
             .order('created_at', { ascending: false })
             .limit(30);
         if (collaboratorName) {
@@ -1239,6 +1240,7 @@ export async function executeGovernanceTool(
             supabaseAdmin
                 .from('payroll_periods')
                 .select('id, period_start, period_end, half_label, status, closed_at')
+                .neq('status', 'voided')
                 .order('period_start', { ascending: false })
                 .limit(10),
             payslipsQ,

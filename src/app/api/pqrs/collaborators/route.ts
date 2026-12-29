@@ -40,7 +40,7 @@ export async function GET(request: Request) {
         }
 
         const { data, error } = await admin
-            .from('collaborators')
+            .from('collaborators_directory_public')
             .select('id, contact_name, role, is_active')
             .eq('is_active', true)
             .order('contact_name', { ascending: true });

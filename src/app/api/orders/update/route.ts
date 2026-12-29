@@ -881,21 +881,33 @@ export async function POST(req: Request) {
       console.warn('[Order Update API] Advertencia rebalanceando espacios:', rebErr);
     }
 
-    // 4.6. Escenario 544 + 587: Sincronización / Reverso atómico de employee_sale en inventory_movements para pedidos payroll_deduction
-    try {
-      const effectivePaymentMethod = effectiveUpdates?.payment_method ?? previousOrder?.payment_method;
-      const effectiveStatus = effectiveUpdates?.status ?? previousOrder?.status;
-      if (effectivePaymentMethod === 'payroll_deduction') {
-        if (effectiveStatus === 'cancelled' || effectiveStatus === 'rejected') {
-          await supabaseAdmin
-            .from('inventory_movements')
-            .delete()
-            .eq('reference_type', 'employee_sale')
-            .eq('reference_id', orderId);
-        } else if (
+    // 4.6. Escenario 544 + 695: Sincronización / Reverso atómico de employee_sale en inventory_movements para pedidos payroll_deduction
+    const effectivePaymentMethod = effectiveUpdates?.payment_method ?? previousOrder?.payment_method;
+    const effectiveStatus = effectiveUpdates?.status ?? previousOrder?.status;
+    if (effectivePaymentMethod === 'payroll_deduction') {
+      if (effectiveStatus === 'cancelled' || effectiveStatus === 'rejected') {
+        const { error: delCancelErr } = await supabaseAdmin
+          .from('inventory_movements')
+          .delete()
+          .eq('reference_type', 'employee_sale')
+          .eq('reference_id', orderId);
+        if (delCancelErr) {
+          return NextResponse.json({ error: `Error revirtiendo Columna N al cancelar: ${delCancelErr.message}` }, { status: 500 });
+        }
+      } else {
+        const prevCollabId = (previousOrder?.logistics_data as Record<string, unknown> | undefined)?.collaborator_id;
+        const nextCollabId = (effectiveUpdates?.logistics_data as Record<string, unknown> | undefined)?.collaborator_id;
+        const collabChanged = nextCollabId !== undefined && nextCollabId !== prevCollabId;
+        const priceOrTotalChanged =
+          (effectiveUpdates?.total !== undefined && effectiveUpdates.total !== previousOrder?.total) ||
+          (Array.isArray(itemsToUpsert) && itemsToUpsert.some((it: any) => it?.unit_price !== undefined));
+
+        if (
           (Array.isArray(idsToDelete) && idsToDelete.length > 0) ||
           (Array.isArray(itemsToUpsert) && itemsToUpsert.length > 0) ||
-          didDeliveryDateChange
+          didDeliveryDateChange ||
+          collabChanged ||
+          priceOrTotalChanged
         ) {
           const { data: currentOrderItems } = await supabaseAdmin
             .from('order_items')
@@ -916,11 +928,22 @@ export async function POST(req: Request) {
           const collabName = (logData?.collaborator_name as string) || 'Colaborador FruFresco';
           const collabDoc = (logData?.collaborator_document_id as string) || 'S/N';
 
-          await supabaseAdmin
+          // Respaldo previo para compensación atómica si falla el re-insert
+          const { data: backupMovs } = await supabaseAdmin
+            .from('inventory_movements')
+            .select('product_id, warehouse_id, quantity, type, reference_type, reference_id, payroll_amount_cop, collaborator_id, notes, created_at')
+            .eq('reference_type', 'employee_sale')
+            .eq('reference_id', orderId);
+
+          const { error: delOldErr } = await supabaseAdmin
             .from('inventory_movements')
             .delete()
             .eq('reference_type', 'employee_sale')
             .eq('reference_id', orderId);
+
+          if (delOldErr) {
+            return NextResponse.json({ error: `Error actualizando Columna N: ${delOldErr.message}` }, { status: 500 });
+          }
 
           const rebuiltMovs = (currentOrderItems || [])
             .filter((it: any) => Number(it.quantity) > 0 && it.product_id !== STOREFRONT_CRATE_PRODUCT_ID)
@@ -945,15 +968,18 @@ export async function POST(req: Request) {
 
           if (rebuiltMovs.length > 0) {
             const insRes = await supabaseAdmin.from('inventory_movements').insert(rebuiltMovs);
-            if (insRes.error && insRes.error.code === '42703') {
-              const stripped = rebuiltMovs.map(({ payroll_amount_cop: _a, collaborator_id: _c, ...rest }) => rest);
-              await supabaseAdmin.from('inventory_movements').insert(stripped);
+            if (insRes.error) {
+              if (Array.isArray(backupMovs) && backupMovs.length > 0) {
+                await supabaseAdmin.from('inventory_movements').insert(backupMovs);
+              }
+              return NextResponse.json(
+                { error: `Error reconstruyendo Columna N: ${insRes.error.message}` },
+                { status: 500 }
+              );
             }
           }
         }
       }
-    } catch (empSyncErr) {
-      console.warn('[Order Update API] Advertencia sincronizando employee_sale:', empSyncErr);
     }
 
     // 6. DETECCIÓN DE CAMBIOS & ENCOLAMIENTO DE REMISIÓN CORREGIDA (DIFF VISUAL)

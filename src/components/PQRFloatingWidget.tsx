@@ -487,7 +487,7 @@ export default function PQRFloatingWidget() {
                 collabList = Array.isArray(payload?.collaborators) ? payload.collaborators : [];
             } else {
                 const collabRes = await supabase
-                    .from('collaborators')
+                    .from('collaborators_directory_public')
                     .select('id, contact_name, role')
                     .eq('is_active', true)
                     .order('contact_name');

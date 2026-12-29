@@ -12,7 +12,8 @@ import { isInsidePolygon, Point } from '../../lib/geoUtils';
 import { DEFAULT_CUTOFF_HOUR, GOOGLE_MAPS_MAP_ID } from '../../lib/constants';
 import { isSandboxMode } from '@/lib/sandboxGuard';
 import { translations, Locale } from '../../lib/translations';
- import { useSearchParams } from 'next/navigation';
+import { calculateCollaboratorCheckoutPricing } from '@/lib/hr/collaboratorCheckoutPricing';
+import { useSearchParams } from 'next/navigation';
 import { 
     Plus,
     Bell,
@@ -100,7 +101,7 @@ export default function CheckoutPage() {
         monthly_cap_exceeded?: boolean;
     } | null>(null);
     const [fulfillmentMode, setFulfillmentMode] = useState<'delivery' | 'warehouse_pickup'>('delivery');
-    const [empFreeShippingMin, setEmpFreeShippingMin] = useState(100000);
+    const [empFreeShippingMin, setEmpFreeShippingMin] = useState(150000);
     const [empDeliveryFee, setEmpDeliveryFee] = useState(5000);
     const [createdPickupOrder, setCreatedPickupOrder] = useState<{ id: string; sequence_id?: number | null; total: number } | null>(null);
     const [name, setName] = useState('');
@@ -382,27 +383,59 @@ export default function CheckoutPage() {
     const previewPlasticFeeAmount = packagingFeeEnabled ? Math.round(foodItemsTotalPrice * (packagingFeePercentage / 100)) : 0;
     const packagingFeeAmount = (packagingFeeEnabled && packagingMode === 'plastic_bags') ? previewPlasticFeeAmount : 0;
 
-    // Beneficio Canónico Colaborador FruFresco: 5% único + pago exclusivo Nómina (Escenario 544 SDD)
-    const collaboratorDiscountPct = isCollaborator ? 5 : 0;
-    const collaboratorDiscountAmount = isCollaborator ? Math.round(foodItemsTotalPrice * (collaboratorDiscountPct / 100)) : 0;
+    const collaboratorPricing = useMemo(() => {
+        if (!isCollaborator) return null;
+        return calculateCollaboratorCheckoutPricing({
+            items: items.map((item) => ({
+                productId: (item as { id: string }).id,
+                quantity: Number(item.quantity) || 0,
+                unitPrice: Number(item.price) || 0,
+            })),
+            fulfillmentMode,
+            employeeFreeShippingMin: empFreeShippingMin,
+            employeeDeliveryFee: empDeliveryFee,
+            discountPct: 5,
+        });
+    }, [isCollaborator, items, fulfillmentMode, empFreeShippingMin, empDeliveryFee]);
 
-    // Lógica Canónica de Domicilio B2C (Estándar vs Colaborador Recogida en Bodega / Domicilio)
+    // Beneficio Canónico Colaborador FruFresco: 5% único + pago exclusivo Nómina (Escenario 695 Bloque 1)
+    const collaboratorDiscountPct = isCollaborator ? 5 : 0;
+    const collaboratorDiscountAmount = collaboratorPricing ? collaboratorPricing.discountAmount : 0;
+
+    // Lógica Canónica de Domicilio B2C (Estándar vs Colaborador: envío gratis evaluado ANTES del 5% con tope $150.000)
     const isFreeShipping = isB2B
         ? true
-        : isCollaborator
-            ? (fulfillmentMode === 'warehouse_pickup' || (foodItemsTotalPrice - collaboratorDiscountAmount) >= empFreeShippingMin)
+        : collaboratorPricing
+            ? collaboratorPricing.freeShippingApplied
             : foodItemsTotalPrice >= minOrder;
     const deliveryFeeAmount = isB2B
         ? 0
-        : (isFreeShipping ? 0 : (isCollaborator ? empDeliveryFee : deliveryFee));
-    const missingForFreeShipping = Math.max(0, (isCollaborator ? empFreeShippingMin : minOrder) - (isCollaborator ? (foodItemsTotalPrice - collaboratorDiscountAmount) : foodItemsTotalPrice));
+        : collaboratorPricing
+            ? collaboratorPricing.deliveryFee
+            : (isFreeShipping ? 0 : deliveryFee);
+    const missingForFreeShipping = Math.max(
+        0,
+        (isCollaborator ? empFreeShippingMin : minOrder) -
+            (collaboratorPricing ? collaboratorPricing.grossFoodTotal : foodItemsTotalPrice)
+    );
     const freeShippingProgress = (isCollaborator ? empFreeShippingMin : minOrder) > 0
-        ? Math.min(100, Math.round((foodItemsTotalPrice / (isCollaborator ? empFreeShippingMin : minOrder)) * 100))
+        ? Math.min(
+            100,
+            Math.round(
+                ((collaboratorPricing ? collaboratorPricing.grossFoodTotal : foodItemsTotalPrice) /
+                    (isCollaborator ? empFreeShippingMin : minOrder)) *
+                    100
+            )
+        )
         : 100;
 
     // Redondear el total final de compra hacia abajo al próximo múltiplo de 50 (beneficio al usuario)
-    const rawTotal = Math.max(0, (totalPrice - collaboratorDiscountAmount) + packagingFeeAmount + deliveryFeeAmount);
-    const finalOrderTotal = Math.floor(rawTotal / 50) * 50;
+    const rawTotal = collaboratorPricing
+        ? Math.max(0, collaboratorPricing.total + packagingFeeAmount)
+        : Math.max(0, totalPrice + packagingFeeAmount + deliveryFeeAmount);
+    const finalOrderTotal = collaboratorPricing
+        ? Math.max(0, collaboratorPricing.total + packagingFeeAmount)
+        : Math.floor(rawTotal / 50) * 50;
 
     // Estándar Lufthansa Fast-Track: detección ejecutiva de cliente recurrente con datos completos
     const isKnownCustomer = useMemo(() => {
@@ -871,14 +904,6 @@ export default function CheckoutPage() {
                                     selectBeneficiary(data.beneficiaries[0], 0);
                                 }
                             }
-                            if (data.is_collaborator) {
-                                setIsCollaborator(true);
-                                setCollaboratorInfo(data.collaborator_info || null);
-                                setPaymentMethod('payroll_deduction');
-                            } else {
-                                setIsCollaborator(false);
-                                setCollaboratorInfo(null);
-                            }
                             setIsProfileMatched(false);
                         } else if (data.found) {
                             setIsProfileMatched(true);
@@ -1207,6 +1232,53 @@ export default function CheckoutPage() {
         loadConfig();
     }, []);
 
+    // Escenario 695 Bloque 1: Reconocimiento de colaborador exclusivamente mediante sesión autenticada (Bearer)
+    useEffect(() => {
+        let active = true;
+        const detectAuthenticatedCollaborator = async () => {
+            try {
+                const { data: sessionData } = await supabase.auth.getSession();
+                const token = sessionData?.session?.access_token;
+                if (!token) {
+                    if (active) {
+                        setIsCollaborator(false);
+                        setCollaboratorInfo(null);
+                    }
+                    return;
+                }
+                const res = await fetch('/api/checkout/collaborator-session', {
+                    headers: { Authorization: `Bearer ${token}` },
+                    cache: 'no-store',
+                });
+                if (!res.ok || !active) return;
+                const payload = await res.json();
+                if (!active) return;
+                if (payload?.eligible) {
+                    setIsCollaborator(true);
+                    setCollaboratorInfo({
+                        id: payload.collaboratorId,
+                        contact_name: payload.contactName,
+                        role: payload.role,
+                        monthly_cap_available_cop: payload.remainingCapCop,
+                        monthly_cap_exceeded: payload.exceeded,
+                    });
+                    if (typeof payload.freeShippingMinCop === 'number') setEmpFreeShippingMin(payload.freeShippingMinCop);
+                    if (typeof payload.deliveryFeeCop === 'number') setEmpDeliveryFee(payload.deliveryFeeCop);
+                    setPaymentMethod('payroll_deduction');
+                } else {
+                    setIsCollaborator(false);
+                    setCollaboratorInfo(null);
+                }
+            } catch {
+                // ignore network error
+            }
+        };
+        detectAuthenticatedCollaborator();
+        return () => {
+            active = false;
+        };
+    }, []);
+
     const isMinOrderMet = isB2B ? (totalPrice >= minOrder) : (items.length > 0 && totalPrice > 0);
 
         const handleRegisterRejectionAndReturn = async () => {
@@ -1440,10 +1512,10 @@ export default function CheckoutPage() {
 
             const orderDataToInsert = {
                 type: isB2B ? 'b2b_client' : 'b2c_client',
-                status: paymentMethod === 'wompi' ? 'pending_payment' : 'pending_approval',
+                status: isCollaborator ? 'pending_approval' : (paymentMethod === 'wompi' ? 'pending_payment' : 'pending_approval'),
                 delivery_date: date,
                 shipping_address: effectiveDeliveryMode === 'warehouse_pickup' ? 'RECOGIDA EN BODEGA CENTRAL FRUFRESCO' : fullShippingAddress,
-                subtotal: roundedSubtotal,
+                subtotal: collaboratorPricing ? collaboratorPricing.subtotal : roundedSubtotal,
                 tax: roundedTaxAmount,
                 total: finalOrderTotal,
                 delivery_fee: deliveryFeeAmount,
@@ -1457,11 +1529,10 @@ export default function CheckoutPage() {
                     is_employee_order: true,
                     collaborator_id: collaboratorInfo?.id || null,
                     collaborator_name: collaboratorInfo?.contact_name || name,
-                    collaborator_document_id: collaboratorInfo?.document_id || finalIdentification,
                     collaborator_discount_pct: 5,
                     fulfillment_mode: effectiveDeliveryMode,
                 } : undefined,
-                special_notes: `${(isCollaborator || paymentMethod === 'payroll_deduction') ? '[NO COBRAR EN PUERTA — VENTA EMPLEADO DEDUCCIÓN NÓMINA PRE-AUTORIZADA]\n' : ''}${clientNotesHeader}${deliveryNoteTag}${packagingNoteTag}\n[ORIGIN: web]${isCollaborator ? `\n[COLABORADOR FRUFRESCO: ${collaboratorInfo?.contact_name || name} (Doc: ${collaboratorInfo?.document_id || finalIdentification}) - Beneficio 5% Descuento Aplicado (Nómina)]` : ''}${specialNotes ? `\n[RECOMENDACIÓN / NOTA DE ENTREGA: ${specialNotes}]` : ''}`
+                special_notes: `${(isCollaborator || paymentMethod === 'payroll_deduction') ? '[NO COBRAR EN PUERTA — VENTA EMPLEADO DEDUCCIÓN NÓMINA PRE-AUTORIZADA]\n' : ''}${clientNotesHeader}${deliveryNoteTag}${packagingNoteTag}\n[ORIGIN: web]${isCollaborator ? `\n[COLABORADOR FRUFRESCO: ${collaboratorInfo?.contact_name || name} - Beneficio 5% Descuento Aplicado (Nómina)]` : ''}${specialNotes ? `\n[RECOMENDACIÓN / NOTA DE ENTREGA: ${specialNotes}]` : ''}`
             };
 
             const orderItemsData = items.map(item => ({
@@ -1475,9 +1546,15 @@ export default function CheckoutPage() {
                 nickname: item.variant_label || null,
             }));
 
+            const { data: sessionData } = await supabase.auth.getSession();
+            const accessToken = sessionData?.session?.access_token;
+
             const createOrderPromise = fetch('/api/orders/public', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+                },
                 body: JSON.stringify({ 
                     order: orderDataToInsert, 
                     items: orderItemsData,
@@ -1544,7 +1621,7 @@ export default function CheckoutPage() {
                     });
                     return;
                 }
-                router.push(`/checkout/result?reference=${orderData.id}&sequence=${orderData.sequence_id}&created_at=${encodeURIComponent(orderData.created_at)}&status=cod_success`);
+                router.push(`/checkout/result?reference=${orderData.id}&orderId=${orderData.id}&sequence=${orderData.sequence_id}&created_at=${encodeURIComponent(orderData.created_at)}&status=cod_success`);
                 return;
             }
 
@@ -3118,7 +3195,7 @@ export default function CheckoutPage() {
                                         <p style={{ margin: 0, fontSize: '0.7rem', color: isCodExceeded ? '#DC2626' : '#64748B' }}>
                                             {isCodExceeded 
                                                 ? (locale === 'es' ? `Tope superado (Máx $${maxOrderHogarCod.toLocaleString('es-CO')}). Paga online.` : 'Limit exceeded.')
-                                                : isCollaborator ? (locale === 'es' ? '¡Pagas en efectivo al recibir y obtienes +5% de descuento adicional (10% total)!' : 'Pay cash on delivery and get +5% additional discount (10% total)!') : (locale === 'es' ? 'Pagas en efectivo o transferencia al recibir en puerta.' : 'Pay on delivery.')}
+                                                : (locale === 'es' ? 'Pagas en efectivo o transferencia al recibir en puerta.' : 'Pay on delivery.')}
                                         </p>
                                     </div>
                                 );

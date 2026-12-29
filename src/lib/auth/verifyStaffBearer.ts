@@ -1,14 +1,32 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createServerSideClient } from '@/lib/supabase/server';
+import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
 
 export interface StaffAuthResult {
     ok: boolean;
     status?: 401 | 403;
     error?: string;
     userId?: string;
+    collaboratorId?: string | null;
     actorName?: string;
     actorEmail?: string | null;
     role?: string;
+    customPermissions?: string[];
+}
+
+export type HrAccessLevel =
+    | 'read'
+    | 'operate'
+    | 'manage_payroll'
+    | 'payroll_read_sensitive'
+    | 'wo_read'
+    | 'wo_mark_exported'
+    | 'overtime_approve';
+
+export interface HrAuthResult extends StaffAuthResult {
+    hrRole?: 'admin' | 'manager' | 'assistant' | 'auditor';
+    actorCollaboratorId?: string | null;
+    isExceptionalOvertimeDelegation?: boolean;
 }
 
 export interface AuthenticatedUserResult {
@@ -84,7 +102,7 @@ export async function verifyStaffBearer(
 
     const { data: actorProfile } = await supabaseAdmin
         .from('profiles')
-        .select('id, role, contact_name, company_name, email, is_active')
+        .select('id, role, contact_name, company_name, email, is_active, collaborator_id, custom_permissions')
         .eq('id', authUser.id)
         .maybeSingle();
 
@@ -103,9 +121,11 @@ export async function verifyStaffBearer(
     return {
         ok: true,
         userId: authUser.id,
+        collaboratorId: actorProfile.collaborator_id || null,
         actorName,
         actorEmail: authUser.email || actorProfile.email || null,
         role: normalizedRole,
+        customPermissions: Array.isArray(actorProfile.custom_permissions) ? actorProfile.custom_permissions : [],
     };
 }
 
@@ -177,7 +197,7 @@ export async function verifyStaffRequest(
 
     const { data: actorProfile } = await supabaseAdmin
         .from('profiles')
-        .select('id, role, contact_name, company_name, email, is_active')
+        .select('id, role, contact_name, company_name, email, is_active, collaborator_id, custom_permissions')
         .eq('id', resolved.user.id)
         .maybeSingle();
 
@@ -196,9 +216,11 @@ export async function verifyStaffRequest(
     return {
         ok: true,
         userId: resolved.user.id,
+        collaboratorId: actorProfile.collaborator_id || null,
         actorName,
         actorEmail: resolved.user.email || actorProfile.email || null,
         role: normalizedRole,
+        customPermissions: Array.isArray(actorProfile.custom_permissions) ? actorProfile.custom_permissions : [],
     };
 }
 
@@ -258,4 +280,103 @@ export async function verifyStaffOrCronRequest(
         };
     }
     return { ok: true, source: 'staff', actorName: staff.actorName };
+}
+
+/**
+ * Guard estricto Zero-Trust para todas las rutas /api/hr/* (Escenario 695 Bloque 1).
+ * Resuelve system_roles y custom_permissions en servidor y aplica la matriz exacta:
+ * - read: admin.hr.manager | admin.hr.assistant | admin.hr.auditor
+ * - operate: admin.hr.manager | admin.hr.assistant
+ * - manage_payroll: admin.hr.manager exclusivo (+ admin / sys_admin)
+ * - payroll_read_sensitive: admin.hr.manager | admin.hr.auditor (excluye assistant)
+ * - wo_read: admin.hr.manager | admin.hr.auditor | admin.procurement.export (excluye assistant)
+ * - wo_mark_exported: admin.hr.manager | admin.procurement.export (excluye auditor y assistant)
+ * - overtime_approve: admin.hr.manager o admin.hr.assistant con admin.hr.overtime.approve vigente
+ */
+export async function verifyHrPermission(
+    req: Request,
+    supabaseAdmin: SupabaseClient,
+    level: HrAccessLevel
+): Promise<HrAuthResult> {
+    const staff = await verifyStaffRequest(req, supabaseAdmin);
+    if (!staff.ok) {
+        return staff;
+    }
+
+    const { data: settingData } = await supabaseAdmin
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'system_roles')
+        .maybeSingle();
+
+    let rolesConfig: RoleConfigLike[] = [];
+    if (settingData?.value) {
+        try {
+            const parsed = typeof settingData.value === 'string'
+                ? JSON.parse(settingData.value)
+                : settingData.value;
+            if (Array.isArray(parsed)) rolesConfig = parsed as RoleConfigLike[];
+        } catch {
+            rolesConfig = [];
+        }
+    }
+
+    const permProfile = {
+        role: staff.role || null,
+        custom_permissions: staff.customPermissions || [],
+    };
+
+    const isAdmin = staff.role === 'admin' || staff.role === 'sys_admin';
+    const isManager = isAdmin || checkUserPermission(permProfile, 'admin.hr.manager', rolesConfig);
+    const isAssistant = !isManager && checkUserPermission(permProfile, 'admin.hr.assistant', rolesConfig);
+    const isAuditor = !isManager && !isAssistant && checkUserPermission(permProfile, 'admin.hr.auditor', rolesConfig);
+    const hasProcExport = checkUserPermission(permProfile, 'admin.procurement.export', rolesConfig);
+    const hasOvertimeApprove = checkUserPermission(permProfile, 'admin.hr.overtime.approve', rolesConfig);
+
+    let allowed = false;
+    let isExceptionalOvertimeDelegation = false;
+
+    if (level === 'read') {
+        allowed = isManager || isAssistant || isAuditor;
+    } else if (level === 'operate') {
+        allowed = isManager || isAssistant;
+    } else if (level === 'manage_payroll') {
+        allowed = isManager;
+    } else if (level === 'payroll_read_sensitive') {
+        allowed = isManager || isAuditor;
+    } else if (level === 'wo_read') {
+        allowed = isManager || isAuditor || hasProcExport;
+    } else if (level === 'wo_mark_exported') {
+        allowed = isManager || hasProcExport;
+    } else if (level === 'overtime_approve') {
+        if (isManager) {
+            allowed = true;
+        } else if (isAssistant && hasOvertimeApprove) {
+            allowed = true;
+            isExceptionalOvertimeDelegation = true;
+        }
+    }
+
+    if (!allowed) {
+        return {
+            ok: false,
+            status: 403,
+            error: `Acceso denegado: nivel '${level}' en Talento Humano requiere autorización explícita.`,
+        };
+    }
+
+    const hrRole: HrAuthResult['hrRole'] = isAdmin
+        ? 'admin'
+        : isManager
+            ? 'manager'
+            : isAssistant
+                ? 'assistant'
+                : 'auditor';
+
+    return {
+        ...staff,
+        hrRole,
+        actorCollaboratorId: staff.collaboratorId || null,
+        isExceptionalOvertimeDelegation,
+    };
 }

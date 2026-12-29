@@ -5,6 +5,7 @@ import {
     DEFAULT_PAYROLL_PARAMS,
     parsePayrollMovementAmountCop,
 } from '@/lib/hr/payrollEngine';
+import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 
 export interface CollaboratorQuotaResult {
     collaboratorId: string;
@@ -47,7 +48,7 @@ function getBogotaMonthRange(targetDateStr?: string): {
 /**
  * Calcula en servidor el cupo mensual disponible para un colaborador
  * (mes calendario de `targetDateStr` en America/Bogota).
- * Nunca retorna `base_salary` en endpoints públicos.
+ * Matching estricto por `collaborator_id` (cero `includes()`), excluyendo `[SIMULACIÓN]%`.
  */
 export async function getCollaboratorMonthlyQuota(
     supabase: SupabaseClient,
@@ -57,14 +58,14 @@ export async function getCollaboratorMonthlyQuota(
     let collabRow: any = null;
     const primaryRes = await supabase
         .from('collaborators')
-        .select('id, contact_name, document_id, base_salary, is_active')
+        .select('id, contact_name, document_id, base_salary, is_active, contract_type, apprenticeship_stage, custom_store_cap_pct, employment_status, store_payroll_enabled')
         .eq('id', collaboratorId)
         .maybeSingle();
 
     if (primaryRes.error && primaryRes.error.code === '42703') {
         const fallbackRes = await supabase
             .from('collaborators')
-            .select('id, contact_name, document_id, is_active')
+            .select('id, contact_name, document_id, base_salary, is_active')
             .eq('id', collaboratorId)
             .maybeSingle();
         collabRow = fallbackRes.data;
@@ -72,68 +73,79 @@ export async function getCollaboratorMonthlyQuota(
         collabRow = primaryRes.data;
     }
 
-    if (!collabRow || collabRow.is_active === false) {
+    if (!collabRow || collabRow.is_active === false || collabRow.store_payroll_enabled === false) {
+        return null;
+    }
+    const empStatus = String(collabRow.employment_status || 'active').toLowerCase();
+    if (!['active', 'incapacitated', 'vacation'].includes(empStatus)) {
         return null;
     }
 
     const { data: settingsRows } = await supabase
         .from('app_settings')
         .select('key, value')
-        .in('key', ['hr_payroll_smlv', 'hr_payroll_purchase_cap_pct']);
+        .in('key', [
+            'hr_payroll_smlv',
+            'hr_payroll_purchase_cap_pct',
+            'hr_payroll_sena_lectiva_pct',
+            'hr_payroll_sena_practica_pct',
+        ]);
 
     const settingsMap = new Map<string, string>();
     (settingsRows || []).forEach((row: any) => settingsMap.set(row.key, String(row.value || '')));
 
     const smlv = Number(settingsMap.get('hr_payroll_smlv')) || DEFAULT_PAYROLL_PARAMS.smlv;
-    const capPct = Number(settingsMap.get('hr_payroll_purchase_cap_pct')) || DEFAULT_PAYROLL_PARAMS.purchaseCapPct;
-    const baseSalary = Number(collabRow.base_salary) || 0;
-    const monthlyCapCop = calculateMonthlyCapCop(baseSalary, smlv, capPct);
+    const globalCapPct = Number(settingsMap.get('hr_payroll_purchase_cap_pct')) || DEFAULT_PAYROLL_PARAMS.purchaseCapPct;
+    const customCap = Number(collabRow.custom_store_cap_pct);
+    const capPct = Number.isFinite(customCap) && customCap > 0 ? customCap : globalCapPct;
+
+    const monthlyCapCop = calculateMonthlyCapCop(Number(collabRow.base_salary) || 0, smlv, capPct, {
+        contractType: collabRow.contract_type,
+        apprenticeshipStage: collabRow.apprenticeship_stage,
+        senaLectivaPct: Number(settingsMap.get('hr_payroll_sena_lectiva_pct')) || 50,
+        senaPracticaPct: Number(settingsMap.get('hr_payroll_sena_practica_pct')) || 100,
+    });
 
     const { monthKey, startDate, endDate, startUtcIso, endUtcIso } = getBogotaMonthRange(targetDateStr);
 
-    let movRows: any[] = [];
+    // 1. Tienda Web Columna N (estricto collaborator_id = collaboratorId, sin [SIMULACIÓN]%)
     const movRes = await supabase
         .from('inventory_movements')
-        .select('id, notes, payroll_amount_cop, collaborator_id, reference_id, created_at')
+        .select('id, notes, payroll_amount_cop, reference_id')
         .eq('reference_type', 'employee_sale')
+        .eq('collaborator_id', collaboratorId)
         .gte('created_at', startUtcIso)
         .lte('created_at', endUtcIso);
 
-    if (movRes.error && movRes.error.code === '42703') {
-        const fbMov = await supabase
-            .from('inventory_movements')
-            .select('id, notes, reference_id, created_at')
-            .eq('reference_type', 'employee_sale')
-            .gte('created_at', startUtcIso)
-            .lte('created_at', endUtcIso);
-        movRows = fbMov.data || [];
-    } else {
-        movRows = movRes.data || [];
-    }
-
-    const normalizedName = String(collabRow.contact_name || '').trim().toLowerCase();
-    const normalizedDoc = String(collabRow.document_id || '').trim().toLowerCase();
-
     let consumedFromMovs = 0;
     const matchedOrderIds = new Set<string>();
+    for (const m of (movRes.data || []) as any[]) {
+        if (String(m.notes || '').startsWith('[SIMULACIÓN]')) continue;
+        consumedFromMovs += parsePayrollMovementAmountCop(m);
+        if (m.reference_id) matchedOrderIds.add(String(m.reference_id));
+    }
 
-    for (const m of movRows) {
-        const byId = m.collaborator_id && m.collaborator_id === collaboratorId;
-        const notesLower = String(m.notes || '').toLowerCase();
-        const byDoc = normalizedDoc.length >= 4 && notesLower.includes(normalizedDoc);
-        const byName = normalizedName.length >= 3 && notesLower.includes(normalizedName);
+    // 2. Tienda Interna de Segundas (hr_segundas_sales activas)
+    let consumedSegundas = 0;
+    const segRes = await supabase
+        .from('hr_segundas_sales')
+        .select('total_cop')
+        .eq('collaborator_id', collaboratorId)
+        .gte('sale_date', startDate)
+        .lte('sale_date', endDate)
+        .is('voided_at', null);
 
-        if (byId || byDoc || byName) {
-            consumedFromMovs += parsePayrollMovementAmountCop(m);
-            if (m.reference_id) matchedOrderIds.add(String(m.reference_id));
+    if (!segRes.error && segRes.data) {
+        for (const s of segRes.data as any[]) {
+            consumedSegundas += Math.max(0, Math.round(Number(s.total_cop) || 0));
         }
     }
 
-    // Sumar delivery_fee de órdenes payroll_deduction activas del mes (Opción A)
-    let consumedDeliveryFees = 0;
+    // 3. Fletes y depósitos de canastillas de pedidos payroll_deduction del colaborador en el mes
+    let consumedDeliveryAndCrates = 0;
     const ordRes = await supabase
         .from('orders')
-        .select('id, delivery_fee, status, logistics_data')
+        .select('id, delivery_fee, status, logistics_data, order_items(product_id, quantity, unit_price)')
         .eq('payment_method', 'payroll_deduction')
         .gte('delivery_date', startDate)
         .lte('delivery_date', endDate)
@@ -142,18 +154,24 @@ export async function getCollaboratorMonthlyQuota(
     if (!ordRes.error && ordRes.data) {
         for (const ord of ordRes.data as any[]) {
             const logCollabId = ord.logistics_data?.collaborator_id;
-            const logDoc = String(ord.logistics_data?.collaborator_document_id || '').trim().toLowerCase();
-            const belongs =
-                matchedOrderIds.has(String(ord.id)) ||
-                (logCollabId && logCollabId === collaboratorId) ||
-                (normalizedDoc.length >= 4 && logDoc === normalizedDoc);
-            if (belongs) {
-                consumedDeliveryFees += Math.max(0, Math.round(Number(ord.delivery_fee) || 0));
+            const belongs = matchedOrderIds.has(String(ord.id)) || logCollabId === collaboratorId;
+            if (!belongs) continue;
+
+            consumedDeliveryAndCrates += Math.max(0, Math.round(Number(ord.delivery_fee) || 0));
+            if (Array.isArray(ord.order_items)) {
+                for (const it of ord.order_items) {
+                    if (it.product_id === STOREFRONT_CRATE_PRODUCT_ID) {
+                        consumedDeliveryAndCrates += Math.max(
+                            0,
+                            Math.round((Number(it.quantity) || 0) * (Number(it.unit_price) || 0))
+                        );
+                    }
+                }
             }
         }
     }
 
-    const consumedCop = Math.round(consumedFromMovs + consumedDeliveryFees);
+    const consumedCop = Math.round(consumedFromMovs + consumedSegundas + consumedDeliveryAndCrates);
     const availableCop = Math.max(0, monthlyCapCop - consumedCop);
 
     return {
@@ -163,7 +181,7 @@ export async function getCollaboratorMonthlyQuota(
         monthlyCapCop,
         consumedCop,
         availableCop,
-        exceeded: consumedCop >= monthlyCapCop,
+        exceeded: monthlyCapCop <= 0 || consumedCop >= monthlyCapCop,
         monthKey,
     };
 }

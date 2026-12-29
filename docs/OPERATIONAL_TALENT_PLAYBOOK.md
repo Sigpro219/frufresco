@@ -18,6 +18,8 @@
 | `/ops/devoluciones` | Auxiliar de Retornos / Calidad | `ops.recepcion` \| `ops.picking` \| `admin.orders` \| `admin.transport.edit` | Móvil / Tablet | 🟡 Por detallar |
 | `/ops/rectificacion` | Verificador de Cargue LIFO / Despachador | `ops.recepcion` \| `ops.picking` \| `ops.picking.terminal` \| `admin.orders` \| `admin.transport.edit` | Tablet en muelle | 🟡 Por detallar |
 | `/ops/driver` | Conductores de ruta | `ops.driver` \| `admin.transport.view` | Móvil conductor | 🟡 Por detallar |
+| `/admin/hr` | Jefe de Talento Humano, Auxiliar de Talento Humano, Revisor de Talento Humano | `admin.hr.manager` \| `admin.hr.assistant` \| `admin.hr.auditor` (cierre nómina exclusivo `admin.hr.manager` o `admin`/`sys_admin`; aprobación excepcional de horas extras delegable temporalmente solo a `admin.hr.assistant` vía `admin.hr.overtime.approve#until:<ISO>`) | Desktop / Web (5 pestañas: `Equipo`, `Operación Diaria`, `Beneficios & Descuentos`, `Nómina & Pagos`, `Gobierno & Config`) | 🟡 Contrato Completo (`Escenario 695` · Bloques 1–11 · Pendiente Certificación Goldfish B11 / Ejecución) |
+| `/display/biometria` | Colaboradores (marcación facial) / Kiosco Planta | Token `X-Biometrics-Kiosk-Token` (`hr_biometrics_kiosk_token_hash`) o sesión `admin.hr.manager` \| `admin.hr.assistant` | Celular vertical fijo (PWA Offline) | 🟡 Contrato Completo (`Escenario 695` · Bloque 10 · Pendiente Certificación Goldfish / Ejecución) |
 
 ---
 
@@ -124,12 +126,12 @@
 ### 3.2. Dos Puntos de Control, Una Sola Fuente de Verdad
 | Canal | Rol Responsable | Cuándo Actúa | Alcance |
 | :--- | :--- | :--- | :--- |
-| **Primario:** Talento Humano (`/admin/hr` — Pestaña de Roles Operativos) | Operador / Líder de Talento Humano | Jornada regular, ingresos, traslados y planeación semanal | Asigna o retira múltiples roles (permanentes o por vigencia de turno) a cualquier colaborador |
-| **Backup:** Panel de Relevo en Supervisor OPS (`/ops/*`) | Supervisor de OPS (`ops.roles.delegate` / Gerencia) | Ausencia de Talento Humano (madrugadas en plaza, festivos o relevos urgentes en piso) | Habilita o releva roles operativos de piso en caliente; **no** modifica salarios ni datos contractuales de nómina |
+| **Primario:** Talento Humano (`/admin/hr` — Pestaña de Roles Operativos) | `admin.hr.manager` \| `admin.hr.assistant` | Jornada regular, ingresos, traslados y planeación semanal | Asigna o retira múltiples roles (permanentes o por vigencia de turno) a cualquier colaborador |
+| **Backup:** Panel de Relevo en Supervisor OPS (`/ops/*`) | Supervisor de OPS (`ops.roles.delegate` / `admin` / `sys_admin`) | Ausencia de Talento Humano (madrugadas en plaza, festivos o relevos urgentes en piso) | Habilita o releva roles operativos de piso con expiración automática (turno / `24h` / `72h`); **no** modifica salarios ni datos contractuales de nómina |
 
-### 3.3. Comunicación en Doble Vía en Tiempo Real (Zero-Refresh)
-1. **Fuente Única Compartida:** Ambos módulos leen y escriben sobre `public.profiles` (roles asignados) y registran cada cambio en bitácora de auditoría (`source: 'hr' | 'ops_backup'`, `changed_by`, `changed_at`, `expires_at` opcional).
-2. **HR → OPS (Tiempo Real):** Cuando Talento Humano agrega o retira un rol en `/admin/hr`, Supabase Realtime (`postgres_changes` sobre `profiles`) empuja el cambio al instante:
-   - El buscador de colaboradores en bodega (`/ops/recogida`) y demás selectores de `/ops/*` se actualizan sin recargar la página.
-   - El `AuthContext` del móvil del colaborador refresca sus permisos activos sin obligarlo a cerrar sesión.
-3. **OPS Backup → HR (Tiempo Real):** Cuando el Supervisor de OPS realiza un ajuste de contingencia en `/ops/*`, `/admin/hr` refleja de inmediato el rol activo con trazabilidad visible (`Modificado por Backup OPS · <Supervisor> · <Hora>`) para revisión y validación de Talento Humano.
+### 3.3. Comunicación en Doble Vía en Tiempo Real (Zero-Refresh · `Escenario 695`)
+1. **Fuente Única Compartida:** Ambos módulos leen y escriben sobre `public.collaborator_operational_roles` (`source: 'hr' | 'ops_backup'`, `granted_by`, `granted_at`, `expires_at`, `revoked_at`, `reason`), sincronizando hacia `public.profiles.custom_permissions` mediante el formato temporal nativo `+<perm>#until:<ISO>` de `src/lib/auth/permissionUtils.ts` y dejando rastro inmutable en `audit_logs`.
+2. **HR → OPS (Tiempo Real):** Con `ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;`, cuando Talento Humano agrega, retira o ejecuta Retiro Fase 1, Supabase Realtime (`postgres_changes` sobre `profiles`) empuja el cambio en `< 1 s`:
+   - El buscador de colaboradores en bodega (`/ops/recogida` sobre la vista no-PII `collaborators_directory_public`) y demás selectores de `/ops/*` reflejan el estado vigente sin recargar.
+   - `AuthContext` en el móvil del colaborador refresca permisos activos o ejecuta `signOut()` inmediato si `is_active === false`.
+3. **OPS Backup → HR (Tiempo Real):** Con `ALTER PUBLICATION supabase_realtime ADD TABLE public.collaborator_operational_roles;`, cuando el Supervisor de OPS otorga un rol temporal en `/ops/*`, `/admin/hr` refleja el rol activo en tiempo real con trazabilidad visible (`Modificado por Backup OPS · <Supervisor> · <Hora> · Expira <expires_at>`) para revisión de Talento Humano.

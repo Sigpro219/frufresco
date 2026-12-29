@@ -22,6 +22,8 @@ interface Profile {
     custom_permissions?: string[];
     email?: string;
     profile_type?: string;
+    collaborator_id?: string | null;
+    is_active?: boolean;
 }
 
 interface AuthContextType {
@@ -543,6 +545,59 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         user?.user_metadata?.needs_password_change === true ||
         (profile && user && profile.id === user.id && profile.needs_password_change === true)
     );
+
+    // Escenario 695 Bloque 2: Suscripción Realtime < 1s sobre public.profiles para revocación inmediata o cambio de permisos
+    useEffect(() => {
+        if (!profile?.id) return;
+        const targetId = profile.id;
+        const channel = supabase
+            .channel(`profile-security-${targetId}`)
+            .on(
+                'postgres_changes',
+                {
+                    event: 'UPDATE',
+                    schema: 'public',
+                    table: 'profiles',
+                    filter: `id=eq.${targetId}`,
+                },
+                async (payload: any) => {
+                    const nextRow = payload?.new;
+                    if (!nextRow) return;
+                    if (nextRow.is_active === false) {
+                        resetSessionState();
+                        setUser(null);
+                        await supabase.auth.signOut();
+                        if (typeof window !== 'undefined') {
+                            localStorage.clear();
+                            window.location.href = '/login?error=deactivated';
+                        }
+                        return;
+                    }
+                    setProfile((prev) => {
+                        if (!prev || prev.id !== targetId) return prev;
+                        const updated: Profile = {
+                            ...prev,
+                            role: nextRow.role ?? prev.role,
+                            custom_permissions: Array.isArray(nextRow.custom_permissions)
+                                ? nextRow.custom_permissions
+                                : prev.custom_permissions,
+                            collaborator_id:
+                                nextRow.collaborator_id !== undefined ? nextRow.collaborator_id : prev.collaborator_id,
+                            is_active: nextRow.is_active !== undefined ? nextRow.is_active : prev.is_active,
+                        };
+                        if (user?.id) {
+                            writeCachedProfile(user.id, updated);
+                        }
+                        return updated;
+                    });
+                }
+            )
+            .subscribe();
+
+        return () => {
+            supabase.removeChannel(channel);
+        };
+    }, [profile?.id, user?.id]);
 
     return (
         <AuthContext.Provider value={{ user, profile, availableProfiles, loading, needsPasswordChange, signIn, signOut, switchProfile, refreshAuthSession }}>

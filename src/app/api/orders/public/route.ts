@@ -7,6 +7,7 @@ import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpa
 import { getParsedWeight as parseCanonicalWeight } from '@/lib/orderUtils';
 import { STOREFRONT_CRATE_PRODUCT_ID } from '@/lib/storefront/storefrontContracts';
 import { getCollaboratorMonthlyQuota } from '@/lib/hr/employeeQuota';
+import { calculateCollaboratorCheckoutPricing } from '@/lib/hr/collaboratorCheckoutPricing';
 import { parseStoreVacationConfig } from '@/lib/colombianHolidays';
 import { validatePublicOrderDeliveryGate, type PublicOrderStoreStatus } from '@/lib/orders/deliveryDateGate';
 import {
@@ -140,9 +141,15 @@ export async function POST(request: Request) {
             nickname: string | null;
         }> = [];
         let calculatedWeight = 0;
+        let isVerifiedCollabOrder = false;
+        const ivaRateByProductId = new Map<string, number>();
+        const grossUnitPriceByProductId = new Map<string, number>();
 
         // Validate prices securely against database precalculated cache
         try {
+            const authHeader = request.headers.get('authorization') || '';
+            const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+
             const cookieStore = await cookies();
             const serverSupabase = createServerClient(
                 supabaseUrl,
@@ -165,8 +172,15 @@ export async function POST(request: Request) {
                 }
             );
 
-            const { data: { session } } = await serverSupabase.auth.getSession();
-            const userId = session?.user?.id;
+            let userId: string | undefined;
+            if (bearerToken) {
+                const { data: tokenUser } = await supabase.auth.getUser(bearerToken);
+                userId = tokenUser?.user?.id;
+            }
+            if (!userId) {
+                const { data: cookieUser } = await serverSupabase.auth.getUser();
+                userId = cookieUser?.user?.id;
+            }
 
             let pricingModelId = (order.type === 'b2c_client')
                 ? CLIENTES_HOGAR_ID
@@ -280,63 +294,70 @@ export async function POST(request: Request) {
                 }
             }
 
-            // Escenario 544: Verificación server-side obligatoria del colaborador cuando solicita payroll_deduction
+            // Escenario 695 Bloque 1: Verificación server-side por sesión autenticada (prohibido lookup anónimo por body)
             let verifiedCollaborator: { id: string; contact_name: string; document_id: string; role: string } | null = null;
-            if (order.payment_method === 'payroll_deduction') {
-                const reqCollabId = order.logistics_data?.collaborator_id;
-                const reqDoc = String(order.logistics_data?.collaborator_document_id || customer_info?.identification || '').trim();
-                const reqPhone = String(customer_info?.phone || '').replace(/\D/g, '');
-                const reqEmail = String(customer_info?.email || '').trim().toLowerCase();
-
-                if (reqCollabId && uuidRe.test(String(reqCollabId))) {
-                    const { data: byId } = await supabase
+            let authProfileForCollab: any = null;
+            if (userId && !isAuthenticatedB2B) {
+                const { data: authProf } = await supabase
+                    .from('profiles')
+                    .select('id, role, is_active, collaborator_id')
+                    .eq('id', userId)
+                    .maybeSingle();
+                authProfileForCollab = authProf;
+                if (authProf && authProf.is_active !== false && authProf.collaborator_id) {
+                    const cRes = await supabase
                         .from('collaborators')
-                        .select('id, contact_name, document_id, role, is_active')
-                        .eq('id', reqCollabId)
-                        .eq('is_active', true)
+                        .select('id, contact_name, document_id, role, is_active, employment_status, store_payroll_enabled')
+                        .eq('id', authProf.collaborator_id)
                         .maybeSingle();
-                    if (byId) verifiedCollaborator = byId;
+                    const cRow = cRes.data as any;
+                    const empStatus = String(cRow?.employment_status || 'active').toLowerCase();
+                    if (
+                        cRow &&
+                        cRow.is_active !== false &&
+                        ['active', 'incapacitated', 'vacation'].includes(empStatus) &&
+                        cRow.store_payroll_enabled !== false
+                    ) {
+                        verifiedCollaborator = {
+                            id: cRow.id,
+                            contact_name: cRow.contact_name,
+                            document_id: cRow.document_id || '',
+                            role: cRow.role || '',
+                        };
+                    }
                 }
-                if (!verifiedCollaborator && reqDoc.length >= 4) {
-                    const { data: byDoc } = await supabase
-                        .from('collaborators')
-                        .select('id, contact_name, document_id, role, is_active')
-                        .eq('document_id', reqDoc)
-                        .eq('is_active', true)
-                        .limit(1);
-                    if (byDoc && byDoc.length > 0) verifiedCollaborator = byDoc[0];
-                }
-                if (!verifiedCollaborator && reqPhone.length >= 7) {
-                    const { data: byPhone } = await supabase
-                        .from('collaborators')
-                        .select('id, contact_name, document_id, role, is_active')
-                        .ilike('phone', `%${reqPhone.slice(-7)}%`)
-                        .eq('is_active', true)
-                        .limit(1);
-                    if (byPhone && byPhone.length > 0) verifiedCollaborator = byPhone[0];
-                }
-                if (!verifiedCollaborator && reqEmail) {
-                    const { data: byEmail } = await supabase
-                        .from('collaborators')
-                        .select('id, contact_name, document_id, role, is_active')
-                        .eq('email', reqEmail)
-                        .eq('is_active', true)
-                        .limit(1);
-                    if (byEmail && byEmail.length > 0) verifiedCollaborator = byEmail[0];
-                }
+            }
 
-                if (!verifiedCollaborator) {
+            if (order.payment_method === 'payroll_deduction' && !verifiedCollaborator) {
+                return NextResponse.json(
+                    { error: 'Solo los colaboradores activos autenticados de FruFresco pueden usar Deducción de Nómina.' },
+                    { status: 403 }
+                );
+            }
+            if (verifiedCollaborator) {
+                if (order.payment_method && order.payment_method !== 'payroll_deduction') {
                     return NextResponse.json(
-                        { error: 'Solo los colaboradores activos de FruFresco pueden usar Deducción de Nómina.' },
-                        { status: 403 }
+                        { error: 'Los colaboradores autenticados operan exclusivamente con Deducción de Nómina.' },
+                        { status: 400 }
                     );
                 }
+                order.payment_method = 'payroll_deduction';
+                order.profile_id = authProfileForCollab?.id || userId;
+                order.logistics_data = {
+                    ...(order.logistics_data || {}),
+                    is_employee_order: true,
+                    collaborator_id: verifiedCollaborator.id,
+                    collaborator_name: verifiedCollaborator.contact_name,
+                    collaborator_document_id: verifiedCollaborator.document_id || 'S/N',
+                    collaborator_discount_pct: 5,
+                };
+                isVerifiedCollabOrder = true;
             }
 
             const productIds = items.map((item: { product_id: string }) => item.product_id);
             const { data: dbProducts, error: dbErr } = await supabase
                 .from('products')
-                .select('id, category, inventory_group, tags, web_unit, web_conversion_factor, weight_kg, unit_of_measure, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
+                .select('id, category, inventory_group, tags, web_unit, web_conversion_factor, weight_kg, unit_of_measure, iva_rate, pricing_model_prices(price, model_id), product_variants(sku, price_adjustment_percent, is_active, options)')
                 .in('id', productIds);
 
             if (dbErr) {
@@ -371,6 +392,16 @@ export async function POST(request: Request) {
                             return NextResponse.json({ error: 'Producto fuera de acuerdo comercial para esta cuenta B2B.' }, { status: 403 });
                         }
                         // Escenario 626: Cuenta B2B autenticada jamás hereda pricing_model_prices (ni General Institucional)
+                    } else if (verifiedCollaborator && !isCrateDepositItem) {
+                        // Escenario 695: Colaborador autenticado toma exclusivamente tarifa pública CLIENTES_HOGAR_ID
+                        if (dbProd.pricing_model_prices) {
+                            for (const p of dbProd.pricing_model_prices) {
+                                if (manualFixedModelIds.has(p.model_id)) continue;
+                                if (p.model_id === CLIENTES_HOGAR_ID && p.price > 0) {
+                                    basePrices.push(p.price);
+                                }
+                            }
+                        }
                     } else if (dbProd.pricing_model_prices) {
                         for (const p of dbProd.pricing_model_prices) {
                             if (manualFixedModelIds.has(p.model_id)) continue;
@@ -421,6 +452,14 @@ export async function POST(request: Request) {
                         return NextResponse.json({ error: 'Invalid item price detected.' }, { status: 400 });
                     }
 
+                    ivaRateByProductId.set(item.product_id, Number((dbProd as any).iva_rate) || 0);
+                    if (verifiedCollaborator && !isCrateDepositItem && basePrices.length > 0) {
+                        const grossBp = Math.ceil((basePrices[0] * unitFactor) / 50) * 50;
+                        grossUnitPriceByProductId.set(item.product_id, grossBp);
+                    } else {
+                        grossUnitPriceByProductId.set(item.product_id, sentUnitPrice);
+                    }
+
                     const canonical = resolvePublicOrderItemCanonical({
                         quantity: Number(item.quantity) || 0,
                         unit: item.unit,
@@ -458,7 +497,7 @@ export async function POST(request: Request) {
 
         // Automatic B2C Customer Profile Registration / Upsert in CRM (public.profiles)
         try {
-            const isB2C = order.type === 'b2c_client' || order.type === 'b2c_guest' || !order.type;
+            const isB2C = !isVerifiedCollabOrder && (order.type === 'b2c_client' || order.type === 'b2c_guest' || !order.type);
             const cName = customer_info?.name || '';
             const cPhone = customer_info?.phone || '';
             const cEmail = customer_info?.email || '';
@@ -636,47 +675,56 @@ export async function POST(request: Request) {
         order.payment_status = order.payment_method === 'payroll_deduction' ? 'payroll_authorized' : 'Pendiente';
         order.total_weight_kg = Number(calculatedWeight.toFixed(2));
         delete order.wompi_transaction_id;
-        if (order.status !== 'pending_payment') {
+        if (order.payment_method === 'payroll_deduction') {
+            order.status = 'pending_approval';
+        } else if (order.status !== 'pending_payment') {
             order.status = 'pending_approval';
         }
 
         if (order.payment_method === 'payroll_deduction') {
-            const productsTotal = canonicalItemsToInsert.reduce(
-                (acc, it) => acc + Math.round((Number(it.quantity) || 0) * (Number(it.unit_price) || 0)),
-                0
-            );
             const { data: empShipSettings } = await supabase
                 .from('app_settings')
                 .select('key, value')
                 .in('key', ['employee_free_shipping_min', 'employee_delivery_fee']);
             const shipMap = new Map<string, number>();
             (empShipSettings || []).forEach((s: any) => shipMap.set(s.key, Number(s.value)));
-            const empFreeMin = shipMap.get('employee_free_shipping_min') ?? 100000;
+            const empFreeMin = shipMap.get('employee_free_shipping_min') ?? 150000;
             const empFee = shipMap.get('employee_delivery_fee') ?? 5000;
 
-            const serverDeliveryFee = resolvedFulfillmentMode === 'warehouse_pickup'
-                ? 0
-                : (productsTotal >= empFreeMin ? 0 : empFee);
+            const pricing = calculateCollaboratorCheckoutPricing({
+                items: canonicalItemsToInsert.map((it) => ({
+                    productId: it.product_id,
+                    quantity: Number(it.quantity) || 0,
+                    unitPrice: grossUnitPriceByProductId.get(it.product_id) ?? Number(it.unit_price) ?? 0,
+                    ivaRate: ivaRateByProductId.get(it.product_id) ?? 0,
+                })),
+                fulfillmentMode: resolvedFulfillmentMode,
+                employeeFreeShippingMin: empFreeMin,
+                employeeDeliveryFee: empFee,
+                discountPct: 5,
+            });
 
-            order.delivery_fee = serverDeliveryFee;
-            order.subtotal = productsTotal;
-            order.total = productsTotal + serverDeliveryFee;
+            // Fijar unit_price descontado canónico por ítem alimentario
+            const lineByProd = new Map(pricing.lines.map((l) => [l.productId, l]));
+            canonicalItemsToInsert = canonicalItemsToInsert.map((it) => {
+                if (it.product_id === STOREFRONT_CRATE_PRODUCT_ID) return it;
+                const line = lineByProd.get(it.product_id);
+                return line ? { ...it, unit_price: line.discountedUnitPrice } : it;
+            });
 
-            // Validar tope mensual en servidor
+            order.delivery_fee = pricing.deliveryFee;
+            order.subtotal = pricing.subtotal;
+            order.tax = pricing.informativeTaxTotal;
+            order.total = pricing.total;
+            order.logistics_data = {
+                ...(order.logistics_data || {}),
+                crates_deposit_cop: pricing.cratesDepositTotal,
+                gross_food_total_cop: pricing.grossFoodTotal,
+            };
+
             const collabId = order.logistics_data?.collaborator_id || null;
-            let resolvedCollabId = collabId;
-            if (!resolvedCollabId && customer_info?.identification) {
-                const { data: cRow } = await supabase
-                    .from('collaborators')
-                    .select('id')
-                    .eq('document_id', String(customer_info.identification).trim())
-                    .eq('is_active', true)
-                    .limit(1)
-                    .maybeSingle();
-                resolvedCollabId = cRow?.id || null;
-            }
-            if (resolvedCollabId) {
-                const quota = await getCollaboratorMonthlyQuota(supabase, resolvedCollabId, order.delivery_date);
+            if (collabId) {
+                const quota = await getCollaboratorMonthlyQuota(supabase, collabId, order.delivery_date);
                 if (quota && (quota.consumedCop + order.total) > quota.monthlyCapCop) {
                     return NextResponse.json(
                         {
@@ -697,7 +745,7 @@ export async function POST(request: Request) {
             .select()
             .single();
 
-        if (orderError && (orderError.code === '42703' || order.logistics_data)) {
+        if (orderError && orderError.code === '42703') {
             const {
                 fulfillment_mode: _fm,
                 delivery_fee: _df,
@@ -710,17 +758,6 @@ export async function POST(request: Request) {
                 .single();
             orderData = retry1.data;
             orderError = retry1.error;
-
-            if (orderError && orderCore.logistics_data) {
-                const { logistics_data: _ignored, ...orderWithoutLogistics } = orderCore;
-                const retry2 = await supabase
-                    .from('orders')
-                    .insert(orderWithoutLogistics)
-                    .select()
-                    .single();
-                orderData = retry2.data;
-                orderError = retry2.error;
-            }
         }
 
         if (orderError) {
@@ -759,59 +796,52 @@ export async function POST(request: Request) {
             }
         }
 
-        // Escenario 229 / 544 (SDD): Si el pedido es de un colaborador con Deducción de Nómina (Crédito Empleado),
-        // registrar de forma atómica en inventory_movements desde canonicalItemsToInsert para alimentar la Columna N y /admin/hr.
+        // Escenario 695 Bloque 1: Registro atómico en inventory_movements (employee_sale) sin try/catch silencioso
         if (orderData.payment_method === 'payroll_deduction') {
-            try {
+            const foodItems = canonicalItemsToInsert.filter(
+                (item) => item.product_id !== STOREFRONT_CRATE_PRODUCT_ID && item.quantity > 0
+            );
+            if (foodItems.length > 0) {
                 let warehouseId = null;
-                const { data: whData } = await supabase.from('warehouses').select('id').limit(1).single();
+                const { data: whData } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
                 if (whData?.id) warehouseId = whData.id;
 
                 const orderTag = orderData.sequence_id ? `#PED-${orderData.sequence_id}` : `#${orderData.id.slice(0, 6).toUpperCase()}`;
                 const deliveryIso = orderData.delivery_date ? `${orderData.delivery_date}T17:00:00.000Z` : new Date().toISOString();
-                
                 const collabId = orderData.logistics_data?.collaborator_id || order.logistics_data?.collaborator_id || null;
                 const collabName = orderData.logistics_data?.collaborator_name || customer_info?.name || 'Colaborador FruFresco';
                 const collabDocId = orderData.logistics_data?.collaborator_document_id || customer_info?.identification || 'S/N';
 
-                const payrollMovements = canonicalItemsToInsert
-                    .filter((item) => item.product_id !== STOREFRONT_CRATE_PRODUCT_ID && item.quantity > 0)
-                    .map((item) => {
-                        const qtyNum = Number(item.quantity) || 0;
-                        const unitPrice = Number(item.unit_price) || 0;
-                        const lineTotal = Math.round(qtyNum * unitPrice);
-                        const uom = item.unit || 'Kg';
+                const payrollMovements = foodItems.map((item) => {
+                    const qtyNum = Number(item.quantity) || 0;
+                    const unitPrice = Number(item.unit_price) || 0;
+                    const lineTotal = Math.round(qtyNum * unitPrice);
+                    const uom = item.unit || 'Kg';
 
-                        return {
-                            product_id: item.product_id,
-                            warehouse_id: warehouseId,
-                            quantity: -qtyNum,
-                            type: 'exit',
-                            reference_type: 'employee_sale',
-                            reference_id: orderData.id,
-                            payroll_amount_cop: lineTotal,
-                            collaborator_id: collabId,
-                            notes: `[VENTA NÓMINA HOGAR WEB] Pedido ${orderTag} | Columna N: ${qtyNum.toFixed(2)} ${uom} | Empleado: ${collabName} (Doc: ${collabDocId}) | Valor Nómina: $${lineTotal.toLocaleString('es-CO')}`,
-                            created_at: deliveryIso
-                        };
-                    });
+                    return {
+                        product_id: item.product_id,
+                        warehouse_id: warehouseId,
+                        quantity: -qtyNum,
+                        type: 'exit',
+                        reference_type: 'employee_sale',
+                        reference_id: orderData.id,
+                        payroll_amount_cop: lineTotal,
+                        collaborator_id: collabId,
+                        notes: `[VENTA NÓMINA HOGAR WEB] Pedido ${orderTag} | Columna N: ${qtyNum.toFixed(2)} ${uom} | Empleado: ${collabName} (Doc: ${collabDocId}) | Valor Nómina: $${lineTotal.toLocaleString('es-CO')}`,
+                        created_at: deliveryIso
+                    };
+                });
 
-                if (payrollMovements.length > 0) {
-                    const insRes = await supabase
-                        .from('inventory_movements')
-                        .insert(payrollMovements);
-                    if (insRes.error && insRes.error.code === '42703') {
-                        const stripped = payrollMovements.map(({ payroll_amount_cop: _a, collaborator_id: _c, ...rest }) => rest);
-                        const fbIns = await supabase.from('inventory_movements').insert(stripped);
-                        if (fbIns.error) {
-                            console.error('Error insertando movimientos de nómina (fallback):', fbIns.error);
-                        }
-                    } else if (insRes.error) {
-                        console.error('Error insertando movimientos de nómina en pedido público:', insRes.error);
-                    }
+                const insRes = await supabase.from('inventory_movements').insert(payrollMovements);
+                if (insRes.error) {
+                    console.error('Error atómico insertando employee_sale; compensando orden:', insRes.error);
+                    await supabase.from('order_items').delete().eq('order_id', orderData.id);
+                    await supabase.from('orders').delete().eq('id', orderData.id);
+                    return NextResponse.json(
+                        { error: `No se pudo registrar el consumo en Columna N: ${insRes.error.message}` },
+                        { status: 500 }
+                    );
                 }
-            } catch (payrollCatchErr) {
-                console.error('Exception registrando deducción de nómina en orden pública:', payrollCatchErr);
             }
         }
 

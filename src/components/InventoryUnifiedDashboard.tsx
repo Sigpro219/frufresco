@@ -54,7 +54,6 @@ import {
 } from 'lucide-react';
 import { WorkCell, WorkCellHistoryEntry } from '@/types/workCells';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
-import InventoryPayrollModal from '@/components/InventoryPayrollModal';
 import InventoryAdditionalSalesModal from '@/components/InventoryAdditionalSalesModal';
 import FastPlazaPurchasesModal from '@/components/FastPlazaPurchasesModal';
 
@@ -192,7 +191,6 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
     // Novedades Operativas Desacopladas del Balance Diario (SPEC.md §8.8.11)
     const [isNoveltyMenuOpen, setIsNoveltyMenuOpen] = useState(false);
     const [isWasteModalOpen, setIsWasteModalOpen] = useState(false);
-    const [isPayrollModalOpen, setIsPayrollModalOpen] = useState(false);
     const [isPayrollReportOpen, setIsPayrollReportOpen] = useState(false);
     const [payrollSearchFilter, setPayrollSearchFilter] = useState('');
     const [isAdditionalSalesModalOpen, setIsAdditionalSalesModalOpen] = useState(false);
@@ -280,8 +278,8 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                 supabase.from('inventory_random_tasks')
                     .select('id, scheduled_date, items:inventory_task_items(product_id, expected_qty, actual_qty, difference_percent)')
                     .gte('scheduled_date', startIso.split('T')[0]),
-                supabase.from('collaborators')
-                    .select('id, contact_name, role, document_id, phone, is_active')
+                supabase.from('collaborators_directory_public')
+                    .select('id, contact_name, role, phone, is_active')
                     .eq('is_active', true)
                     .order('contact_name', { ascending: true }),
                 supabase.from('daily_inventory_closings')
@@ -3615,11 +3613,6 @@ export default function InventoryUnifiedDashboard({ onSelectProduct }: Inventory
                     setTimeout(() => setToastMessage(null), 3000);
                 }}
                 products={products}
-            />
-
-            <InventoryPayrollModal
-                isOpen={isPayrollModalOpen}
-                onClose={() => setIsPayrollModalOpen(false)}
             />
 
             <InventoryAdditionalSalesModal

@@ -1,0 +1,249 @@
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { createAdminClient } from '@/lib/supabase';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import {
+    getDocumentExpiryStatus,
+    isBirthdayWithinDays,
+    isCollaboratorPayrollReady,
+} from '@/lib/hr/hrCatalogs';
+import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
+
+export const dynamic = 'force-dynamic';
+
+const CreateCollaboratorSchema = z.object({
+    contact_name: z.string().trim().min(2).max(150),
+    first_names: z.string().trim().max(100).optional().nullable(),
+    last_names: z.string().trim().max(100).optional().nullable(),
+    document_type: z.enum(['CC', 'CE', 'PPT']).optional().default('CC'),
+    document_id: z.string().trim().min(4).max(30),
+    role: z.string().trim().min(2).max(80),
+    specialty: z.string().trim().max(80).optional().nullable(),
+    hire_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    contract_type: z.enum(['termino_indefinido', 'aprendizaje']).optional().default('termino_indefinido'),
+    apprenticeship_stage: z.enum(['lectiva', 'practica']).optional().nullable(),
+    apprenticeship_end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+    base_salary: z.number().nonnegative().optional().default(0),
+    salary_modality: z.enum(['ordinario', 'integral']).optional().default('ordinario'),
+    mobility_allowance_monthly: z.number().nonnegative().optional().default(0),
+    has_transport_allowance: z.boolean().optional().default(true),
+    phone: z.string().trim().max(40).optional().nullable(),
+    email: z.string().trim().email().optional().nullable().or(z.literal('')),
+    cost_center: z.string().trim().max(60).optional().nullable(),
+    site: z.string().trim().max(60).optional().nullable(),
+});
+
+export async function GET(req: Request) {
+    try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'read');
+        if (!auth.ok) {
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
+        }
+
+        const { searchParams } = new URL(req.url);
+        const includeRetired = searchParams.get('includeRetired') === 'true';
+        const todayBogota = getBogotaDateString();
+
+        let collabQuery = supabaseAdmin
+            .from('collaborators')
+            .select('*')
+            .order('contact_name', { ascending: true });
+
+        if (!includeRetired) {
+            collabQuery = collabQuery.neq('employment_status', 'retirado');
+        }
+
+        const [collabRes, profilesRes, docsRes, rolesRes, ssRes] = await Promise.all([
+            collabQuery,
+            supabaseAdmin
+                .from('profiles')
+                .select('id, collaborator_id, email, role, is_active, custom_permissions')
+                .not('collaborator_id', 'is', null),
+            supabaseAdmin
+                .from('hr_documents')
+                .select('id, collaborator_id, doc_type, expires_at, is_current')
+                .eq('is_current', true),
+            supabaseAdmin
+                .from('collaborator_operational_roles')
+                .select('id, collaborator_id, role_key, source, expires_at, revoked_at')
+                .is('revoked_at', null),
+            supabaseAdmin
+                .from('hr_social_security_entities')
+                .select('*')
+                .eq('is_active', true)
+                .order('name', { ascending: true }),
+        ]);
+
+        if (collabRes.error) {
+            return NextResponse.json({ success: false, error: collabRes.error.message }, { status: 500 });
+        }
+
+        const profileByCollab = new Map<string, any>();
+        for (const p of (profilesRes.data || []) as any[]) {
+            if (p.collaborator_id) profileByCollab.set(p.collaborator_id, p);
+        }
+
+        const docsByCollab = new Map<string, any[]>();
+        for (const d of (docsRes.data || []) as any[]) {
+            const arr = docsByCollab.get(d.collaborator_id) || [];
+            arr.push(d);
+            docsByCollab.set(d.collaborator_id, arr);
+        }
+
+        const opRolesByCollab = new Map<string, any[]>();
+        for (const r of (rolesRes.data || []) as any[]) {
+            const arr = opRolesByCollab.get(r.collaborator_id) || [];
+            arr.push(r);
+            opRolesByCollab.set(r.collaborator_id, arr);
+        }
+
+        const enriched = (collabRes.data || []).map((c: any) => {
+            const linkedProfile = profileByCollab.get(c.id) || null;
+            const docs = docsByCollab.get(c.id) || [];
+            const activeOpRoles = opRolesByCollab.get(c.id) || [];
+            const readyCheck = isCollaboratorPayrollReady(c);
+
+            let expiredDocs = 0;
+            let expiringSoonDocs = 0;
+            for (const doc of docs) {
+                const st = getDocumentExpiryStatus(doc.expires_at, todayBogota);
+                if (st === 'expired') expiredDocs++;
+                else if (st === 'expiring_soon') expiringSoonDocs++;
+            }
+
+            const birthdaySoon = isBirthdayWithinDays(c.birth_date, todayBogota, 7);
+
+            return {
+                ...c,
+                linkedProfile: linkedProfile
+                    ? {
+                          id: linkedProfile.id,
+                          email: linkedProfile.email,
+                          role: linkedProfile.role,
+                          is_active: linkedProfile.is_active,
+                      }
+                    : null,
+                docsSummary: {
+                    totalCurrent: docs.length,
+                    expiredCount: expiredDocs,
+                    expiringSoonCount: expiringSoonDocs,
+                },
+                activeOperationalRolesCount: activeOpRoles.length,
+                payrollReady: readyCheck.ready,
+                payrollMissingFields: readyCheck.missingFields,
+                birthdaySoon,
+            };
+        });
+
+        return NextResponse.json({
+            success: true,
+            collaborators: enriched,
+            socialSecurityEntities: ssRes.data || [],
+            todayBogota,
+        });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/collaborators', { module: 'hr/collaborators' });
+    }
+}
+
+export async function POST(req: Request) {
+    try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
+        if (!auth.ok) {
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
+        }
+
+        const body = await req.json();
+        const parsed = CreateCollaboratorSchema.safeParse(body);
+        if (!parsed.success) {
+            return NextResponse.json(
+                { success: false, error: parsed.error.issues[0]?.message || 'Datos inválidos' },
+                { status: 400 }
+            );
+        }
+
+        const d = parsed.data;
+
+        const { data: existingDoc } = await supabaseAdmin
+            .from('collaborators')
+            .select('id, contact_name')
+            .eq('document_id', d.document_id)
+            .maybeSingle();
+
+        if (existingDoc) {
+            return NextResponse.json(
+                { success: false, error: `Ya existe un colaborador con documento ${d.document_id} (${existingDoc.contact_name}).` },
+                { status: 409 }
+            );
+        }
+
+        const { data: created, error: insErr } = await supabaseAdmin
+            .from('collaborators')
+            .insert({
+                contact_name: d.contact_name,
+                first_names: d.first_names || null,
+                last_names: d.last_names || null,
+                document_type: d.document_type,
+                document_id: d.document_id,
+                role: d.role,
+                specialty: d.specialty || null,
+                hire_date: d.hire_date,
+                contract_type: d.contract_type,
+                apprenticeship_stage: d.contract_type === 'aprendizaje' ? (d.apprenticeship_stage || 'lectiva') : null,
+                apprenticeship_end_date: d.contract_type === 'aprendizaje' ? (d.apprenticeship_end_date || null) : null,
+                base_salary: d.base_salary,
+                salary_modality: d.salary_modality,
+                mobility_allowance_monthly: d.mobility_allowance_monthly,
+                has_transport_allowance: d.has_transport_allowance,
+                phone: d.phone || null,
+                email: d.email || null,
+                cost_center: d.cost_center || null,
+                site: d.site || null,
+                employment_status: 'active',
+                is_active: true,
+                store_payroll_enabled: true,
+            })
+            .select()
+            .single();
+
+        if (insErr) {
+            return NextResponse.json({ success: false, error: insErr.message }, { status: 500 });
+        }
+
+        await supabaseAdmin.from('hr_employment_history').insert({
+            collaborator_id: created.id,
+            event_type: 'hire',
+            event_date: d.hire_date,
+            contract_type: d.contract_type,
+            base_salary_snapshot: d.base_salary,
+            reason: 'Alta inicial en módulo Talento Humano',
+            actor_id: auth.userId,
+        });
+
+        await insertAuditLogSafe(supabaseAdmin, {
+            action: 'HR_COLLABORATOR_CREATED',
+            module: 'HR',
+            collaboratorId: auth.actorCollaboratorId || null,
+            collaboratorName: auth.actorName || 'Staff FruFresco',
+            details: {
+                target_collaborator_id: created.id,
+                contact_name: created.contact_name,
+                document_id: created.document_id,
+                contract_type: created.contract_type,
+            },
+        });
+
+        return NextResponse.json({ success: true, collaborator: created }, { status: 201 });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/collaborators', { module: 'hr/collaborators' });
+    }
+}

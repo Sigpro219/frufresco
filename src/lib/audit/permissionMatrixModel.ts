@@ -18,6 +18,7 @@ export interface MatrixRowDefinition {
   viewKey?: string;
   editKey?: string;
   subScopes?: MatrixSubScope[];
+  emitBaseKeyWhenAllSelected?: boolean;
 }
 
 export interface EvaluatedMatrixRow {
@@ -170,9 +171,16 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     id: 'admin.hr',
     area: '6. Talento Humano y Estrategia',
     label: 'Talento Humano (RRHH)',
-    description: 'Fichas de colaboradores y novedades.',
+    description: 'Roles granulares de Talento Humano, nómina y auditoría.',
     kind: 'toggle',
     baseKey: 'admin.hr',
+    emitBaseKeyWhenAllSelected: false,
+    subScopes: [
+      { id: 'admin.hr.manager', label: 'Jefe TH (Cierre/Config)' },
+      { id: 'admin.hr.assistant', label: 'Auxiliar TH (Operación)' },
+      { id: 'admin.hr.auditor', label: 'Revisor TH (Solo Lectura)' },
+      { id: 'admin.hr.overtime.approve', label: 'Aprobar Extras (Temp.)' },
+    ],
   },
   {
     id: 'admin.customer-service',
@@ -253,6 +261,14 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     description: 'Registro de gastos operativos y caja menor.',
     kind: 'toggle',
     baseKey: 'ops.gastos',
+  },
+  {
+    id: 'ops.roles.delegate',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Delegar Roles Temporales',
+    description: 'Permite otorgar backups operativos temporales entre colaboradores.',
+    kind: 'toggle',
+    baseKey: 'ops.roles.delegate',
   },
 ];
 
@@ -378,7 +394,8 @@ function getKeysForRowState(
 
   const selected = subScopes.length > 0 ? subScopes : row.subScopes.map((s) => s.id);
   const unselected = row.subScopes.map((s) => s.id).filter((id) => !selected.includes(id));
-  const allows = unselected.length === 0 ? [row.baseKey, ...selected] : [...selected];
+  const emitBase = row.emitBaseKeyWhenAllSelected !== false;
+  const allows = unselected.length === 0 && emitBase ? [row.baseKey, ...selected] : [...selected];
   return { allows, denies: unselected };
 }
 
@@ -476,7 +493,7 @@ export function applyRoleTemplateMatrixChange(params: {
         tokens.push(r.baseKey);
       } else {
         const selected = state.subScopes.length > 0 ? state.subScopes : r.subScopes.map((s) => s.id);
-        if (selected.length === r.subScopes.length) {
+        if (selected.length === r.subScopes.length && r.emitBaseKeyWhenAllSelected !== false) {
           tokens.push(r.baseKey);
         } else {
           tokens.push(...selected);

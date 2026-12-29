@@ -117,7 +117,6 @@ import { buildClosingAuditPayload } from '@/lib/inventory/closingAuditReport';
 import { addBogotaDays, getBogotaDayRangeUtcIso, getBogotaDateString } from '@/lib/dateUtils';
 import { fetchPurchaseReceptionTaskDeliveryDates, isMovementInOperationalDay } from '@/lib/inventory/purchaseReceptionDate';
 import InventoryWasteModal from '@/components/InventoryWasteModal';
-import InventoryPayrollModal from '@/components/InventoryPayrollModal';
 import InventoryAdditionalSalesModal from '@/components/InventoryAdditionalSalesModal';
 import DailyBalanceExcelImportModal from '@/components/DailyBalanceExcelImportModal';
 import FastPlazaPurchasesModal from '@/components/FastPlazaPurchasesModal';
@@ -1381,89 +1380,6 @@ interface CommittedSaleData {
 
     // Modales de apoyo
     const [isWasteModalOpen, setIsWasteModalOpen] = useState(false);
-    const [isPayrollModalOpen, setIsPayrollModalOpen] = useState(false);
-    const [quickPayrollModal, setQuickPayrollModal] = useState<{
-        productId: string;
-        productName: string;
-        accountingId: number | string;
-        unitOfMeasure: string;
-    } | null>(null);
-    const [quickPayrollEmployee, setQuickPayrollEmployee] = useState('');
-    const [quickPayrollQty, setQuickPayrollQty] = useState('');
-    const [quickPayrollNotes, setQuickPayrollNotes] = useState('');
-    const [savingQuickPayroll, setSavingQuickPayroll] = useState(false);
-
-    const openQuickPayrollModal = (row: InventoryDailyRow) => {
-        if (!canEditSheet || closingRecord?.is_locked) return;
-        setQuickPayrollModal({
-            productId: row.productId,
-            productName: row.colD_productName,
-            accountingId: row.colB_idProducto,
-            unitOfMeasure: row.unit_of_measure || 'Kg',
-        });
-        setQuickPayrollEmployee('');
-        setQuickPayrollQty('');
-        setQuickPayrollNotes('');
-    };
-
-    const handleSaveQuickPayrollSale = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!quickPayrollModal || savingQuickPayroll) return;
-        const empName = quickPayrollEmployee.trim();
-        const qtyVal = parseFloat(quickPayrollQty.replace(',', '.'));
-        if (!empName) {
-            notify('Ingresa el nombre del empleado.', 'warning');
-            return;
-        }
-        if (!Number.isFinite(qtyVal) || qtyVal <= 0) {
-            notify('Ingresa una cantidad mayor a 0.', 'warning');
-            return;
-        }
-
-        setSavingQuickPayroll(true);
-        try {
-            const { data: whData } = await supabase.from('warehouses').select('id').limit(1).single();
-            const warehouseId = whData?.id;
-            const supervisorSignature = profile?.contact_name || user?.email || 'Jefatura de Inventarios';
-            const unitCost = costMatrixMap.get(quickPayrollModal.productId) || 0;
-            const totalPayroll = Math.round(qtyVal * unitCost);
-            const payrollPart = totalPayroll > 0 ? ` | Valor Nómina: $${formatNumber(totalPayroll)}` : '';
-            const obsPart = quickPayrollNotes.trim() ? ` | Obs: ${quickPayrollNotes.trim()}` : '';
-            const rawNote = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna N (Pedido adicional nómina): ${formatNumber(qtyVal, 2)} | Empleado: ${empName}${payrollPart}${obsPart}`;
-            const effectiveRefType = isSandbox
-                ? `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE}`
-                : INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE;
-            const effectiveNote = isSandbox ? `[SANDBOX] ${rawNote}` : rawNote;
-
-            const { data: insertedMov, error: insErr } = await supabase
-                .from('inventory_movements')
-                .insert([{
-                    product_id: quickPayrollModal.productId,
-                    warehouse_id: warehouseId,
-                    quantity: -qtyVal,
-                    type: 'exit',
-                    reference_type: effectiveRefType,
-                    notes: effectiveNote,
-                    created_at: `${balanceDate}T12:00:00.000Z`,
-                }])
-                .select()
-                .single();
-
-            if (insErr) throw insErr;
-
-            if (insertedMov) {
-                setMovements(prev => [insertedMov as RawMovement, ...prev]);
-            }
-            notify(`Venta a empleado (${empName}: ${formatNumber(qtyVal, 2)}) registrada en Col N.`, 'success');
-            setQuickPayrollModal(null);
-        } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            console.error('Error registrando venta adicional empleado Col N:', err);
-            notify(`Error guardando pedido adicional nómina: ${msg}`, 'error');
-        } finally {
-            setSavingQuickPayroll(false);
-        }
-    };
     const [isAdditionalSalesModalOpen, setIsAdditionalSalesModalOpen] = useState(false);
     const [isExcelImportModalOpen, setIsExcelImportModalOpen] = useState(false);
     const [isPhysicalSheetModalOpen, setIsPhysicalSheetModalOpen] = useState(false);
@@ -2974,9 +2890,9 @@ interface CommittedSaleData {
         });
     }, [allCollapsed, filteredFamilies]);
 
-    // Columnas editables en orden visual activo para navegación Excel (Flechas / Enter / Tab) — Excluye columnas de solo lectura (E, H, I, J, O, S, V, W)
+    // Columnas editables en orden visual activo para navegación Excel (Flechas / Enter / Tab) — Excluye columnas de solo lectura (E, H, I, J, N, O, S, V, W)
     const EDITABLE_COLUMNS = useMemo(() => {
-        const editableSet = new Set(['F', 'G', 'G2', 'K', 'L', 'M2', 'N', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
+        const editableSet = new Set(['F', 'G', 'G2', 'K', 'L', 'M2', 'O', 'O2', 'P', 'Q', 'R', 'T', 'X']);
         return columnOrder.filter(col => editableSet.has(col));
     }, [columnOrder]);
 
@@ -3093,17 +3009,28 @@ interface CommittedSaleData {
             totalCleaningKg += r.colR_cleaningWaste;
             totalFoodBankKg += r.colX_foodBank;
             totalEmployeeSalesKg += r.colN_employeeSales;
-            totalEmployeeSalesVal += (r.colN_employeeSales * r.base_price);
+            const unitCost = costMatrixMap.get(r.productId) || 0;
 
             if (r.colV_missing > 0) {
                 totalMissingKg += r.colV_missing;
-                totalMissingVal += (r.colV_missing * r.base_price);
+                totalMissingVal += (r.colV_missing * unitCost);
             }
             if (r.colW_surplus > 0) {
                 totalSurplusKg += r.colW_surplus;
-                totalSurplusVal += (r.colW_surplus * r.base_price);
+                totalSurplusVal += (r.colW_surplus * unitCost);
             }
         });
+
+        totalEmployeeSalesVal = movements
+            .filter((m) => m.reference_type === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE || m.reference_type === `sandbox_${INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE}`)
+            .reduce((acc, m: any) => {
+                const amt = Number(m.payroll_amount_cop);
+                if (Number.isFinite(amt) && amt > 0) return acc + Math.round(amt);
+                const match = String(m.notes || '').match(/Valor N[oó]mina:\s*\$?([0-9.,]+)/i);
+                if (!match) return acc;
+                const parsed = parseFloat(match[1].replace(/\./g, '').replace(',', '.'));
+                return Number.isFinite(parsed) && parsed > 0 ? acc + Math.round(parsed) : acc;
+            }, 0);
 
         const wastePercent = totalEntradas > 0 ? (totalWasteKg / totalEntradas) * 100 : 0;
 
@@ -3607,7 +3534,12 @@ interface CommittedSaleData {
         newVal: number,
         currentValue: string
     ) => {
-        if (colKey === 'M' || colKey === 'SP') return;
+        if (colKey === 'M' || colKey === 'SP' || colKey === 'N') {
+            if (colKey === 'N') {
+                notify('La Columna N (Nómina) es de solo lectura aquí. Usa /admin/hr para pedidos o ventas de colaboradores.', 'warning');
+            }
+            return;
+        }
         try {
             const supervisorSignature = profile?.contact_name || user?.email || 'Jefatura de Inventarios';
 
@@ -3654,29 +3586,6 @@ interface CommittedSaleData {
                 refType = INVENTORY_MOVEMENT_SUBTYPES.ADDITIONAL_UNREMISSIONED_SALE;
                 qty = -newVal;
                 noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna M2 (Vta. No Remis.): ${formatNumber(newVal, 2)}${formulaAudit}`;
-            } else if (colKey === 'N') {
-                movType = 'exit';
-                refType = INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE;
-                qty = -newVal;
-                const unitPrice = costMatrixMap.get(productId) || 0;
-                const totalPayroll = Math.round(newVal * unitPrice);
-
-                // Si ya existía un movimiento con colaborador asignado previamente en esta fecha, preservarlo
-                const existingEmpMov = movements.find(m => 
-                    m.product_id === productId && 
-                    m.reference_type === INVENTORY_MOVEMENT_SUBTYPES.EMPLOYEE_SALE &&
-                    (m.created_at || '').startsWith(balanceDate)
-                );
-                let preservedEmp = '';
-                if (existingEmpMov?.notes) {
-                    const match = existingEmpMov.notes.match(/Empleado:\s*([^|]+)/i);
-                    if (match && match[1].trim() && match[1].trim().toLowerCase() !== 'empleado no especificado') {
-                        preservedEmp = match[1].trim();
-                    }
-                }
-                const empPart = preservedEmp ? ` | Empleado: ${preservedEmp}` : ' | Empleado: Empleado no especificado';
-                const payrollPart = totalPayroll > 0 ? ` | Valor Nómina: $${formatNumber(totalPayroll)}` : '';
-                noteDesc = `[AJUSTE AUTORIZADO - ${supervisorSignature}] Columna N: ${formatNumber(newVal, 2)}${formulaAudit}${empPart}${payrollPart}`;
             } else if (colKey === 'O') {
                 movType = 'entry';
                 refType = 'route_return';
@@ -4859,31 +4768,7 @@ interface CommittedSaleData {
                             },
                             2,
                             false,
-                            canEditSheet && sheetMode === 'manual_edit' && !closingRecord?.is_locked ? (
-                                <button
-                                    type="button"
-                                    onClick={(e) => {
-                                        e.stopPropagation();
-                                        openQuickPayrollModal(row);
-                                    }}
-                                    title="Agregar pedido adicional nómina (con nombre de empleado)"
-                                    style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'center',
-                                        width: '17px',
-                                        height: '17px',
-                                        borderRadius: '4px',
-                                        border: '1px solid #93C5FD',
-                                        backgroundColor: '#EFF6FF',
-                                        color: '#1D4ED8',
-                                        cursor: 'pointer',
-                                        padding: 0
-                                    }}
-                                >
-                                    <Plus size={11} strokeWidth={2.6} />
-                                </button>
-                            ) : undefined,
+                            undefined,
                             row.colN_employeeTooltip
                         ),
                         VT: (colIdx) => renderEditableCell(
@@ -7725,11 +7610,6 @@ interface CommittedSaleData {
                 products={products}
             />
 
-            <InventoryPayrollModal
-                isOpen={isPayrollModalOpen}
-                onClose={() => setIsPayrollModalOpen(false)}
-            />
-
             <InventoryAdditionalSalesModal
                 isOpen={isAdditionalSalesModalOpen}
                 onClose={() => setIsAdditionalSalesModalOpen(false)}
@@ -7752,115 +7632,6 @@ interface CommittedSaleData {
                 currentPurchasesMap={currentPurchasesMap}
                 workCells={workCells}
             />
-
-            {/* MINI-MODAL PEDIDO ADICIONAL NÓMINA (COL N - CON NOMBRE DE EMPLEADO) */}
-            {quickPayrollModal && (
-                <div style={{
-                    position: 'fixed',
-                    inset: 0,
-                    backgroundColor: 'rgba(15, 23, 42, 0.72)',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    zIndex: 99999,
-                    padding: '1rem',
-                    backdropFilter: 'blur(3px)'
-                }}>
-                    <form
-                        onSubmit={handleSaveQuickPayrollSale}
-                        style={{
-                            backgroundColor: '#FFFFFF',
-                            borderRadius: '14px',
-                            padding: '1.25rem',
-                            width: '100%',
-                            maxWidth: '420px',
-                            boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
-                            border: '1px solid #BFDBFE'
-                        }}
-                    >
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.85rem' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                <UserCheck size={18} color="#1D4ED8" />
-                                <h3 style={{ margin: 0, fontSize: '0.95rem', fontWeight: 800, color: '#0F172A' }}>
-                                    Pedido Adicional Nómina (Col N)
-                                </h3>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => setQuickPayrollModal(null)}
-                                style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '2px' }}
-                            >
-                                <X size={18} />
-                            </button>
-                        </div>
-
-                        <div style={{ backgroundColor: '#EFF6FF', border: '1px solid #BFDBFE', borderRadius: '8px', padding: '0.55rem 0.75rem', marginBottom: '0.85rem', fontSize: '0.8rem', color: '#1E3A8A', fontWeight: 700 }}>
-                            #{quickPayrollModal.accountingId} · {quickPayrollModal.productName} ({quickPayrollModal.unitOfMeasure}) · {balanceDate}
-                        </div>
-
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
-                            <div>
-                                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                                    Nombre del Empleado *
-                                </label>
-                                <input
-                                    type="text"
-                                    required
-                                    autoFocus
-                                    value={quickPayrollEmployee}
-                                    onChange={(e) => setQuickPayrollEmployee(e.target.value)}
-                                    placeholder="Ej. María Gómez"
-                                    style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.86rem' }}
-                                />
-                            </div>
-                            <div>
-                                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                                    Cantidad ({quickPayrollModal.unitOfMeasure}) *
-                                </label>
-                                <input
-                                    type="number"
-                                    step="any"
-                                    min="0.01"
-                                    required
-                                    value={quickPayrollQty}
-                                    onChange={(e) => setQuickPayrollQty(e.target.value)}
-                                    placeholder="Ej. 2.5"
-                                    style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.86rem' }}
-                                />
-                            </div>
-                            <div>
-                                <label style={{ display: 'block', fontSize: '0.76rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
-                                    Observación (opcional)
-                                </label>
-                                <input
-                                    type="text"
-                                    value={quickPayrollNotes}
-                                    onChange={(e) => setQuickPayrollNotes(e.target.value)}
-                                    placeholder="Sin remisión de empleados"
-                                    style={{ width: '100%', padding: '8px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.84rem' }}
-                                />
-                            </div>
-                        </div>
-
-                        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '1rem' }}>
-                            <button
-                                type="button"
-                                onClick={() => setQuickPayrollModal(null)}
-                                style={{ padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontSize: '0.82rem', fontWeight: 700, cursor: 'pointer' }}
-                            >
-                                Cancelar
-                            </button>
-                            <button
-                                type="submit"
-                                disabled={savingQuickPayroll}
-                                style={{ padding: '7px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#1D4ED8', color: '#FFFFFF', fontSize: '0.82rem', fontWeight: 700, cursor: savingQuickPayroll ? 'wait' : 'pointer' }}
-                            >
-                                {savingQuickPayroll ? 'Guardando...' : 'Agregar a Nómina'}
-                            </button>
-                        </div>
-                    </form>
-                </div>
-            )}
 
             {/* MODAL DE CIERRE DIARIO OFICIAL & CONGELACIÓN (SPEC.md v1.5.0 / ACUERDO 2 GRILL-ME) */}
             {isClosingModalOpen && (

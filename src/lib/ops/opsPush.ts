@@ -41,7 +41,15 @@ function cleanRuleString(rule: string): string {
 
 function matchesPermRule(rule: string, target: string): boolean {
     if (isRuleExpired(rule)) return false;
-    const cleanRule = cleanRuleString(rule);
+    const cleanRule = cleanRuleString(rule).trim();
+    const isTargetHr = target === 'admin.hr' || target.startsWith('admin.hr.');
+    if (isTargetHr) {
+        if (cleanRule === target) return true;
+        if (cleanRule.startsWith('admin.hr.') && (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':'))) {
+            return true;
+        }
+        return false;
+    }
     if (cleanRule === '*' || cleanRule === target) return true;
     if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
     if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) return true;
@@ -55,6 +63,17 @@ function matchesPermRule(rule: string, target: string): boolean {
         (cleanRule === 'admin.clients' || cleanRule.startsWith('admin.clients.')) &&
         target.startsWith('admin.commercial.clients')
     ) {
+        return true;
+    }
+    return false;
+}
+
+function matchesDenyPermRule(rule: string, target: string): boolean {
+    if (isRuleExpired(rule)) return false;
+    const cleanRule = cleanRuleString(rule).trim();
+    if (cleanRule === '*' || cleanRule === target) return true;
+    if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) return true;
+    if ((target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) && cleanRule !== 'admin.hr') {
         return true;
     }
     return false;
@@ -89,7 +108,7 @@ export function evaluateOperationalPermission(
     };
 
     // 1. Negaciones explícitas primero ('-')
-    const hasDeny = userPerms.some((p) => p.startsWith('-') && matchesPermRule(p, requiredPerm));
+    const hasDeny = userPerms.some((p) => p.startsWith('-') && matchesDenyPermRule(p, requiredPerm));
     if (hasDeny) return false;
 
     // 2. Permisos explícitos del perfil
@@ -183,9 +202,15 @@ export async function verifyOpsAndonAccess(request: Request): Promise<{
         return { authorized: false, error: 'Acceso restringido a personal operativo', status: 403 };
     }
 
-    const rolesConfig = Array.isArray(rolesSetting?.value)
-        ? (rolesSetting.value as SystemRoleConfig[])
-        : [];
+    let rolesConfig: SystemRoleConfig[] = [];
+    if (rolesSetting?.value) {
+        try {
+            const parsed = typeof rolesSetting.value === 'string'
+                ? JSON.parse(rolesSetting.value)
+                : rolesSetting.value;
+            if (Array.isArray(parsed)) rolesConfig = parsed as SystemRoleConfig[];
+        } catch {}
+    }
 
     const allowed =
         OPS_DISPATCHER_ROLES.has(role) ||
@@ -347,9 +372,15 @@ export async function sendAndonPushAlert(params: {
         .select('id, role, custom_permissions')
         .in('id', subUserIds);
 
-    const rolesConfig = Array.isArray(rolesSetting?.value)
-        ? (rolesSetting.value as SystemRoleConfig[])
-        : [];
+    let rolesConfig: SystemRoleConfig[] = [];
+    if (rolesSetting?.value) {
+        try {
+            const parsed = typeof rolesSetting.value === 'string'
+                ? JSON.parse(rolesSetting.value)
+                : rolesSetting.value;
+            if (Array.isArray(parsed)) rolesConfig = parsed as SystemRoleConfig[];
+        } catch {}
+    }
     const requiredPerm = `ops.${params.targetModule}`;
 
     const eligibleIds = ((profiles || []) as OperationalProfileForPerm[])

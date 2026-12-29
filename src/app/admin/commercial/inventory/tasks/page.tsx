@@ -84,9 +84,9 @@ export default function KanbanTasksPage() {
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            // 1. Fetch Staff (from collaborators)
+            // 1. Fetch Staff (from collaborators_directory_public)
             const { data: staffData, error: staffError } = await supabase
-                .from('collaborators')
+                .from('collaborators_directory_public')
                 .select('id, contact_name, role, is_active')
                 .order('contact_name');
             
