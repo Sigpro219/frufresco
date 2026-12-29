@@ -13,6 +13,13 @@ import {
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
 import { B2BConsumptionKpis, B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
+import {
+    DEFAULT_B2B_INVOICES_QUERY,
+    DEFAULT_B2B_INVOICES_SUMMARY,
+    type B2BInvoiceListRow,
+    type B2BInvoicesQueryParams,
+    type B2BInvoicesSummaryKpis,
+} from '@/lib/b2b/b2bInvoiceStatus';
 
 export type B2BTab = 'order' | 'invoices' | 'consumption' | 'agreements' | 'crates';
 
@@ -52,8 +59,19 @@ export function useB2BDashboardData() {
         fallbackProducts: any[];
     } | null>(null);
 
-    const [invoices, setInvoices] = useState<any[]>([]);
+    const [invoices, setInvoices] = useState<B2BInvoiceListRow[]>([]);
+    const [invoicesTotalCount, setInvoicesTotalCount] = useState(0);
+    const [invoicesHasMore, setInvoicesHasMore] = useState(false);
+    const [invoicesSummary, setInvoicesSummary] = useState<B2BInvoicesSummaryKpis>(DEFAULT_B2B_INVOICES_SUMMARY);
+    const [invoicesIsMultiBranchScope, setInvoicesIsMultiBranchScope] = useState(false);
+    const [invoicesQuery, setInvoicesQuery] = useState<B2BInvoicesQueryParams>(DEFAULT_B2B_INVOICES_QUERY);
     const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
+    const [isLoadingInvoiceDetail, setIsLoadingInvoiceDetail] = useState(false);
+    const [invoicesCacheVersion, setInvoicesCacheVersion] = useState(0);
+
+    const lastRawScarcityRef = useRef<string | null>(null);
+    const invoicesListCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
+    const invoiceDetailCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
 
     const [consumptionData, setConsumptionData] = useState<any[]>([]);
     const [isLoadingConsumption, setIsLoadingConsumption] = useState(false);
@@ -209,8 +227,11 @@ export function useB2BDashboardData() {
                 if (!isMounted.current) return;
 
                 try {
-                    const rawScarcity = settingsData?.find((s) => s.key === 'scarcity_locked_skus')?.value;
-                    setScarcityLockedMap(rawScarcity ? JSON.parse(rawScarcity) : {});
+                    const rawScarcity = settingsData?.find((s) => s.key === 'scarcity_locked_skus')?.value ?? null;
+                    if (rawScarcity !== lastRawScarcityRef.current) {
+                        lastRawScarcityRef.current = rawScarcity;
+                        setScarcityLockedMap(rawScarcity ? JSON.parse(rawScarcity) : {});
+                    }
                 } catch (scarcityErr) {
                     console.error('Error parsing scarcity_locked_skus in b2b dashboard:', scarcityErr);
                 }
@@ -368,32 +389,155 @@ export function useB2BDashboardData() {
     }, [user, activeProfile?.id, b2bContextLoaded]);
 
     useEffect(() => {
+        setInvoicesQuery((prev) => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+    }, [activeProfile?.id, selectedBranchId]);
+
+    const invalidateInvoicesCache = useCallback(() => {
+        invoicesListCacheRef.current.clear();
+        invoiceDetailCacheRef.current.clear();
+        setInvoicesCacheVersion((v) => v + 1);
+    }, []);
+
+    const fetchInvoiceDetail = useCallback(
+        async (orderId: string): Promise<any | null> => {
+            const targetProfileId = activeProfile?.id || user?.id;
+            if (!targetProfileId || !orderId) return null;
+
+            const cacheKey = `${targetProfileId}|${selectedBranchId || ''}|${orderId}`;
+            const cached = invoiceDetailCacheRef.current.get(cacheKey);
+            if (cached && Date.now() - cached.ts < 60_000) {
+                return cached.data;
+            }
+
+            setIsLoadingInvoiceDetail(true);
+            try {
+                const authHeaders = await getAuthHeaders();
+                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                const res = await fetch(
+                    `/api/b2b/invoices/${encodeURIComponent(orderId)}?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                    { headers: authHeaders }
+                );
+                if (!res.ok) return null;
+                const json = await res.json();
+                const detail = json.invoice || null;
+                if (detail) {
+                    invoiceDetailCacheRef.current.set(cacheKey, { ts: Date.now(), data: detail });
+                }
+                return detail;
+            } catch (err) {
+                console.error('Error fetching invoice detail:', err);
+                return null;
+            } finally {
+                if (isMounted.current) setIsLoadingInvoiceDetail(false);
+            }
+        },
+        [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]
+    );
+
+    const prefetchInvoiceDetail = useCallback(
+        (orderId: string) => {
+            const targetProfileId = activeProfile?.id || user?.id;
+            if (!targetProfileId || !orderId) return;
+            const cacheKey = `${targetProfileId}|${selectedBranchId || ''}|${orderId}`;
+            const cached = invoiceDetailCacheRef.current.get(cacheKey);
+            if (cached && Date.now() - cached.ts < 60_000) return;
+
+            void (async () => {
+                try {
+                    const authHeaders = await getAuthHeaders();
+                    const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
+                    const res = await fetch(
+                        `/api/b2b/invoices/${encodeURIComponent(orderId)}?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                        { headers: authHeaders }
+                    );
+                    if (!res.ok) return;
+                    const json = await res.json();
+                    if (json.invoice) {
+                        invoiceDetailCacheRef.current.set(cacheKey, { ts: Date.now(), data: json.invoice });
+                    }
+                } catch {
+                    // Prefetch silencioso
+                }
+            })();
+        },
+        [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]
+    );
+
+    useEffect(() => {
         if (activeTab !== 'invoices') return;
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (!targetProfileId) {
+            setIsLoadingInvoices(false);
+            return;
+        }
+
+        const params = new URLSearchParams({
+            clientId: targetProfileId,
+            page: String(invoicesQuery.page),
+            pageSize: String(invoicesQuery.pageSize),
+        });
+        if (selectedBranchId) params.set('branchId', selectedBranchId);
+        if (invoicesQuery.q.trim()) params.set('q', invoicesQuery.q.trim());
+        if (invoicesQuery.docType && invoicesQuery.docType !== 'all') params.set('docType', invoicesQuery.docType);
+        if (invoicesQuery.from) params.set('from', invoicesQuery.from);
+        if (invoicesQuery.to) params.set('to', invoicesQuery.to);
+
+        const queryKey = `${params.toString()}|v=${invoicesCacheVersion}`;
+        const cached = invoicesListCacheRef.current.get(queryKey);
+        if (cached && Date.now() - cached.ts < 60_000) {
+            setInvoices(cached.data.invoices || []);
+            setInvoicesTotalCount(Number(cached.data.totalCount || 0));
+            setInvoicesHasMore(Boolean(cached.data.hasMore));
+            setInvoicesSummary(cached.data.summary || DEFAULT_B2B_INVOICES_SUMMARY);
+            setInvoicesIsMultiBranchScope(Boolean(cached.data.isMultiBranchScope));
+            setIsLoadingInvoices(false);
+            return;
+        }
+
+        const controller = new AbortController();
         const fetchInvoices = async () => {
             setIsLoadingInvoices(true);
             try {
-                const targetProfileId = activeProfile?.id || user?.id;
-                if (!targetProfileId) {
-                    setIsLoadingInvoices(false);
-                    return;
-                }
                 const authHeaders = await getAuthHeaders();
-                const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
-                const res = await fetch(`/api/b2b/invoices?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                const res = await fetch(`/api/b2b/invoices?${params.toString()}`, {
+                    headers: authHeaders,
+                    signal: controller.signal,
+                });
+                if (controller.signal.aborted || !isMounted.current) return;
                 if (res.ok) {
                     const json = await res.json();
-                    if (isMounted.current) setInvoices(json.invoices || []);
-                } else if (isMounted.current) {
+                    invoicesListCacheRef.current.set(queryKey, { ts: Date.now(), data: json });
+                    setInvoices(json.invoices || []);
+                    setInvoicesTotalCount(Number(json.totalCount || 0));
+                    setInvoicesHasMore(Boolean(json.hasMore));
+                    setInvoicesSummary(json.summary || DEFAULT_B2B_INVOICES_SUMMARY);
+                    setInvoicesIsMultiBranchScope(Boolean(json.isMultiBranchScope));
+                } else {
                     setInvoices([]);
+                    setInvoicesTotalCount(0);
+                    setInvoicesHasMore(false);
+                    setInvoicesSummary(DEFAULT_B2B_INVOICES_SUMMARY);
                 }
             } catch (err) {
+                if (isAbortError(err)) return;
                 console.error('Error fetching invoices:', err);
             } finally {
-                if (isMounted.current) setIsLoadingInvoices(false);
+                if (!controller.signal.aborted && isMounted.current) {
+                    setIsLoadingInvoices(false);
+                }
             }
         };
         fetchInvoices();
-    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+        return () => controller.abort();
+    }, [
+        activeTab,
+        activeProfile?.id,
+        user?.id,
+        selectedBranchId,
+        invoicesQuery,
+        invoicesCacheVersion,
+        getAuthHeaders,
+    ]);
 
     useEffect(() => {
         const targetProfileId = activeProfile?.id || user?.id;
@@ -551,7 +695,17 @@ export function useB2BDashboardData() {
         setSelectedHistoricalOrderId,
         initialCartSeed,
         invoices,
+        invoicesTotalCount,
+        invoicesHasMore,
+        invoicesSummary,
+        invoicesIsMultiBranchScope,
+        invoicesQuery,
+        setInvoicesQuery,
         isLoadingInvoices,
+        isLoadingInvoiceDetail,
+        fetchInvoiceDetail,
+        prefetchInvoiceDetail,
+        invalidateInvoicesCache,
         consumptionData,
         isLoadingConsumption,
         consumptionHistory,

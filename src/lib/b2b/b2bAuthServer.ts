@@ -72,15 +72,24 @@ const STAFF_PERMISSIONS = [
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 
+let cachedB2BAdminClient: SupabaseClient | null = null;
+let cachedB2BAdminKey = '';
+
 export function getB2BSupabaseAdmin(): SupabaseClient {
     const url = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
     const key = sanitize(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
     if (!url || !key) {
         throw new Error('Credenciales de Supabase no configuradas en el entorno');
     }
-    return createSupabaseClient(url, key, {
+    const cacheKey = `${url}|${key}`;
+    if (cachedB2BAdminClient && cachedB2BAdminKey === cacheKey) {
+        return cachedB2BAdminClient;
+    }
+    cachedB2BAdminClient = createSupabaseClient(url, key, {
         auth: { autoRefreshToken: false, persistSession: false },
     });
+    cachedB2BAdminKey = cacheKey;
+    return cachedB2BAdminClient;
 }
 
 export function isStaffB2BAuthorized(callerProfile: B2BCallerProfile | null): boolean {
@@ -184,41 +193,43 @@ export async function resolveUserB2BMemberships(supabaseAdmin: SupabaseClient, u
         }
     });
 
-    const parentNameMap = new Map<string, string | null>();
-    if (parentIdsSet.size > 0) {
-        const { data: parentProfiles } = await supabaseAdmin
-            .from('profiles')
-            .select('id, company_name, contact_name')
-            .in('id', Array.from(parentIdsSet));
-        (parentProfiles || []).forEach((pp: any) => {
-            parentNameMap.set(pp.id, pp.company_name || pp.contact_name || null);
-        });
-    }
-
     const parentIdsToExpand = effectiveRows
         .filter(r => r.scope === 'parent_and_branches')
         .map(r => r.profile_id);
 
-    const branchesByParent = new Map<string, B2BBranchSummary[]>();
-    if (parentIdsToExpand.length > 0) {
-        const { data: children } = await supabaseAdmin
-            .from('profiles')
-            .select('id, company_name, contact_name, nit, parent_id, is_active')
-            .in('parent_id', parentIdsToExpand)
-            .neq('is_active', false)
-            .order('company_name');
+    const [parentProfilesRes, childrenRes] = await Promise.all([
+        parentIdsSet.size > 0
+            ? supabaseAdmin
+                  .from('profiles')
+                  .select('id, company_name, contact_name')
+                  .in('id', Array.from(parentIdsSet))
+            : Promise.resolve({ data: [] as any[] }),
+        parentIdsToExpand.length > 0
+            ? supabaseAdmin
+                  .from('profiles')
+                  .select('id, company_name, contact_name, nit, parent_id, is_active')
+                  .in('parent_id', parentIdsToExpand)
+                  .neq('is_active', false)
+                  .order('company_name')
+            : Promise.resolve({ data: [] as any[] }),
+    ]);
 
-        (children || []).forEach((c: any) => {
-            if (!c.parent_id) return;
-            const list = branchesByParent.get(c.parent_id) || [];
-            list.push({
-                id: c.id,
-                company_name: c.company_name || c.contact_name || 'Sucursal',
-                nit: c.nit || null,
-            });
-            branchesByParent.set(c.parent_id, list);
+    const parentNameMap = new Map<string, string | null>();
+    (parentProfilesRes.data || []).forEach((pp: any) => {
+        parentNameMap.set(pp.id, pp.company_name || pp.contact_name || null);
+    });
+
+    const branchesByParent = new Map<string, B2BBranchSummary[]>();
+    (childrenRes.data || []).forEach((c: any) => {
+        if (!c.parent_id) return;
+        const list = branchesByParent.get(c.parent_id) || [];
+        list.push({
+            id: c.id,
+            company_name: c.company_name || c.contact_name || 'Sucursal',
+            nit: c.nit || null,
         });
-    }
+        branchesByParent.set(c.parent_id, list);
+    });
 
     const result: B2BMembershipView[] = [];
     for (const row of effectiveRows) {

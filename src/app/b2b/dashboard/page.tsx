@@ -476,15 +476,40 @@ export default function B2BDashboard() {
                         invoices={data.invoices}
                         isLoadingInvoices={data.isLoadingInvoices}
                         canOrder={data.canOrder}
-                        onViewInvoice={(inv) => {
+                        isUnpricedNoAgreement={data.isUnpricedNoAgreement}
+                        hasActiveCartItems={cart.orderItems.some((i) => i.quantity > 0)}
+                        query={data.invoicesQuery}
+                        onQueryChange={(next) =>
+                            data.setInvoicesQuery((prev) => ({
+                                ...prev,
+                                ...next,
+                                page: next.page !== undefined ? next.page : 1,
+                            }))
+                        }
+                        totalCount={data.invoicesTotalCount}
+                        hasMore={data.invoicesHasMore}
+                        summary={data.invoicesSummary}
+                        isMultiBranchScope={data.invoicesIsMultiBranchScope}
+                        onPrefetchInvoice={(orderId) => data.prefetchInvoiceDetail(orderId)}
+                        onViewInvoice={async (inv) => {
                             setSelectedInvoiceOrder(inv);
                             setIsInvoiceModalOpen(true);
+                            const detail = await data.fetchInvoiceDetail(inv.id);
+                            if (detail) setSelectedInvoiceOrder(detail);
                         }}
-                        onReportNovelty={(inv) => {
+                        onReportNovelty={async (inv) => {
                             setSelectedOrderForNovelty(inv);
                             setIsReportNoveltyOpen(true);
+                            const detail = await data.fetchInvoiceDetail(inv.id);
+                            if (detail) setSelectedOrderForNovelty(detail);
                         }}
-                        onReorder={(inv) => cart.applyHistoricalOrderToCart(inv)}
+                        onReorder={async (inv) => {
+                            const detail = await data.fetchInvoiceDetail(inv.id);
+                            if (detail) {
+                                cart.applyHistoricalOrderToCart(detail);
+                                data.setActiveTab('order');
+                            }
+                        }}
                         setActiveTab={data.setActiveTab}
                     />
                 )}
@@ -584,6 +609,7 @@ export default function B2BDashboard() {
                 }}
                 isInvoiceModalOpen={isInvoiceModalOpen}
                 selectedInvoiceOrder={selectedInvoiceOrder}
+                isLoadingInvoiceDetail={data.isLoadingInvoiceDetail}
                 onCloseInvoiceModal={() => {
                     setIsInvoiceModalOpen(false);
                     setSelectedInvoiceOrder(null);
@@ -594,6 +620,10 @@ export default function B2BDashboard() {
                     setIsReportNoveltyOpen(false);
                     setSelectedOrderForNovelty(null);
                 }}
+                onNoveltySuccess={data.invalidateInvoicesCache}
+                clientId={data.activeProfile?.id || data.user?.id}
+                branchId={data.selectedBranchId}
+                getAuthHeaders={data.getAuthHeaders}
                 isHelpModalOpen={isHelpModalOpen}
                 onCloseHelpModal={() => setIsHelpModalOpen(false)}
                 isPickupModalOpen={data.isPickupModalOpen}

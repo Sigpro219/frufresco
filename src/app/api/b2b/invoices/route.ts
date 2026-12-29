@@ -1,7 +1,53 @@
 import { NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
+import { getFriendlyOrderId } from '@/lib/orderUtils';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import {
+    classifyB2BDocumentKind,
+    computeOrderCreditNotesAndNet,
+    DEFAULT_B2B_INVOICES_SUMMARY,
+    type B2BInvoiceListRow,
+    type B2BInvoicesSummaryKpis,
+} from '@/lib/b2b/b2bInvoiceStatus';
 
 export const dynamic = 'force-dynamic';
+
+const CHUNK_SIZE = 200;
+const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+    const out: T[][] = [];
+    for (let i = 0; i < arr.length; i += size) {
+        out.push(arr.slice(i, i + size));
+    }
+    return out;
+}
+
+async function fetchInChunks<T = any>(
+    supabaseAdmin: SupabaseClient,
+    table: string,
+    selectCols: string,
+    inCol: string,
+    ids: string[]
+): Promise<T[]> {
+    if (ids.length === 0) return [];
+    const chunks = chunkArray(ids, CHUNK_SIZE);
+    const results = await Promise.all(
+        chunks.map(async (chunk) => {
+            const { data, error } = await supabaseAdmin
+                .from(table)
+                .select(selectCols)
+                .in(inCol, chunk);
+            if (error) {
+                console.warn(`[b2b/invoices] Error querying ${table}:`, error.message);
+                return [] as T[];
+            }
+            return (data || []) as T[];
+        })
+    );
+    return results.flat();
+}
 
 export async function GET(request: Request) {
     try {
@@ -9,37 +55,294 @@ export async function GET(request: Request) {
         const clientId = searchParams.get('clientId');
         const branchId = searchParams.get('branchId');
 
+        const pageRaw = parseInt(searchParams.get('page') || '1', 10);
+        const page = Number.isFinite(pageRaw) && pageRaw >= 1 ? pageRaw : 1;
+
+        const pageSizeRaw = parseInt(searchParams.get('pageSize') || '25', 10);
+        const pageSize = Number.isFinite(pageSizeRaw)
+            ? Math.min(50, Math.max(1, pageSizeRaw))
+            : 25;
+
+        const q = (searchParams.get('q') || '').trim().toLowerCase();
+        const docType = (searchParams.get('docType') || 'all').trim().toLowerCase();
+        const rawFrom = (searchParams.get('from') || '').trim();
+        const rawTo = (searchParams.get('to') || '').trim();
+        const fromDate = DATE_ONLY_REGEX.test(rawFrom) ? rawFrom : '';
+        const toDate = DATE_ONLY_REGEX.test(rawTo) ? rawTo : '';
+
         const access = await verifyB2BClientAccess(request, clientId, { branchId });
         if (!access.ok) {
-            return NextResponse.json({ error: access.error, invoices: [] }, { status: access.status });
+            return NextResponse.json(
+                {
+                    error: access.error,
+                    invoices: [],
+                    totalCount: 0,
+                    page,
+                    pageSize,
+                    hasMore: false,
+                    summary: DEFAULT_B2B_INVOICES_SUMMARY,
+                    isMultiBranchScope: false,
+                },
+                { status: access.status }
+            );
         }
 
         const { data: orders, error } = await access.supabaseAdmin
             .from('orders')
             .select(`
-                *,
-                profile:profiles(company_name, nit, address),
-                order_items(
-                    id,
-                    product_id,
-                    quantity,
-                    unit_price,
-                    unit,
-                    nickname,
-                    products(id, accounting_id, name, name_en, unit_of_measure)
-                )
+                id,
+                sequence_id,
+                profile_id,
+                created_at,
+                delivery_date,
+                status,
+                type,
+                origin_source,
+                payment_status,
+                purchase_order_number,
+                shipping_address,
+                subtotal,
+                tax,
+                total,
+                invoice_id,
+                admin_notes,
+                logistics_data,
+                document_url,
+                profile:profiles(id, company_name, nit, address, role, document_type, parent_id, is_corporate_parent),
+                order_items(count)
             `)
             .in('profile_id', access.targetProfileIds)
             .neq('status', 'cancelled')
             .order('created_at', { ascending: false })
-            .limit(30);
+            .limit(1000);
 
         if (error) {
             console.error('Error fetching B2B invoices:', error);
             return NextResponse.json({ error: error.message }, { status: 500 });
         }
 
-        return NextResponse.json({ invoices: orders || [] });
+        const rawOrders = orders || [];
+        if (rawOrders.length === 0) {
+            return NextResponse.json({
+                invoices: [],
+                totalCount: 0,
+                page,
+                pageSize,
+                hasMore: false,
+                summary: DEFAULT_B2B_INVOICES_SUMMARY,
+                isMultiBranchScope: access.targetProfileIds.length > 1,
+            });
+        }
+
+        const orderIds = rawOrders.map((o: any) => o.id).filter(Boolean);
+        const linkedInvoiceIds = Array.from(
+            new Set(rawOrders.map((o: any) => o.invoice_id).filter(Boolean))
+        ) as string[];
+
+        const [invoicesByOrder, invoicesById, returnsRows, pqrRows] = await Promise.all([
+            fetchInChunks<any>(
+                access.supabaseAdmin,
+                'billing_invoices',
+                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at',
+                'order_id',
+                orderIds
+            ),
+            fetchInChunks<any>(
+                access.supabaseAdmin,
+                'billing_invoices',
+                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at',
+                'id',
+                linkedInvoiceIds
+            ),
+            fetchInChunks<any>(
+                access.supabaseAdmin,
+                'billing_returns',
+                'id, order_id, status, credit_note_number, calculated_amount',
+                'order_id',
+                orderIds
+            ),
+            fetchInChunks<any>(
+                access.supabaseAdmin,
+                'customer_service_pqrs',
+                'id, order_id, status',
+                'order_id',
+                orderIds
+            ),
+        ]);
+
+        const invoicesByOrderMap = new Map<string, any[]>();
+        for (const bi of invoicesByOrder) {
+            if (!bi.order_id) continue;
+            const list = invoicesByOrderMap.get(bi.order_id) || [];
+            list.push(bi);
+            invoicesByOrderMap.set(bi.order_id, list);
+        }
+
+        const invoicesByIdMap = new Map<string, any>();
+        for (const bi of invoicesById) {
+            if (bi.id) invoicesByIdMap.set(bi.id, bi);
+        }
+
+        const returnsByOrderMap = new Map<string, any[]>();
+        for (const ret of returnsRows) {
+            if (!ret.order_id) continue;
+            const list = returnsByOrderMap.get(ret.order_id) || [];
+            list.push(ret);
+            returnsByOrderMap.set(ret.order_id, list);
+        }
+
+        const pqrsByOrderMap = new Map<string, any[]>();
+        for (const pqr of pqrRows) {
+            if (!pqr.order_id) continue;
+            const list = pqrsByOrderMap.get(pqr.order_id) || [];
+            list.push(pqr);
+            pqrsByOrderMap.set(pqr.order_id, list);
+        }
+
+        const allRows: B2BInvoiceListRow[] = rawOrders.map((ord: any) => {
+            const profObj = Array.isArray(ord.profile) ? ord.profile[0] : ord.profile;
+            const orderInvoices = invoicesByOrderMap.get(ord.id) || [];
+            const linkedInvoice = ord.invoice_id ? invoicesByIdMap.get(ord.invoice_id) || null : null;
+
+            const primaryOrderFv = orderInvoices.find(
+                (bi) => bi.is_credit_note !== true && bi.invoice_number && String(bi.invoice_number).trim().length > 0
+            );
+            const fallbackLinkedFv =
+                linkedInvoice && linkedInvoice.is_credit_note !== true && linkedInvoice.invoice_number
+                    ? linkedInvoice
+                    : null;
+
+            const invoiceNumberRaw =
+                primaryOrderFv?.invoice_number || fallbackLinkedFv?.invoice_number || null;
+            const invoiceNumber = invoiceNumberRaw ? String(invoiceNumberRaw).trim() : null;
+            const isConsolidatedInvoice = Boolean(!primaryOrderFv && fallbackLinkedFv);
+
+            const billingCreditNotes = orderInvoices.filter((bi) => bi.is_credit_note === true);
+            const orderReturns = returnsByOrderMap.get(ord.id) || [];
+            const orderPqrs = pqrsByOrderMap.get(ord.id) || [];
+
+            const orderTotal = Number(ord.total ?? ord.subtotal ?? 0);
+            const { creditNotes, creditNoteTotal, netTotal } = computeOrderCreditNotesAndNet(
+                orderTotal,
+                billingCreditNotes,
+                orderReturns
+            );
+
+            const { documentKind, isUnpricedOffAgreement } = classifyB2BDocumentKind(
+                {
+                    ...ord,
+                    profile: profObj,
+                },
+                invoiceNumber
+            );
+
+            const effectiveDate =
+                ord.delivery_date && DATE_ONLY_REGEX.test(String(ord.delivery_date).trim())
+                    ? String(ord.delivery_date).trim()
+                    : getBogotaDateString(ord.created_at);
+
+            const pqrOpenCount = orderPqrs.filter((p) => {
+                const st = String(p.status || '').toLowerCase();
+                return st === 'pending' || st === 'in_progress';
+            }).length;
+
+            const itemsCountRaw = Array.isArray(ord.order_items)
+                ? ord.order_items[0]?.count
+                : ord.order_items?.count;
+
+            return {
+                id: ord.id,
+                sequence_id: ord.sequence_id != null ? Number(ord.sequence_id) : null,
+                friendly_id: getFriendlyOrderId(ord),
+                profile_id: ord.profile_id,
+                branch_name: profObj?.company_name || null,
+                created_at: ord.created_at,
+                delivery_date: ord.delivery_date || null,
+                effective_date: effectiveDate,
+                status: ord.status,
+                payment_status: ord.payment_status || null,
+                purchase_order_number: ord.purchase_order_number || null,
+                shipping_address: ord.shipping_address || profObj?.address || null,
+                subtotal: Number(ord.subtotal || 0),
+                tax: Number(ord.tax || 0),
+                total: orderTotal,
+                document_kind: documentKind,
+                invoice_number: invoiceNumber,
+                invoice_id: ord.invoice_id || primaryOrderFv?.id || null,
+                is_consolidated_invoice: isConsolidatedInvoice,
+                credit_notes: creditNotes,
+                credit_note_total: creditNoteTotal,
+                net_total: netTotal,
+                pqr_count: orderPqrs.length,
+                pqr_open_count: pqrOpenCount,
+                is_unpriced_off_agreement: isUnpricedOffAgreement,
+                items_count: Number(itemsCountRaw || 0),
+                document_url: ord.document_url || null,
+            };
+        });
+
+        const filteredRows = allRows.filter((row) => {
+            if (fromDate && row.effective_date < fromDate) return false;
+            if (toDate && row.effective_date > toDate) return false;
+
+            if (docType === 'invoice' && row.document_kind !== 'invoice') return false;
+            if (docType === 'remission' && row.document_kind !== 'remission') return false;
+            if (docType === 'remission_zero' && row.document_kind !== 'remission_zero') return false;
+            if (
+                docType === 'credit_note' &&
+                row.credit_notes.length === 0 &&
+                row.document_kind !== 'credit_note'
+            ) {
+                return false;
+            }
+
+            if (q) {
+                const haystack = [
+                    row.friendly_id,
+                    row.sequence_id != null ? String(row.sequence_id) : '',
+                    row.invoice_number || '',
+                    row.purchase_order_number || '',
+                    row.branch_name || '',
+                    row.shipping_address || '',
+                ]
+                    .join(' ')
+                    .toLowerCase();
+                if (!haystack.includes(q)) return false;
+            }
+
+            return true;
+        });
+
+        const summary: B2BInvoicesSummaryKpis = filteredRows.reduce<B2BInvoicesSummaryKpis>(
+            (acc, row) => {
+                acc.totalBilledCop += row.total;
+                acc.totalCreditNotesCop += row.credit_note_total;
+                acc.netTotalCop += row.net_total;
+                acc.totalCount += 1;
+                if (row.document_kind === 'invoice') acc.invoicedCount += 1;
+                if (row.document_kind === 'remission' || row.document_kind === 'remission_zero') {
+                    acc.pendingInvoiceCount += 1;
+                }
+                acc.openNoveltiesCount += row.pqr_open_count;
+                return acc;
+            },
+            { ...DEFAULT_B2B_INVOICES_SUMMARY }
+        );
+
+        const totalCount = filteredRows.length;
+        const startIdx = (page - 1) * pageSize;
+        const pagedRows = filteredRows.slice(startIdx, startIdx + pageSize);
+        const hasMore = startIdx + pagedRows.length < totalCount;
+
+        return NextResponse.json({
+            invoices: pagedRows,
+            totalCount,
+            page,
+            pageSize,
+            hasMore,
+            summary,
+            isMultiBranchScope: access.targetProfileIds.length > 1,
+        });
     } catch (err: any) {
         console.error('B2B Invoices API exception:', err);
         return NextResponse.json({ error: err.message }, { status: 500 });

@@ -346,6 +346,7 @@ export default function B2BOrderCartPanel({
                                                         <button
                                                             key={summary.id}
                                                             type="button"
+                                                            className={isActive ? 'b2b-repeat-row b2b-repeat-row--active' : 'b2b-repeat-row'}
                                                             onClick={() => {
                                                                 setSelectedHistoricalOrderId(summary.id);
                                                                 applyHistoricalOrderToCart(summary.order);
@@ -355,7 +356,8 @@ export default function B2BOrderCartPanel({
                                                                 width: '100%',
                                                                 textAlign: 'left',
                                                                 padding: '0.55rem 0.75rem',
-                                                                border: 'none',
+                                                                borderTop: 'none',
+                                                                borderRight: 'none',
                                                                 borderBottom: '1px solid #F1F5F9',
                                                                 backgroundColor: isActive ? '#ECFDF5' : '#FFFFFF',
                                                                 cursor: 'pointer',
@@ -404,15 +406,17 @@ export default function B2BOrderCartPanel({
                                                                               ? 'producto'
                                                                               : 'productos'}
                                                                     </span>
-                                                                    {summary.isZeroTotal ? (
-                                                                        <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '1px 6px', borderRadius: '5px', border: '1px solid #FDE68A' }}>
-                                                                            $0
-                                                                        </span>
-                                                                    ) : (
-                                                                        <span style={{ fontSize: '0.74rem', fontWeight: '900', color: 'var(--primary)' }}>
-                                                                            ${formatB2BPrice(summary.totalCop)}
-                                                                        </span>
-                                                                    )}
+                                                                    <span style={{ minWidth: '90px', display: 'inline-flex', justifyContent: 'flex-end' }}>
+                                                                        {summary.isZeroTotal ? (
+                                                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', color: '#92400E', backgroundColor: '#FEF3C7', padding: '1px 6px', borderRadius: '5px', border: '1px solid #FDE68A' }}>
+                                                                                $0
+                                                                            </span>
+                                                                        ) : (
+                                                                            <span style={{ fontSize: '0.74rem', fontWeight: '900', color: 'var(--primary)' }}>
+                                                                                ${formatB2BPrice(summary.totalCop)}
+                                                                            </span>
+                                                                        )}
+                                                                    </span>
                                                                 </div>
                                                             </div>
 
@@ -558,8 +562,10 @@ export default function B2BOrderCartPanel({
                                             </span>
 
                                             <button
+                                                type="button"
+                                                className="b2b-cart-remove-btn"
                                                 onClick={() => removeItem(item.id)}
-                                                style={{ background: 'none', border: 'none', color: '#EF4444', cursor: 'pointer', padding: '2px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
+                                                style={{ border: 'none', cursor: 'pointer', padding: '4px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
                                                 title={t.b2b.dashboard.remove}
                                             >
                                                 <Trash2 size={15} strokeWidth={2} />
@@ -606,7 +612,7 @@ export default function B2BOrderCartPanel({
                                 onClick={handleSubmit}
                                 disabled={isSubmitDisabled}
                                 className="btn-premium"
-                                style={{ width: '100%', fontSize: '0.9rem', padding: '0.6rem 1rem', backgroundColor: isSubmitDisabled ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)', color: 'white', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', border: storeStatus === 'closed' ? '1px solid #F59E0B' : 'none', borderRadius: 'var(--radius-full)', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '900', boxShadow: '0 8px 16px rgba(26, 77, 46, 0.2)' }}
+                                style={{ width: '100%', fontSize: '0.9rem', padding: '0.6rem 1rem', backgroundColor: isSubmitDisabled ? '#cbd5e1' : storeStatus === 'closed' ? (b2bCartSavedNotice ? '#047857' : '#0F172A') : 'var(--primary)', color: 'white', cursor: isSubmitDisabled ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '10px', border: storeStatus === 'closed' ? '1px solid #F59E0B' : 'none', borderRadius: '10px', fontFamily: 'var(--font-outfit), sans-serif', fontWeight: '900', boxShadow: '0 4px 12px rgba(26, 77, 46, 0.16)' }}
                             >
                                 {submitting ? (
                                     t.b2b.dashboard.submitting

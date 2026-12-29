@@ -15,10 +15,15 @@ interface B2BAuxModalsProps {
     onCloseAgreementModal: () => void;
     isInvoiceModalOpen: boolean;
     selectedInvoiceOrder: any | null;
+    isLoadingInvoiceDetail?: boolean;
     onCloseInvoiceModal: () => void;
     isReportNoveltyOpen: boolean;
     selectedOrderForNovelty: any | null;
     onCloseNoveltyModal: () => void;
+    onNoveltySuccess?: () => void;
+    clientId?: string;
+    branchId?: string;
+    getAuthHeaders?: () => Promise<Record<string, string>>;
     isHelpModalOpen: boolean;
     onCloseHelpModal: () => void;
     isPickupModalOpen: boolean;
@@ -39,10 +44,15 @@ export default function B2BAuxModals({
     onCloseAgreementModal,
     isInvoiceModalOpen,
     selectedInvoiceOrder,
+    isLoadingInvoiceDetail = false,
     onCloseInvoiceModal,
     isReportNoveltyOpen,
     selectedOrderForNovelty,
     onCloseNoveltyModal,
+    onNoveltySuccess,
+    clientId,
+    branchId,
+    getAuthHeaders,
     isHelpModalOpen,
     onCloseHelpModal,
     isPickupModalOpen,
@@ -68,6 +78,7 @@ export default function B2BAuxModals({
                 onClose={onCloseInvoiceModal}
                 order={selectedInvoiceOrder}
                 clientProfile={activeProfile}
+                isLoadingDetail={isLoadingInvoiceDetail}
             />
 
             <B2BReportNoveltyModal
@@ -75,7 +86,12 @@ export default function B2BAuxModals({
                 onClose={onCloseNoveltyModal}
                 order={selectedOrderForNovelty}
                 clientProfile={activeProfile}
+                clientId={clientId}
+                branchId={branchId}
+                getAuthHeaders={getAuthHeaders}
+                isLoadingDetail={isLoadingInvoiceDetail}
                 onSuccess={() => {
+                    onNoveltySuccess?.();
                     window.showToast?.('Tu reporte de novedad ha sido recibido por Calidad FruFresco', 'success');
                 }}
             />

@@ -66,40 +66,39 @@ export default function B2BCatalogSearchBar({
             className="b2b-sticky-catalog-header"
             style={{
                 backgroundColor: THEME.colors.surface,
-                padding: '0.6rem 1rem',
+                padding: '0.55rem 1rem',
                 borderBottom: `1px solid ${THEME.colors.border}`,
-                borderLeft: `3px solid ${THEME.colors.primary}`,
                 borderRadius: `${THEME.radius.lg} ${THEME.radius.lg} 0 0`,
                 display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                flexWrap: 'wrap',
-                gap: '0.5rem',
+                flexDirection: 'column',
+                gap: '0.45rem',
+                flexShrink: 0,
                 width: '100%',
                 boxSizing: 'border-box',
                 position: 'relative',
                 zIndex: 100,
             }}
         >
-            <h2
-                style={{
-                    fontFamily: THEME.typography.fontFamilyMain,
-                    fontSize: '0.98rem',
-                    fontWeight: '800',
-                    margin: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    color: THEME.colors.textMain,
-                    whiteSpace: 'nowrap',
-                }}
-            >
-                <Package size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} /> {t.navCatalog || 'Catálogo'}
-            </h2>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', width: '100%' }}>
+                <h2
+                    style={{
+                        fontFamily: THEME.typography.fontFamilyMain,
+                        fontSize: '0.98rem',
+                        fontWeight: '800',
+                        margin: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        color: THEME.colors.textMain,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                    }}
+                >
+                    <Package size={17} strokeWidth={2} style={{ color: THEME.colors.primary }} /> {t.navCatalog || 'Catálogo'}
+                </h2>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', flexWrap: 'wrap', flex: 1, justifyContent: 'flex-end', minWidth: 0 }}>
                 <div
-                    style={{ position: 'relative', flex: '1 1 200px', minWidth: '160px', maxWidth: '360px', zIndex: 1000 }}
+                    style={{ position: 'relative', flex: '1 1 200px', minWidth: 0, zIndex: 1000 }}
                     onBlur={(e) => {
                         if (!e.currentTarget.contains(e.relatedTarget as Node)) {
                             setIsSearchDropdownOpen(false);
@@ -221,27 +220,52 @@ export default function B2BCatalogSearchBar({
                                                     }}
                                                 >
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0, flex: 1 }}>
-                                                        <img
-                                                            src={prod.image_url || '/placeholder.png'}
-                                                            alt={prod.name}
-                                                            style={{ width: '40px', height: '40px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0, border: '1px solid #E2E8F0' }}
-                                                        />
+                                                        {prod.image_url?.trim() ? (
+                                                            <img
+                                                                src={prod.image_url.trim()}
+                                                                alt={prod.name}
+                                                                style={{ width: '40px', height: '40px', borderRadius: '10px', objectFit: 'cover', flexShrink: 0, border: '1px solid #E2E8F0' }}
+                                                            />
+                                                        ) : (
+                                                            <div
+                                                                style={{
+                                                                    width: '40px',
+                                                                    height: '40px',
+                                                                    borderRadius: '10px',
+                                                                    backgroundColor: '#F8FAFC',
+                                                                    border: '1px solid #E2E8F0',
+                                                                    display: 'flex',
+                                                                    alignItems: 'center',
+                                                                    justifyContent: 'center',
+                                                                    flexShrink: 0,
+                                                                }}
+                                                            >
+                                                                <Package size={18} color="#94A3B8" />
+                                                            </div>
+                                                        )}
                                                         <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
                                                             <div style={{ fontWeight: '800', fontSize: '0.84rem', color: '#0F172A', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                                                                 {prod.accounting_id ? `#${prod.accounting_id} · ` : ''}{locale === 'en' ? prod.name_en || prod.name : prod.name}
                                                             </div>
-                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
-                                                                <span style={{ fontSize: '0.78rem', fontWeight: '900', color: isAgree ? 'var(--primary)' : '#475569' }}>
-                                                                    ${formatB2BPrice(displayPrice)} <span style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: '600' }}>/ {prod.unit_of_measure || 'Kg'}</span>
-                                                                </span>
+                                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px', flexWrap: 'wrap' }}>
                                                                 {isAgree ? (
-                                                                    <span style={{ fontSize: '0.62rem', backgroundColor: '#D1FAE5', color: '#065F46', fontWeight: '800', padding: '1px 5px', borderRadius: '4px' }}>
-                                                                        Convenio
-                                                                    </span>
+                                                                    <>
+                                                                        <span style={{ fontSize: '0.78rem', fontWeight: '900', color: 'var(--primary)' }}>
+                                                                            ${formatB2BPrice(displayPrice)} <span style={{ fontSize: '0.68rem', color: '#64748B', fontWeight: '600' }}>/ {prod.unit_of_measure || 'Kg'}</span>
+                                                                        </span>
+                                                                        <span style={{ fontSize: '0.62rem', backgroundColor: '#D1FAE5', color: '#065F46', fontWeight: '800', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                            Convenio
+                                                                        </span>
+                                                                    </>
                                                                 ) : (
-                                                                    <span style={{ fontSize: '0.62rem', backgroundColor: '#F1F5F9', color: '#64748B', fontWeight: '700', padding: '1px 5px', borderRadius: '4px' }}>
-                                                                        Lista
-                                                                    </span>
+                                                                    <>
+                                                                        <span style={{ fontSize: '0.76rem', fontWeight: '800', color: '#64748B' }}>
+                                                                            Por cotizar <span style={{ fontSize: '0.68rem', fontWeight: '600' }}>/ {prod.unit_of_measure || 'Kg'}</span>
+                                                                        </span>
+                                                                        <span style={{ fontSize: '0.62rem', backgroundColor: '#F1F5F9', color: '#475569', border: '1px solid #E2E8F0', fontWeight: '700', padding: '1px 5px', borderRadius: '4px' }}>
+                                                                            Fuera de convenio
+                                                                        </span>
+                                                                    </>
                                                                 )}
                                                             </div>
                                                         </div>
@@ -277,7 +301,7 @@ export default function B2BCatalogSearchBar({
                                 </div>
                             ) : (
                                 <div style={{ padding: '1.25rem', textAlign: 'center', color: '#64748B', fontSize: '0.82rem' }}>
-                                    {isSearching ? 'Buscando insumos...' : `No se encontraron productos para "${searchTerm}"`}
+                                    {isSearching ? 'Buscando productos...' : `No se encontraron productos para "${searchTerm}"`}
                                 </div>
                             )}
                         </div>
@@ -302,7 +326,8 @@ export default function B2BCatalogSearchBar({
                         backgroundRepeat: 'no-repeat',
                         backgroundPosition: 'right 4px center',
                         backgroundSize: '12px',
-                        maxWidth: '135px',
+                        maxWidth: '145px',
+                        flexShrink: 0,
                     }}
                 >
                     <option value="">{t.b2b.dashboard.allCategories}</option>
@@ -312,7 +337,20 @@ export default function B2BCatalogSearchBar({
                         </option>
                     ))}
                 </select>
+            </div>
 
+            <div
+                style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: '0.4rem',
+                    paddingTop: '0.45rem',
+                    borderTop: '1px solid #E2E8F0',
+                    width: '100%',
+                }}
+            >
                 <div
                     style={{
                         display: 'inline-flex',
@@ -322,6 +360,7 @@ export default function B2BCatalogSearchBar({
                         borderRadius: THEME.radius.md,
                         gap: '2px',
                         flexShrink: 0,
+                        flexWrap: 'wrap',
                     }}
                 >
                     <button

@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useMemo } from 'react';
 import { X, ShoppingBag, AlertTriangle, Sparkles, Calendar, Printer, Edit2, Rocket } from 'lucide-react';
 import { formatDateToYYYYMMDD, getNextValidDeliveryDate, isValidDeliveryDate, StoreVacationConfig } from '@/lib/colombianHolidays';
 import { B2BOrderItem, formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
@@ -44,20 +44,51 @@ export default function B2BOrderSummaryModal({
     submitting,
     handleFinalSubmit,
 }: B2BOrderSummaryModalProps) {
+    const historicalStatsMap = useMemo(() => {
+        const byProductId = new Map<string, { totalQty: number; count: number }>();
+        const byProductName = new Map<string, { totalQty: number; count: number }>();
+
+        for (const ord of historicalOrders || []) {
+            const ordItems = ord?.order_items || ord?.items || [];
+            for (const histItem of ordItems) {
+                const qty = Number(histItem?.quantity || 0);
+                if (histItem?.product_id) {
+                    const prev = byProductId.get(histItem.product_id) || { totalQty: 0, count: 0 };
+                    byProductId.set(histItem.product_id, {
+                        totalQty: prev.totalQty + qty,
+                        count: prev.count + 1,
+                    });
+                }
+                if (histItem?.product_name) {
+                    const prevName = byProductName.get(histItem.product_name) || { totalQty: 0, count: 0 };
+                    byProductName.set(histItem.product_name, {
+                        totalQty: prevName.totalQty + qty,
+                        count: prevName.count + 1,
+                    });
+                }
+            }
+        }
+        return { byProductId, byProductName };
+    }, [historicalOrders]);
+
     if (!isOpen) return null;
+
+    const getItemHistoryStats = (item: B2BOrderItem) => {
+        const byId = item.product_id ? historicalStatsMap.byProductId.get(item.product_id) : undefined;
+        if (byId && byId.count > 0) {
+            return { count: byId.count, avgQty: byId.totalQty / byId.count };
+        }
+        const byName = item.product_name ? historicalStatsMap.byProductName.get(item.product_name) : undefined;
+        if (byName && byName.count > 0) {
+            return { count: byName.count, avgQty: byName.totalQty / byName.count };
+        }
+        return { count: 0, avgQty: 0 };
+    };
 
     const activeSubmitItems = orderItems.filter((i) => i.quantity > 0);
     const unusualItems = activeSubmitItems.filter((item) => {
-        const pastPurchases = historicalOrders
-            .flatMap((o) => o.order_items || o.items || [])
-            .filter(
-                (i: any) =>
-                    (i.product_id && i.product_id === item.product_id) ||
-                    (i.product_name && i.product_name === item.product_name)
-            );
-        const totalQtyBought = pastPurchases.reduce((acc: number, curr: any) => acc + Number(curr.quantity || 0), 0);
-        const avgQtyBought = pastPurchases.length > 0 ? totalQtyBought / pastPurchases.length : 0;
-        return pastPurchases.length > 0 && item.quantity > avgQtyBought * 3.0;
+        const stats = getItemHistoryStats(item);
+        return stats.count > 0 && item.quantity > stats.avgQty * 3.0;
     });
 
     const totalEstimated = orderItems.reduce(
@@ -174,12 +205,8 @@ export default function B2BOrderSummaryModal({
                             </strong>
                             {unusualItems
                                 .map((i) => {
-                                    const pastPurchases = historicalOrders
-                                        .flatMap((o) => o.order_items || o.items || [])
-                                        .filter((h: any) => (h.product_id && h.product_id === i.product_id) || (h.product_name && h.product_name === i.product_name));
-                                    const totalQty = pastPurchases.reduce((acc: number, curr: any) => acc + Number(curr.quantity || 0), 0);
-                                    const avgQty = pastPurchases.length > 0 ? totalQty / pastPurchases.length : 0;
-                                    return `${i.product_name} (${i.quantity} ${i.unit} vs habitual ~${Math.round(avgQty)} ${i.unit})`;
+                                    const stats = getItemHistoryStats(i);
+                                    return `${i.product_name} (${i.quantity} ${i.unit} vs habitual ~${Math.round(stats.avgQty)} ${i.unit})`;
                                 })
                                 .join(', ')}
                             . ¿Deseas confirmar la solicitud?
@@ -202,17 +229,10 @@ export default function B2BOrderSummaryModal({
                                 const price = Number(item.unit_price ?? agreementPricesMap[item.product_id] ?? 0);
                                 const lineSubtotal = item.quantity * price;
 
-                                const pastPurchases = historicalOrders
-                                    .flatMap((o) => o.order_items || o.items || [])
-                                    .filter(
-                                        (i: any) =>
-                                            (i.product_id && i.product_id === item.product_id) ||
-                                            (i.product_name && i.product_name === item.product_name)
-                                    );
-                                const isNewItem = pastPurchases.length === 0;
-                                const totalQtyBought = pastPurchases.reduce((acc: number, curr: any) => acc + Number(curr.quantity || 0), 0);
-                                const avgQtyBought = pastPurchases.length > 0 ? totalQtyBought / pastPurchases.length : 0;
-                                const isUnusualQty = pastPurchases.length > 0 && item.quantity > avgQtyBought * 3.0;
+                                const stats = getItemHistoryStats(item);
+                                const isNewItem = stats.count === 0;
+                                const avgQtyBought = stats.avgQty;
+                                const isUnusualQty = stats.count > 0 && item.quantity > avgQtyBought * 3.0;
 
                                 return (
                                     <tr key={item.id} style={{ borderBottom: '1px solid #E2E8F0', backgroundColor: isUnusualQty ? '#FFFBEB' : 'white' }}>

@@ -179,6 +179,8 @@ export default function B2BOrderCatalogPanel({
                                 p.options_config.some((opt: any) => Array.isArray(opt?.values) && opt.values.length > 0);
                             const inCartBorder = qtyInOrder > 0 ? '1.5px solid #059669' : '1px solid var(--border)';
 
+                            const showAgreementBadge = allowOffAgreement && agreementFilter === 'all';
+
                             return (
                                 <div
                                     key={p.id}
@@ -238,6 +240,10 @@ export default function B2BOrderCatalogPanel({
                                                     position: 'absolute',
                                                     top: '5px',
                                                     right: '5px',
+                                                    maxWidth: p.accounting_id ? 'calc(100% - 64px)' : 'calc(100% - 10px)',
+                                                    whiteSpace: 'nowrap',
+                                                    overflow: 'hidden',
+                                                    textOverflow: 'ellipsis',
                                                     backgroundColor: '#059669',
                                                     color: '#FFFFFF',
                                                     fontSize: '0.62rem',
@@ -247,7 +253,7 @@ export default function B2BOrderCatalogPanel({
                                                     boxShadow: '0 2px 6px rgba(5, 150, 105, 0.35)',
                                                 }}
                                             >
-                                                En pedido: {formatB2BQuantity(qtyInOrder)} {p.unit_of_measure || 'Kg'}
+                                                En pedido · {formatB2BQuantity(qtyInOrder)} {p.unit_of_measure || 'Kg'}
                                             </span>
                                         )}
                                     </div>
@@ -264,22 +270,24 @@ export default function B2BOrderCatalogPanel({
                                                     <span style={{ display: 'block', fontSize: '0.9rem', fontWeight: '900', color: 'var(--primary)', fontVariantNumeric: 'tabular-nums' }}>
                                                         ${formatB2BPrice(agreementPricesMap[p.id])} / {p.unit_of_measure}
                                                     </span>
-                                                    <span
-                                                        style={{
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '3px',
-                                                            fontSize: '0.62rem',
-                                                            fontWeight: '800',
-                                                            color: '#065F46',
-                                                            backgroundColor: '#D1FAE5',
-                                                            padding: '1px 6px',
-                                                            borderRadius: '4px',
-                                                            marginTop: '2px',
-                                                        }}
-                                                    >
-                                                        <Tag size={9} strokeWidth={2.5} /> Precio de acuerdo
-                                                    </span>
+                                                    {showAgreementBadge && (
+                                                        <span
+                                                            style={{
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '3px',
+                                                                fontSize: '0.62rem',
+                                                                fontWeight: '800',
+                                                                color: '#065F46',
+                                                                backgroundColor: '#D1FAE5',
+                                                                padding: '1px 6px',
+                                                                borderRadius: '4px',
+                                                                marginTop: '2px',
+                                                            }}
+                                                        >
+                                                            <Tag size={9} strokeWidth={2.5} /> Precio de acuerdo
+                                                        </span>
+                                                    )}
                                                 </div>
                                             ) : (
                                                 <div>

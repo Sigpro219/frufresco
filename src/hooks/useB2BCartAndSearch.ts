@@ -142,6 +142,7 @@ export function useB2BCartAndSearch({
                 quantity: Number(item.quantity || 0),
                 unit_price: Number(unitPrice || 0),
                 unit: item.unit || p?.unit_of_measure || 'Kg',
+                variant_label: item.variant_label || undefined,
                 added_at: now + idx,
             };
         });
