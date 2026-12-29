@@ -8,3 +8,5 @@ export { default as PrintDocumentSwitcher, PRINT_DOCUMENTS, getBogotaDate } from
 export type { PrintDocumentKey, PrintDocumentOption } from './PrintDocumentSwitcher';
 export { default as DirectPdfSaveButton } from './DirectPdfSaveButton';
 export * from './savePdfDirect';
+export { default as OfficialRemissionDocument } from './OfficialRemissionDocument';
+export type { OfficialRemissionDocumentProps } from './OfficialRemissionDocument';

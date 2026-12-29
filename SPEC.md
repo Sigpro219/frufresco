@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.686 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..686)  
+> **Versión:** 1.9.690 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..690)  
 > **Fecha:** 28 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 686 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 690 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..686 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..690 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -25117,3 +25117,274 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-5` *(Atajos de Fecha `America/Bogota`, Orden & Micro-Pulido)*: Presets `Este mes` / `Mes pasado` / `Todo` 100% conformes a `@/lib/dateUtils`, filas ordenadas por `effective_date DESC, sequence_id DESC`, pluralización `1 ítem` / `N ítems` y menú `•••` invertido hacia arriba en las últimas 2 filas.
   - `GC-6` *(Compatibilidad Estricta)*: Cero regresiones sobre Escenarios 679, 682, 683, 684 y 685; `'use client';` en línea 1, 100% `lucide-react`, cero `SKU`, cero `products.base_price`.
   - `GC-7` *(Compuertas Automáticas)*: `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.
+
+---
+
+### Escenario 687 — Estandarización Universal `galerias-sticky` en Centro Documental B2B (/b2b/dashboard?tab=invoices): Cabecera Slate-100 WCAG AAA, Gap 0px, Telemetría Reactiva en Píldoras, Ordenadores Tri-Estado y Superbuscador Omnibox Fonético (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Auditoría `galerias-sticky` sobre producción `Escenario 686`):**
+  1. La cabecera `<th>` tenía fondo `#FFFFFF` lavado y borde `1px solid #E2E8F0` en lugar de Slate-100 sólido (`#F1F5F9`) con texto `#0F172A` (`font-extrabold`, WCAG AAA) y borde inferior `2px solid #CBD5E1`.
+  2. Existía una rendija/gap vertical entre la toolbar sticky y `<thead>` debido a `marginBottom: '0.85rem'` en la toolbar y `borderSpacing: '0 0.5rem'` en `<table>`, además de `overflow-x: clip` en `.b2b-invoices-table-wrap` y `overflowX: 'clip'` en `<main>` (cuando `galerias-sticky` exige `overflow: visible` en ancestros desktop y `borderSpacing: 0` con `Gap = 0px`).
+  3. Las píldoras de filtro carecían de telemetría reactiva `(total)` / `(filtrados/total)`.
+  4. Faltaban ordenadores tri-estado (`Neutral -> Asc -> Desc -> Neutral`) en columnas de la tabla, atajo `/` y motor Omnibox fonético NFD (`s/z/ce/ci`, `#ID`, `@tag`, `AND` por espacios, `OR` por comas), así como el ícono `<FileSpreadsheet />` en exportación Excel.
+- **Sin cambios de esquema SQL ni nuevos archivos `route.ts`.**
+- **Contratos Tipados Exactos y Archivos en Alcance:**
+  1. **`src/lib/b2b/b2bInvoiceStatus.ts`:**
+     - Exportar tipos y defaults:
+       - `export type B2BInvoicesSortField = 'document' | 'branch' | 'date' | 'amount';`
+       - `export type B2BInvoicesSortDir = 'asc' | 'desc';`
+       - `export interface B2BInvoicesPillCounts { all: number; invoice: number; remission: number; remission_zero: number; credit_note: number; other: number; pqr: number; }`
+       - `export interface B2BInvoicesFacetTelemetry { totals: B2BInvoicesPillCounts; filtered: B2BInvoicesPillCounts; }`
+       - `DEFAULT_B2B_INVOICES_PILL_COUNTS` y `DEFAULT_B2B_INVOICES_FACETS` (todos en `0`).
+     - Extender `B2BInvoicesQueryParams` con `sortBy?: B2BInvoicesSortField | null; sortDir?: B2BInvoicesSortDir | null;` y `DEFAULT_B2B_INVOICES_QUERY` con `sortBy: null, sortDir: null`.
+     - Exportar funciones puras:
+       - `normalizeB2BPhoneticText(raw: string | null | undefined): string`: normalización NFD sin diacríticos, minúsculas, colapso de espacios y equivalencia fonética español (`ce->se`, `ci->si`, `z->s`).
+       - `matchesB2BInvoiceOmnibox(row: B2BInvoiceListRow, rawQuery: string): boolean`: soporta `,` como `OR`, espacios como `AND` multi-token no contiguo, prefijo `#` (match contra `sequence_id`, `friendly_id`, `invoice_number`, `purchase_order_number`), prefijo `@` (`@pqr`/`@pqrs`/`@novedad`/`@alerta`, `@nc`/`@credito`, `@cero`/`@sinprecio`, `@factura`/`@fv`, `@remision`, `@reposicion`), y matching fonético NFD sobre `friendly_id`, `sequence_id`, `invoice_number`, `purchase_order_number`, `branch_name`, `shipping_address`, etiquetas documentales y números de notas crédito.
+       - `sortB2BInvoiceRows(rows: B2BInvoiceListRow[], sortBy: B2BInvoicesSortField | null | undefined, sortDir: B2BInvoicesSortDir | null | undefined): B2BInvoiceListRow[]`: si `!sortBy || !sortDir`, orden neutral `effective_date DESC, sequence_id DESC`; `document` y `branch` con `localeCompare('es', { sensitivity: 'base', numeric: true })`; `date` por `effective_date` + desempate `sequence_id`; `amount` por `net_total` (respetando `asc` vs `desc`).
+       - `computeB2BInvoicePillCounts(rows: B2BInvoiceListRow[]): B2BInvoicesPillCounts`.
+  2. **`src/app/api/b2b/invoices/route.ts` (`GET /api/b2b/invoices`):**
+     - Leer `sortBy` (`'document' | 'branch' | 'date' | 'amount'`, si no `null`) y `sortDir` (`'asc' | 'desc'`, si no `null`).
+     - Calcular `facets.totals = computeB2BInvoicePillCounts(allRows)`.
+     - Filtrar `baseFilteredRows` por `fromDate`, `toDate` y `matchesB2BInvoiceOmnibox(row, q)` (sin `docType`), y calcular `facets.filtered = computeB2BInvoicePillCounts(baseFilteredRows)`.
+     - Aplicar filtro `docType` sobre `baseFilteredRows` para obtener `filteredRows`, ordenar con `sortB2BInvoiceRows(filteredRows, sortBy, sortDir)`, calcular `summary`, paginar (o retornar todo si `export=all`) e incluir `facets` en la respuesta JSON (`DEFAULT_B2B_INVOICES_FACETS` en respuestas vacías o de error).
+  3. **`src/hooks/useB2BDashboardData.ts`:**
+     - Agregar estado `invoicesFacets: B2BInvoicesFacetTelemetry` (`DEFAULT_B2B_INVOICES_FACETS`), hidratado desde API y caché SWR, propagar `sortBy`/`sortDir` en `URLSearchParams` tanto en `fetchInvoices` como en `exportAllFilteredInvoices`, y retornar `invoicesFacets` (sin tocar líneas reservadas a Escenario 683).
+  4. **`src/app/b2b/dashboard/page.tsx`:**
+     - Pasar `facets={data.invoicesFacets}` a `B2BInvoicesTab`.
+     - Retirar `overflowX: 'clip'` inline en `<main className="b2b-dashboard-main">` (`L80`) para delegar a `b2bDashboard.css` (`overflow: visible` en `>= 768px` y `overflow-x: clip` en `< 768px`).
+  5. **`src/components/b2b/B2BInvoicesTab.tsx` y `src/app/b2b/dashboard/b2bDashboard.css`:**
+     - Agregar prop opcional `facets?: B2BInvoicesFacetTelemetry` (default `DEFAULT_B2B_INVOICES_FACETS`).
+     - **Capa 2 (Toolbar Sticky Docked, Gap = `0px`):**
+       - `.b2b-invoices-sticky-toolbar`: `position: sticky; top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px)); z-index: 45; background-color: rgba(255, 255, 255, 0.96); backdrop-filter: blur(10px); margin-bottom: 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0;` en `>= 768px`.
+       - Medir altura exacta con `toolbarEl.getBoundingClientRect().height` vía `ResizeObserver` en `--b2b-invoices-toolbar-height`.
+       - **Omnibox & Toolbar:** `searchInputRef` con atajo global `/` (ignorando `INPUT`, `TEXTAREA`, `SELECT`, `isContentEditable`) y badge visual `/` dentro del input; píldoras y botones con `flexShrink: 0, whiteSpace: 'nowrap'`; botón Exportar Excel compacto con `<FileSpreadsheet size={16} strokeWidth={2.2} />` (`lucide-react`) y `title`/`aria-label`.
+       - **Telemetría Reactiva en Píldoras:** `(${filteredN}/${totalN})` cuando `query.q.trim() || query.from || query.to` está activo, y `(${totalN})` en reposo; píldoras condicionales `Otros / Rep.` (`facets.totals.other > 0 || query.docType === 'other'`) y `Con PQRS` (`facets.totals.pqr > 0 || query.docType === 'pqr'`).
+     - **Capa 3 (`<thead>` y `<th>` Sólidos WCAG AAA + `overflow: visible` + `borderSpacing: 0`):**
+       - `.b2b-dashboard-main`: `overflow: visible` en `>= 768px` y `overflow-x: clip` en `< 768px`.
+       - `.b2b-invoices-table-wrap`: `overflow: visible; width: 100%;` en `>= 768px`.
+       - `<table>`: `borderCollapse: 'separate', borderSpacing: 0`.
+       - `.b2b-invoices-sticky-th`: `position: sticky; top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-invoices-toolbar-height, 60px)); z-index: 40; background-color: #F1F5F9; color: #0F172A; font-weight: 800; font-size: 0.72rem; border-bottom: 2px solid #CBD5E1; box-shadow: 0 -1px 0 #F1F5F9;` (con esquinas inferiores limpias o superiores si aplica).
+       - Filas `tbody tr`: fondo `#FFFFFF` con hover `#F8FAFC` y divisor `borderBottom: '1px solid #E2E8F0'` en cada `<td>`.
+     - **Ordenadores de Columna Tri-Estado (`galerias-sticky` §6):**
+       - Columnas clicables `DOCUMENTO` (`'document'`), `SEDE` (`'branch'`), `FECHA ENTREGA` (`'date'`) y `VALOR NETO` (`'amount'`) con ciclo `null -> 'asc' -> 'desc' -> null`, reseteando `page: 1`, e íconos Lucide `ArrowUpDown` / `ArrowUp` / `ArrowDown`.
+  6. **`tests/b2b/b2bInvoices684.test.ts`:**
+     - Agregar pruebas unitarias para `normalizeB2BPhoneticText`, `matchesB2BInvoiceOmnibox`, `sortB2BInvoiceRows` y `computeB2BInvoicePillCounts`.
+- **Criterios de Aceptación (`GC-1` a `GC-7`):**
+  - `GC-1` *(Cabecera WCAG AAA & Gap 0px)*: `<th>` sticky usa `#F1F5F9` sólido, `#0F172A` (`font-weight: 800`), `border-bottom: 2px solid #CBD5E1`, `borderSpacing: 0` y toolbar acoplada a `0px` sin rendijas en scroll.
+  - `GC-2` *(Anti-Secuestro de Scroll)*: En `>= 768px`, `.b2b-dashboard-main` y `.b2b-invoices-table-wrap` usan `overflow: visible` (sin `hidden`/`clip`/`auto`).
+  - `GC-3` *(Telemetría Reactiva en Píldoras)*: Todas las píldoras muestran `(total)` en reposo y `(filtrados/total)` con búsqueda o fechas activas.
+  - `GC-4` *(Ordenadores Tri-Estado)*: `DOCUMENTO`, `SEDE`, `FECHA ENTREGA` y `VALOR NETO` ciclan `null -> asc -> desc -> null` ordenando el universo filtrado en backend y reseteando a `page: 1`.
+  - `GC-5` *(Omnibox Fonético & Atajo `/`)*: Atajo `/` enfoca el buscador; motor soporta NFD, fonético `ce/ci/z->s`, `#ID`, `@tag`, `AND` por espacios y `OR` por comas; exportación usa `<FileSpreadsheet />`.
+  - `GC-6` *(Compatibilidad Estricta)*: Escenarios 679–686 intactos; `'use client';` en línea 1, 100% `lucide-react`, cero `SKU`, cero `base_price`.
+  - `GC-7` *(Compuertas Automáticas)*: `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.
+
+---
+
+### Escenario 688 — Refinamiento Integral de "Mi Consumo" (Veracidad Contable, Paginación Sin Truncamiento, Rendimiento & Rediseño Editorial Pareto 80/20) + Erradicación Quirúrgica de Hardcodes en Portal B2B (/b2b/dashboard?tab=consumption & Portal B2B) (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Auditoría Cuádruple `/calidad` + `/rendimiento` + `/frontend-design` + Auditoría de Hardcodes sobre datos reales de CESAP):**
+  1. Truncamiento silencioso a `1.000` filas PostgREST en `src/app/api/b2b/consumption/route.ts:138-141` (`1.110` ítems reales de CESAP -> `110` ítems omitidos, `totalKg` en `34.285 Kg` vs `36.298 Kg` reales y `avgPrice` inflado `+5,9%`).
+  2. Descuadre frente a `Mis Facturas` (Escenarios 684/686): `consumption/route.ts` no resta `billing_invoices` (`is_credit_note = true`) ni `billing_returns` (`$459.850` en CESAP), incluye pedidos futuros (`delivery_date > hoy Bogotá`), obsequios (`gift`) y reposiciones (`replacement`), y mezcla cargas Excel históricas consolidadas (`14 Dic`, `$98,5M`) en una escala diaria sin agregación ni opción de aislar picos.
+  3. Métricas falsas/sesgadas: `"Ritmo de Compra: Cada 6.2 días"` hardcoded en `B2BConsumptionChart.tsx:290`; `"AHORRO POR CONVENIO GARANTIZADO"` calculado unilateralmente contra UUID literal `'d90a91e5-827c-473d-9d4f-3e28c7c91e15'` sumando `$1,8M` de ahorro fantasma en líneas `$0`; barra de frecuencia en `B2BConsumptionTab.tsx:200` dividiendo entre `historicalOrders.length` (tope `.limit(20)`) en vez de `kpis.totalOrders`; `+ Agregar al pedido` y `confirmModalAdd` sin validar `canOrder` / `isUnpricedNoAgreement`.
+  4. Problemas de rendimiento P0/P1: cascada secuencial de `1.105 ms` en BD con `349 ms` de código muerto (`profiles` redundante + `agreementMap` jamás leído), riesgo `HTTP 414` en `.in('order_id', orderIds)` sin chunking, doble bucle `O(Orders x Items)`, payload desperdiciado (`items` + `topProducts` duplicado + `clientInfo`, `~492 KB`), default `'all'` sin caché SWR ni `AbortController`, re-renders de raíz por `activeHoverPoint`, falta índice compuesto `(profile_id, delivery_date)`.
+  5. Hardcodes detectados en el resto del Portal B2B: `~15.0% Ahorro` inventado en PDF/Modal de Acuerdos (`src/app/b2b/agreements/[id]/print/page.tsx:125`, `src/components/AgreementDocumentModal.tsx:82`), WhatsApp dummy `573001234567` y `const basePrice = 0;` en `B2BAgreementsTab.tsx:233,390`, teléfono typo de 11 dígitos `30154217612` y `www.frufresco.com` en `src/components/print/presets.ts:21,26`, razón social ficticia `FruFresco B2B S.A.S` y corte `5:00 PM` fijo en `AgreementDocumentModal.tsx:353,362`, copy contradictorio (`"80%"`, `"últimos 5 despachos (#639)"`, `"lunes a viernes"`) en `B2BAuxModals.tsx:177,192,216` y `translations.ts:119,348,357`, precio inventado `unitPrice = 1000` y UUID literal en `src/app/api/b2b/quote/route.ts:212,377`, columna prohibida `'SKU'` en Excel Pareto de `ClientsModule.tsx:5653`, y stub muerto `src/lib/b2bOrderNotifications.ts`.
+  6. Nota sobre taxonomía canónica: `CATEGORY_MAP` (`src/lib/constants.ts:4-14`) usa plurales canónicos en español (`Frutas`, `Verduras`, `Tubérculos`, `Hortalizas`, `Lácteos`, `Despensa`, `Congelados`, `Procesados`, `Carnes y Proteínas`), que es la fuente única oficial para UI y reportes.
+- **Migración SQL Idempotente (Compuerta 5 — Expand-Only):**
+  - Archivo nuevo: `supabase/migrations/20261228200000_b2b_consumption_indexes.sql`
+  - Sentencias exactas:
+    - `CREATE INDEX IF NOT EXISTS idx_orders_profile_delivery_active ON public.orders (profile_id, delivery_date) WHERE status NOT IN ('draft', 'cancelled');`
+    - `CREATE INDEX IF NOT EXISTS idx_profiles_parent_id_active ON public.profiles (parent_id) WHERE is_active IS NOT FALSE;`
+- **Bloque A — Contratos Tipados Exactos & Arquitectura de "Mi Consumo":**
+  1. **`src/lib/b2b/b2bDashboardTypes.ts`:**
+     - Extender `B2BConsumptionKpis` (preservando retrocompatibilidad con `totalCop`, `totalKg`, `totalSavingsCop`, `avgPrice`):
+       - `totalCop: number` (equivalente a `netCop`, conciliado tras Notas Crédito)
+       - `grossCop: number`
+       - `creditNotesCop: number`
+       - `totalKg: number`
+       - `totalOrders: number`
+       - `invoicedOrdersCount: number`
+       - `invoicedCop: number`
+       - `totalSkus: number`
+       - `classACount: number`
+       - `classBCount: number`
+       - `classCCount: number`
+       - `avgPrice: number` (`totalKg > 0 ? totalCop / totalKg : 0`)
+       - `avgTicket: number` (`totalOrders > 0 ? totalCop / totalOrders : 0`)
+       - `avgDaysBetweenOrders: number | null` (calculado sobre fechas Bogotá distintas; `null` si `< 2` fechas)
+       - `lastOrderDate: string | null` (`YYYY-MM-DD` en `America/Bogota`)
+       - `agreementCoveragePct: number` (`0..100`, % de líneas con `unit_price > 0` fuera de órdenes `remission_zero`)
+       - `totalSavingsCop: number` (mantenido para compatibilidad de API, calculado de forma neta bidireccional excluyendo líneas `unit_price <= 0` y clampeado `>= 0`)
+     - Exportar tipos e interfaces nuevas:
+       - `B2BConsumptionTimeRange = '30days' | '3months' | '1year' | 'all'`
+       - `B2BConsumptionDocScope = 'effective' | 'invoiced'`
+       - `B2BConsumptionGranularity = 'day' | 'week' | 'month'`
+       - `B2BConsumptionHistoryPoint`: `{ key: string; date: string; rawDate: string; cop: number; kg: number; ordersCount: number; avgPricePerKg: number; isOutlier: boolean; hasBulkImport: boolean }`
+       - `B2BConsumptionParetoItem`: `{ id: string; accounting_id: number | string | null; name: string; image: string; unit: string; categoryCode: string; category: string; totalQuantity: number; totalKg: number; totalRevenue: number; avgUnitPrice: number; ordersCount: number; shareRevenuePct: number; cumulativeRevenuePct: number; shareKgPct: number; cumulativeKgPct: number; shareQtyPct: number; cumulativeQtyPct: number; paretoClass: 'A' | 'B' | 'C'; product: { id: string; accounting_id: number | string | null; name: string; name_en?: string | null; unit_of_measure: string; image_url?: string | null; category?: string | null } }` *(conservando `shareQtyPct` y `cumulativeQtyPct` como alias exactos de `shareKgPct` y `cumulativeKgPct` para retrocompatibilidad con `ClientsModule.tsx`)*
+       - `B2BConsumptionCategorySummary`: `{ categoryCode: string; category: string; totalCop: number; totalKg: number; sharePct: number; productsCount: number }`
+       - `B2BConsumptionBranchSummary`: `{ profileId: string; branchName: string; totalCop: number; totalKg: number; ordersCount: number; avgPricePerKg: number; sharePct: number }`
+     - Exportar `DEFAULT_B2B_CONSUMPTION_KPIS: B2BConsumptionKpis`.
+  2. **`src/lib/b2b/b2bConsumptionAnalytics.ts` (nuevo helper puro testeable, 0 dependencias de React/Supabase):**
+     - `resolveConsumptionGranularity(timeRange: B2BConsumptionTimeRange, distinctDaysCount: number): B2BConsumptionGranularity` (`'30days'` -> `'day'`; `'3months'` -> `'week'`; `'1year' | 'all'` -> `'month'`; si `distinctDaysCount <= 15` siempre `'day'`).
+     - `computeAvgDaysBetweenDates(rawDates: string[]): number | null` usando `diffBogotaDays` de `@/lib/dateUtils` sobre fechas únicas ordenadas ascendentemente (redondeado a 1 decimal; `null` si `< 2` fechas).
+     - `resolveCategoryDisplayName(rawCategory: string | null | undefined): string` usando `CATEGORY_MAP` de `@/lib/constants` (nunca expone códigos `VE`, `FR`, `TU`, `HO`, `DE`, `LA`, `CO`, `PR`, `CP`; fallback `'Otros'`).
+     - `aggregateConsumptionHistory(dailyBuckets, granularity)` agrupando por día (`YYYY-MM-DD`), semana lunes-domingo Bogotá (`YYYY-Www` / rango `DD mes`) o mes (`YYYY-MM`, etiqueta `Mes YYYY` con año para evitar colisiones multi-año) y etiquetando `isOutlier` cuando `buckets.length >= 4 && cop > medianCop * 2.5` (con `medianCop > 0`).
+     - `computeParetoAbcProducts(items, totalItemsRevenue, totalKg)` garantizando que `shareRevenuePct` use el mismo denominador `totalItemsRevenue` (cerrando exactamente en `100 %`), `shareKgPct` y su alias `shareQtyPct` dividan `p.totalKg / totalKg` (jamás unidades crudas entre `Kg`), clasificando `A` (acumulado `<= 80 %` o primer ítem `> 80 %`), `B` (`<= 95 %`), `C` (`> 95 %`).
+     - `buildMonotoneCubicSvgPath(points: Array<{ x: number; y: number }>, baselineY: number): string`: interpolación cúbica monótona (Fritsch-Carlson) con puntos de control clampeados para nunca exceder `baselineY` ni generar overshoots por debajo del eje X.
+  3. **`src/app/api/b2b/consumption/route.ts`:**
+     - **Query params:** `clientId`, `branchId`, `timeRange` (`'30days' | '3months' | '1year' | 'all'`, default `'all'` para compatibilidad con `ClientsModule.tsx`), `docScope` (`'effective' | 'invoiced'`, default `'effective'`), `includeBranches` (`!== 'false'`), `includeItems` (`=== 'true'`, default `false`).
+     - **Seguridad & Eliminación de código muerto:**
+       - Mantener `verifyB2BClientAccess(request, clientId, { branchId })`.
+       - Eliminar las queries muertas de `profiles` singular (L24-28) y `agreementMap` (`quotes`, `special_agreement_model_clients`, `special_agreement_models`, L33-97).
+       - Importar `GENERAL_INSTITUCIONAL_ID` desde `@/lib/pricingUtils` (cero UUID literal).
+     - **Paginación sin truncamiento, `SELECT` completo & Anti-HTTP 414:**
+       - `SELECT` obligatorio de `orders`: `id, sequence_id, profile_id, created_at, delivery_date, status, type, origin_source, total, subtotal, invoice_id, admin_notes, logistics_data, profile:profiles(id, company_name, razon_social, role, document_type, pricing_model_id, parent_id, is_corporate_parent, logistics_data)`.
+       - Filtro SQL seguro sin descartar `delivery_date IS NULL`: cuando `timeRange === 'all'`, `.or(\`delivery_date.is.null,delivery_date.lte.${todayBogota}\`)`; cuando `timeRange !== 'all'`, `.or(\`delivery_date.is.null,and(delivery_date.gte.${cutoffDateStr},delivery_date.lte.${todayBogota})\`)`. Tras paginar con `.range(from, to)` (`PAGE_SIZE = 1000`), confirmar en memoria `effectiveDate <= todayBogota` (y `effectiveDate >= cutoffDateStr` cuando aplica) resolviendo `effectiveDate = (o.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(String(o.delivery_date).trim())) ? String(o.delivery_date).trim() : getBogotaDateString(o.created_at)`.
+       - Ejecutar `pricing_model_prices` (paginado con `.range()`) en paralelo (`Promise.all`) con `orders`.
+       - Early-return vacío tipado completo: `{ history: [], granularity: 'day', dateRange: { from: null, to: null }, paretoProducts: [], byCategory: [], byBranch: [], isMultiBranchScope: access.targetProfileIds.length > 1, kpis: DEFAULT_B2B_CONSUMPTION_KPIS }`.
+       - Implementar helper `fetchPaginatedInChunks` (`CHUNK_SIZE = 50`, `PAGE_SIZE = 1000`) y ejecutar en paralelo (`Promise.all`):
+         - `order_items` (`id, product_id, order_id, quantity, unit, unit_price, nickname, products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url, category)`) — **sin `sku`**
+         - `billing_invoices` por `order_id` y por `id` (cuando `linkedInvoiceIds.length > 0`)
+         - `billing_returns` por `order_id`
+       - Indexar todo en `Map`s `O(N)` (`itemsByOrder`, `invoicesByOrder`, `invoicesById`, `returnsByOrder`).
+     - **Conciliación exacta & Fórmulas Matemáticas:**
+       - Reutilizar `classifyB2BDocumentKind` y `computeOrderCreditNotesAndNet` de `@/lib/b2b/b2bInvoiceStatus`. Excluir `gift` y `replacement`.
+       - `isMultiBranchScope = access.targetProfileIds.length > 1` y `branchName = profObj?.company_name || profObj?.razon_social || 'Sede'`.
+       - Precedencia exacta de factura (misma que `invoices/route.ts:227-237`): `primaryOrderFv` (en `invoicesByOrder` con `is_credit_note !== true` y `invoice_number` no vacío) o `fallbackLinkedFv` (en `invoicesById` con `is_credit_note !== true` y `invoice_number` no vacío). Si `docScope === 'invoiced'`, filtrar solo órdenes con factura válida.
+       - **Nivel orden (`kpis.totalCop` [= neto post-NC], `history[].cop`, `byBranch[].totalCop`):** usan `netTotal` de `computeOrderCreditNotesAndNet(orderTotal, billingCreditNotes, orderReturns)`; `kpis.grossCop` = suma de `orderTotal`, `kpis.creditNotesCop` = suma de `creditNoteTotal`.
+       - **Nivel producto/categoría (`paretoProducts[].totalRevenue`, `byCategory[].totalCop`):** suma bruta de `order_items` (`qty * unit_price`); `shareRevenuePct` y `byCategory[].sharePct` usan `totalItemsRevenue` como denominador común (cerrando en `100 %`).
+       - **`agreementCoveragePct`:** `totalLinesCount > 0 ? Math.round((pricedAgreementLinesCount / totalLinesCount) * 1000) / 10 : 100`, donde una línea cuenta en `pricedAgreementLinesCount` si `unit_price > 0` y `!isUnpricedOffAgreement`.
+       - **`totalSavingsCop`:** solo líneas con `unit_price > 0`, `genPriceMap[pId] > 0` y unidad canónica coincidente (`normalizeCanonicalUnit(it.unit || p?.unit_of_measure) === normalizeCanonicalUnit(p?.unit_of_measure || 'Kg')`), suma bidireccional `qty * (standardPrice - unitPrice)` clampeada `Math.max(0, Math.round(netSavings))`.
+       - Detectar cargas masivas consolidadas (`isBulkImport`: `origin_source === 'file_upload'` y `orderItems.length >= 40`) y propagar `hasBulkImport` en los buckets diarios/agregados.
+     - **Respuesta JSON lean & Retrocompatible con `ClientsModule.tsx:5614`:**
+       - `{ history, granularity, dateRange: { from, to }, paretoProducts, byCategory, byBranch, isMultiBranchScope, kpis, ...(includeItems ? { items: filteredItems } : {}) }`.
+  4. **`src/hooks/useB2BDashboardData.ts` & `src/hooks/useB2BCartAndSearch.ts`:**
+     - En `useB2BDashboardData.ts`:
+       - Cambiar default `consumptionTimeRange` de `'all'` a `'3months'` (`B2BConsumptionTimeRange`).
+       - Agregar estados: `consumptionDocScope` (`B2BConsumptionDocScope`, default `'effective'`), `consumptionByCategory: B2BConsumptionCategorySummary[]`, `consumptionByBranch: B2BConsumptionBranchSummary[]`, `consumptionGranularity: B2BConsumptionGranularity`, `consumptionDateRange: { from: string | null; to: string | null }`, `consumptionIsMultiBranchScope: boolean`, `consumptionError: string | null`, y `consumptionCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map())` (TTL `60_000` ms, clave `${targetProfileId}|${selectedBranchId || ''}|${consumptionTimeRange}|${consumptionDocScope}`).
+       - Proteger `fetchConsumption` con guard `b2bContextLoaded`, `AbortController` + cleanup y lectura de `json.paretoProducts || json.topProducts || []`.
+       - **Eliminar** `activeHoverPoint` / `setActiveHoverPoint` del hook raíz.
+     - En `useB2BCartAndSearch.ts`:
+       - Blindar BOTH `confirmModalAdd` (`L183`) y `handleQuickAdd` (`L268`) al inicio con `if (!canOrder || isUnpricedNoAgreement) return;` (y `qty <= 0` en `handleQuickAdd`).
+  5. **Rediseño Editorial de `B2BConsumptionChart.tsx`, `B2BConsumptionTab.tsx`, `src/app/b2b/dashboard/page.tsx` y `b2bDashboard.css`:**
+     - **Contratos de Props React:**
+       - `B2BConsumptionChartProps`: `{ locale: string; consumptionKpis: B2BConsumptionKpis; consumptionHistory: B2BConsumptionHistoryPoint[]; granularity: B2BConsumptionGranularity; }`
+       - `B2BConsumptionTabProps`: `{ t: any; locale: string; canOrder: boolean; isUnpricedNoAgreement: boolean; cartItems: B2BOrderItem[]; consumptionTimeRange: B2BConsumptionTimeRange; setConsumptionTimeRange: (val: B2BConsumptionTimeRange) => void; consumptionDocScope: B2BConsumptionDocScope; setConsumptionDocScope: (val: B2BConsumptionDocScope) => void; isLoadingConsumption: boolean; consumptionError: string | null; consumptionData: B2BConsumptionParetoItem[]; consumptionHistory: B2BConsumptionHistoryPoint[]; consumptionGranularity: B2BConsumptionGranularity; consumptionDateRange: { from: string | null; to: string | null }; consumptionByCategory: B2BConsumptionCategorySummary[]; consumptionByBranch: B2BConsumptionBranchSummary[]; consumptionIsMultiBranchScope: boolean; consumptionKpis: B2BConsumptionKpis; quickAddQuantities: Record<string, any>; setQuickAddQuantities: React.Dispatch<React.SetStateAction<Record<string, any>>>; handleQuickAdd: (product: any, qty: number) => void; onSelectBranch?: (branchId: string) => void; onOpenInvoices?: (from?: string | null, to?: string | null) => void; setActiveTab: (tab: B2BTab) => void; }`
+       - `B2BAgreementsTabProps`: agregar `canOrder?: boolean; isUnpricedNoAgreement?: boolean;`.
+     - **En `src/app/b2b/dashboard/page.tsx`:**
+       - Cargar con `next/dynamic(..., { ssr: false })` las 4 pestañas secundarias (`B2BConsumptionTab`, `B2BInvoicesTab`, `B2BAgreementsTab`, `B2BCratesTab`).
+       - Pasar `onOpenInvoices={(from, to) => { data.setInvoicesQuery(prev => ({ ...prev, from: from || '', to: to || '', page: 1 })); data.setActiveTab('invoices'); }}` (cuando `timeRange === 'all'`, `from/to` pasan limpios como `''`).
+     - **En `B2BConsumptionChart.tsx` (Gráfica Editorial Stripe/Linear + 4 KPIs):**
+       - **Estado local:** `activeHoverKey: string | null`, `metricMode: 'cop' | 'kg' | 'avgPrice'`, `isolateOutliers: boolean` (reset de `activeHoverKey` al cambiar `consumptionHistory`, todo cálculo SVG en `useMemo`).
+       - **4 KPI Cards editoriales neutras** (`#F8FAFC`, `1px solid #E2E8F0`, `tabular-nums`, contraste WCAG AA `>= 4.5:1`):
+         1. `Gasto Neto` (`$totalCop`, subtítulo `N despachos · Ticket prom. $avgTicket`, nota `-$creditNotesCop NC` si `creditNotesCop > 0`).
+         2. `Volumen Total` (`totalKg Kg`, subtítulo `Precio prom. $avgPrice / Kg`).
+         3. `Frecuencia Real` (`Cada X,X días` desde `kpis.avgDaysBetweenOrders`, o `—` si `< 2` fechas; subtítulo `Último despacho DD mes` desde `lastOrderDate` vía `formatBogotaDate`).
+         4. `Cobertura & Pareto` (`classACount prod. = 80 %` + subtítulo `agreementCoveragePct % bajo convenio · totalSkus productos`).
+       - **Gráfica SVG de 1 solo eje Y con 3 modos diferenciados:**
+         - Tira superior `Mín · Prom · Máx` en `tabular-nums` + toggle `Gasto ($) | Volumen (Kg) | $/Kg` + chip condicional `"Aislar cargas masivas"` cuando exista `isOutlier || hasBulkImport`.
+         - Modo `cop`: barras cápsula con esquinas superiores redondeadas (`6px`), gradiente `#10B981 -> #047857`, foco atenuando las demás (`0.42`), punto ámbar sobre buckets `hasBulkImport`.
+         - Modo `kg`: área suave con curva Bézier monótona (`buildMonotoneCubicSvgPath`) + gradiente luminoso `#0D7A57` (`20% -> 0%`) + marcador blanco con borde verde.
+         - Modo `avgPrice`: curva suave `buildMonotoneCubicSvgPath` + banda translúcida de estabilidad `mín–máx`.
+         - Línea punteada de promedio con píldora alineada a la derecha, hairline vertical crosshair en hover, ticks X raleados (máx. `8` etiquetas `10.5px`), y tooltip oscuro sólido `#0F172A` con auto-flip izquierda/derecha.
+     - **En `B2BConsumptionTab.tsx`:**
+       - Cabecera compacta con selector `30 días | 3 meses | 1 año | Histórico`, toggle `Despachos efectivos | Solo facturados (FV)` y botón `Exportar Excel` (`<FileSpreadsheet />`) generando `Consumo_B2B_${timeRange}_${getBogotaDateString()}.xlsx` con **4 hojas base + 1 hoja condicional `Por_Sede`** (0 columnas `SKU`):
+         - `Resumen_Ejecutivo`: `Métrica, Valor`
+         - `Pareto_Productos`: `Ranking, ID Contable, Producto, Categoría, Clase Pareto, Unidad, Cantidad, Volumen (Kg), Gasto ($ COP), Precio Promedio ($ COP), % Gasto, % Acumulado Gasto, % Volumen Kg, N° Pedidos`
+         - `Evolucion_Periodo`: `Periodo, Fecha ISO, Despachos, Gasto ($ COP), Volumen (Kg), Precio Promedio ($/Kg), Marca Carga Masiva`
+         - `Por_Categoria`: `Categoría, Productos, Volumen (Kg), Gasto ($ COP), % Participación`
+         - `Por_Sede` *(condicional `isMultiBranchScope`)*: `Sede, Despachos, Volumen (Kg), Gasto ($ COP), Precio Promedio ($/Kg), % Participación`
+       - Fila analítica `.b2b-consumption-split` (`1.65fr / 1fr`): izquierda `B2BConsumptionChart`, derecha **Mix por Categoría** con **Donut Ring SVG delgado** (`strokeWidth=14`) + barras clicables para filtrar tabla + barra segmentada `Clase A (80%) / B (15%) / C (5%)`.
+       - Bloque condicional **Consumo por Sede** cuando `isMultiBranchScope && byBranch.length > 1` (clic llama `onSelectBranch`).
+       - **Tabla "Productos & Pareto 80/20"**: buscador por nombre o `#ID`, píldoras `Todos | A (80%) | B (15%) | C (5%)`, ordenadores de columna tri-estado integrados directamente en `<th>` (`Producto`, `Gasto ($)`, `Volumen`, `Precio Prom.`, `Frecuencia`) con íconos Lucide (`ArrowUpDown` neutral, `ArrowUp` asc, `ArrowDown` desc) y `aria-sort` — ordenando sobre `filteredProducts` + `setPage(1)` (columnas numéricas: `desc -> asc -> neutral`; texto `Producto`: `asc -> desc -> neutral`; estado neutral regresa al orden Pareto `Gasto ($) DESC`), eliminando la barra segmentada redundante del toolbar —, anclaje **Sticky Magnético de 2 capas en desktop (`>= 768px`)** replicando `B2BInvoicesTab` (toolbar `.b2b-consumption-sticky-toolbar` con `z-index: 45` y fondo `#FFFFFF` 100% sólido + cada `<th>` `.b2b-consumption-sticky-th` con `z-index: 40` y fondo `#F1F5F9` 100% sólido bajo `--b2b-banner-height + --b2b-subbar-height`, midiendo la altura real del toolbar con `ResizeObserver` en `--b2b-consumption-toolbar-height` para gap `0px` y manteniendo `overflow: visible` en los ancestros de tabla), tabla con `borderCollapse: 'separate', borderSpacing: 0` (regla Chromium `galerias-sticky`) y bordes aplicados directamente en `<th>` (`#F1F5F9`, `2px solid #CBD5E1`, `#0F172A`) y `<td>` (`1px solid #E2E8F0`), miniaturas `36x36` con `loading="lazy" decoding="async"` y fallback `<Package />`, `#accounting_id`, categoría completa, badge `A/B/C`, gasto `$` + `%`, volumen (ocultando sublínea de unidad original cuando coincide con el peso redondeado en `Kg`), precio prom./unidad, **frecuencia real `item.ordersCount / kpis.totalOrders`**, badge `En pedido · X`, stepper `+ Agregar` **solo si `canOrder && !isUnpricedNoAgreement`**, paginación `20` filas / `"Ver todos"`, cards móviles `< 768px`, y pie con enlace `"Ver conciliación documental en Mis Facturas"`.
+- **Bloque B — Erradicación Quirúrgica de Hardcodes & Contactos Rotos en todo el Portal B2B:**
+  1. **`src/lib/constants.ts`:** exportar `B2B_SUPPORT_PHONE_RAW = '3015421761'`, `B2B_SUPPORT_PHONE_DISPLAY = '301 542 1761'`, `B2B_SUPPORT_WHATSAPP_E164 = '573015421761'`, `FRUFRESCO_SUPPORT_EMAIL = 'pedidos@frufresco.com'`, `FRUFRESCO_PORTAL_HOST = 'frufresco.co'`, `FRUFRESCO_LEGAL_NAME = 'Investments Cortes S.A.S.'`.
+  2. **`src/components/print/presets.ts`:** usar `B2B_SUPPORT_PHONE_DISPLAY`, `FRUFRESCO_SUPPORT_EMAIL` y `FRUFRESCO_PORTAL_HOST` en `headquarters` y `footerContactLine`.
+  3. **`src/lib/b2b/b2bInviteMessage.ts`:** derivar `DEFAULT_B2B_PORTAL_URL` desde `FRUFRESCO_PORTAL_HOST`.
+  4. **`src/components/b2b/B2BOrderCartPanel.tsx:662` y `src/components/GlobalBanner.tsx:454`:** usar `B2B_SUPPORT_WHATSAPP_E164`.
+  5. **`src/components/b2b/B2BAgreementsTab.tsx`:** usar `B2B_SUPPORT_WHATSAPP_E164` (`L390`); eliminar `const basePrice = 0;` (`L233`) y las 2 columnas muertas (`Precio Lista Base`, `Descuento / Beneficio`); mostrar `#ID` (`accounting_id`), `Producto`, `Unidad`, `Precio Pactado Convenio` y `Acción de Re-Pedido` condicionada a `canOrder && !isUnpricedNoAgreement`; quitar búsqueda muerta de `p?.sku` (`L100`).
+  6. **`src/app/b2b/agreements/[id]/print/page.tsx` y `src/components/AgreementDocumentModal.tsx`:** cambiar `avgSavingsPct` a `string | null` (mostrar solo si `validSavingsCount > 0`, ocultando ` (~X% Ahorro)` en `print/page.tsx:203` y el renglón `~X% Ahorro promedio estimado` en `AgreementDocumentModal.tsx:266` cuando sea `null`); en `AgreementDocumentModal.tsx` mover `useRef` antes del early-return `L39` (fix Rules of Hooks), quitar `sku?: string;` (`L19`), reemplazar `'FruFresco B2B S.A.S'` (`L362`) por `FRUFRESCO_LEGAL_NAME`, reemplazar `'5:00 PM'` (`L353`) por `'el horario de corte vigente publicado en el portal'`, y unificar `'Vigencia Continua (Renovación Automática)'` en ambos archivos.
+  7. **`src/components/b2b/B2BAuxModals.tsx`:** retirar `"¡Ahorra hasta un 80% de tiempo diario!"` (`L177`), `"últimos 5 despachos (ej: #639 (24 jul))"` (`L192-193`) y `"(de lunes a viernes)"` (`L216`).
+  8. **`src/lib/translations.ts`:** retirar `"+500 restaurants..."` (`L357`) y `"lunes a viernes"` / `"Monday to Friday"` (`L119`, `L348`).
+  9. **`src/app/api/b2b/quote/route.ts`:** importar `GENERAL_INSTITUCIONAL_ID` (`L212`), reemplazar `if (unitPrice <= 0) unitPrice = 1000;` (`L377`) por `if (unitPrice <= 0) continue;`, y exigir `if (itemsToInsert.length > 0)` antes de insertar en `quotes` (`L403`).
+  10. **`src/components/ClientsModule.tsx`:** en `L5653` reemplazar `'SKU'` por `'ID Contable': p.accounting_id ? \`#${p.accounting_id}\` : '---'`; en `L5662-5663` leer `p.shareKgPct ?? p.shareQtyPct ?? 0` y `p.cumulativeKgPct ?? p.cumulativeQtyPct ?? 0`; en `L7820` mostrar `{paretoData.kpis.totalSkus || 0} Productos`; en `L7993` quitar `|| (p.sku || '')`.
+  11. **Eliminar stub muerto:** borrar `src/lib/b2bOrderNotifications.ts`.
+- **Pruebas Automatizadas & Criterios de Aceptación (`GC-1` a `GC-9`):**
+  - `tests/b2b/b2bConsumption688.test.ts` validando `computeAvgDaysBetweenDates`, `resolveConsumptionGranularity`, `aggregateConsumptionHistory`, `computeParetoAbcProducts`, `resolveCategoryDisplayName`, `buildMonotoneCubicSvgPath`.
+  - `GC-1` *(Cero Truncamiento y Conciliación Exacta en Subconjunto Comparable)*: paginación por chunks (`CHUNK_SIZE = 50`, `.range()`), 0 pérdida de los `1.110` ítems de CESAP, descuento de Notas Crédito (`computeOrderCreditNotesAndNet`), exclusión de futuros/obsequios/reposiciones y conciliación exacta con `Mis Facturas` sobre el subconjunto comparable (no `draft`, no `cancelled`, `effectiveDate <= todayBogota`, sin `gift`/`replacement`).
+  - `GC-2` a `GC-9`: rendimiento sin código muerto, rediseño editorial con gráfica Stripe/Linear + Donut Mix + Pareto ABC, cero datos falsos, seguridad RBAC, retrocompatibilidad `ClientsModule.tsx`, invariantes FruFresco, compuertas automáticas (`tsc --noEmit`, `audit-bogota-dates`, `bdd-guard`, `run-unit-tests.mjs`) y smoke test en vivo en `http://localhost:3001`.
+
+---
+
+### Escenario 689 — Reorganización UX de 1 Sola Fila, Lenguaje Humano Sin Jerga y Barra Sticky 100% Sólida en Centro Documental B2B (/b2b/dashboard?tab=invoices) (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Revisión PO sobre captura real de `Escenario 687`):**
+  1. La toolbar exponía 7 píldoras con siglas/jerga interna (`Omnibox: FV, #pedido, @pqr, @nc...`, `Remisión $0 (0)` incluso en `0`, `Con NC`, `Otros / Rep.`, `Con PQRS`) que un cliente B2B (ecónomo/contador) no entiende sin capacitación.
+  2. La saturación de 7 píldoras empujaba los controles de fecha a una segunda fila solitaria (~112 px de altura sticky).
+  3. El fondo `rgba(255, 255, 255, 0.96)` en `.b2b-invoices-sticky-toolbar` dejaba transparentar filas de la tabla detrás al hacer scroll.
+- **Sin cambios de Backend, API, Hooks, BD ni Props externas** (100% capa UI/CSS en 2 archivos existentes; reutiliza `facets`, `query`, `onQueryChange` y `matchesB2BInvoiceOmnibox` intactos de Escenario 687).
+- **Archivos en Alcance y Contratos Exactos:**
+  1. **`src/components/b2b/B2BInvoicesTab.tsx`:**
+     - **Buscador con lenguaje humano (sin perder poder Omnibox):**
+       - Cambiar placeholder a `'Buscar por factura, pedido u orden de compra...'` (ES) / `'Search by invoice, order or PO...'` (EN). Conservar `searchInputRef`, atajo global `/` y `<kbd>/</kbd>`.
+     - **3 pestañas principales fijas + menú compacto `Más filtros`:**
+       - Dejar visibles en la barra principal solo 3 píldoras de tipo documental con telemetría `(total)` / `(filtrados/total)`: `Todos` (`all`), `Facturas` (`invoice`), `Remisiones` (`remission`).
+       - Agrupar los 4 filtros secundarios en un menú desplegable `Más filtros` (íconos Lucide `<SlidersHorizontal size={14} />` + `<ChevronDown size={14} />`, ref dedicada `moreFiltersRef` con cierre al clic externo y tecla `Escape`), con etiquetas 100% humanas y **ocultando automáticamente cualquier opción con `facets.totals[facetKey] === 0` (salvo que esté activa)**:
+         - `'other'` -> `Reposiciones de garantía` (`Warranty replacements`)
+         - `'credit_note'` -> `Con Nota Crédito` (`With Credit Note`)
+         - `'pqr'` -> `Con Novedad abierta` (`With open claim`)
+         - `'remission_zero'` -> `Pendientes de precio` (`Pending pricing`)
+       - Si todas las opciones secundarias están en `0` y ninguna está activa, no renderizar el botón `Más filtros`.
+       - Si el cliente tiene activo un filtro secundario (`query.docType` en `'other' | 'credit_note' | 'pqr' | 'remission_zero'`, elegido desde el menú o desde las Tarjetas KPI), mostrarlo como chip activo removible (etiqueta humana + telemetría + botón `<X size={13} />` que restaura `docType: 'all', page: 1`) junto al botón o en su lugar, permitiendo cambiar o limpiar en 1 clic.
+     - **Selector único de Período (`America/Bogota` vía `@/lib/dateUtils`):**
+       - Importar `addBogotaDays` junto a `getBogotaDateString` y `formatBogotaDate` desde `@/lib/dateUtils`, y `<Calendar size={14} />` desde `lucide-react`.
+       - Reemplazar los botones `Este mes` / `Mes pasado` / `Todo` y los dos `<input type="date">` siempre visibles por un único `<select aria-label="Período">` compacto con 5 opciones:
+         - `'all'` -> `Todo el historial` (`All history`) -> `{ from: '', to: '', page: 1 }`
+         - `'this_month'` -> `Este mes` (`This month`) -> `YYYY-MM-01` a `todayBogota`
+         - `'last_month'` -> `Mes pasado` (`Last month`) -> 1ro al último día del mes anterior (aritmética entera + `Date.UTC`)
+         - `'last_30_days'` -> `Últimos 30 días` (`Last 30 days`) -> `addBogotaDays(todayBogota, -29)` a `todayBogota`
+         - `'custom'` -> `Rango personalizado...` (`Custom range...`) -> despliega una fila auxiliar con los 2 `<input type="date">` (`Desde – Hasta`) y botón cerrar/limpiar únicamente cuando `periodPreset === 'custom'`.
+       - Sincronizar `periodPreset` a `'all'` si `query.from === '' && query.to === ''` tras pulsar `Limpiar`.
+       - En desktop (`>= 1024px`), los 4 bloques (Buscador `flex: '1 1 220px'` + 3 píldoras + `Más filtros` + Selector de Período + `Limpiar` opcional) conviven en **1 sola fila compacta**.
+  2. **`src/app/b2b/dashboard/b2bDashboard.css`:**
+     - En `@media (min-width: 768px) .b2b-invoices-sticky-toolbar`: reemplazar `background-color: rgba(255, 255, 255, 0.96); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);` por **`background-color: #FFFFFF;`** (100% sólido, cero transparencia fantasma al hacer scroll), preservando intactos `position: sticky`, `top`, `z-index: 45`, `margin-bottom: 0`, `border-bottom-left-radius: 0`, `border-bottom-right-radius: 0` y todas las reglas de `.b2b-invoices-table-wrap` (`overflow: visible`), `.b2b-invoices-sticky-th` (`#F1F5F9` WCAG AAA) y Escenarios 679–688.
+- **Criterios de Aceptación (`GC-1` a `GC-6`):**
+  - `GC-1` *(Lenguaje Humano y Cero Ceros Basura)*: No aparece la palabra `"Omnibox"`, `"@pqr"`, `"@nc"`, `"Remisión $0 (0)"`, `"Con NC"`, `"Otros / Rep."` ni `"Con PQRS"` en la toolbar; las opciones secundarias en `0` se ocultan automáticamente.
+  - `GC-2` *(1 Sola Fila en Desktop)*: En reposo (`periodPreset !== 'custom'`), buscador + 3 píldoras (`Todos`, `Facturas`, `Remisiones`) + `Más filtros` + selector `Período` caben en 1 sola fila compacta (~56 px), ahorrando ~50 px verticales en scroll.
+  - `GC-3` *(Menú `Más filtros` & Sincronización con KPIs)*: Abrir `Más filtros` muestra solo categorías con `total > 0` en español completo con telemetría `(total)`/`(filtrados/total)`; activar cualquiera (o desde una Tarjeta KPI) muestra chip activo removible con `✕`; cierra con clic externo y `Escape`.
+  - `GC-4` *(Período en `America/Bogota`)*: `Últimos 30 días` usa `addBogotaDays(getBogotaDateString(), -29)`; los `<input type="date">` solo aparecen en `Rango personalizado...`.
+  - `GC-5` *(Sticky 100% Sólido sin Transparencia Fantasma)*: `.b2b-invoices-sticky-toolbar` usa `#FFFFFF` sólido en `>= 768px`, manteniendo `Gap = 0px` contra `thead` (`#F1F5F9`) y `overflow: visible`.
+  - `GC-6` *(Compuertas & Invariantes)*: `'use client';` línea 1, 100% `lucide-react`, cero `SKU`, cero `base_price`, `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.
+
+---
+
+### Escenario 690 — Unificación de Fuente Única de Verdad para la Remisión Oficial Original entre Contingencia/Muelle y Portal B2B (OfficialRemissionDocument) (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen:** Durante la revisión PO en vivo de `/b2b/dashboard` (*Mis Facturas*), se evidenció que `InvoiceDocumentModal.tsx` renderizaba una plantilla antigua divergente de la remisión oficial de FruFresco (`src/app/admin/orders/contingency-print/page.tsx`): mostraba cebra oscura (`#CBD5E1`) por carecer de `.order-remission-group`, omitía reglas comerciales críticas (`REM-S/S` entrega a ciegas, conversión `1 Kg = 2 Lb`, `Dto. Acuerdo %`, `IVA %` por línea, especificaciones de ítem `buildRemissionItemSpecLine`, orden canónico A–Z con `$0` al final, banners normativos, `SOLPED`, teléfono, franja horaria, Control de Canastillas con saldo real, firmas/sello y QR de Garantía & PQRS) y usaba `picked_quantity` divergente frente a `order_items.quantity`.
+- **Arquitectura & Archivos en Alcance (Contratos Exactos):**
+  1. **`src/lib/print/officialRemissionUtils.ts`** *(nuevo — módulo puro sin React/DOM/Supabase)*:
+     - Interfaces exportadas explícitas: `OfficialRemissionOrderItem`, `OfficialRemissionProfile`, `OfficialRemissionCreditNote`, `OfficialRemissionOrder`, `B2CGiftDetails`, `DeliverySlotResult`, `OfficialRemissionResolvedMeta`.
+     - Funciones puras movidas 1:1 desde `src/app/admin/orders/contingency-print/page.tsx`: `extractB2CGiftDetails`, `extractBranchOnly`, `extractParentAndBranch`, `cleanAddress`, `cleanPhoneNumber`, `resolveDeliverySlotInfo`, `paginateRemissionItems`, `normalizeRemissionUnit`, `sortOfficialRemissionItems` (Escenario 299: `quantity > 0`, `unit_price > 0` arriba A–Z, `$0` abajo A–Z), `formatRemissionMoney` (`es-CO`, `COP`, `maximumFractionDigits: 0`) y `resolveOfficialRemissionMeta(order, clientProfileFallback?)`.
+     - Normalización de perfil: `resolveOfficialRemissionMeta` unifica `order.profiles ?? order.profile ?? clientProfileFallback ?? null` en un objeto normalizado con `profiles` (plural) para que `isOrderUnpricedOffAgreement`, `hasZombieUnpricedRemissionOverride`, `isOrderInvoiceRequiredForPrint`, `getOrderProcurementReferences` y `resolveRemissionPaymentSeal` operen de forma 100% idéntica desde `contingency-print` y desde `/api/b2b/invoices/[id]`.
+     - Cantidad canónica: usa estrictamente `Number(itm.quantity || 0)` (paridad matemática exacta con la remisión física de `contingency-print`).
+  2. **`src/components/print/OfficialRemissionDocument.tsx`** *(nuevo — `'use client';` en línea 1)*:
+     - Props tipadas `OfficialRemissionDocumentProps`: `{ order: OfficialRemissionOrder; clientProfileFallback?: OfficialRemissionProfile | null; mode: 'dock_duplicate' | 'b2b_single'; espacioNum?: string | number; isWizardBatch?: boolean }`.
+     - Envuelve los folios en `<div className="order-remission-group">` para heredar los estilos exactos de `GoldenPrintStyles.tsx` (`#E2E8F0` / `#F1F5F9` / `#F8FAFC`).
+     - En `mode === 'dock_duplicate'` (`contingency-print`): 2 copias (`ORIGINAL - CLIENTE` + `COPIA - TRANSPORTADOR / CONTABILIDAD`), `espacioNum`, banner `BORRADOR — PENDIENTE DE APROBACIÓN (NO DESPACHAR)` si `!isWizardBatch && isPendingReleaseStatus(order.status)`, y `className="page-break"` en cada `Letterhead`.
+     - En `mode === 'b2b_single'` (`InvoiceDocumentModal`): **exactamente 1 copia** (`ORIGINAL - CLIENTE`, sin `COPIA - ARCHIVO`, sin `Espacio de Piso`, sin banner de borrador interno) con **paridad visual y de reglas de negocio 1:1** respecto a la remisión oficial original: `Letterhead` (`paperSize="letter"`, `showWatermark={false}`, `title` oficial, `subtitle`, `date={order.delivery_date || order.effective_date || ''}`, `badge="ORIGINAL - CLIENTE"`, `reference={invoiceNumber || undefined}` cuando exista `FV-XXXXX`), todos los banners normativos (FAC-IMP, Reposición `$0`, Fuera de Acuerdo `$0`, Obsequio, Nómina, Contra Entrega / Pagado Online), Micro-Grid Cliente & Ruta completo (Sucursal/Destinatario, NIT/C.C., Dirección limpia, Teléfono limpio, Fecha Despacho, Franja Horaria, Líneas de Pedido, OC/SOLPED, Observación), tabla oficial completa (`#`, `#ID` + nombre + `buildRemissionItemSpecLine`, `CANT.`, `UM`, conversión `1 Kg = 2 Lb`, `VALOR/UM`, `IVA %`, `TOTAL`, `CANTIDAD RECIBIDA`, `[]`), Control de Canastillas Plásticas con saldo real (`crateBalance`), Caja de Totales (`ENTREGA A CIEGAS (REM-S/S)` o Subtotal/Dto. Acuerdo/IVA/TOTAL + en `b2b_single` si `withPrices && !isZeroCostDoc && creditNoteTotal > 0` añade `Notas Crédito` y `TOTAL NETO`), bloque Firmas + Sello + QR Garantía & PQRS (`QRCodeSVG`), paginación Carta (`Pág. X de Y`) y `className={isLastPage ? '' : 'page-break'}` para evitar página final en blanco.
+  3. **`src/components/print/index.ts`:** Re-exportar `OfficialRemissionDocument` y `type OfficialRemissionDocumentProps`.
+  4. **`src/app/admin/orders/contingency-print/page.tsx`:** Importar helpers desde `@/lib/print/officialRemissionUtils` y `<OfficialRemissionDocument />` desde `@/components/print`; reemplazar el bloque inline de renderizado de remisiones por `<OfficialRemissionDocument order={order} mode="dock_duplicate" espacioNum={espacioNum} isWizardBatch={isWizardBatch} />` preservando intactos `#remission-order-${order.id}`, la micro-barra `no-print`, `handlePrintSingleOrder`, Planilla de Compras y Manifiesto de Ruta.
+  5. **`src/app/api/b2b/invoices/[id]/route.ts`:**
+     - Añadir al `.select(...)` de `orders` las columnas ya existentes en PostgreSQL (verificadas en `contingency-print/page.tsx:650-653`): `special_notes, payment_method, delivery_slot, is_manual_delivery, manual_delivery_time, manual_delivery_margin, manual_delivery_note`.
+     - Añadir al `.select(...)` de `profile:profiles(...)` las columnas ya existentes en PostgreSQL (verificadas en `contingency-print/page.tsx:654`): `contact_name, contact_phone, phone, city, municipality, delivery_restrictions, logistics_data, remission_with_prices, needs_crates, crate_balance, parent:parent_id(id, company_name, document_type, remission_with_prices, logistics_data)`.
+     - Mantener intactos `verifyB2BClientAccess`, `picked_quantity` en `order_items` (requerido por `B2BReportNoveltyModal`) y el contrato JSON `{ invoice: { ... } }`.
+  6. **`src/components/InvoiceDocumentModal.tsx`:**
+     - Conservar intactas `InvoiceDocumentModalProps` (`isOpen`, `onClose`, `order`, `clientProfile`, `isLoadingDetail`) sin cambios en `B2BAuxModals.tsx`.
+     - Sustituir la plantilla divergente por `<OfficialRemissionDocument order={order} clientProfileFallback={clientProfile} mode="b2b_single" />` dentro de `printDocRef` (manteniendo spinner de carga cuando `isLoadingDetail && items.length === 0`, barra superior `no-print` con botón `Imprimir / PDF` usando `printViaNewWindow({ element: printDocRef.current, title, paperSize: 'letter', orientation: 'portrait', margin: '6mm 8mm' })`, cierre `X` y tecla `Escape`).
+  7. **`tests/print/officialRemission690.test.ts`** *(nuevo)*: Pruebas unitarias de `resolveOfficialRemissionMeta`, `sortOfficialRemissionItems`, `normalizeRemissionUnit`, `paginateRemissionItems`, `cleanAddress` y `cleanPhoneNumber`.
+- **Criterios de Aceptación (`GC-1` a `GC-6`):**
+  - `GC-1` *(Fuente Única de Verdad Visual)*: B2B y `contingency-print` renderizan exactamente `<OfficialRemissionDocument />` con `.order-remission-group` y márgenes `6mm 8mm` en tamaño Carta.
+  - `GC-2` *(Paridad de Reglas Comerciales)*: B2B respeta `REM-S/S`, `billing_weight_unit: 'lb'` (`1 Kg = 2 Lb`), `agreement_discount_pct`, `IVA %`, `buildRemissionItemSpecLine`, orden A–Z (`$0` al final), banners normativos y `OC`/`SOLPED`.
+  - `GC-3` *(Copia Única B2B + Trazabilidad Contable)*: `b2b_single` renderiza 1 sola copia `ORIGINAL - CLIENTE`, muestra `Ref: FV-XXXXX` en el membrete si está facturado y desglosa `Notas Crédito` + `TOTAL NETO` solo cuando `creditNoteTotal > 0` y `withPrices && !isZeroCostDoc`.
+  - `GC-4` *(Cero Regresión en Muelle/Contingencia)*: `contingency-print` conserva duplicado Original+Copia, `Espacio de Piso`, `handlePrintSingleOrder`, banner de borrador y Manifiesto de Ruta sin cambios visuales ni funcionales.
+  - `GC-5` *(Retrocompatibilidad API B2B & Seguridad)*: `GET /api/b2b/invoices/[id]` mantiene `verifyB2BClientAccess`, `picked_quantity` para `B2BReportNoveltyModal`, y solo consulta columnas existentes en PostgreSQL (sin migración de BD).
+  - `GC-6` *(Invariantes FruFresco & Compuertas)*: `'use client';` línea 1, 100% `lucide-react`, `#ID` (`accounting_id`) jamás `SKU`, cero `base_price`, `America/Bogota`, `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.

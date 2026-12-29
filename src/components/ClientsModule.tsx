@@ -5650,7 +5650,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
             const formattedRows = paretoData.paretoProducts.map((p, idx) => ({
                 'Ranking': idx + 1,
                 'Clasificación Pareto': p.paretoClass === 'A' ? 'A (80% Crítico)' : p.paretoClass === 'B' ? 'B (15% Medio)' : 'C (5% Ocasional)',
-                'SKU': p.sku || p.product?.sku || '---',
+                'ID Contable': p.accounting_id !== null && p.accounting_id !== undefined ? `#${p.accounting_id}` : '---',
                 'Producto': p.name || p.product?.name || 'Insumo',
                 'Categoría': p.category || p.product?.category || 'General',
                 'Unidad': p.unit || 'Kg',
@@ -5659,8 +5659,8 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                 'Precio Promedio ($ COP)': Math.round(p.avgUnitPrice || 0),
                 '% Participación Facturación': `${(p.shareRevenuePct || 0).toFixed(2)}%`,
                 '% Acumulado Facturación': `${(p.cumulativeRevenuePct || 0).toFixed(2)}%`,
-                '% Participación Volumen': `${(p.shareQtyPct || 0).toFixed(2)}%`,
-                '% Acumulado Volumen': `${(p.cumulativeQtyPct || 0).toFixed(2)}%`,
+                '% Participación Volumen': `${(p.shareKgPct ?? p.shareQtyPct ?? 0).toFixed(2)}%`,
+                '% Acumulado Volumen': `${(p.cumulativeKgPct ?? p.cumulativeQtyPct ?? 0).toFixed(2)}%`,
                 'N° Pedidos Presente': p.ordersCount || 0
             }));
 
@@ -7817,7 +7817,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                                     PARETO DE CONSUMO & PRODUCTOS FRECUENTES (LEY 80/20)
                                                 </h4>
                                                 <span style={{ fontSize: '0.65rem', fontWeight: '800', padding: '2px 8px', borderRadius: '6px', backgroundColor: '#DCFCE7', color: '#166534', border: '1px solid #BBF7D0' }}>
-                                                    {paretoData.kpis.totalSkus || 0} SKUs
+                                                    {paretoData.kpis.totalSkus || 0} Productos
                                                 </span>
                                             </div>
                                             <p style={{ margin: '2px 0 0', fontSize: '0.75rem', color: THEME.colors.textSecondary }}>
@@ -7908,7 +7908,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                             <span style={{ backgroundColor: '#059669', color: 'white', fontSize: '0.6rem', fontWeight: '900', padding: '1px 6px', borderRadius: '4px' }}>PARETO</span>
                                         </div>
                                         <div style={{ fontSize: '1.15rem', fontWeight: '900', color: '#064E3B', marginTop: '2px' }}>
-                                            {paretoData.kpis.classACount || 0} <span style={{ fontSize: '0.75rem', fontWeight: '700' }}>SKUs</span>
+                                            {paretoData.kpis.classACount || 0} <span style={{ fontSize: '0.75rem', fontWeight: '700' }}>Productos</span>
                                         </div>
                                         <span style={{ fontSize: '0.65rem', color: '#047857' }}>Representan el 80% del valor</span>
                                     </div>
@@ -7990,7 +7990,7 @@ function ClientFormModal({ onClose, onRefresh, pricingModels, editData, setNickn
                                                     .filter(p => {
                                                         if (!paretoSearch.trim()) return true;
                                                         const q = paretoSearch.toLowerCase().trim();
-                                                        return (p.name || '').toLowerCase().includes(q) || String(p.accounting_id ?? p.product?.accounting_id ?? '').toLowerCase().includes(q) || (p.sku || '').toLowerCase().includes(q);
+                                                        return (p.name || '').toLowerCase().includes(q) || String(p.accounting_id ?? p.product?.accounting_id ?? '').toLowerCase().includes(q.replace(/^#/, ''));
                                                     })
                                                     .map((prod, idx) => {
                                                         const isA = prod.paretoClass === 'A';

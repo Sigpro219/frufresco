@@ -95,3 +95,10 @@ export const INVENTORY_SUBTYPE_LABELS: Record<string, { label: string; icon: str
     blind_count_shift_close: { label: 'Conteo Físico Fin de Turno', icon: 'Lock', requiresPhoto: false, operation: 'adjust' }
 };
 
+
+export const B2B_SUPPORT_PHONE_RAW = '3015421761';
+export const B2B_SUPPORT_PHONE_DISPLAY = '301 542 1761';
+export const B2B_SUPPORT_WHATSAPP_E164 = '573015421761';
+export const FRUFRESCO_SUPPORT_EMAIL = 'pedidos@frufresco.com';
+export const FRUFRESCO_PORTAL_HOST = 'frufresco.co';
+export const FRUFRESCO_LEGAL_NAME = 'Investments Cortes S.A.S.';

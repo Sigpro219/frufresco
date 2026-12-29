@@ -102,8 +102,8 @@ export default function PrintAgreementPage() {
         : 'Fecha N/A';
 
     const validUntilDate = agreement.valid_until
-        ? formatBogotaDate(agreement.valid_until, { day: 'numeric', month: 'long', year: 'numeric' }, 'Vigencia Continua (Renovación Trimestral)')
-        : 'Vigencia Continua (Renovación Trimestral)';
+        ? formatBogotaDate(agreement.valid_until, { day: 'numeric', month: 'long', year: 'numeric' }, 'Vigencia Continua (Renovación Automática)')
+        : 'Vigencia Continua (Renovación Automática)';
 
     const refCode = agreement.quote_number
         ? `ACU-${agreement.quote_number}`
@@ -122,7 +122,7 @@ export default function PrintAgreementPage() {
         }
     });
 
-    const avgSavingsPct = validSavingsCount > 0 ? (totalSavingsSum / validSavingsCount).toFixed(1) : '15.0';
+    const avgSavingsPct: string | null = validSavingsCount > 0 ? (totalSavingsSum / validSavingsCount).toFixed(1) : null;
 
     return (
         <div className="print-agreement-page">
@@ -220,7 +220,7 @@ export default function PrintAgreementPage() {
                             Vigencia: <strong>{validUntilDate}</strong>
                         </div>
                         <div style={{ fontSize: '0.78rem', color: '#475569', fontWeight: '600', marginTop: '1px' }}>
-                            Portafolio: <strong>{items.length} Insumos Preferenciales</strong> (~{avgSavingsPct}% Ahorro)
+                            Portafolio: <strong>{items.length} Insumos Preferenciales</strong>{avgSavingsPct !== null ? ` (~${avgSavingsPct}% Ahorro)` : ''}
                         </div>
                         <div style={{ marginTop: '4px' }}>
                             <span style={{

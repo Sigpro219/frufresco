@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useSearchParams, usePathname } from 'next/navigation';
 import { translations, Locale } from '../lib/translations';
+import { B2B_SUPPORT_WHATSAPP_E164 } from '../lib/constants';
 
 import { ClipboardList, Truck, Clock, Headphones, Building2, PhoneCall, Sparkles, CalendarClock, BookmarkCheck } from 'lucide-react';
 import { parseStoreVacationConfig, resolveEffectiveStoreStatus, StoreVacationConfig, calculateStandardMinDeliveryDate, addDaysISO } from '../lib/colombianHolidays';
@@ -451,7 +452,7 @@ export default function GlobalBanner() {
           {/* Right Static Action Chip */}
           <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, zIndex: 2 }}>
             <a 
-              href="https://wa.me/573015421761?text=Hola%20Servicio%20al%20Cliente%20FruFresco%20B2B,%20requiero%20asistencia%20institucional" 
+              href={`https://wa.me/${B2B_SUPPORT_WHATSAPP_E164}?text=Hola%20Servicio%20al%20Cliente%20FruFresco%20B2B,%20requiero%20asistencia%20institucional`} 
               target="_blank" 
               rel="noopener noreferrer"
               style={{

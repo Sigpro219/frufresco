@@ -75,6 +75,24 @@ export interface B2BInvoicesSummaryKpis {
     pqrOrdersCount: number;
 }
 
+export type B2BInvoicesSortField = 'document' | 'branch' | 'date' | 'amount';
+export type B2BInvoicesSortDir = 'asc' | 'desc';
+
+export interface B2BInvoicesPillCounts {
+    all: number;
+    invoice: number;
+    remission: number;
+    remission_zero: number;
+    credit_note: number;
+    other: number;
+    pqr: number;
+}
+
+export interface B2BInvoicesFacetTelemetry {
+    totals: B2BInvoicesPillCounts;
+    filtered: B2BInvoicesPillCounts;
+}
+
 export interface B2BInvoicesQueryParams {
     page: number;
     pageSize: number;
@@ -82,7 +100,24 @@ export interface B2BInvoicesQueryParams {
     docType: 'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note' | 'other' | 'pqr';
     from: string;
     to: string;
+    sortBy?: B2BInvoicesSortField | null;
+    sortDir?: B2BInvoicesSortDir | null;
 }
+
+export const DEFAULT_B2B_INVOICES_PILL_COUNTS: B2BInvoicesPillCounts = {
+    all: 0,
+    invoice: 0,
+    remission: 0,
+    remission_zero: 0,
+    credit_note: 0,
+    other: 0,
+    pqr: 0,
+};
+
+export const DEFAULT_B2B_INVOICES_FACETS: B2BInvoicesFacetTelemetry = {
+    totals: { ...DEFAULT_B2B_INVOICES_PILL_COUNTS },
+    filtered: { ...DEFAULT_B2B_INVOICES_PILL_COUNTS },
+};
 
 export const DEFAULT_B2B_INVOICES_SUMMARY: B2BInvoicesSummaryKpis = {
     totalBilledCop: 0,
@@ -103,7 +138,169 @@ export const DEFAULT_B2B_INVOICES_QUERY: B2BInvoicesQueryParams = {
     docType: 'all',
     from: '',
     to: '',
+    sortBy: null,
+    sortDir: null,
 };
+
+/**
+ * Normalización fonética latinoamericana + NFD sin tildes para Omnibox B2B.
+ */
+export function normalizeB2BPhoneticText(raw: string | null | undefined): string {
+    return String(raw || '')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replace(/ce/g, 'se')
+        .replace(/ci/g, 'si')
+        .replace(/z/g, 's')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * Superbuscador Omnibox B2B: soporta OR con `,`, AND multi-token por espacios,
+ * prefijo `#ID`, prefijo `@tag` (@pqr, @nc, @cero, @factura, @remision, @reposicion)
+ * y matching fonético NFD sin diacríticos.
+ */
+export function matchesB2BInvoiceOmnibox(row: B2BInvoiceListRow, rawQuery: string): boolean {
+    const trimmed = String(rawQuery || '').trim();
+    if (!trimmed) return true;
+
+    const docLabelEs = getDocumentKindBadge(row.document_kind, 'es').label;
+    const docLabelEn = getDocumentKindBadge(row.document_kind, 'en').label;
+    const ncNumbers = (row.credit_notes || [])
+        .map((nc) => nc.number || '')
+        .filter(Boolean)
+        .join(' ');
+
+    const haystack = normalizeB2BPhoneticText(
+        [
+            row.friendly_id,
+            row.sequence_id != null ? String(row.sequence_id) : '',
+            row.invoice_number || '',
+            row.purchase_order_number || '',
+            row.branch_name || '',
+            row.shipping_address || '',
+            docLabelEs,
+            docLabelEn,
+            ncNumbers,
+        ].join(' ')
+    );
+
+    const idHaystack = normalizeB2BPhoneticText(
+        [
+            row.friendly_id,
+            row.sequence_id != null ? String(row.sequence_id) : '',
+            row.invoice_number || '',
+            row.purchase_order_number || '',
+        ].join(' ')
+    );
+
+    const orClauses = trimmed
+        .split(',')
+        .map((c) => c.trim())
+        .filter(Boolean);
+    if (orClauses.length === 0) return true;
+
+    return orClauses.some((clause) => {
+        const tokens = clause.split(/\s+/).filter(Boolean);
+        return tokens.every((token) => {
+            if (token.startsWith('#')) {
+                const needle = normalizeB2BPhoneticText(token.slice(1));
+                return !needle || idHaystack.includes(needle);
+            }
+            if (token.startsWith('@')) {
+                const tag = normalizeB2BPhoneticText(token.slice(1));
+                if (!tag) return true;
+                if (tag === 'pqr' || tag === 'pqrs' || tag === 'novedad' || tag === 'alerta') {
+                    return row.pqr_open_count > 0 || row.pqr_count > 0;
+                }
+                if (tag === 'nc' || tag === 'credito') {
+                    return row.credit_notes.length > 0 || row.document_kind === 'credit_note';
+                }
+                if (tag === 'sero' || tag === 'sinpresio' || tag === '0') {
+                    return row.document_kind === 'remission_zero' || row.is_unpriced_off_agreement;
+                }
+                if (tag === 'factura' || tag === 'fv') {
+                    return row.document_kind === 'invoice';
+                }
+                if (tag === 'remision') {
+                    return row.document_kind === 'remission' || row.document_kind === 'remission_zero';
+                }
+                if (tag === 'reposision' || tag === 'otros') {
+                    return row.document_kind === 'replacement' || row.document_kind === 'gift';
+                }
+                return haystack.includes(tag);
+            }
+            const normToken = normalizeB2BPhoneticText(token);
+            return !normToken || haystack.includes(normToken);
+        });
+    });
+}
+
+/**
+ * Ordenamiento determinista tri-estado sobre el universo filtrado completo.
+ */
+export function sortB2BInvoiceRows(
+    rows: B2BInvoiceListRow[],
+    sortBy?: B2BInvoicesSortField | null,
+    sortDir?: B2BInvoicesSortDir | null
+): B2BInvoiceListRow[] {
+    const copy = [...rows];
+    if (!sortBy || !sortDir) {
+        return copy.sort(
+            (a, b) =>
+                b.effective_date.localeCompare(a.effective_date) ||
+                (b.sequence_id ?? 0) - (a.sequence_id ?? 0)
+        );
+    }
+
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return copy.sort((a, b) => {
+        let cmp = 0;
+        if (sortBy === 'document') {
+            const docA = String(a.invoice_number || a.friendly_id || '');
+            const docB = String(b.invoice_number || b.friendly_id || '');
+            cmp = docA.localeCompare(docB, 'es', { sensitivity: 'base', numeric: true });
+        } else if (sortBy === 'branch') {
+            const brA = String(a.branch_name || '');
+            const brB = String(b.branch_name || '');
+            cmp = brA.localeCompare(brB, 'es', { sensitivity: 'base', numeric: true });
+        } else if (sortBy === 'date') {
+            cmp = a.effective_date.localeCompare(b.effective_date);
+        } else if (sortBy === 'amount') {
+            cmp = (Number(a.net_total) || 0) - (Number(b.net_total) || 0);
+        }
+
+        if (cmp !== 0) return cmp * factor;
+        return (
+            b.effective_date.localeCompare(a.effective_date) ||
+            (b.sequence_id ?? 0) - (a.sequence_id ?? 0)
+        );
+    });
+}
+
+/**
+ * Calcula contadores reactivos para cada píldora de filtro documental.
+ */
+export function computeB2BInvoicePillCounts(rows: B2BInvoiceListRow[]): B2BInvoicesPillCounts {
+    const counts: B2BInvoicesPillCounts = { ...DEFAULT_B2B_INVOICES_PILL_COUNTS };
+    for (const row of rows) {
+        counts.all += 1;
+        if (row.document_kind === 'invoice') counts.invoice += 1;
+        else if (row.document_kind === 'remission') counts.remission += 1;
+        else if (row.document_kind === 'remission_zero') counts.remission_zero += 1;
+        else if (row.document_kind === 'replacement' || row.document_kind === 'gift') counts.other += 1;
+
+        if (row.credit_notes.length > 0 || row.document_kind === 'credit_note') {
+            counts.credit_note += 1;
+        }
+        if (row.pqr_open_count > 0) {
+            counts.pqr += 1;
+        }
+    }
+    return counts;
+}
 
 /**
  * Determina elegibilidad real de radicación de novedades/PQRS en modo híbrido

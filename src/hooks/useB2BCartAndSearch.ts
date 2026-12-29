@@ -179,6 +179,7 @@ export function useB2BCartAndSearch({
     };
 
     const confirmModalAdd = () => {
+        if (!canOrder || isUnpricedNoAgreement) return;
         if (!selectedProductForModal) return;
 
         const product = selectedProductForModal;
@@ -266,7 +267,7 @@ export function useB2BCartAndSearch({
     };
 
     const handleQuickAdd = (product: any, qty: number) => {
-        if (qty <= 0) return;
+        if (!canOrder || isUnpricedNoAgreement || qty <= 0) return;
         const baseName = locale === 'en' ? product.name_en || product.name : product.name;
         const exists = orderItems.find((item) => item.product_id === product.id);
 

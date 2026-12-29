@@ -4,28 +4,38 @@ import React, { useState, useEffect, useRef } from 'react';
 import * as XLSX from 'xlsx';
 import {
     FileText,
+    FileSpreadsheet,
     ShieldCheck,
     Eye,
     RotateCcw,
     ShoppingCart,
     Search,
-    Download,
     MoreHorizontal,
     Printer,
     ChevronLeft,
     ChevronRight,
+    ChevronDown,
     AlertTriangle,
+    ArrowUpDown,
+    ArrowUp,
+    ArrowDown,
     Loader2,
+    Calendar,
+    SlidersHorizontal,
     X,
 } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import { formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
-import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { addBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
+    DEFAULT_B2B_INVOICES_FACETS,
     getDocumentKindBadge,
     isB2BOrderEligibleForNovelty,
     type B2BInvoiceListRow,
+    type B2BInvoicesFacetTelemetry,
+    type B2BInvoicesPillCounts,
     type B2BInvoicesQueryParams,
+    type B2BInvoicesSortField,
     type B2BInvoicesSummaryKpis,
 } from '@/lib/b2b/b2bInvoiceStatus';
 import { B2BTab } from '@/hooks/useB2BDashboardData';
@@ -43,6 +53,7 @@ interface B2BInvoicesTabProps {
     totalCount: number;
     hasMore: boolean;
     summary: B2BInvoicesSummaryKpis;
+    facets?: B2BInvoicesFacetTelemetry;
     isMultiBranchScope: boolean;
     onExportAllInvoices?: () => Promise<B2BInvoiceListRow[]>;
     onPrefetchInvoice?: (orderId: string) => void;
@@ -52,16 +63,26 @@ interface B2BInvoicesTabProps {
     setActiveTab: (tab: B2BTab) => void;
 }
 
-const DOC_FILTERS: Array<{
+type PeriodPreset = 'all' | 'this_month' | 'last_month' | 'last_30_days' | 'custom';
+
+interface DocFilterOption {
     key: B2BInvoicesQueryParams['docType'];
+    facetKey: keyof B2BInvoicesPillCounts;
     labelEs: string;
     labelEn: string;
-}> = [
-    { key: 'all', labelEs: 'Todos', labelEn: 'All' },
-    { key: 'invoice', labelEs: 'Facturas', labelEn: 'Invoices' },
-    { key: 'remission', labelEs: 'Remisiones', labelEn: 'Remissions' },
-    { key: 'remission_zero', labelEs: 'Remisión $0', labelEn: 'Remission $0' },
-    { key: 'credit_note', labelEs: 'Con NC', labelEn: 'With CN' },
+}
+
+const MAIN_DOC_FILTERS: DocFilterOption[] = [
+    { key: 'all', facetKey: 'all', labelEs: 'Todos', labelEn: 'All' },
+    { key: 'invoice', facetKey: 'invoice', labelEs: 'Facturas', labelEn: 'Invoices' },
+    { key: 'remission', facetKey: 'remission', labelEs: 'Remisiones', labelEn: 'Remissions' },
+];
+
+const SECONDARY_DOC_FILTERS: DocFilterOption[] = [
+    { key: 'other', facetKey: 'other', labelEs: 'Reposiciones de garantía', labelEn: 'Warranty replacements' },
+    { key: 'credit_note', facetKey: 'credit_note', labelEs: 'Con Nota Crédito', labelEn: 'With Credit Note' },
+    { key: 'pqr', facetKey: 'pqr', labelEs: 'Con Novedad abierta', labelEn: 'With open claim' },
+    { key: 'remission_zero', facetKey: 'remission_zero', labelEs: 'Pendientes de precio', labelEn: 'Pending pricing' },
 ];
 
 export default function B2BInvoicesTab({
@@ -77,6 +98,7 @@ export default function B2BInvoicesTab({
     totalCount,
     hasMore,
     summary,
+    facets = DEFAULT_B2B_INVOICES_FACETS,
     isMultiBranchScope,
     onExportAllInvoices,
     onPrefetchInvoice,
@@ -88,17 +110,24 @@ export default function B2BInvoicesTab({
     const isEn = locale === 'en';
     const [searchInput, setSearchInput] = useState(query.q || '');
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+    const [isMoreFiltersOpen, setIsMoreFiltersOpen] = useState(false);
+    const [periodPreset, setPeriodPreset] = useState<PeriodPreset>(() =>
+        query.from || query.to ? 'custom' : 'all'
+    );
     const [pendingReorderInv, setPendingReorderInv] = useState<B2BInvoiceListRow | null>(null);
     const [isReordering, setIsReordering] = useState(false);
     const [isExportingExcel, setIsExportingExcel] = useState(false);
     const [cardEl, setCardEl] = useState<HTMLDivElement | null>(null);
     const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
+    const searchInputRef = useRef<HTMLInputElement>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+    const moreFiltersRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
         if (!cardEl || !toolbarEl) return;
         const updateHeight = () => {
-            cardEl.style.setProperty('--b2b-invoices-toolbar-height', `${toolbarEl.offsetHeight}px`);
+            const h = toolbarEl.getBoundingClientRect().height;
+            cardEl.style.setProperty('--b2b-invoices-toolbar-height', `${h}px`);
         };
         updateHeight();
         let observer: ResizeObserver | null = null;
@@ -111,6 +140,27 @@ export default function B2BInvoicesTab({
             cardEl.style.removeProperty('--b2b-invoices-toolbar-height');
         };
     }, [cardEl, toolbarEl]);
+
+    useEffect(() => {
+        const handleSlashShortcut = (e: KeyboardEvent) => {
+            if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+            const target = e.target as HTMLElement | null;
+            const tag = target?.tagName;
+            if (
+                tag === 'INPUT' ||
+                tag === 'TEXTAREA' ||
+                tag === 'SELECT' ||
+                target?.isContentEditable
+            ) {
+                return;
+            }
+            e.preventDefault();
+            searchInputRef.current?.focus();
+            searchInputRef.current?.select();
+        };
+        document.addEventListener('keydown', handleSlashShortcut);
+        return () => document.removeEventListener('keydown', handleSlashShortcut);
+    }, []);
 
     useEffect(() => {
         setSearchInput(query.q || '');
@@ -135,6 +185,32 @@ export default function B2BInvoicesTab({
         document.addEventListener('mousedown', handleOutside);
         return () => document.removeEventListener('mousedown', handleOutside);
     }, [openMenuId]);
+
+    useEffect(() => {
+        if (!isMoreFiltersOpen) return;
+        const handleOutside = (e: MouseEvent) => {
+            if (moreFiltersRef.current && !moreFiltersRef.current.contains(e.target as Node)) {
+                setIsMoreFiltersOpen(false);
+            }
+        };
+        const handleEscape = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setIsMoreFiltersOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutside);
+        document.addEventListener('keydown', handleEscape);
+        return () => {
+            document.removeEventListener('mousedown', handleOutside);
+            document.removeEventListener('keydown', handleEscape);
+        };
+    }, [isMoreFiltersOpen]);
+
+    useEffect(() => {
+        if (!query.from && !query.to && periodPreset !== 'all' && periodPreset !== 'custom') {
+            setPeriodPreset('all');
+        }
+    }, [query.from, query.to, periodPreset]);
 
     const handleTriggerReorder = async (inv: B2BInvoiceListRow) => {
         if (!canOrder || isUnpricedNoAgreement) return;
@@ -196,17 +272,31 @@ export default function B2BInvoicesTab({
         }
     };
 
-    const applyMonthPreset = (preset: 'this_month' | 'last_month' | 'all') => {
-        if (preset === 'all') {
+    const handlePeriodPresetChange = (next: PeriodPreset) => {
+        setPeriodPreset(next);
+        if (next === 'all') {
             onQueryChange({ from: '', to: '', page: 1 });
             return;
         }
+        if (next === 'custom') {
+            return;
+        }
+
         const todayStr = getBogotaDateString();
+        if (next === 'last_30_days') {
+            onQueryChange({
+                from: addBogotaDays(todayStr, -29),
+                to: todayStr,
+                page: 1,
+            });
+            return;
+        }
+
         const [yearStr, monthStr] = todayStr.split('-');
         const yearNum = parseInt(yearStr, 10);
         const monthNum = parseInt(monthStr, 10);
 
-        if (preset === 'this_month') {
+        if (next === 'this_month') {
             onQueryChange({
                 from: `${yearStr}-${monthStr}-01`,
                 to: todayStr,
@@ -226,15 +316,34 @@ export default function B2BInvoicesTab({
         });
     };
 
-    const visibleFilters = [
-        ...DOC_FILTERS,
-        ...(summary.otherDocsCount > 0 || query.docType === 'other'
-            ? [{ key: 'other' as const, labelEs: 'Otros / Rep.', labelEn: 'Other / Repl.' }]
-            : []),
-        ...(summary.openNoveltiesCount > 0 || query.docType === 'pqr'
-            ? [{ key: 'pqr' as const, labelEs: 'Con PQRS', labelEn: 'With Claims' }]
-            : []),
-    ];
+    const availableSecondaryFilters = SECONDARY_DOC_FILTERS.filter(
+        (f) => (facets.totals[f.facetKey] ?? 0) > 0 || query.docType === f.key
+    );
+    const activeSecondaryFilter =
+        SECONDARY_DOC_FILTERS.find((f) => f.key === query.docType) || null;
+
+    const hasOmniboxOrDateFilter = Boolean(query.q.trim() || query.from || query.to);
+
+    const handleCycleSort = (field: B2BInvoicesSortField) => {
+        if (query.sortBy !== field) {
+            onQueryChange({ sortBy: field, sortDir: 'asc', page: 1 });
+        } else if (query.sortDir === 'asc') {
+            onQueryChange({ sortBy: field, sortDir: 'desc', page: 1 });
+        } else {
+            onQueryChange({ sortBy: null, sortDir: null, page: 1 });
+        }
+    };
+
+    const renderSortIcon = (field: B2BInvoicesSortField) => {
+        if (query.sortBy !== field || !query.sortDir) {
+            return <ArrowUpDown size={13} color="#64748B" />;
+        }
+        return query.sortDir === 'asc' ? (
+            <ArrowUp size={13} color="#0D7A57" strokeWidth={2.5} />
+        ) : (
+            <ArrowDown size={13} color="#0D7A57" strokeWidth={2.5} />
+        );
+    };
 
     const periodSubtitle =
         query.from || query.to
@@ -294,23 +403,32 @@ export default function B2BInvoicesTab({
                     type="button"
                     onClick={handleExportExcel}
                     disabled={summary.totalCount === 0 || isExportingExcel}
+                    title={isEn ? 'Export filtered period to Excel (.xlsx)' : 'Exportar período filtrado a Excel (.xlsx)'}
+                    aria-label={isEn ? 'Export filtered period to Excel' : 'Exportar período filtrado a Excel'}
                     style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: '7px',
-                        padding: '0.55rem 1rem',
+                        justifyContent: 'center',
+                        gap: '6px',
+                        padding: '0.5rem 0.75rem',
                         borderRadius: THEME.radius.md,
                         border: '1px solid #CBD5E1',
                         backgroundColor: summary.totalCount === 0 ? '#F8FAFC' : '#FFFFFF',
                         color: summary.totalCount === 0 ? '#64748B' : '#0F172A',
                         fontWeight: 700,
-                        fontSize: '0.82rem',
+                        fontSize: '0.8rem',
                         cursor: summary.totalCount === 0 ? 'not-allowed' : isExportingExcel ? 'wait' : 'pointer',
-                        minHeight: '40px',
+                        minHeight: '38px',
+                        flexShrink: 0,
+                        whiteSpace: 'nowrap',
                     }}
                 >
-                    {isExportingExcel ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}{' '}
-                    {isEn ? 'Export Excel' : 'Exportar Excel'}
+                    {isExportingExcel ? (
+                        <Loader2 size={16} strokeWidth={2.2} className="animate-spin" />
+                    ) : (
+                        <FileSpreadsheet size={16} strokeWidth={2.2} color="#0D7A57" />
+                    )}
+                    <span>.xlsx</span>
                 </button>
             </div>
 
@@ -452,20 +570,17 @@ export default function B2BInvoicesTab({
                 </button>
             </div>
 
-            {/* Sticky Search & Filter Toolbar */}
+            {/* Sticky Search & Filter Toolbar (Capa 2 Docked, Gap = 0px) */}
             <div
                 ref={setToolbarEl}
                 className="b2b-invoices-sticky-toolbar"
                 style={{
                     display: 'flex',
                     flexWrap: 'wrap',
-                    gap: '0.65rem',
+                    gap: '0.55rem',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    marginBottom: '0.85rem',
-                    padding: '0.75rem',
-                    backgroundColor: '#F8FAFC',
-                    borderRadius: '12px',
+                    padding: '0.7rem 0.75rem',
                     border: '1px solid #E2E8F0',
                 }}
             >
@@ -476,13 +591,18 @@ export default function B2BInvoicesTab({
                         style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none' }}
                     />
                     <input
+                        ref={searchInputRef}
                         type="text"
                         value={searchInput}
                         onChange={(e) => setSearchInput(e.target.value)}
-                        placeholder={isEn ? 'Search FV, order, #OC or branch...' : 'Buscar FV, #pedido, #OC o sede...'}
+                        placeholder={
+                            isEn
+                                ? 'Search by invoice, order or PO...'
+                                : 'Buscar por factura, pedido u orden de compra...'
+                        }
                         style={{
                             width: '100%',
-                            padding: '0.5rem 0.75rem 0.5rem 2rem',
+                            padding: '0.48rem 2.2rem 0.48rem 2rem',
                             borderRadius: '8px',
                             border: '1px solid #CBD5E1',
                             fontSize: '0.84rem',
@@ -492,126 +612,254 @@ export default function B2BInvoicesTab({
                             minHeight: '38px',
                         }}
                     />
+                    <kbd
+                        title={isEn ? 'Press / to search' : 'Pulsa / para buscar'}
+                        style={{
+                            position: 'absolute',
+                            right: '8px',
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            padding: '1px 6px',
+                            fontSize: '0.7rem',
+                            fontWeight: 800,
+                            color: '#475569',
+                            backgroundColor: '#F1F5F9',
+                            border: '1px solid #CBD5E1',
+                            borderRadius: '5px',
+                            pointerEvents: 'none',
+                            fontFamily: 'monospace',
+                        }}
+                    >
+                        /
+                    </kbd>
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                    {visibleFilters.map((f) => {
+                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '4px' }}>
+                    {MAIN_DOC_FILTERS.map((f) => {
                         const active = query.docType === f.key;
+                        const totalVal = facets.totals[f.facetKey] ?? 0;
+                        const filteredVal = facets.filtered[f.facetKey] ?? 0;
+                        const countText = hasOmniboxOrDateFilter
+                            ? `(${filteredVal}/${totalVal})`
+                            : `(${totalVal})`;
                         return (
                             <button
                                 key={f.key}
                                 type="button"
                                 onClick={() => onQueryChange({ docType: f.key, page: 1 })}
                                 style={{
-                                    padding: '0.4rem 0.75rem',
+                                    padding: '0.38rem 0.7rem',
                                     borderRadius: '999px',
                                     border: `1px solid ${active ? '#0D7A57' : '#CBD5E1'}`,
                                     backgroundColor: active ? '#ECFDF5' : '#FFFFFF',
                                     color: active ? '#065F46' : '#334155',
                                     fontWeight: active ? 800 : 600,
-                                    fontSize: '0.76rem',
+                                    fontSize: '0.75rem',
                                     cursor: 'pointer',
                                     minHeight: '34px',
+                                    flexShrink: 0,
+                                    whiteSpace: 'nowrap',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '4px',
                                 }}
                             >
-                                {isEn ? f.labelEn : f.labelEs}
+                                <span>{isEn ? f.labelEn : f.labelEs}</span>
+                                <span style={{ fontSize: '0.7rem', opacity: 0.85, fontVariantNumeric: 'tabular-nums' }}>
+                                    {countText}
+                                </span>
                             </button>
                         );
                     })}
+
+                    {activeSecondaryFilter && (() => {
+                        const totalVal = facets.totals[activeSecondaryFilter.facetKey] ?? 0;
+                        const filteredVal = facets.filtered[activeSecondaryFilter.facetKey] ?? 0;
+                        const countText = hasOmniboxOrDateFilter
+                            ? `(${filteredVal}/${totalVal})`
+                            : `(${totalVal})`;
+                        return (
+                            <span
+                                style={{
+                                    padding: '0.32rem 0.55rem 0.32rem 0.7rem',
+                                    borderRadius: '999px',
+                                    border: '1px solid #0D7A57',
+                                    backgroundColor: '#ECFDF5',
+                                    color: '#065F46',
+                                    fontWeight: 800,
+                                    fontSize: '0.75rem',
+                                    minHeight: '34px',
+                                    flexShrink: 0,
+                                    whiteSpace: 'nowrap',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                }}
+                            >
+                                <span>{isEn ? activeSecondaryFilter.labelEn : activeSecondaryFilter.labelEs}</span>
+                                <span style={{ fontSize: '0.7rem', opacity: 0.85, fontVariantNumeric: 'tabular-nums' }}>
+                                    {countText}
+                                </span>
+                                <button
+                                    type="button"
+                                    aria-label={isEn ? 'Clear secondary filter' : 'Quitar filtro'}
+                                    onClick={() => onQueryChange({ docType: 'all', page: 1 })}
+                                    style={{
+                                        border: 'none',
+                                        background: 'transparent',
+                                        color: '#065F46',
+                                        cursor: 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        padding: '2px',
+                                        borderRadius: '999px',
+                                    }}
+                                >
+                                    <X size={13} />
+                                </button>
+                            </span>
+                        );
+                    })()}
+
+                    {availableSecondaryFilters.length > 0 && (
+                        <div ref={moreFiltersRef} style={{ position: 'relative', flexShrink: 0 }}>
+                            <button
+                                type="button"
+                                aria-expanded={isMoreFiltersOpen}
+                                onClick={() => setIsMoreFiltersOpen((prev) => !prev)}
+                                style={{
+                                    padding: '0.38rem 0.7rem',
+                                    borderRadius: '999px',
+                                    border: `1px solid ${isMoreFiltersOpen || activeSecondaryFilter ? '#0D7A57' : '#CBD5E1'}`,
+                                    backgroundColor: isMoreFiltersOpen ? '#F1F5F9' : '#FFFFFF',
+                                    color: '#334155',
+                                    fontWeight: 700,
+                                    fontSize: '0.75rem',
+                                    cursor: 'pointer',
+                                    minHeight: '34px',
+                                    whiteSpace: 'nowrap',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '5px',
+                                }}
+                            >
+                                <SlidersHorizontal size={14} />
+                                <span>{isEn ? 'More filters' : 'Más filtros'}</span>
+                                <ChevronDown size={14} />
+                            </button>
+
+                            {isMoreFiltersOpen && (
+                                <div
+                                    role="menu"
+                                    style={{
+                                        position: 'absolute',
+                                        top: 'calc(100% + 6px)',
+                                        left: 0,
+                                        minWidth: '230px',
+                                        backgroundColor: '#FFFFFF',
+                                        border: '1px solid #CBD5E1',
+                                        borderRadius: '10px',
+                                        boxShadow: '0 10px 25px rgba(15, 23, 42, 0.14)',
+                                        padding: '0.35rem',
+                                        zIndex: 60,
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        gap: '2px',
+                                    }}
+                                >
+                                    {availableSecondaryFilters.map((f) => {
+                                        const active = query.docType === f.key;
+                                        const totalVal = facets.totals[f.facetKey] ?? 0;
+                                        const filteredVal = facets.filtered[f.facetKey] ?? 0;
+                                        const countText = hasOmniboxOrDateFilter
+                                            ? `(${filteredVal}/${totalVal})`
+                                            : `(${totalVal})`;
+                                        return (
+                                            <button
+                                                key={f.key}
+                                                type="button"
+                                                role="menuitem"
+                                                onClick={() => {
+                                                    setIsMoreFiltersOpen(false);
+                                                    onQueryChange({
+                                                        docType: active ? 'all' : f.key,
+                                                        page: 1,
+                                                    });
+                                                }}
+                                                style={{
+                                                    width: '100%',
+                                                    textAlign: 'left',
+                                                    padding: '0.5rem 0.65rem',
+                                                    borderRadius: '7px',
+                                                    border: 'none',
+                                                    backgroundColor: active ? '#ECFDF5' : 'transparent',
+                                                    color: active ? '#065F46' : '#0F172A',
+                                                    fontWeight: active ? 800 : 600,
+                                                    fontSize: '0.78rem',
+                                                    cursor: 'pointer',
+                                                    display: 'flex',
+                                                    alignItems: 'center',
+                                                    justifyContent: 'space-between',
+                                                    gap: '10px',
+                                                }}
+                                            >
+                                                <span>{isEn ? f.labelEn : f.labelEs}</span>
+                                                <span style={{ fontSize: '0.72rem', color: active ? '#065F46' : '#475569', fontVariantNumeric: 'tabular-nums' }}>
+                                                    {countText}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                        </div>
+                    )}
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                    <div style={{ display: 'inline-flex', gap: '4px' }}>
-                        <button
-                            type="button"
-                            onClick={() => applyMonthPreset('this_month')}
+                    <div
+                        style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            padding: '0 0.55rem',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            minHeight: '36px',
+                            flexShrink: 0,
+                        }}
+                    >
+                        <Calendar size={14} color="#475569" />
+                        <select
+                            aria-label={isEn ? 'Period' : 'Período'}
+                            value={periodPreset}
+                            onChange={(e) => handlePeriodPresetChange(e.target.value as PeriodPreset)}
                             style={{
-                                padding: '0.35rem 0.6rem',
-                                borderRadius: '7px',
-                                border: '1px solid #CBD5E1',
-                                backgroundColor: '#FFFFFF',
-                                color: '#334155',
-                                fontSize: '0.72rem',
+                                border: 'none',
+                                background: 'transparent',
+                                fontSize: '0.78rem',
                                 fontWeight: 700,
+                                color: '#0F172A',
+                                outline: 'none',
                                 cursor: 'pointer',
-                                minHeight: '34px',
+                                paddingRight: '4px',
                             }}
                         >
-                            {isEn ? 'This month' : 'Este mes'}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => applyMonthPreset('last_month')}
-                            style={{
-                                padding: '0.35rem 0.6rem',
-                                borderRadius: '7px',
-                                border: '1px solid #CBD5E1',
-                                backgroundColor: '#FFFFFF',
-                                color: '#334155',
-                                fontSize: '0.72rem',
-                                fontWeight: 700,
-                                cursor: 'pointer',
-                                minHeight: '34px',
-                            }}
-                        >
-                            {isEn ? 'Last month' : 'Mes pasado'}
-                        </button>
-                        {(query.from || query.to) && (
-                            <button
-                                type="button"
-                                onClick={() => applyMonthPreset('all')}
-                                style={{
-                                    padding: '0.35rem 0.6rem',
-                                    borderRadius: '7px',
-                                    border: '1px solid #CBD5E1',
-                                    backgroundColor: '#FFFFFF',
-                                    color: '#334155',
-                                    fontSize: '0.72rem',
-                                    fontWeight: 700,
-                                    cursor: 'pointer',
-                                    minHeight: '34px',
-                                }}
-                            >
-                                {isEn ? 'All' : 'Todo'}
-                            </button>
-                        )}
+                            <option value="all">{isEn ? 'All history' : 'Todo el historial'}</option>
+                            <option value="this_month">{isEn ? 'This month' : 'Este mes'}</option>
+                            <option value="last_month">{isEn ? 'Last month' : 'Mes pasado'}</option>
+                            <option value="last_30_days">{isEn ? 'Last 30 days' : 'Últimos 30 días'}</option>
+                            <option value="custom">{isEn ? 'Custom range...' : 'Rango personalizado...'}</option>
+                        </select>
                     </div>
-                    <input
-                        type="date"
-                        aria-label={isEn ? 'From date' : 'Desde'}
-                        value={query.from}
-                        onChange={(e) => onQueryChange({ from: e.target.value, page: 1 })}
-                        style={{
-                            padding: '0.4rem 0.55rem',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.78rem',
-                            color: '#0F172A',
-                            backgroundColor: '#FFFFFF',
-                            minHeight: '36px',
-                        }}
-                    />
-                    <span style={{ color: '#475569', fontSize: '0.75rem', fontWeight: 700 }}>–</span>
-                    <input
-                        type="date"
-                        aria-label={isEn ? 'To date' : 'Hasta'}
-                        value={query.to}
-                        onChange={(e) => onQueryChange({ to: e.target.value, page: 1 })}
-                        style={{
-                            padding: '0.4rem 0.55rem',
-                            borderRadius: '8px',
-                            border: '1px solid #CBD5E1',
-                            fontSize: '0.78rem',
-                            color: '#0F172A',
-                            backgroundColor: '#FFFFFF',
-                            minHeight: '36px',
-                        }}
-                    />
                     {hasActiveFilters && (
                         <button
                             type="button"
                             onClick={() => {
                                 setSearchInput('');
+                                setPeriodPreset('all');
+                                setIsMoreFiltersOpen(false);
                                 onQueryChange({ q: '', docType: 'all', from: '', to: '', page: 1 });
                             }}
                             style={{
@@ -633,6 +881,75 @@ export default function B2BInvoicesTab({
                         </button>
                     )}
                 </div>
+
+                {periodPreset === 'custom' && (
+                    <div
+                        style={{
+                            flexBasis: '100%',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'flex-end',
+                            gap: '6px',
+                            flexWrap: 'wrap',
+                            paddingTop: '0.35rem',
+                            borderTop: '1px dashed #E2E8F0',
+                        }}
+                    >
+                        <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#475569' }}>
+                            {isEn ? 'Range:' : 'Rango:'}
+                        </span>
+                        <input
+                            type="date"
+                            aria-label={isEn ? 'From date' : 'Desde'}
+                            value={query.from}
+                            onChange={(e) => onQueryChange({ from: e.target.value, page: 1 })}
+                            style={{
+                                padding: '0.35rem 0.55rem',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                fontSize: '0.78rem',
+                                color: '#0F172A',
+                                backgroundColor: '#FFFFFF',
+                                minHeight: '34px',
+                            }}
+                        />
+                        <span style={{ color: '#475569', fontSize: '0.75rem', fontWeight: 700 }}>–</span>
+                        <input
+                            type="date"
+                            aria-label={isEn ? 'To date' : 'Hasta'}
+                            value={query.to}
+                            onChange={(e) => onQueryChange({ to: e.target.value, page: 1 })}
+                            style={{
+                                padding: '0.35rem 0.55rem',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                fontSize: '0.78rem',
+                                color: '#0F172A',
+                                backgroundColor: '#FFFFFF',
+                                minHeight: '34px',
+                            }}
+                        />
+                        <button
+                            type="button"
+                            aria-label={isEn ? 'Close custom range' : 'Cerrar rango personalizado'}
+                            onClick={() => handlePeriodPresetChange('all')}
+                            style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                width: '30px',
+                                height: '30px',
+                                borderRadius: '8px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#475569',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            <X size={13} />
+                        </button>
+                    </div>
+                )}
             </div>
 
             {/* Inline 2-step Reorder Confirmation (Zero-Alert Dogma) */}
@@ -706,33 +1023,111 @@ export default function B2BInvoicesTab({
                 <>
                     {/* Desktop Editorial Table (>= 768px) */}
                     <div className="b2b-invoices-desktop-table b2b-invoices-table-wrap">
-                        <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 0.5rem' }}>
+                        <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
                             <thead>
                                 <tr
                                     style={{
                                         textAlign: 'left',
-                                        color: '#475569',
-                                        fontSize: '0.74rem',
-                                        fontWeight: 800,
                                         textTransform: 'uppercase',
                                         letterSpacing: '0.05em',
                                     }}
                                 >
-                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
-                                        {isEn ? 'Document' : 'Documento'}
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.7rem 0.85rem' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCycleSort('document')}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                padding: 0,
+                                                color: '#0F172A',
+                                                fontWeight: 800,
+                                                fontSize: '0.72rem',
+                                                textTransform: 'uppercase',
+                                                letterSpacing: '0.05em',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <span>{isEn ? 'Document' : 'Documento'}</span>
+                                            {renderSortIcon('document')}
+                                        </button>
                                     </th>
                                     {isMultiBranchScope && (
-                                        <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
-                                            {isEn ? 'Branch' : 'Sede'}
+                                        <th className="b2b-invoices-sticky-th" style={{ padding: '0.7rem 0.85rem' }}>
+                                            <button
+                                                type="button"
+                                                onClick={() => handleCycleSort('branch')}
+                                                style={{
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '5px',
+                                                    background: 'transparent',
+                                                    border: 'none',
+                                                    padding: 0,
+                                                    color: '#0F172A',
+                                                    fontWeight: 800,
+                                                    fontSize: '0.72rem',
+                                                    textTransform: 'uppercase',
+                                                    letterSpacing: '0.05em',
+                                                    cursor: 'pointer',
+                                                }}
+                                            >
+                                                <span>{isEn ? 'Branch' : 'Sede'}</span>
+                                                {renderSortIcon('branch')}
+                                            </button>
                                         </th>
                                     )}
-                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
-                                        {isEn ? 'Delivery Date' : 'Fecha Entrega'}
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.7rem 0.85rem' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCycleSort('date')}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                padding: 0,
+                                                color: '#0F172A',
+                                                fontWeight: 800,
+                                                fontSize: '0.72rem',
+                                                textTransform: 'uppercase',
+                                                letterSpacing: '0.05em',
+                                                cursor: 'pointer',
+                                            }}
+                                        >
+                                            <span>{isEn ? 'Delivery Date' : 'Fecha Entrega'}</span>
+                                            {renderSortIcon('date')}
+                                        </button>
                                     </th>
-                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem', textAlign: 'right' }}>
-                                        {isEn ? 'Net Amount' : 'Valor Neto'}
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.7rem 0.85rem', textAlign: 'right' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => handleCycleSort('amount')}
+                                            style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                background: 'transparent',
+                                                border: 'none',
+                                                padding: 0,
+                                                color: '#0F172A',
+                                                fontWeight: 800,
+                                                fontSize: '0.72rem',
+                                                textTransform: 'uppercase',
+                                                letterSpacing: '0.05em',
+                                                cursor: 'pointer',
+                                                marginLeft: 'auto',
+                                            }}
+                                        >
+                                            <span>{isEn ? 'Net Amount' : 'Valor Neto'}</span>
+                                            {renderSortIcon('amount')}
+                                        </button>
                                     </th>
-                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem', textAlign: 'right' }}>
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.7rem 0.85rem', textAlign: 'right', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem' }}>
                                         {t.b2b.dashboard.actions}
                                     </th>
                                 </tr>
@@ -765,14 +1160,14 @@ export default function B2BInvoicesTab({
                                             onClick={() => onViewInvoice(inv)}
                                             onMouseEnter={() => onPrefetchInvoice?.(inv.id)}
                                             style={{
-                                                backgroundColor: '#F8FAFC',
+                                                backgroundColor: '#FFFFFF',
                                                 transition: 'background-color 0.15s',
                                                 cursor: 'pointer',
                                             }}
-                                            onMouseOver={(e) => (e.currentTarget.style.backgroundColor = '#F1F5F9')}
-                                            onMouseOut={(e) => (e.currentTarget.style.backgroundColor = '#F8FAFC')}
+                                            onMouseOver={(e) => (e.currentTarget.style.backgroundColor = '#F8FAFC')}
+                                            onMouseOut={(e) => (e.currentTarget.style.backgroundColor = '#FFFFFF')}
                                         >
-                                            <td style={{ padding: '0.85rem', borderRadius: '10px 0 0 10px' }}>
+                                            <td style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0' }}>
                                                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                                                     <span
                                                         style={{
@@ -813,12 +1208,12 @@ export default function B2BInvoicesTab({
                                             </td>
 
                                             {isMultiBranchScope && (
-                                                <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 700, fontSize: '0.82rem' }}>
+                                                <td style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0', color: '#334155', fontWeight: 700, fontSize: '0.82rem' }}>
                                                     {inv.branch_name || '—'}
                                                 </td>
                                             )}
 
-                                            <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 600, fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
+                                            <td style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0', color: '#334155', fontWeight: 600, fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
                                                 {formatBogotaDate(inv.effective_date, {
                                                     day: '2-digit',
                                                     month: 'short',
@@ -826,7 +1221,7 @@ export default function B2BInvoicesTab({
                                                 })}
                                             </td>
 
-                                            <td style={{ padding: '0.85rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                                            <td style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0', textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
                                                 {inv.is_unpriced_off_agreement ? (
                                                     <span style={{ fontWeight: 800, color: '#92400E', fontSize: '0.84rem' }}>
                                                         $0 ({isEn ? 'Pending price' : 'Pend. precio'})
@@ -846,7 +1241,7 @@ export default function B2BInvoicesTab({
                                             </td>
 
                                             <td
-                                                style={{ padding: '0.85rem', borderRadius: '0 10px 10px 0', textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }}
+                                                style={{ padding: '0.85rem', borderBottom: '1px solid #E2E8F0', textAlign: 'right', whiteSpace: 'nowrap', position: 'relative' }}
                                                 onClick={(e) => e.stopPropagation()}
                                             >
                                                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -1273,6 +1668,8 @@ export default function B2BInvoicesTab({
                             type="button"
                             onClick={() => {
                                 setSearchInput('');
+                                setPeriodPreset('all');
+                                setIsMoreFiltersOpen(false);
                                 onQueryChange({ q: '', docType: 'all', from: '', to: '', page: 1 });
                             }}
                             className="btn btn-primary"

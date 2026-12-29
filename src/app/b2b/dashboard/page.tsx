@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import dynamic from 'next/dynamic';
 import { useSearchParams } from 'next/navigation';
 import {
     Package,
@@ -20,10 +21,10 @@ import { useB2BDashboardData } from '@/hooks/useB2BDashboardData';
 import { useB2BCartAndSearch } from '@/hooks/useB2BCartAndSearch';
 import B2BOrderCatalogPanel from '@/components/b2b/B2BOrderCatalogPanel';
 import B2BOrderCartPanel from '@/components/b2b/B2BOrderCartPanel';
-import B2BInvoicesTab from '@/components/b2b/B2BInvoicesTab';
-import B2BConsumptionTab from '@/components/b2b/B2BConsumptionTab';
-import B2BAgreementsTab from '@/components/b2b/B2BAgreementsTab';
-import B2BCratesTab from '@/components/b2b/B2BCratesTab';
+const B2BInvoicesTab = dynamic(() => import('@/components/b2b/B2BInvoicesTab'), { ssr: false });
+const B2BConsumptionTab = dynamic(() => import('@/components/b2b/B2BConsumptionTab'), { ssr: false });
+const B2BAgreementsTab = dynamic(() => import('@/components/b2b/B2BAgreementsTab'), { ssr: false });
+const B2BCratesTab = dynamic(() => import('@/components/b2b/B2BCratesTab'), { ssr: false });
 import B2BProductModal from '@/components/b2b/B2BProductModal';
 import B2BOrderSummaryModal from '@/components/b2b/B2BOrderSummaryModal';
 import B2BAuxModals from '@/components/b2b/B2BAuxModals';
@@ -97,7 +98,7 @@ export default function B2BDashboard() {
     }
 
     return (
-        <main className="b2b-dashboard-main" style={{ minHeight: 'calc(100dvh - 108px)', backgroundColor: THEME.colors.background, fontFamily: THEME.typography.fontFamilySecondary, overflowX: 'clip' }}>
+        <main className="b2b-dashboard-main" style={{ minHeight: 'calc(100dvh - 108px)', backgroundColor: THEME.colors.background, fontFamily: THEME.typography.fontFamilySecondary }}>
             <div className="container b2b-main-container" style={{ padding: '0.5rem 1.25rem 0.75rem', maxWidth: '1600px', margin: '0 auto' }}>
                 <div
                     ref={setB2bSubbarEl}
@@ -511,6 +512,7 @@ export default function B2BDashboard() {
                         totalCount={data.invoicesTotalCount}
                         hasMore={data.invoicesHasMore}
                         summary={data.invoicesSummary}
+                        facets={data.invoicesFacets}
                         isMultiBranchScope={data.invoicesIsMultiBranchScope}
                         onExportAllInvoices={data.exportAllFilteredInvoices}
                         onPrefetchInvoice={(orderId) => data.prefetchInvoiceDetail(orderId)}
@@ -541,18 +543,36 @@ export default function B2BDashboard() {
                     <B2BConsumptionTab
                         t={t}
                         locale={locale}
+                        canOrder={data.canOrder}
+                        isUnpricedNoAgreement={data.isUnpricedNoAgreement}
+                        cartItems={cart.orderItems}
                         consumptionTimeRange={data.consumptionTimeRange}
                         setConsumptionTimeRange={data.setConsumptionTimeRange}
+                        consumptionDocScope={data.consumptionDocScope}
+                        setConsumptionDocScope={data.setConsumptionDocScope}
                         isLoadingConsumption={data.isLoadingConsumption}
+                        consumptionError={data.consumptionError}
                         consumptionData={data.consumptionData}
                         consumptionHistory={data.consumptionHistory}
+                        consumptionGranularity={data.consumptionGranularity}
+                        consumptionDateRange={data.consumptionDateRange}
+                        consumptionByCategory={data.consumptionByCategory}
+                        consumptionByBranch={data.consumptionByBranch}
+                        consumptionIsMultiBranchScope={data.consumptionIsMultiBranchScope}
                         consumptionKpis={data.consumptionKpis}
-                        activeHoverPoint={data.activeHoverPoint}
-                        setActiveHoverPoint={data.setActiveHoverPoint}
-                        historicalOrders={data.historicalOrders}
                         quickAddQuantities={cart.quickAddQuantities}
                         setQuickAddQuantities={cart.setQuickAddQuantities}
                         handleQuickAdd={cart.handleQuickAdd}
+                        onSelectBranch={(branchId) => data.setSelectedBranchId(branchId)}
+                        onOpenInvoices={(from, to) => {
+                            data.setInvoicesQuery((prev) => ({
+                                ...prev,
+                                from: from || '',
+                                to: to || '',
+                                page: 1,
+                            }));
+                            data.setActiveTab('invoices');
+                        }}
                         setActiveTab={data.setActiveTab}
                     />
                 )}
@@ -567,6 +587,8 @@ export default function B2BDashboard() {
                         quickAddQuantities={cart.quickAddQuantities}
                         setQuickAddQuantities={cart.setQuickAddQuantities}
                         handleQuickAdd={cart.handleQuickAdd}
+                        canOrder={data.canOrder}
+                        isUnpricedNoAgreement={data.isUnpricedNoAgreement}
                     />
                 )}
 

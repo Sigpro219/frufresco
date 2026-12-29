@@ -12,11 +12,24 @@ import {
     resolveEffectiveStoreStatus,
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
-import { B2BConsumptionKpis, B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
 import {
+    DEFAULT_B2B_CONSUMPTION_KPIS,
+    type B2BConsumptionBranchSummary,
+    type B2BConsumptionCategorySummary,
+    type B2BConsumptionDocScope,
+    type B2BConsumptionGranularity,
+    type B2BConsumptionHistoryPoint,
+    type B2BConsumptionKpis,
+    type B2BConsumptionParetoItem,
+    type B2BConsumptionTimeRange,
+    type B2BCratesInfo,
+} from '@/lib/b2b/b2bDashboardTypes';
+import {
+    DEFAULT_B2B_INVOICES_FACETS,
     DEFAULT_B2B_INVOICES_QUERY,
     DEFAULT_B2B_INVOICES_SUMMARY,
     type B2BInvoiceListRow,
+    type B2BInvoicesFacetTelemetry,
     type B2BInvoicesQueryParams,
     type B2BInvoicesSummaryKpis,
 } from '@/lib/b2b/b2bInvoiceStatus';
@@ -63,6 +76,7 @@ export function useB2BDashboardData() {
     const [invoicesTotalCount, setInvoicesTotalCount] = useState(0);
     const [invoicesHasMore, setInvoicesHasMore] = useState(false);
     const [invoicesSummary, setInvoicesSummary] = useState<B2BInvoicesSummaryKpis>(DEFAULT_B2B_INVOICES_SUMMARY);
+    const [invoicesFacets, setInvoicesFacets] = useState<B2BInvoicesFacetTelemetry>(DEFAULT_B2B_INVOICES_FACETS);
     const [invoicesIsMultiBranchScope, setInvoicesIsMultiBranchScope] = useState(false);
     const [invoicesQuery, setInvoicesQuery] = useState<B2BInvoicesQueryParams>(DEFAULT_B2B_INVOICES_QUERY);
     const [isLoadingInvoices, setIsLoadingInvoices] = useState(false);
@@ -72,18 +86,23 @@ export function useB2BDashboardData() {
     const lastRawScarcityRef = useRef<string | null>(null);
     const invoicesListCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
     const invoiceDetailCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
+    const consumptionCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
 
-    const [consumptionData, setConsumptionData] = useState<any[]>([]);
+    const [consumptionData, setConsumptionData] = useState<B2BConsumptionParetoItem[]>([]);
     const [isLoadingConsumption, setIsLoadingConsumption] = useState(false);
-    const [consumptionHistory, setConsumptionHistory] = useState<any[]>([]);
-    const [consumptionKpis, setConsumptionKpis] = useState<B2BConsumptionKpis>({
-        totalCop: 0,
-        totalKg: 0,
-        totalSavingsCop: 0,
-        avgPrice: 0,
+    const [consumptionHistory, setConsumptionHistory] = useState<B2BConsumptionHistoryPoint[]>([]);
+    const [consumptionGranularity, setConsumptionGranularity] = useState<B2BConsumptionGranularity>('week');
+    const [consumptionDateRange, setConsumptionDateRange] = useState<{ from: string | null; to: string | null }>({
+        from: null,
+        to: null,
     });
-    const [consumptionTimeRange, setConsumptionTimeRange] = useState<'30days' | '3months' | 'all'>('all');
-    const [activeHoverPoint, setActiveHoverPoint] = useState<any | null>(null);
+    const [consumptionByCategory, setConsumptionByCategory] = useState<B2BConsumptionCategorySummary[]>([]);
+    const [consumptionByBranch, setConsumptionByBranch] = useState<B2BConsumptionBranchSummary[]>([]);
+    const [consumptionIsMultiBranchScope, setConsumptionIsMultiBranchScope] = useState(false);
+    const [consumptionError, setConsumptionError] = useState<string | null>(null);
+    const [consumptionKpis, setConsumptionKpis] = useState<B2BConsumptionKpis>(DEFAULT_B2B_CONSUMPTION_KPIS);
+    const [consumptionTimeRange, setConsumptionTimeRange] = useState<B2BConsumptionTimeRange>('3months');
+    const [consumptionDocScope, setConsumptionDocScope] = useState<B2BConsumptionDocScope>('effective');
 
     const [agreements, setAgreements] = useState<any[]>([]);
     const [isLoadingAgreements, setIsLoadingAgreements] = useState(false);
@@ -479,6 +498,10 @@ export function useB2BDashboardData() {
         if (invoicesQuery.docType && invoicesQuery.docType !== 'all') params.set('docType', invoicesQuery.docType);
         if (invoicesQuery.from) params.set('from', invoicesQuery.from);
         if (invoicesQuery.to) params.set('to', invoicesQuery.to);
+        if (invoicesQuery.sortBy && invoicesQuery.sortDir) {
+            params.set('sortBy', invoicesQuery.sortBy);
+            params.set('sortDir', invoicesQuery.sortDir);
+        }
 
         try {
             const authHeaders = await getAuthHeaders();
@@ -497,6 +520,8 @@ export function useB2BDashboardData() {
         invoicesQuery.docType,
         invoicesQuery.from,
         invoicesQuery.to,
+        invoicesQuery.sortBy,
+        invoicesQuery.sortDir,
         invoices,
         activeProfile?.id,
         user?.id,
@@ -522,6 +547,10 @@ export function useB2BDashboardData() {
         if (invoicesQuery.docType && invoicesQuery.docType !== 'all') params.set('docType', invoicesQuery.docType);
         if (invoicesQuery.from) params.set('from', invoicesQuery.from);
         if (invoicesQuery.to) params.set('to', invoicesQuery.to);
+        if (invoicesQuery.sortBy && invoicesQuery.sortDir) {
+            params.set('sortBy', invoicesQuery.sortBy);
+            params.set('sortDir', invoicesQuery.sortDir);
+        }
 
         const queryKey = `${params.toString()}|v=${invoicesCacheVersion}`;
         const cached = invoicesListCacheRef.current.get(queryKey);
@@ -530,6 +559,7 @@ export function useB2BDashboardData() {
             setInvoicesTotalCount(Number(cached.data.totalCount || 0));
             setInvoicesHasMore(Boolean(cached.data.hasMore));
             setInvoicesSummary(cached.data.summary || DEFAULT_B2B_INVOICES_SUMMARY);
+            setInvoicesFacets(cached.data.facets || DEFAULT_B2B_INVOICES_FACETS);
             setInvoicesIsMultiBranchScope(Boolean(cached.data.isMultiBranchScope));
             setIsLoadingInvoices(false);
             return;
@@ -552,12 +582,14 @@ export function useB2BDashboardData() {
                     setInvoicesTotalCount(Number(json.totalCount || 0));
                     setInvoicesHasMore(Boolean(json.hasMore));
                     setInvoicesSummary(json.summary || DEFAULT_B2B_INVOICES_SUMMARY);
+                    setInvoicesFacets(json.facets || DEFAULT_B2B_INVOICES_FACETS);
                     setInvoicesIsMultiBranchScope(Boolean(json.isMultiBranchScope));
                 } else {
                     setInvoices([]);
                     setInvoicesTotalCount(0);
                     setInvoicesHasMore(false);
                     setInvoicesSummary(DEFAULT_B2B_INVOICES_SUMMARY);
+                    setInvoicesFacets(DEFAULT_B2B_INVOICES_FACETS);
                 }
             } catch (err) {
                 if (isAbortError(err)) return;
@@ -581,33 +613,78 @@ export function useB2BDashboardData() {
     ]);
 
     useEffect(() => {
+        if (activeTab !== 'consumption' || !b2bContextLoaded) return;
         const targetProfileId = activeProfile?.id || user?.id;
-        if (activeTab !== 'consumption' || !targetProfileId) return;
+        if (!targetProfileId) return;
+
+        const cacheKey = `${targetProfileId}|${selectedBranchId || ''}|${consumptionTimeRange}|${consumptionDocScope}`;
+        const cached = consumptionCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 60_000) {
+            const json = cached.data;
+            setConsumptionHistory(json.history || []);
+            setConsumptionData(json.paretoProducts || json.topProducts || []);
+            setConsumptionGranularity(json.granularity || 'day');
+            setConsumptionDateRange(json.dateRange || { from: null, to: null });
+            setConsumptionByCategory(json.byCategory || []);
+            setConsumptionByBranch(json.byBranch || []);
+            setConsumptionIsMultiBranchScope(Boolean(json.isMultiBranchScope));
+            setConsumptionKpis(json.kpis || DEFAULT_B2B_CONSUMPTION_KPIS);
+            setConsumptionError(null);
+            setIsLoadingConsumption(false);
+            return;
+        }
+
+        const controller = new AbortController();
         const fetchConsumption = async () => {
             setIsLoadingConsumption(true);
+            setConsumptionError(null);
             try {
                 const authHeaders = await getAuthHeaders();
                 const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
                 const res = await fetch(
-                    `/api/b2b/consumption?clientId=${encodeURIComponent(targetProfileId)}&timeRange=${consumptionTimeRange}${branchQuery}`,
-                    { headers: authHeaders }
+                    `/api/b2b/consumption?clientId=${encodeURIComponent(targetProfileId)}&timeRange=${consumptionTimeRange}&docScope=${consumptionDocScope}${branchQuery}`,
+                    { headers: authHeaders, signal: controller.signal }
                 );
+                if (controller.signal.aborted || !isMounted.current) return;
                 if (res.ok) {
                     const json = await res.json();
-                    if (isMounted.current) {
-                        setConsumptionHistory(json.history || []);
-                        setConsumptionData(json.topProducts || []);
-                        setConsumptionKpis(json.kpis || { totalCop: 0, totalKg: 0, totalSavingsCop: 0, avgPrice: 0 });
-                    }
+                    consumptionCacheRef.current.set(cacheKey, { ts: Date.now(), data: json });
+                    setConsumptionHistory(json.history || []);
+                    setConsumptionData(json.paretoProducts || json.topProducts || []);
+                    setConsumptionGranularity(json.granularity || 'day');
+                    setConsumptionDateRange(json.dateRange || { from: null, to: null });
+                    setConsumptionByCategory(json.byCategory || []);
+                    setConsumptionByBranch(json.byBranch || []);
+                    setConsumptionIsMultiBranchScope(Boolean(json.isMultiBranchScope));
+                    setConsumptionKpis(json.kpis || DEFAULT_B2B_CONSUMPTION_KPIS);
+                } else {
+                    const errJson = await res.json().catch(() => ({}));
+                    setConsumptionError(errJson.error || 'No fue posible cargar el análisis de consumo.');
                 }
-            } catch (err) {
+            } catch (err: any) {
+                if (isAbortError(err)) return;
                 console.error('Error fetching consumption:', err);
+                if (isMounted.current) {
+                    setConsumptionError(err?.message || 'Error de red cargando consumo.');
+                }
             } finally {
-                if (isMounted.current) setIsLoadingConsumption(false);
+                if (!controller.signal.aborted && isMounted.current) {
+                    setIsLoadingConsumption(false);
+                }
             }
         };
         fetchConsumption();
-    }, [activeTab, activeProfile?.id, user?.id, consumptionTimeRange, selectedBranchId]);
+        return () => controller.abort();
+    }, [
+        activeTab,
+        b2bContextLoaded,
+        activeProfile?.id,
+        user?.id,
+        consumptionTimeRange,
+        consumptionDocScope,
+        selectedBranchId,
+        getAuthHeaders,
+    ]);
 
     useEffect(() => {
         const targetProfileId = activeProfile?.id || user?.id;
@@ -739,6 +816,7 @@ export function useB2BDashboardData() {
         invoicesTotalCount,
         invoicesHasMore,
         invoicesSummary,
+        invoicesFacets,
         invoicesIsMultiBranchScope,
         invoicesQuery,
         setInvoicesQuery,
@@ -751,11 +829,17 @@ export function useB2BDashboardData() {
         consumptionData,
         isLoadingConsumption,
         consumptionHistory,
+        consumptionGranularity,
+        consumptionDateRange,
+        consumptionByCategory,
+        consumptionByBranch,
+        consumptionIsMultiBranchScope,
+        consumptionError,
         consumptionKpis,
         consumptionTimeRange,
         setConsumptionTimeRange,
-        activeHoverPoint,
-        setActiveHoverPoint,
+        consumptionDocScope,
+        setConsumptionDocScope,
         agreements,
         isLoadingAgreements,
         agreementSearchTerm,

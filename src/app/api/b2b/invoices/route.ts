@@ -5,10 +5,16 @@ import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import {
     classifyB2BDocumentKind,
+    computeB2BInvoicePillCounts,
     computeOrderCreditNotesAndNet,
+    DEFAULT_B2B_INVOICES_FACETS,
     DEFAULT_B2B_INVOICES_SUMMARY,
     isB2BOrderEligibleForNovelty,
+    matchesB2BInvoiceOmnibox,
+    sortB2BInvoiceRows,
     type B2BInvoiceListRow,
+    type B2BInvoicesSortDir,
+    type B2BInvoicesSortField,
     type B2BInvoicesSummaryKpis,
 } from '@/lib/b2b/b2bInvoiceStatus';
 
@@ -64,9 +70,17 @@ export async function GET(request: Request) {
             ? Math.min(50, Math.max(1, pageSizeRaw))
             : 25;
 
-        const q = (searchParams.get('q') || '').trim().toLowerCase();
+        const q = (searchParams.get('q') || '').trim();
         const docType = (searchParams.get('docType') || 'all').trim().toLowerCase();
         const exportAll = searchParams.get('export') === 'all';
+        const rawSortBy = (searchParams.get('sortBy') || '').trim().toLowerCase();
+        const rawSortDir = (searchParams.get('sortDir') || '').trim().toLowerCase();
+        const sortBy: B2BInvoicesSortField | null =
+            rawSortBy === 'document' || rawSortBy === 'branch' || rawSortBy === 'date' || rawSortBy === 'amount'
+                ? rawSortBy
+                : null;
+        const sortDir: B2BInvoicesSortDir | null =
+            rawSortDir === 'asc' || rawSortDir === 'desc' ? rawSortDir : null;
         const rawFrom = (searchParams.get('from') || '').trim();
         const rawTo = (searchParams.get('to') || '').trim();
         const fromDate = DATE_ONLY_REGEX.test(rawFrom) ? rawFrom : '';
@@ -83,6 +97,7 @@ export async function GET(request: Request) {
                     pageSize,
                     hasMore: false,
                     summary: DEFAULT_B2B_INVOICES_SUMMARY,
+                    facets: DEFAULT_B2B_INVOICES_FACETS,
                     isMultiBranchScope: false,
                 },
                 { status: access.status }
@@ -132,6 +147,7 @@ export async function GET(request: Request) {
                 pageSize,
                 hasMore: false,
                 summary: DEFAULT_B2B_INVOICES_SUMMARY,
+                facets: DEFAULT_B2B_INVOICES_FACETS,
                 isMultiBranchScope: access.targetProfileIds.length > 1,
             });
         }
@@ -288,10 +304,18 @@ export async function GET(request: Request) {
             };
         });
 
-        const filteredRows = allRows.filter((row) => {
+        const totals = computeB2BInvoicePillCounts(allRows);
+
+        const baseFilteredRows = allRows.filter((row) => {
             if (fromDate && row.effective_date < fromDate) return false;
             if (toDate && row.effective_date > toDate) return false;
+            if (q && !matchesB2BInvoiceOmnibox(row, q)) return false;
+            return true;
+        });
 
+        const filteredFacets = computeB2BInvoicePillCounts(baseFilteredRows);
+
+        const filteredRows = baseFilteredRows.filter((row) => {
             if (docType === 'invoice' && row.document_kind !== 'invoice') return false;
             if (docType === 'remission' && row.document_kind !== 'remission') return false;
             if (docType === 'remission_zero' && row.document_kind !== 'remission_zero') return false;
@@ -312,31 +336,12 @@ export async function GET(request: Request) {
             if (docType === 'pqr' && row.pqr_open_count <= 0) {
                 return false;
             }
-
-            if (q) {
-                const haystack = [
-                    row.friendly_id,
-                    row.sequence_id != null ? String(row.sequence_id) : '',
-                    row.invoice_number || '',
-                    row.purchase_order_number || '',
-                    row.branch_name || '',
-                    row.shipping_address || '',
-                ]
-                    .join(' ')
-                    .toLowerCase();
-                if (!haystack.includes(q)) return false;
-            }
-
             return true;
         });
 
-        filteredRows.sort(
-            (a, b) =>
-                b.effective_date.localeCompare(a.effective_date) ||
-                (b.sequence_id ?? 0) - (a.sequence_id ?? 0)
-        );
+        const sortedRows = sortB2BInvoiceRows(filteredRows, sortBy, sortDir);
 
-        const summary: B2BInvoicesSummaryKpis = filteredRows.reduce<B2BInvoicesSummaryKpis>(
+        const summary: B2BInvoicesSummaryKpis = sortedRows.reduce<B2BInvoicesSummaryKpis>(
             (acc, row) => {
                 acc.totalBilledCop += row.total;
                 acc.totalCreditNotesCop += row.credit_note_total;
@@ -356,9 +361,9 @@ export async function GET(request: Request) {
             { ...DEFAULT_B2B_INVOICES_SUMMARY }
         );
 
-        const totalCount = filteredRows.length;
+        const totalCount = sortedRows.length;
         const startIdx = (page - 1) * pageSize;
-        const pagedRows = exportAll ? filteredRows : filteredRows.slice(startIdx, startIdx + pageSize);
+        const pagedRows = exportAll ? sortedRows : sortedRows.slice(startIdx, startIdx + pageSize);
         const hasMore = exportAll ? false : startIdx + pagedRows.length < totalCount;
 
         return NextResponse.json({
@@ -368,6 +373,10 @@ export async function GET(request: Request) {
             pageSize,
             hasMore,
             summary,
+            facets: {
+                totals,
+                filtered: filteredFacets,
+            },
             isMultiBranchScope: access.targetProfileIds.length > 1,
         });
     } catch (err: any) {

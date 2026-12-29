@@ -1,10 +1,16 @@
 import { CorporateBrandConfig } from './types';
+import {
+    B2B_SUPPORT_PHONE_DISPLAY,
+    FRUFRESCO_LEGAL_NAME,
+    FRUFRESCO_PORTAL_HOST,
+    FRUFRESCO_SUPPORT_EMAIL,
+} from '@/lib/constants';
 
 /**
  * Brand Preset: Investments Cortés S.A.S. (FruFresco B2B)
  */
 export const INVESTMENTS_CORTES_BRAND: CorporateBrandConfig = {
-    companyName: 'Investments Cortes S.A.S.',
+    companyName: FRUFRESCO_LEGAL_NAME,
     legalId: 'NIT 901.393.217-5',
     taxRegime: 'Régimen Común',
     businessLine: 'Operador Agro-Logístico • FruFresco Institucional',
@@ -18,12 +24,12 @@ export const INVESTMENTS_CORTES_BRAND: CorporateBrandConfig = {
     accentColor: '#0D7A57',
     headquarters: {
         label: 'Contáctanos',
-        mobile: '30154217612',
-        email: 'pedidos@frufresco.com',
-        website: 'www.frufresco.com'
+        mobile: B2B_SUPPORT_PHONE_DISPLAY,
+        email: FRUFRESCO_SUPPORT_EMAIL,
+        website: FRUFRESCO_PORTAL_HOST
     },
     footerLegalNotice: 'Documento Oficial de Operación y Control Logístico • Sistema Integrado FruFresco',
-    footerContactLine: 'Gestión Pedidos: 30154217612 • pedidos@frufresco.com • www.frufresco.com'
+    footerContactLine: `Gestión Pedidos: ${B2B_SUPPORT_PHONE_DISPLAY} • ${FRUFRESCO_SUPPORT_EMAIL} • ${FRUFRESCO_PORTAL_HOST}`
 };
 
 /**

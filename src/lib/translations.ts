@@ -116,7 +116,7 @@ export const translations = {
     relatedProducts: "También te podría interesar",
     perUnit: "por",
     footerDesc: "Tu despensa gourmet del campo a la ciudad.",
-    bannerText: "¡Paraíso de frescura! Despachos de lunes a viernes.",
+    bannerText: "¡Paraíso de frescura! Despachos programados en Bogotá y Sabana.",
     loadMore: "Ver más productos",
     addedToCart: "¡{name} añadido al carrito!",
     alreadyInCartTitle: "Insumo ya incluido en tu pedido",
@@ -345,7 +345,7 @@ export const translations = {
     relatedProducts: "You may also like",
     perUnit: "per",
     footerDesc: "Your gourmet pantry from the countryside to the city.",
-    bannerText: "Freshness Paradise! Deliveries from Monday to Friday.",
+    bannerText: "Freshness Paradise! Scheduled deliveries in Bogotá & Sabana.",
     loadMore: "Load more products",
     addedToCart: "{name} added to cart!",
     alreadyInCartTitle: "Item already included in your order",
@@ -354,7 +354,7 @@ export const translations = {
     b2b: {
       badge: "EXCLUSIVE HORECA & INSTITUTIONAL BOG",
       title: "Your Operation Deserves \n The Best from the Fields",
-      description: "Join the +500 restaurants, hotels, cafeterias, and institutional kitchens already buying without middlemen. Standardized quality, traceability, and fixed prices for your volume.",
+      description: "Buy directly from the fields without middlemen. Standardized quality, traceability, and fixed agreement pricing for your volume.",
       benefits: [
         { title: 'AM Delivery', desc: 'Everything ready before opening.' },
         { title: 'Fair Prices', desc: 'Direct savings without middlemen.' },

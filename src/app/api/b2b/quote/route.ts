@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { parseFrioganStorefrontMode, filterStorefrontProductsByFrioganMode } from '@/lib/storefront/storefrontEngine';
+import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 
 export const dynamic = 'force-dynamic';
 
@@ -209,7 +210,7 @@ export async function POST(request: Request) {
                 .limit(1)
                 .maybeSingle();
 
-            const modelId = matchedModel?.id || 'd90a91e5-827c-473d-9d4f-3e28c7c91e15';
+            const modelId = matchedModel?.id || GENERAL_INSTITUCIONAL_ID;
             const modelName = matchedModel?.name || 'General Institucional';
 
             const { data: frioganSetting } = await supabase
@@ -374,7 +375,7 @@ export async function POST(request: Request) {
                     }
 
                     // Ensure minimum unit price
-                    if (unitPrice <= 0) unitPrice = 1000;
+                    if (unitPrice <= 0) continue;
 
                     const qty = 1; // 1 unit per SKU (e.g. 1 Kg / 1 Bulto)
                     const itemSubtotal = unitPrice * qty;
@@ -399,7 +400,8 @@ export async function POST(request: Request) {
                     });
                 }
 
-                // Create Quote using Service Role Key
+                if (itemsToInsert.length > 0) {
+                    // Create Quote using Service Role Key
                 const { data: newQuote, error: newQuoteErr } = await supabase
                     .from('quotes')
                     .insert([{
@@ -425,6 +427,7 @@ export async function POST(request: Request) {
                     await supabase
                         .from('quote_items')
                         .insert(itemsWithQuoteId);
+                    }
                 }
             }
         }

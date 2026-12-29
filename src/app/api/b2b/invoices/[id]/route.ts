@@ -41,6 +41,13 @@ export async function GET(
                 payment_status,
                 purchase_order_number,
                 shipping_address,
+                special_notes,
+                payment_method,
+                delivery_slot,
+                is_manual_delivery,
+                manual_delivery_time,
+                manual_delivery_margin,
+                manual_delivery_note,
                 subtotal,
                 tax,
                 total,
@@ -48,7 +55,7 @@ export async function GET(
                 admin_notes,
                 logistics_data,
                 document_url,
-                profile:profiles(id, company_name, nit, address, role, document_type, parent_id, is_corporate_parent)
+                profile:profiles(id, company_name, contact_name, contact_phone, phone, nit, address, city, municipality, role, document_type, parent_id, is_corporate_parent, delivery_restrictions, logistics_data, remission_with_prices, needs_crates, crate_balance, parent:parent_id(id, company_name, document_type, remission_with_prices, logistics_data))
             `)
             .eq('id', id)
             .maybeSingle();

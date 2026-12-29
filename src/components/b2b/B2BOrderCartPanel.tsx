@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { B2B_SUPPORT_WHATSAPP_E164 } from '@/lib/constants';
 import {
     Package,
     Trash2,
@@ -659,7 +660,7 @@ export default function B2BOrderCartPanel({
                     </div>
                 </div>
                 <a
-                    href={`https://wa.me/573015421761?text=${encodeURIComponent(`Hola Servicio al Cliente (Investments Cortés SAS), requiero asistencia comercial para la cuenta ${activeProfile?.company_name || activeProfile?.contact_name || profile?.company_name || 'B2B'} en FruFresco.`)}`}
+                    href={`https://wa.me/${B2B_SUPPORT_WHATSAPP_E164}?text=${encodeURIComponent(`Hola Servicio al Cliente (Investments Cortés SAS), requiero asistencia comercial para la cuenta ${activeProfile?.company_name || activeProfile?.contact_name || profile?.company_name || 'B2B'} en FruFresco.`)}`}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="btn-premium"

@@ -4,6 +4,7 @@ import React, { useRef } from 'react';
 import Letterhead from './Letterhead';
 import { X, Printer, Rocket, Tag, Calendar, Building2, CheckCircle2, FileText } from 'lucide-react';
 import { printViaNewWindow } from '@/components/print';
+import { FRUFRESCO_LEGAL_NAME } from '@/lib/constants';
 import { formatBogotaDate } from '@/lib/dateUtils';
 
 interface AgreementItem {
@@ -17,7 +18,6 @@ interface AgreementItem {
         name?: string;
         name_en?: string;
         unit_of_measure?: string;
-        sku?: string;
         image_url?: string;
     };
     list_price?: number;
@@ -36,6 +36,8 @@ export default function AgreementDocumentModal({
     agreement,
     clientProfile
 }: AgreementDocumentModalProps) {
+    const printDocRef = useRef<HTMLDivElement>(null);
+
     if (!isOpen || !agreement) return null;
 
     const items: AgreementItem[] = agreement.quote_items || [];
@@ -58,8 +60,8 @@ export default function AgreementDocumentModal({
               day: 'numeric',
               month: 'long',
               year: 'numeric'
-          }, 'Vigencia Continua (Renovación Trimestral)')
-        : 'Vigencia Continua (Renovación Trimestral)';
+          }, 'Vigencia Continua (Renovación Automática)')
+        : 'Vigencia Continua (Renovación Automática)';
 
     const refCode = agreement.quote_number
         ? `ACU-${agreement.quote_number}`
@@ -79,8 +81,7 @@ export default function AgreementDocumentModal({
         }
     });
 
-    const avgSavingsPct = validSavingsCount > 0 ? (totalSavingsSum / validSavingsCount).toFixed(1) : '15.0';
-    const printDocRef = useRef<HTMLDivElement>(null);
+    const avgSavingsPct: string | null = validSavingsCount > 0 ? (totalSavingsSum / validSavingsCount).toFixed(1) : null;
 
     const handlePrint = () => {
         if (printDocRef.current) {
@@ -273,9 +274,11 @@ export default function AgreementDocumentModal({
                                 <div style={{ fontSize: '0.9rem', fontWeight: '800', color: '#0D7A57', marginTop: '2px' }}>
                                     {items.length} Productos Negociados
                                 </div>
-                                <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: '600', marginTop: '1px' }}>
-                                    ~{avgSavingsPct}% Ahorro promedio estimado
-                                </div>
+                                {avgSavingsPct !== null && (
+                                    <div style={{ fontSize: '0.78rem', color: '#64748B', fontWeight: '600', marginTop: '1px' }}>
+                                        ~{avgSavingsPct}% Ahorro promedio estimado
+                                    </div>
+                                )}
                             </div>
                         </div>
 
@@ -350,7 +353,7 @@ export default function AgreementDocumentModal({
                             </div>
                             <ul style={{ margin: 0, paddingLeft: '1.2rem' }}>
                                 <li>Los precios de este acuerdo se aplicarán automáticamente a cada orden generada dentro del Portal B2B FruFresco.</li>
-                                <li>Los pedidos realizados antes de las 5:00 PM aplican para entrega garantizada al día siguiente.</li>
+                                <li>Los pedidos realizados antes del horario de corte vigente publicado en el portal aplican para entrega programada al día hábil siguiente.</li>
                                 <li>La calidad y el gramaje de los insumos son validados mediante checklist de calidad digital en bodega antes del despacho.</li>
                             </ul>
                         </div>
@@ -359,7 +362,7 @@ export default function AgreementDocumentModal({
                         <div style={{ marginTop: '3rem', paddingTop: '2rem', borderTop: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', gap: '2rem', flexWrap: 'wrap' }}>
                             <div style={{ flex: 1, minWidth: '200px', textAlign: 'center' }}>
                                 <div style={{ height: '40px', borderBottom: '1px dashed #94A3B8', marginBottom: '8px' }}></div>
-                                <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#0F172A' }}>FruFresco B2B S.A.S</div>
+                                <div style={{ fontSize: '0.82rem', fontWeight: '800', color: '#0F172A' }}>{FRUFRESCO_LEGAL_NAME}</div>
                                 <div style={{ fontSize: '0.72rem', color: '#64748B' }}>Dirección de Operaciones & Cuentas Institucionales</div>
                             </div>
 

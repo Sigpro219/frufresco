@@ -174,7 +174,7 @@ export default function B2BAuxModals({
                             <div style={{ backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '12px', padding: '1rem 1.25rem', marginBottom: '1.5rem', display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
                                 <Zap size={22} style={{ color: '#059669', flexShrink: 0, marginTop: '2px' }} />
                                 <div style={{ fontSize: '0.85rem', color: '#065F46', lineHeight: '1.5', fontWeight: '600' }}>
-                                    <strong style={{ color: '#047857' }}>¡Ahorra hasta un 80% de tiempo diario!</strong> Tu portal recuerda tus productos y volúmenes habituales. No necesitas volver a buscar todo el catálogo desde cero para tus entregas de la semana.
+                                    <strong style={{ color: '#047857' }}>Agiliza tus pedidos recurrentes:</strong> Tu portal recuerda tus productos y volúmenes habituales. No necesitas volver a buscar todo el catálogo desde cero para tus entregas de la semana.
                                 </div>
                             </div>
 
@@ -189,8 +189,7 @@ export default function B2BAuxModals({
                                     title: 'Selecciona un Pedido Anterior',
                                     body: (
                                         <>
-                                            En la barra superior <strong>&quot;Repetir Pedido&quot;</strong> verás tus últimos 5 despachos (ej:{' '}
-                                            <code style={{ backgroundColor: '#E2E8F0', padding: '1px 5px', borderRadius: '4px', color: '#1E293B' }}>#639 (24 jul)</code>). Haz clic en cualquiera de ellos y el sistema cargará instantáneamente tu lista completa de insumos con los precios vigentes de tu convenio.
+                                            En la barra superior <strong>&quot;Repetir Pedido&quot;</strong> verás hasta tus últimos 20 despachos filtrables por día de la semana. Haz clic en cualquiera de ellos y el sistema cargará instantáneamente tu lista completa de productos con los precios vigentes de tu convenio.
                                         </>
                                     ),
                                 },
@@ -213,7 +212,7 @@ export default function B2BAuxModals({
                                     num: 3,
                                     icon: <Calendar size={16} style={{ color: 'var(--primary)' }} />,
                                     title: 'Elige la Fecha de Entrega Futura',
-                                    body: '¡Puedes programar pedidos para días posteriores! Selecciona el día de entrega exacto (de lunes a viernes). Esto asegura la reserva de tu inventario fresco en bodega con suficiente anticipación.',
+                                    body: '¡Puedes programar pedidos para días posteriores! Selecciona el día de entrega exacto (según los días habilitados en tu calendario de despacho). Esto asegura la reserva de tu inventario fresco en bodega con suficiente anticipación.',
                                 },
                                 {
                                     num: 4,

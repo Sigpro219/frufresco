@@ -1,3 +1,5 @@
+import { FRUFRESCO_PORTAL_HOST } from '@/lib/constants';
+
 export type B2BInviteMode = 'new_access' | 'linked_existing' | 'password_reset';
 
 export interface B2BInvitePayload {
@@ -11,7 +13,7 @@ export interface B2BInvitePayload {
     phone?: string | null;
 }
 
-export const DEFAULT_B2B_PORTAL_URL = 'https://frufresco.co';
+export const DEFAULT_B2B_PORTAL_URL = `https://${FRUFRESCO_PORTAL_HOST}`;
 
 /**
  * Resolves a clean public origin URL for the B2B Portal QR code.

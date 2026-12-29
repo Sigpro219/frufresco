@@ -188,23 +188,44 @@
 .b2b-invoices-desktop-table {
     display: block;
 }
+.b2b-dashboard-main {
+    overflow: visible;
+}
+.b2b-invoices-sticky-toolbar {
+    background-color: #F8FAFC;
+    border-radius: 12px;
+    margin-bottom: 0.85rem;
+}
+@media (max-width: 767px) {
+    .b2b-dashboard-main {
+        overflow-x: clip;
+    }
+}
 @media (min-width: 768px) {
     .b2b-invoices-sticky-toolbar {
         position: sticky;
         top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px));
         z-index: 45;
         background-color: #FFFFFF;
+        margin-bottom: 0;
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+        border-bottom-color: transparent !important;
     }
     .b2b-invoices-table-wrap {
-        overflow-x: clip;
+        overflow: visible;
+        width: 100%;
     }
     .b2b-invoices-sticky-th {
         position: sticky;
-        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-invoices-toolbar-height, 64px));
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-invoices-toolbar-height, 60px));
         z-index: 40;
-        background-color: #FFFFFF;
-        border-bottom: 1px solid #E2E8F0;
-        box-shadow: 0 -2px 0 #FFFFFF;
+        background-color: #F1F5F9;
+        color: #0F172A;
+        font-weight: 800;
+        font-size: 0.72rem;
+        border-bottom: 2px solid #CBD5E1;
+        box-shadow: 0 -1px 0 #F1F5F9;
     }
 }
 @media (max-width: 767px) {
@@ -243,6 +264,79 @@
 .b2b-cart-remove-btn:focus-visible {
     color: #DC2626;
     background-color: #FEF2F2;
+}
+/* Escenario 688: Mi Consumo Editorial */
+.b2b-consumption-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+}
+.b2b-consumption-split {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    gap: 1.25rem;
+    align-items: stretch;
+}
+.b2b-consumption-table-desktop {
+    display: block;
+}
+.b2b-consumption-table-card {
+    overflow: visible;
+}
+.b2b-consumption-sticky-toolbar {
+    background-color: #FFFFFF;
+    border-top-left-radius: 15px;
+    border-top-right-radius: 15px;
+    border-bottom: 1px solid #E2E8F0;
+}
+@media (min-width: 768px) {
+    .b2b-consumption-sticky-toolbar {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px));
+        z-index: 45;
+        background-color: #FFFFFF;
+        border-bottom-color: transparent !important;
+        box-shadow: 0 -2px 0 #FFFFFF;
+    }
+    .b2b-consumption-table-desktop {
+        overflow: visible;
+        width: 100%;
+    }
+    .b2b-consumption-sticky-th {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-consumption-toolbar-height, 60px));
+        z-index: 40;
+        background-color: #F1F5F9;
+        color: #0F172A;
+        font-weight: 800;
+        font-size: 0.7rem;
+        border-bottom: 2px solid #CBD5E1;
+        box-shadow: 0 -1px 0 #F1F5F9;
+    }
+}
+.b2b-consumption-mobile-cards {
+    display: none;
+}
+@media (max-width: 1024px) {
+    .b2b-consumption-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .b2b-consumption-split {
+        grid-template-columns: 1fr;
+    }
+}
+@media (max-width: 767px) {
+    .b2b-consumption-kpi-grid {
+        grid-template-columns: 1fr;
+    }
+    .b2b-consumption-table-desktop {
+        display: none;
+    }
+    .b2b-consumption-mobile-cards {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
 }
 @media print {
     body * {

@@ -1,17 +1,120 @@
 import { NextResponse } from 'next/server';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
-import { computeLineWeightKg } from '@/lib/orders/unitConversionEngine';
+import { computeLineWeightKg, normalizeCanonicalUnit } from '@/lib/orders/unitConversionEngine';
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
+import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
+import {
+    classifyB2BDocumentKind,
+    computeOrderCreditNotesAndNet,
+} from '@/lib/b2b/b2bInvoiceStatus';
+import {
+    DEFAULT_B2B_CONSUMPTION_KPIS,
+    type B2BConsumptionBranchSummary,
+    type B2BConsumptionCategorySummary,
+    type B2BConsumptionDocScope,
+    type B2BConsumptionTimeRange,
+} from '@/lib/b2b/b2bDashboardTypes';
+import {
+    aggregateConsumptionHistory,
+    computeAvgDaysBetweenDates,
+    computeParetoAbcProducts,
+    resolveCategoryDisplayName,
+    resolveConsumptionGranularity,
+    type DailyConsumptionBucket,
+    type RawParetoProductInput,
+} from '@/lib/b2b/b2bConsumptionAnalytics';
 
 export const dynamic = 'force-dynamic';
+
+const PAGE_SIZE = 1000;
+const CHUNK_SIZE = 50;
+const DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseTimeRange(raw: string | null): B2BConsumptionTimeRange {
+    if (raw === '30days' || raw === '3months' || raw === '1year' || raw === 'all') {
+        return raw;
+    }
+    return 'all';
+}
+
+function parseDocScope(raw: string | null): B2BConsumptionDocScope {
+    return raw === 'invoiced' ? 'invoiced' : 'effective';
+}
+
+async function fetchAllPaginated<T = any>(
+    buildPageQuery: (from: number, to: number) => any
+): Promise<{ data: T[]; error: any }> {
+    const all: T[] = [];
+    let from = 0;
+    while (true) {
+        const to = from + PAGE_SIZE - 1;
+        const { data, error } = await buildPageQuery(from, to);
+        if (error) return { data: all, error };
+        const rows = (data || []) as T[];
+        all.push(...rows);
+        if (rows.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+    }
+    return { data: all, error: null };
+}
+
+async function fetchPaginatedInChunks<T = any>(
+    supabaseAdmin: SupabaseClient,
+    table: string,
+    selectCols: string,
+    inCol: string,
+    ids: string[],
+    chunkSize: number = CHUNK_SIZE
+): Promise<{ data: T[]; error: any }> {
+    if (ids.length === 0) return { data: [], error: null };
+    const chunks: string[][] = [];
+    for (let i = 0; i < ids.length; i += chunkSize) {
+        chunks.push(ids.slice(i, i + chunkSize));
+    }
+
+    const results = await Promise.all(
+        chunks.map((chunk) =>
+            fetchAllPaginated<T>((from, to) =>
+                supabaseAdmin
+                    .from(table)
+                    .select(selectCols)
+                    .in(inCol, chunk)
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            )
+        )
+    );
+
+    const firstError = results.find((r) => r.error)?.error || null;
+    return {
+        data: results.flatMap((r) => r.data),
+        error: firstError,
+    };
+}
+
+function emptyResponse(isMultiBranchScope: boolean) {
+    return NextResponse.json({
+        history: [],
+        granularity: 'day' as const,
+        dateRange: { from: null, to: null },
+        paretoProducts: [],
+        byCategory: [],
+        byBranch: [],
+        isMultiBranchScope,
+        kpis: DEFAULT_B2B_CONSUMPTION_KPIS,
+    });
+}
 
 export async function GET(request: Request) {
     try {
         const { searchParams } = new URL(request.url);
         const clientId = searchParams.get('clientId');
         const branchId = searchParams.get('branchId');
-        const timeRange = searchParams.get('timeRange') || 'all';
+        const timeRange = parseTimeRange(searchParams.get('timeRange'));
+        const docScope = parseDocScope(searchParams.get('docScope'));
         const includeBranches = searchParams.get('includeBranches') !== 'false';
+        const includeItems = searchParams.get('includeItems') === 'true';
 
         const access = await verifyB2BClientAccess(request, clientId, { branchId });
         if (!access.ok) {
@@ -20,334 +123,463 @@ export async function GET(request: Request) {
 
         const supabaseAdmin = access.supabaseAdmin;
         const targetClientId = access.effectiveProfileId;
-
-        const { data: clientProfile } = await supabaseAdmin
-            .from('profiles')
-            .select('id, parent_id, is_corporate_parent, company_name, razon_social, nit, logistics_data')
-            .eq('id', targetClientId)
-            .single();
-
         const clientIds = includeBranches ? access.targetProfileIds : [targetClientId];
+        const isMultiBranchScope = access.targetProfileIds.length > 1;
 
-        // 1. Fetch Agreements to get agreement prices (incluyendo herencia de matriz parent_id para precios)
-        const agreementClientIds = [...clientIds];
-        if (clientProfile?.parent_id && !agreementClientIds.includes(clientProfile.parent_id)) {
-            agreementClientIds.push(clientProfile.parent_id);
+        const todayBogota = getBogotaDateString();
+        const daysLimit =
+            timeRange === '30days' ? 30 : timeRange === '3months' ? 90 : timeRange === '1year' ? 365 : 99999;
+        const cutoffDateStr = timeRange === 'all' ? '' : addBogotaDays(todayBogota, -daysLimit);
+
+        const ordersSelect = `
+            id,
+            sequence_id,
+            profile_id,
+            created_at,
+            delivery_date,
+            status,
+            type,
+            origin_source,
+            total,
+            subtotal,
+            invoice_id,
+            admin_notes,
+            logistics_data,
+            profile:profiles(id, company_name, razon_social, role, document_type, pricing_model_id, parent_id, is_corporate_parent, logistics_data)
+        `;
+
+        const dateOrFilter =
+            timeRange === 'all'
+                ? `delivery_date.is.null,delivery_date.lte.${todayBogota}`
+                : `delivery_date.is.null,and(delivery_date.gte.${cutoffDateStr},delivery_date.lte.${todayBogota})`;
+
+        const [ordersRes, genPricesRes] = await Promise.all([
+            fetchAllPaginated<any>((from, to) =>
+                supabaseAdmin
+                    .from('orders')
+                    .select(ordersSelect)
+                    .in('profile_id', clientIds)
+                    .neq('status', 'draft')
+                    .neq('status', 'cancelled')
+                    .or(dateOrFilter)
+                    .order('delivery_date', { ascending: true })
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            ),
+            fetchAllPaginated<{ product_id: string; price: number }>((from, to) =>
+                supabaseAdmin
+                    .from('pricing_model_prices')
+                    .select('product_id, price')
+                    .eq('model_id', GENERAL_INSTITUCIONAL_ID)
+                    .order('product_id', { ascending: true })
+                    .range(from, to)
+            ),
+        ]);
+
+        if (ordersRes.error) {
+            console.error('Error fetching B2B orders for consumption:', ordersRes.error);
+            return NextResponse.json({ error: ordersRes.error.message }, { status: 500 });
+        }
+        if (genPricesRes.error) {
+            console.error('Error fetching reference pricing_model_prices for consumption:', genPricesRes.error);
+            return NextResponse.json({ error: genPricesRes.error.message }, { status: 500 });
         }
 
-        const { data: quoteAgreements } = await supabaseAdmin
-            .from('quotes')
-            .select(`
-                id,
-                quote_items(
-                    product_id,
-                    unit_price
-                )
-            `)
-            .in('client_id', agreementClientIds)
-            .eq('status', 'agreement');
+        const candidateOrders = (ordersRes.data || []).filter((o: any) => {
+            const rawDel = o.delivery_date ? String(o.delivery_date).trim() : '';
+            const effectiveDate = DATE_ONLY_RE.test(rawDel)
+                ? rawDel
+                : getBogotaDateString(o.created_at);
+            if (!effectiveDate) return false;
+            if (effectiveDate > todayBogota) return false;
+            if (cutoffDateStr && effectiveDate < cutoffDateStr) return false;
+            o.__effectiveDate = effectiveDate;
+            return true;
+        });
 
-        const agreementMap: Record<string, number> = {};
-
-        if (quoteAgreements && quoteAgreements.length > 0) {
-            quoteAgreements.forEach((q: any) => {
-                q.quote_items?.forEach((qi: any) => {
-                    if (qi.product_id && qi.unit_price) {
-                        agreementMap[qi.product_id] = Number(qi.unit_price);
-                    }
-                });
-            });
+        if (candidateOrders.length === 0) {
+            return emptyResponse(isMultiBranchScope);
         }
 
-        if (Object.keys(agreementMap).length === 0) {
-            let masterQuoteId = (clientProfile as any)?.logistics_data?.active_master_agreement_id;
-            if (!masterQuoteId) {
-                const { data: modelRow } = await supabaseAdmin
-                    .from('special_agreement_model_clients')
-                    .select('model_id')
-                    .in('client_id', clientIds)
-                    .limit(1)
-                    .maybeSingle();
-                if (modelRow?.model_id) {
-                    const { data: sam } = await supabaseAdmin
-                        .from('special_agreement_models')
-                        .select('master_quote_id')
-                        .eq('id', modelRow.model_id)
-                        .maybeSingle();
-                    masterQuoteId = sam?.master_quote_id;
-                }
-            }
-
-            if (masterQuoteId) {
-                const { data: masterQuote } = await supabaseAdmin
-                    .from('quotes')
-                    .select('id, quote_items(product_id, unit_price)')
-                    .eq('id', masterQuoteId)
-                    .eq('status', 'agreement')
-                    .maybeSingle();
-
-                if (masterQuote?.quote_items) {
-                    masterQuote.quote_items.forEach((qi: any) => {
-                        if (qi.product_id && qi.unit_price) {
-                            agreementMap[qi.product_id] = Number(qi.unit_price);
-                        }
-                    });
-                }
-            }
-        }
-
-        // Fetch standard catalog prices from General Institucional model for comparison
-        const { data: genPrices } = await supabaseAdmin
-            .from('pricing_model_prices')
-            .select('product_id, price')
-            .eq('model_id', 'd90a91e5-827c-473d-9d4f-3e28c7c91e15');
         const genPriceMap: Record<string, number> = {};
-        (genPrices || []).forEach(gp => {
+        (genPricesRes.data || []).forEach((gp) => {
             if (gp.price && Number(gp.price) > 0) {
                 genPriceMap[gp.product_id] = Number(gp.price);
             }
         });
 
-        // 2. Fetch all valid orders for client (or matrix group)
-        const { data: ordersData, error: ordersError } = await supabaseAdmin
-            .from('orders')
-            .select('id, created_at, delivery_date, total, subtotal, status, profile_id')
-            .in('profile_id', clientIds)
-            .neq('status', 'draft')
-            .neq('status', 'cancelled')
-            .order('delivery_date', { ascending: true });
+        const orderIds = candidateOrders.map((o: any) => o.id).filter(Boolean) as string[];
+        const linkedInvoiceIds = Array.from(
+            new Set(candidateOrders.map((o: any) => o.invoice_id).filter(Boolean))
+        ) as string[];
 
-        if (ordersError) {
-            console.error('Error fetching B2B orders for consumption:', ordersError);
-            return NextResponse.json({ error: ordersError.message }, { status: 500 });
+        const [itemsRes, invoicesByOrderRes, invoicesByIdRes, returnsRes] = await Promise.all([
+            fetchPaginatedInChunks<any>(
+                supabaseAdmin,
+                'order_items',
+                'id, product_id, order_id, quantity, unit, unit_price, nickname, products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url, category)',
+                'order_id',
+                orderIds
+            ),
+            fetchPaginatedInChunks<any>(
+                supabaseAdmin,
+                'billing_invoices',
+                'id, order_id, invoice_number, is_credit_note, total_final',
+                'order_id',
+                orderIds
+            ),
+            fetchPaginatedInChunks<any>(
+                supabaseAdmin,
+                'billing_invoices',
+                'id, order_id, invoice_number, is_credit_note, total_final',
+                'id',
+                linkedInvoiceIds
+            ),
+            fetchPaginatedInChunks<any>(
+                supabaseAdmin,
+                'billing_returns',
+                'id, order_id, status, credit_note_number, calculated_amount',
+                'order_id',
+                orderIds
+            ),
+        ]);
+
+        if (itemsRes.error) {
+            console.error('Error fetching B2B order items for consumption:', itemsRes.error);
+            return NextResponse.json({ error: itemsRes.error.message }, { status: 500 });
+        }
+        if (invoicesByOrderRes.error) {
+            console.error('Error fetching billing_invoices by order_id for consumption:', invoicesByOrderRes.error);
+            return NextResponse.json({ error: invoicesByOrderRes.error.message }, { status: 500 });
+        }
+        if (invoicesByIdRes.error) {
+            console.error('Error fetching billing_invoices by id for consumption:', invoicesByIdRes.error);
+            return NextResponse.json({ error: invoicesByIdRes.error.message }, { status: 500 });
+        }
+        if (returnsRes.error) {
+            console.error('Error fetching billing_returns for consumption:', returnsRes.error);
+            return NextResponse.json({ error: returnsRes.error.message }, { status: 500 });
         }
 
-        if (!ordersData || ordersData.length === 0) {
-            return NextResponse.json({
-                items: [],
-                history: [],
-                topProducts: [],
-                paretoProducts: [],
-                kpis: { totalCop: 0, totalKg: 0, totalOrders: 0, totalSkus: 0, classACount: 0, classBCount: 0, classCCount: 0, totalSavingsCop: 0, avgPrice: 0, avgTicket: 0 },
-                clientInfo: clientProfile
-            });
+        const itemsByOrder = new Map<string, any[]>();
+        for (const it of itemsRes.data || []) {
+            const list = itemsByOrder.get(it.order_id) || [];
+            list.push(it);
+            itemsByOrder.set(it.order_id, list);
         }
 
-        const orderIds = ordersData.map(o => o.id);
-
-        const { data: itemsData, error: itemsError } = await supabaseAdmin
-            .from('order_items')
-            .select('id, product_id, order_id, quantity, unit, unit_price, nickname, products(id, accounting_id, name, name_en, unit_of_measure, weight_kg, image_url, category)')
-            .in('order_id', orderIds);
-
-        if (itemsError) {
-            console.error('Error fetching B2B order items for consumption:', itemsError);
-            return NextResponse.json({ error: itemsError.message }, { status: 500 });
+        const invoicesByOrder = new Map<string, any[]>();
+        for (const bi of invoicesByOrderRes.data || []) {
+            if (!bi.order_id) continue;
+            const list = invoicesByOrder.get(bi.order_id) || [];
+            list.push(bi);
+            invoicesByOrder.set(bi.order_id, list);
         }
 
-        // Filter based on timeRange (America/Bogota)
-        const todayBogota = getBogotaDateString();
-        const daysLimit = timeRange === '30days' ? 30 : timeRange === '3months' ? 90 : timeRange === '1year' ? 365 : 99999;
-        const cutoffDateStr = timeRange === 'all' ? '' : addBogotaDays(todayBogota, -daysLimit);
+        const invoicesById = new Map<string, any>();
+        for (const bi of invoicesByIdRes.data || []) {
+            if (bi.id) invoicesById.set(bi.id, bi);
+        }
 
-        const filteredOrders = ordersData.filter(o => {
-            if (timeRange === 'all') return true;
-            const dateStr = getBogotaDateString(o.delivery_date || o.created_at);
-            return dateStr >= cutoffDateStr;
-        });
+        const returnsByOrder = new Map<string, any[]>();
+        for (const ret of returnsRes.data || []) {
+            if (!ret.order_id) continue;
+            const list = returnsByOrder.get(ret.order_id) || [];
+            list.push(ret);
+            returnsByOrder.set(ret.order_id, list);
+        }
 
-        const filteredOrderIds = new Set(filteredOrders.map(o => o.id));
-        const filteredItems = (itemsData || []).filter(item => filteredOrderIds.has(item.order_id));
-
-        let totalCop = 0;
+        let grossCop = 0;
+        let creditNotesCop = 0;
+        let netCop = 0;
         let totalKg = 0;
-        let totalSavingsCop = 0;
+        let netSavingsRaw = 0;
+        let invoicedOrdersCount = 0;
+        let invoicedCop = 0;
+        let totalLinesCount = 0;
+        let pricedAgreementLinesCount = 0;
 
-        filteredOrders.forEach(o => {
-            const orderItems = filteredItems.filter(it => it.order_id === o.id);
+        const effectiveOrders: any[] = [];
+        const includedItems: any[] = [];
+        const dailyBucketMap = new Map<string, DailyConsumptionBucket>();
+        const branchMap = new Map<string, { profileId: string; branchName: string; totalCop: number; totalKg: number; ordersCount: number }>();
+        const categoryMap = new Map<string, { categoryCode: string; category: string; totalCop: number; totalKg: number; productIds: Set<string> }>();
+        const productMap = new Map<string, RawParetoProductInput & { orderIds: Set<string> }>();
+
+        for (const ord of candidateOrders) {
+            const profObj = Array.isArray(ord.profile) ? ord.profile[0] : ord.profile;
+            const orderInvoices = invoicesByOrder.get(ord.id) || [];
+            const linkedInvoice = ord.invoice_id ? invoicesById.get(ord.invoice_id) || null : null;
+
+            const primaryOrderFv = orderInvoices.find(
+                (bi) => bi.is_credit_note !== true && bi.invoice_number && String(bi.invoice_number).trim().length > 0
+            );
+            const fallbackLinkedFv =
+                linkedInvoice && linkedInvoice.is_credit_note !== true && linkedInvoice.invoice_number
+                    ? linkedInvoice
+                    : null;
+
+            const invoiceNumberRaw =
+                primaryOrderFv?.invoice_number || fallbackLinkedFv?.invoice_number || null;
+            const invoiceNumber = invoiceNumberRaw ? String(invoiceNumberRaw).trim() : null;
+
+            const { documentKind, isUnpricedOffAgreement } = classifyB2BDocumentKind(
+                {
+                    ...ord,
+                    profile: profObj,
+                },
+                invoiceNumber
+            );
+
+            if (documentKind === 'gift' || documentKind === 'replacement') {
+                continue;
+            }
+
+            const hasValidInvoice = Boolean(invoiceNumber && invoiceNumber.length > 0);
+            if (docScope === 'invoiced' && !hasValidInvoice) {
+                continue;
+            }
+
+            effectiveOrders.push(ord);
+
+            const orderItems = itemsByOrder.get(ord.id) || [];
             let itemsSum = 0;
-            orderItems.forEach(it => {
+            let orderKg = 0;
+
+            for (const it of orderItems) {
+                if (includeItems) includedItems.push(it);
                 const qty = Number(it.quantity || 0);
+                const unitPrice = Number(it.unit_price || 0);
                 const p = Array.isArray(it.products) ? it.products[0] : it.products;
                 const pId = it.product_id || p?.id;
-                const unitPrice = Number(it.unit_price || 0);
+
                 const lineKg = computeLineWeightKg({
                     quantity: qty,
                     billingUnit: it.unit || p?.unit_of_measure || 'Kg',
                     productUnitOfMeasure: p?.unit_of_measure || 'Kg',
                     productWeightKg: p?.weight_kg ?? null,
                 });
-                itemsSum += qty * unitPrice;
+
+                const lineRevenue = qty * unitPrice;
+                itemsSum += lineRevenue;
+                orderKg += lineKg;
                 totalKg += lineKg;
 
-                if (pId && genPriceMap[pId]) {
-                    const standardPrice = genPriceMap[pId];
-                    if (standardPrice > unitPrice) {
-                        totalSavingsCop += qty * (standardPrice - unitPrice);
+                totalLinesCount++;
+                if (unitPrice > 0 && !isUnpricedOffAgreement) {
+                    pricedAgreementLinesCount++;
+                }
+
+                if (pId && unitPrice > 0 && genPriceMap[pId] > 0) {
+                    const itemNormUnit = normalizeCanonicalUnit(it.unit || p?.unit_of_measure || 'Kg');
+                    const prodNormUnit = normalizeCanonicalUnit(p?.unit_of_measure || 'Kg');
+                    if (itemNormUnit === prodNormUnit) {
+                        netSavingsRaw += qty * (genPriceMap[pId] - unitPrice);
                     }
                 }
-            });
-            totalCop += (o.total ? Number(o.total) : itemsSum);
-        });
 
-        const avgPrice = totalKg > 0 ? (totalCop / totalKg) : 0;
-        const avgTicket = filteredOrders.length > 0 ? (totalCop / filteredOrders.length) : 0;
+                if (pId) {
+                    const rawCatCode = String(p?.category || 'General').trim() || 'General';
+                    const catDisplay = resolveCategoryDisplayName(rawCatCode);
+                    const catEntry = categoryMap.get(catDisplay) || {
+                        categoryCode: rawCatCode,
+                        category: catDisplay,
+                        totalCop: 0,
+                        totalKg: 0,
+                        productIds: new Set<string>(),
+                    };
+                    catEntry.totalCop += lineRevenue;
+                    catEntry.totalKg += lineKg;
+                    catEntry.productIds.add(pId);
+                    categoryMap.set(catDisplay, catEntry);
 
-        // Group history timeline for Chart
-        const historyMap: Record<string, { date: string, rawDate: string, cop: number, kg: number }> = {};
-
-        filteredOrders.forEach(o => {
-            const dateStr = getBogotaDateString(o.delivery_date || o.created_at);
-            if (!dateStr) return;
-
-            const parts = dateStr.split('-');
-            let formattedDate = dateStr;
-            if (parts.length === 3) {
-                const day = parts[2];
-                const monthNum = parseInt(parts[1], 10) - 1;
-                const monthsShort = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
-                formattedDate = `${day} ${monthsShort[monthNum] || ''}`;
+                    let prodEntry = productMap.get(pId);
+                    if (!prodEntry) {
+                        prodEntry = {
+                            id: pId,
+                            accounting_id: p?.accounting_id ?? null,
+                            name: p?.name || it.nickname || 'Producto',
+                            image: p?.image_url || '',
+                            unit: p?.unit_of_measure || 'Kg',
+                            categoryCode: rawCatCode,
+                            totalQuantity: 0,
+                            totalKg: 0,
+                            totalRevenue: 0,
+                            ordersCount: 0,
+                            orderIds: new Set<string>(),
+                            product: p
+                                ? {
+                                      id: p.id,
+                                      accounting_id: p.accounting_id ?? null,
+                                      name: p.name,
+                                      name_en: p.name_en ?? null,
+                                      unit_of_measure: p.unit_of_measure || 'Kg',
+                                      image_url: p.image_url ?? null,
+                                      category: p.category ?? null,
+                                  }
+                                : {
+                                      id: pId,
+                                      accounting_id: null,
+                                      name: it.nickname || 'Producto',
+                                      unit_of_measure: it.unit || 'Kg',
+                                  },
+                        };
+                        productMap.set(pId, prodEntry);
+                    }
+                    prodEntry.totalQuantity += qty;
+                    prodEntry.totalKg += lineKg;
+                    prodEntry.totalRevenue += lineRevenue;
+                    prodEntry.orderIds.add(ord.id);
+                }
             }
 
-            if (!historyMap[dateStr]) {
-                historyMap[dateStr] = { date: formattedDate, rawDate: dateStr, cop: 0, kg: 0 };
+            const orderTotal = ord.total !== null && ord.total !== undefined ? Number(ord.total) : itemsSum;
+            const billingCreditNotes = orderInvoices.filter((bi) => bi.is_credit_note === true);
+            const orderReturns = returnsByOrder.get(ord.id) || [];
+            const { creditNoteTotal, netTotal } = computeOrderCreditNotesAndNet(
+                orderTotal,
+                billingCreditNotes,
+                orderReturns
+            );
+
+            grossCop += Math.max(0, orderTotal);
+            creditNotesCop += creditNoteTotal;
+            netCop += netTotal;
+
+            if (hasValidInvoice) {
+                invoicedOrdersCount++;
+                invoicedCop += netTotal;
             }
 
-            const orderItems = filteredItems.filter(it => it.order_id === o.id);
-            let itemsSum = 0;
-            orderItems.forEach(it => {
-                const qty = Number(it.quantity || 0);
-                const uPrice = Number(it.unit_price || 0);
-                const p = Array.isArray(it.products) ? it.products[0] : it.products;
-                const lineKg = computeLineWeightKg({
-                    quantity: qty,
-                    billingUnit: it.unit || p?.unit_of_measure || 'Kg',
-                    productUnitOfMeasure: p?.unit_of_measure || 'Kg',
-                    productWeightKg: p?.weight_kg ?? null,
-                });
-                itemsSum += qty * uPrice;
-                historyMap[dateStr].kg += lineKg;
-            });
+            const dateStr = ord.__effectiveDate as string;
+            const isBulkImport = ord.origin_source === 'file_upload' && orderItems.length >= 40;
+            const existingDay = dailyBucketMap.get(dateStr) || {
+                rawDate: dateStr,
+                cop: 0,
+                kg: 0,
+                ordersCount: 0,
+                hasBulkImport: false,
+            };
+            existingDay.cop += netTotal;
+            existingDay.kg += orderKg;
+            existingDay.ordersCount += 1;
+            existingDay.hasBulkImport = existingDay.hasBulkImport || isBulkImport;
+            dailyBucketMap.set(dateStr, existingDay);
 
-            const orderTotal = o.total ? Number(o.total) : itemsSum;
-            historyMap[dateStr].cop += orderTotal;
-        });
+            const branchIdKey = ord.profile_id || targetClientId;
+            const branchName = profObj?.company_name || profObj?.razon_social || 'Sede';
+            const branchEntry = branchMap.get(branchIdKey) || {
+                profileId: branchIdKey,
+                branchName,
+                totalCop: 0,
+                totalKg: 0,
+                ordersCount: 0,
+            };
+            branchEntry.totalCop += netTotal;
+            branchEntry.totalKg += orderKg;
+            branchEntry.ordersCount += 1;
+            branchMap.set(branchIdKey, branchEntry);
+        }
 
-        const history = Object.values(historyMap).sort((a, b) => a.rawDate.localeCompare(b.rawDate));
+        if (effectiveOrders.length === 0) {
+            return emptyResponse(isMultiBranchScope);
+        }
 
-        // Group top products for frequent items list and Pareto calculation
-        const productMap: Record<string, {
-            id: string,
-            accounting_id: number | string | null,
-            name: string,
-            image: string,
-            unit: string,
-            category: string,
-            totalQuantity: number,
-            totalRevenue: number,
-            ordersCount: number,
-            orderIds: Set<string>,
-            product: any
-        }> = {};
+        const dailyBuckets = Array.from(dailyBucketMap.values()).sort((a, b) =>
+            a.rawDate.localeCompare(b.rawDate)
+        );
+        const granularity = resolveConsumptionGranularity(timeRange, dailyBuckets.length);
+        const history = aggregateConsumptionHistory(dailyBuckets, granularity);
 
-        filteredItems.forEach(it => {
-            const p = Array.isArray(it.products) ? it.products[0] : it.products;
-            const pId = it.product_id || p?.id;
-            if (!pId) return;
-
-            if (!productMap[pId]) {
-                productMap[pId] = {
-                    id: pId,
-                    accounting_id: p?.accounting_id ?? null,
-                    name: p?.name || it.nickname || 'Producto Insumo',
-                    image: p?.image_url || '',
-                    unit: p?.unit_of_measure || 'Kg',
-                    category: p?.category || 'General',
-                    totalQuantity: 0,
-                    totalRevenue: 0,
-                    ordersCount: 0,
-                    orderIds: new Set<string>(),
-                    product: p || { id: pId, accounting_id: p?.accounting_id ?? null, name: it.nickname || 'Producto Insumo', unit_of_measure: 'Kg' }
-                };
-            }
-
-            const qty = Number(it.quantity || 0);
-            const uPrice = Number(it.unit_price || 0);
-            productMap[pId].totalQuantity += qty;
-            productMap[pId].totalRevenue += qty * uPrice;
-            productMap[pId].orderIds.add(it.order_id);
-        });
-
-        // Sort descending by totalRevenue (or totalQuantity)
-        const sortedProducts = Object.values(productMap).map(p => ({
+        const rawParetoInputs: RawParetoProductInput[] = Array.from(productMap.values()).map((p) => ({
             id: p.id,
             accounting_id: p.accounting_id,
             name: p.name,
             image: p.image,
             unit: p.unit,
-            category: p.category,
+            categoryCode: p.categoryCode,
             totalQuantity: p.totalQuantity,
+            totalKg: p.totalKg,
             totalRevenue: p.totalRevenue,
-            avgUnitPrice: p.totalQuantity > 0 ? (p.totalRevenue / p.totalQuantity) : 0,
             ordersCount: p.orderIds.size,
-            product: p.product
-        })).sort((a, b) => b.totalRevenue - a.totalRevenue || b.totalQuantity - a.totalQuantity);
+            product: p.product,
+        }));
 
-        let runningRevenue = 0;
-        let runningQuantity = 0;
+        const totalItemsRevenue = rawParetoInputs.reduce((s, p) => s + p.totalRevenue, 0);
+        const paretoProducts = computeParetoAbcProducts(rawParetoInputs, totalItemsRevenue, totalKg);
 
-        const paretoProducts = sortedProducts.map(p => {
-            runningRevenue += p.totalRevenue;
-            runningQuantity += p.totalQuantity;
+        const byCategory: B2BConsumptionCategorySummary[] = Array.from(categoryMap.values())
+            .map((c) => ({
+                categoryCode: c.categoryCode,
+                category: c.category,
+                totalCop: Math.round(c.totalCop),
+                totalKg: Math.round(c.totalKg * 100) / 100,
+                sharePct: totalItemsRevenue > 0 ? (c.totalCop / totalItemsRevenue) * 100 : 0,
+                productsCount: c.productIds.size,
+            }))
+            .sort((a, b) => b.totalCop - a.totalCop);
 
-            const shareRevenuePct = totalCop > 0 ? (p.totalRevenue / totalCop) * 100 : 0;
-            const cumulativeRevenuePct = totalCop > 0 ? (runningRevenue / totalCop) * 100 : 0;
-            const shareQtyPct = totalKg > 0 ? (p.totalQuantity / totalKg) * 100 : 0;
-            const cumulativeQtyPct = totalKg > 0 ? (runningQuantity / totalKg) * 100 : 0;
+        const byBranch: B2BConsumptionBranchSummary[] = Array.from(branchMap.values())
+            .map((b) => ({
+                profileId: b.profileId,
+                branchName: b.branchName,
+                totalCop: Math.round(b.totalCop),
+                totalKg: Math.round(b.totalKg * 100) / 100,
+                ordersCount: b.ordersCount,
+                avgPricePerKg: b.totalKg > 0 ? Math.round(b.totalCop / b.totalKg) : 0,
+                sharePct: netCop > 0 ? (b.totalCop / netCop) * 100 : 0,
+            }))
+            .sort((a, b) => b.totalCop - a.totalCop);
 
-            // Pareto 80/20 ABC Classification:
-            // Clase A: Representa hasta el 80% del valor total (los más críticos)
-            // Clase B: Siguiente 15% (hasta el 95%)
-            // Clase C: Último 5% (cola larga)
-            let paretoClass: 'A' | 'B' | 'C' = 'C';
-            if (cumulativeRevenuePct <= 80 || shareRevenuePct >= 80) {
-                paretoClass = 'A';
-            } else if (cumulativeRevenuePct <= 95) {
-                paretoClass = 'B';
-            }
+        const classACount = paretoProducts.filter((p) => p.paretoClass === 'A').length;
+        const classBCount = paretoProducts.filter((p) => p.paretoClass === 'B').length;
+        const classCCount = paretoProducts.filter((p) => p.paretoClass === 'C').length;
 
-            return {
-                ...p,
-                shareRevenuePct,
-                cumulativeRevenuePct,
-                shareQtyPct,
-                cumulativeQtyPct,
-                paretoClass
-            };
-        });
+        const distinctDates = dailyBuckets.map((d) => d.rawDate);
+        const avgDaysBetweenOrders = computeAvgDaysBetweenDates(distinctDates);
+        const lastOrderDate = distinctDates.length > 0 ? distinctDates[distinctDates.length - 1] : null;
+        const firstOrderDate = distinctDates.length > 0 ? distinctDates[0] : null;
 
-        const classACount = paretoProducts.filter(p => p.paretoClass === 'A').length;
-        const classBCount = paretoProducts.filter(p => p.paretoClass === 'B').length;
-        const classCCount = paretoProducts.filter(p => p.paretoClass === 'C').length;
+        const totalOrders = effectiveOrders.length;
+        const roundedNetCop = Math.round(netCop);
+        const roundedTotalKg = Math.round(totalKg * 100) / 100;
+        const avgPrice = roundedTotalKg > 0 ? Math.round(roundedNetCop / roundedTotalKg) : 0;
+        const avgTicket = totalOrders > 0 ? Math.round(roundedNetCop / totalOrders) : 0;
+        const agreementCoveragePct =
+            totalLinesCount > 0 ? Math.round((pricedAgreementLinesCount / totalLinesCount) * 1000) / 10 : 100;
+        const totalSavingsCop = Math.max(0, Math.round(netSavingsRaw));
 
         return NextResponse.json({
-            items: filteredItems,
             history,
-            topProducts: sortedProducts,
+            granularity,
+            dateRange: {
+                from: cutoffDateStr || firstOrderDate,
+                to: lastOrderDate || todayBogota,
+            },
             paretoProducts,
+            byCategory,
+            byBranch,
+            isMultiBranchScope,
             kpis: {
-                totalCop,
-                totalKg,
-                totalOrders: filteredOrders.length,
+                totalCop: roundedNetCop,
+                grossCop: Math.round(grossCop),
+                creditNotesCop: Math.round(creditNotesCop),
+                totalKg: roundedTotalKg,
+                totalOrders,
+                invoicedOrdersCount,
+                invoicedCop: Math.round(invoicedCop),
                 totalSkus: paretoProducts.length,
                 classACount,
                 classBCount,
                 classCCount,
-                totalSavingsCop,
                 avgPrice,
-                avgTicket
+                avgTicket,
+                avgDaysBetweenOrders,
+                lastOrderDate,
+                agreementCoveragePct,
+                totalSavingsCop,
             },
-            clientInfo: clientProfile
+            ...(includeItems ? { items: includedItems } : {}),
         });
     } catch (err: any) {
         console.error('B2B Consumption API exception:', err);

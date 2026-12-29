@@ -4,6 +4,7 @@ import React from 'react';
 import Link from 'next/link';
 import { Rocket, Search, Eye, Tag, Calendar, Package } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
+import { B2B_SUPPORT_WHATSAPP_E164 } from '@/lib/constants';
 import { formatBogotaDate } from '@/lib/dateUtils';
 import { formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
 
@@ -16,6 +17,8 @@ interface B2BAgreementsTabProps {
     quickAddQuantities: Record<string, any>;
     setQuickAddQuantities: React.Dispatch<React.SetStateAction<Record<string, any>>>;
     handleQuickAdd: (product: any, qty: number) => void;
+    canOrder?: boolean;
+    isUnpricedNoAgreement?: boolean;
 }
 
 export default function B2BAgreementsTab({
@@ -27,7 +30,10 @@ export default function B2BAgreementsTab({
     quickAddQuantities,
     setQuickAddQuantities,
     handleQuickAdd,
+    canOrder = true,
+    isUnpricedNoAgreement = false,
 }: B2BAgreementsTabProps) {
+    const allowAddToCart = canOrder && !isUnpricedNoAgreement;
     return (
         <div
             className="b2b-responsive-card"
@@ -99,9 +105,8 @@ export default function B2BAgreementsTab({
                             if (!agreementSearchTerm) return true;
                             const search = agreementSearchTerm.toLowerCase();
                             const name = (it.product_name || p?.name || '').toLowerCase();
-                            const sku = (p?.sku || '').toLowerCase();
                             const accId = String(p?.accounting_id ?? '').toLowerCase();
-                            return name.includes(search) || sku.includes(search) || accId.includes(search.replace(/^#/, ''));
+                            return name.includes(search) || accId.includes(search.replace(/^#/, ''));
                         });
 
                         const validDateStr = agreement.valid_until
@@ -217,12 +222,10 @@ export default function B2BAgreementsTab({
                                                 <thead>
                                                     <tr style={{ backgroundColor: '#F8FAFC', color: '#475569', textAlign: 'left', fontWeight: '800', textTransform: 'uppercase', fontSize: '0.72rem', letterSpacing: '0.04em', borderBottom: '1px solid #E2E8F0' }}>
                                                         <th style={{ padding: '0.75rem 1rem' }}>#</th>
-                                                        <th style={{ padding: '0.75rem 1rem' }}>Insumo / Producto</th>
+                                                        <th style={{ padding: '0.75rem 1rem' }}>Producto</th>
                                                         <th style={{ padding: '0.75rem 1rem', textAlign: 'center' }}>Unidad</th>
-                                                        <th style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>Precio Lista Base</th>
                                                         <th style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>Precio Pactado Convenio</th>
-                                                        <th style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>Descuento / Beneficio</th>
-                                                        <th style={{ padding: '0.75rem 1rem', textAlign: 'center' }}>Acción de Re-Pedido</th>
+                                                        {allowAddToCart && <th style={{ padding: '0.75rem 1rem', textAlign: 'center' }}>Acción de Re-Pedido</th>}
                                                     </tr>
                                                 </thead>
                                                 <tbody>
@@ -230,93 +233,81 @@ export default function B2BAgreementsTab({
                                                         const p = Array.isArray(item.products) ? item.products[0] : item.products;
                                                         const name = item.product_name || p?.name || 'Producto';
                                                         const unit = p?.unit_of_measure || 'Kg';
-                                                        const basePrice = 0;
+                                                        const accId = p?.accounting_id ?? null;
                                                         const uPrice = Number(item.unit_price || 0);
-                                                        const savings = basePrice > uPrice ? basePrice - uPrice : 0;
-                                                        const savingsPct = basePrice > 0 && savings > 0 ? ((savings / basePrice) * 100).toFixed(1) : 0;
                                                         const itemKey = `agr_${agreement.id}_${item.id || idx}`;
                                                         const rawQty = quickAddQuantities[itemKey] !== undefined ? String(quickAddQuantities[itemKey]) : '1';
 
                                                         return (
                                                             <tr key={itemKey} style={{ borderBottom: '1px solid #F1F5F9', backgroundColor: idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC' }}>
-                                                                <td style={{ padding: '0.75rem 1rem', color: '#64748B', fontWeight: '700' }}>{idx + 1}</td>
+                                                                <td style={{ padding: '0.75rem 1rem', color: '#64748B', fontWeight: '700' }}>{accId !== null ? `#${accId}` : idx + 1}</td>
                                                                 <td style={{ padding: '0.75rem 1rem', color: '#0F172A', fontWeight: '800' }}>{name}</td>
                                                                 <td style={{ padding: '0.75rem 1rem', textAlign: 'center', color: '#475569', fontWeight: '600' }}>{unit}</td>
-                                                                <td style={{ padding: '0.75rem 1rem', textAlign: 'right', color: '#94A3B8', textDecoration: basePrice > uPrice ? 'line-through' : 'none', fontWeight: '600' }}>
-                                                                    {basePrice > 0 ? `$${formatB2BPrice(basePrice)}` : '-'}
-                                                                </td>
-                                                                <td style={{ padding: '0.75rem 1rem', textAlign: 'right', color: '#047857', fontWeight: '900', fontSize: '0.92rem' }}>
+                                                                <td style={{ padding: '0.75rem 1rem', textAlign: 'right', color: '#047857', fontWeight: '900', fontSize: '0.92rem', fontVariantNumeric: 'tabular-nums' }}>
                                                                     ${formatB2BPrice(uPrice)} <span style={{ fontSize: '0.72rem', color: '#64748B', fontWeight: '600' }}>/ {unit}</span>
                                                                 </td>
-                                                                <td style={{ padding: '0.75rem 1rem', textAlign: 'right' }}>
-                                                                    {savings > 0 ? (
-                                                                        <span style={{ backgroundColor: '#D1FAE5', color: '#065F46', fontWeight: '800', fontSize: '0.75rem', padding: '3px 8px', borderRadius: '6px', display: 'inline-block' }}>
-                                                                            -${formatB2BPrice(savings)} ({savingsPct}%)
-                                                                        </span>
-                                                                    ) : (
-                                                                        <span style={{ color: '#94A3B8', fontSize: '0.75rem' }}>Tarifa Especial</span>
-                                                                    )}
-                                                                </td>
-                                                                <td style={{ padding: '0.75rem 1rem', textAlign: 'center' }}>
-                                                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                                                                        <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #CBD5E1', borderRadius: '6px', backgroundColor: '#FFFFFF', overflow: 'hidden' }}>
+                                                                {allowAddToCart && (
+                                                                    <td style={{ padding: '0.75rem 1rem', textAlign: 'center' }}>
+                                                                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                            <div style={{ display: 'flex', alignItems: 'center', border: '1px solid #CBD5E1', borderRadius: '6px', backgroundColor: '#FFFFFF', overflow: 'hidden' }}>
+                                                                                <button
+                                                                                    onClick={() => {
+                                                                                        const num = parseFloat(rawQty.replace(',', '.')) || 1;
+                                                                                        const next = Math.max(0.5, Math.round((num - 1) * 10) / 10);
+                                                                                        setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(next).replace('.', ',') }));
+                                                                                    }}
+                                                                                    style={{ border: 'none', background: 'none', padding: '0.25rem 0.45rem', fontWeight: '900', cursor: 'pointer', color: '#64748B', fontSize: '0.8rem' }}
+                                                                                >
+                                                                                    -
+                                                                                </button>
+                                                                                <input
+                                                                                    type="text"
+                                                                                    inputMode="decimal"
+                                                                                    value={rawQty}
+                                                                                    onChange={(e) => {
+                                                                                        const val = e.target.value.replace(/[^0-9.,]/g, '').replace('.', ',');
+                                                                                        setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: val }));
+                                                                                    }}
+                                                                                    onBlur={() => {
+                                                                                        const num = parseFloat(rawQty.replace(',', '.')) || 1;
+                                                                                        setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(num).replace('.', ',') }));
+                                                                                    }}
+                                                                                    style={{ width: '42px', border: 'none', textAlign: 'center', fontSize: '0.8rem', fontWeight: '800', color: '#0F172A', outline: 'none', backgroundColor: 'transparent' }}
+                                                                                />
+                                                                                <button
+                                                                                    onClick={() => {
+                                                                                        const num = parseFloat(rawQty.replace(',', '.')) || 1;
+                                                                                        const next = Math.round((num + 1) * 10) / 10;
+                                                                                        setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(next).replace('.', ',') }));
+                                                                                    }}
+                                                                                    style={{ border: 'none', background: 'none', padding: '0.25rem 0.45rem', fontWeight: '900', cursor: 'pointer', color: '#64748B', fontSize: '0.8rem' }}
+                                                                                >
+                                                                                    +
+                                                                                </button>
+                                                                            </div>
+
                                                                             <button
                                                                                 onClick={() => {
-                                                                                    const num = parseFloat(rawQty.replace(',', '.')) || 1;
-                                                                                    const next = Math.max(0.5, Math.round((num - 1) * 10) / 10);
-                                                                                    setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(next).replace('.', ',') }));
+                                                                                    const numericQty = parseFloat(rawQty.replace(',', '.')) || 1;
+                                                                                    handleQuickAdd(p || { id: item.product_id, name, unit_of_measure: unit }, numericQty);
                                                                                 }}
-                                                                                style={{ border: 'none', background: 'none', padding: '0.25rem 0.45rem', fontWeight: '900', cursor: 'pointer', color: '#64748B', fontSize: '0.8rem' }}
+                                                                                style={{
+                                                                                    padding: '0.35rem 0.75rem',
+                                                                                    borderRadius: '6px',
+                                                                                    border: 'none',
+                                                                                    backgroundColor: '#047857',
+                                                                                    color: 'white',
+                                                                                    fontWeight: '800',
+                                                                                    fontSize: '0.78rem',
+                                                                                    cursor: 'pointer',
+                                                                                    boxShadow: '0 2px 4px rgba(4, 120, 87, 0.15)',
+                                                                                }}
                                                                             >
-                                                                                -
-                                                                            </button>
-                                                                            <input
-                                                                                type="text"
-                                                                                inputMode="decimal"
-                                                                                value={rawQty}
-                                                                                onChange={(e) => {
-                                                                                    const val = e.target.value.replace(/[^0-9.,]/g, '').replace('.', ',');
-                                                                                    setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: val }));
-                                                                                }}
-                                                                                onBlur={() => {
-                                                                                    const num = parseFloat(rawQty.replace(',', '.')) || 1;
-                                                                                    setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(num).replace('.', ',') }));
-                                                                                }}
-                                                                                style={{ width: '42px', border: 'none', textAlign: 'center', fontSize: '0.8rem', fontWeight: '800', color: '#0F172A', outline: 'none', backgroundColor: 'transparent' }}
-                                                                            />
-                                                                            <button
-                                                                                onClick={() => {
-                                                                                    const num = parseFloat(rawQty.replace(',', '.')) || 1;
-                                                                                    const next = Math.round((num + 1) * 10) / 10;
-                                                                                    setQuickAddQuantities((prev) => ({ ...prev, [itemKey]: String(next).replace('.', ',') }));
-                                                                                }}
-                                                                                style={{ border: 'none', background: 'none', padding: '0.25rem 0.45rem', fontWeight: '900', cursor: 'pointer', color: '#64748B', fontSize: '0.8rem' }}
-                                                                            >
-                                                                                +
+                                                                                + Pedir
                                                                             </button>
                                                                         </div>
-
-                                                                        <button
-                                                                            onClick={() => {
-                                                                                const numericQty = parseFloat(rawQty.replace(',', '.')) || 1;
-                                                                                handleQuickAdd(p || { id: item.product_id, name, unit_of_measure: unit }, numericQty);
-                                                                            }}
-                                                                            style={{
-                                                                                padding: '0.35rem 0.75rem',
-                                                                                borderRadius: '6px',
-                                                                                border: 'none',
-                                                                                backgroundColor: '#047857',
-                                                                                color: 'white',
-                                                                                fontWeight: '800',
-                                                                                fontSize: '0.78rem',
-                                                                                cursor: 'pointer',
-                                                                                boxShadow: '0 2px 4px rgba(4, 120, 87, 0.15)',
-                                                                            }}
-                                                                        >
-                                                                            + Pedir
-                                                                        </button>
-                                                                    </div>
-                                                                </td>
+                                                                    </td>
+                                                                )}
                                                             </tr>
                                                         );
                                                     })}
@@ -387,7 +378,7 @@ export default function B2BAgreementsTab({
                     </div>
 
                     <a
-                        href="https://wa.me/573001234567?text=Hola,%20quisiera%20solicitar%20un%20Acuerdo%20Comercial%20Institucional%20con%20FruFresco"
+                        href={`https://wa.me/${B2B_SUPPORT_WHATSAPP_E164}?text=Hola,%20quisiera%20solicitar%20un%20Acuerdo%20Comercial%20Institucional%20con%20FruFresco`}
                         target="_blank"
                         rel="noreferrer"
                         className="btn-premium"
