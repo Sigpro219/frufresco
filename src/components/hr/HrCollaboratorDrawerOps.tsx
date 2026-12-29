@@ -10,6 +10,7 @@ import {
     getDocumentExpiryStatus,
     type HrDocumentType,
 } from '@/lib/hr/hrCatalogs';
+import HrBiometricEnrollPanel from './HrBiometricEnrollPanel';
 
 interface Props {
     collaboratorId: string;
@@ -197,6 +198,14 @@ export default function HrCollaboratorDrawerOps({
     if (section === 'documentos') {
         return (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                <HrBiometricEnrollPanel
+                    collaboratorId={collaboratorId}
+                    collab={collab}
+                    documents={documents}
+                    canOperate={canOperate}
+                    onReload={onReload}
+                    onNotify={onNotify}
+                />
                 {canOperate && (
                     <form onSubmit={handleUploadDoc} style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', backgroundColor: '#F8FAFC', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
                         <div>

@@ -23,6 +23,7 @@ export async function GET(req: Request) {
         const { searchParams } = new URL(req.url);
         const periodId = searchParams.get('periodId');
         const batchId = searchParams.get('batchId');
+        const settlementBatchKey = searchParams.get('settlementBatchKey');
 
         let batchQuery = supabaseAdmin
             .from('hr_payroll_wo_batches')
@@ -31,10 +32,15 @@ export async function GET(req: Request) {
 
         if (batchId) {
             batchQuery = batchQuery.eq('id', batchId);
+        } else if (settlementBatchKey) {
+            batchQuery = batchQuery.eq('settlement_batch_key', settlementBatchKey);
         } else if (periodId) {
             batchQuery = batchQuery.eq('period_id', periodId);
         } else {
-            return NextResponse.json({ success: false, error: 'periodId o batchId requerido.' }, { status: 400 });
+            return NextResponse.json(
+                { success: false, error: 'periodId, batchId o settlementBatchKey requerido.' },
+                { status: 400 }
+            );
         }
 
         const { data: batch } = await batchQuery.maybeSingle();

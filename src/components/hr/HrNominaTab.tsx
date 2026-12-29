@@ -1,10 +1,13 @@
 'use client';
 
 import React from 'react';
-import { Calculator, FileSpreadsheet, Lock } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { Calculator, FileSpreadsheet } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 import HrPayslipsTab from './HrPayslipsTab';
+
+const HrSettlementsPilaSubtab = dynamic(() => import('./HrSettlementsPilaSubtab'), { ssr: false });
 
 export type NominaSubtab = 'quincena' | 'prestaciones-pila';
 
@@ -59,7 +62,7 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
                             color: effectiveSub === 'prestaciones-pila' ? '#065F46' : '#475569',
                         }}
                     >
-                        <FileSpreadsheet size={14} /> Prestaciones & PILA (Ola 5)
+                        <FileSpreadsheet size={14} /> Prestaciones & PILA
                     </button>
                 )}
             </div>
@@ -67,15 +70,7 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
             {effectiveSub === 'quincena' ? (
                 <HrPayslipsTab hrRole={hrRole} onNotify={onNotify} />
             ) : (
-                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '2.25rem', textAlign: 'center', color: '#475569' }}>
-                    <Lock size={28} color="#94A3B8" style={{ marginBottom: '0.5rem' }} />
-                    <div style={{ fontWeight: 800, fontSize: '0.96rem', color: '#0F172A' }}>
-                        Liquidaciones Legales & Planilla PILA — Programado para Ola 5
-                    </div>
-                    <div style={{ fontSize: '0.82rem', marginTop: '4px' }}>
-                        Incluirá liquidación definitiva, Prima S1/S2, Cesantías, Intereses y exportación PILA Res. 2388/2016.
-                    </div>
-                </div>
+                <HrSettlementsPilaSubtab hrRole={hrRole} onNotify={onNotify} />
             )}
         </div>
     );

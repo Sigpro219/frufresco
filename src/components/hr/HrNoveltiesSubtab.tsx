@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { FileWarning, CheckCircle2, XCircle, Plus } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -63,6 +64,15 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
     useEffect(() => {
         void loadAll();
     }, [loadAll]);
+
+    const novSort = useTriStateSort(novelties, {
+        name: (n) => n.collaborators?.contact_name || n.collaborator_id,
+        type: (n) => NOVELTY_LABELS[n.novelty_type] || n.novelty_type,
+        start: (n) => n.start_date,
+        days: (n) => Number(n.days || 0),
+        amount: (n) => Number(n.amount_cop || 0),
+        status: (n) => n.status,
+    });
 
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -155,19 +165,21 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador', 'Tipo', 'Rango', 'Días', 'Monto COP', 'Estado', 'Acción'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador" sortKey="name" sort={novSort.sort} onToggle={novSort.toggleSort} />
+                            <HrSortableTh label="Tipo" sortKey="type" sort={novSort.sort} onToggle={novSort.toggleSort} />
+                            <HrSortableTh label="Rango" sortKey="start" sort={novSort.sort} onToggle={novSort.toggleSort} />
+                            <HrSortableTh label="Días" sortKey="days" sort={novSort.sort} onToggle={novSort.toggleSort} align="right" />
+                            <HrSortableTh label="Monto COP" sortKey="amount" sort={novSort.sort} onToggle={novSort.toggleSort} align="right" />
+                            <HrSortableTh label="Estado" sortKey="status" sort={novSort.sort} onToggle={novSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando novedades...</td></tr>
-                        ) : novelties.length === 0 ? (
+                        ) : novSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}><FileWarning size={16} style={{ verticalAlign: 'middle', marginRight: '6px' }} />Sin novedades registradas.</td></tr>
-                        ) : novelties.map((n) => (
+                        ) : novSort.sortedRows.map((n) => (
                             <tr key={n.id}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{n.collaborators?.contact_name || n.collaborator_id}</td>
                                 <td style={{ padding: '8px 12px' }}>{NOVELTY_LABELS[n.novelty_type] || n.novelty_type}</td>

@@ -88,6 +88,7 @@ export interface PayslipCalculationInput {
     incapacityAmount?: number;
     overtimeOrdinaryAmount?: number;
     surchargesAmount?: number;
+    overtimeExcessBonusAmount?: number;
     overtimeRecords?: OvertimeRecordInput[];
     salaryBonusesAmount?: number;
     nonSalariedBonusesAmount?: number;
@@ -115,6 +116,7 @@ export interface PayslipCalculationResult {
     mobilityAllowanceAmount: number;
     salaryBonusesAmount: number;
     nonSalariedBonusesAmount: number;
+    vacationEnjoyedAmount: number;
     vacationCompensatedAmount: number;
     otherEarningsAmount: number;
     totalEarnings: number;
@@ -300,6 +302,7 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
             mobilityAllowanceAmount: 0,
             salaryBonusesAmount: 0,
             nonSalariedBonusesAmount: 0,
+            vacationEnjoyedAmount: 0,
             vacationCompensatedAmount: 0,
             otherEarningsAmount: 0,
             totalEarnings,
@@ -350,12 +353,12 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
     const nonSalariedBonusesAmount = Math.round(nonNegative(input.nonSalariedBonusesAmount));
     const legacyOtherEarnings = Math.round(nonNegative(input.otherEarningsAmount));
     const vacationEnjoyedAmount = Math.round(nonNegative(input.vacationEnjoyedAmount));
-    const otherEarningsAmount = legacyOtherEarnings + vacationEnjoyedAmount;
+    const otherEarningsAmount = legacyOtherEarnings;
     const vacationCompensatedAmount = Math.round(nonNegative(input.vacationCompensatedAmount));
 
     let overtimeOrdinaryAmount = Math.round(nonNegative(input.overtimeOrdinaryAmount));
     let surchargesAmount = Math.round(nonNegative(input.surchargesAmount));
-    let overtimeExcessBonusAmount = 0;
+    let overtimeExcessBonusAmount = Math.round(nonNegative(input.overtimeExcessBonusAmount));
 
     if (Array.isArray(input.overtimeRecords) && input.overtimeRecords.length > 0) {
         const otCalc = computeOvertimeAndSurcharges(salaryMonth, input.overtimeRecords, p);
@@ -448,6 +451,7 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
         mobilityAllowanceAmount,
         salaryBonusesAmount,
         nonSalariedBonusesAmount,
+        vacationEnjoyedAmount,
         vacationCompensatedAmount,
         otherEarningsAmount,
         totalEarnings,

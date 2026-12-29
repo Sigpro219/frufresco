@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Clock, Calendar, AlertTriangle, CheckCircle2, Plus, Eye } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -55,6 +56,14 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
     useEffect(() => {
         void loadAll();
     }, [loadAll]);
+
+    const punchSort = useTriStateSort(punches, {
+        name: (p) => p.collaborators?.contact_name || p.collaborator_id,
+        type: (p) => p.punch_type,
+        method: (p) => p.method,
+        time: (p) => p.effective_at,
+        status: (p) => (p.is_odd_unresolved ? 'SALIDA_PENDIENTE' : p.verification_status),
+    });
 
     const handleAssignShift = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -232,19 +241,20 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador', 'Tipo Marca', 'Método', 'Hora Efectiva', 'Estado', 'Acciones'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador" sortKey="name" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
+                            <HrSortableTh label="Tipo Marca" sortKey="type" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
+                            <HrSortableTh label="Método" sortKey="method" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
+                            <HrSortableTh label="Hora Efectiva" sortKey="time" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
+                            <HrSortableTh label="Estado" sortKey="status" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={6} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando marcaciones...</td></tr>
-                        ) : punches.length === 0 ? (
+                        ) : punchSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={6} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin marcaciones para {workDate}.</td></tr>
-                        ) : punches.map((p) => (
+                        ) : punchSort.sortedRows.map((p) => (
                             <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{p.collaborators?.contact_name || p.collaborator_id}</td>
                                 <td style={{ padding: '8px 12px' }}>{p.punch_type}</td>

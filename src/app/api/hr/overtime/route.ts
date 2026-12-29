@@ -44,7 +44,12 @@ export async function GET(req: Request) {
         const { data, error } = await q;
         if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
 
-        return NextResponse.json({ success: true, records: data || [] });
+        const approveAuth = await verifyHrPermission(req, supabaseAdmin, 'overtime_approve');
+        return NextResponse.json({
+            success: true,
+            records: data || [],
+            canApproveOvertime: Boolean(approveAuth.ok),
+        });
     } catch (err) {
         return captureApiFailure(err, '/api/hr/overtime', { module: 'hr/overtime' });
     }

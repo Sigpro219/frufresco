@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Zap, CheckCircle2, XCircle, Plus } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -13,7 +14,7 @@ interface Props {
 
 export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
     const canSuggest = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
-    const canApproveDefault = hrRole === 'admin' || hrRole === 'manager';
+    const [canApproveOvertime, setCanApproveOvertime] = useState(hrRole === 'admin' || hrRole === 'manager');
 
     const [records, setRecords] = useState<any[]>([]);
     const [collabs, setCollabs] = useState<Array<{ id: string; contact_name: string }>>([]);
@@ -35,7 +36,12 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                 fetch('/api/hr/collaborators?includeRetired=false', { headers }),
             ]);
             const [oJson, cJson] = await Promise.all([oRes.json(), cRes.json()]);
-            if (oJson.success) setRecords(oJson.records || []);
+            if (oJson.success) {
+                setRecords(oJson.records || []);
+                if (typeof oJson.canApproveOvertime === 'boolean') {
+                    setCanApproveOvertime(oJson.canApproveOvertime);
+                }
+            }
             if (cJson.success) setCollabs(cJson.collaborators || []);
         } finally {
             setLoading(false);
@@ -96,6 +102,15 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
         return acc;
     }, {});
 
+    const otSort = useTriStateSort(records, {
+        name: (r) => r.collaborators?.contact_name || r.collaborator_id,
+        date: (r) => r.work_date,
+        type: (r) => r.overtime_type,
+        hours: (r) => Number(r.minutes || 0),
+        cap: (r) => totalApprovedHoursByCollab[r.collaborator_id] || 0,
+        status: (r) => r.approval_status,
+    });
+
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {canSuggest && (
@@ -133,19 +148,21 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador', 'Fecha', 'Tipo', 'Horas', 'Tope 24h', 'Estado', 'Acción'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador" sortKey="name" sort={otSort.sort} onToggle={otSort.toggleSort} />
+                            <HrSortableTh label="Fecha" sortKey="date" sort={otSort.sort} onToggle={otSort.toggleSort} />
+                            <HrSortableTh label="Tipo" sortKey="type" sort={otSort.sort} onToggle={otSort.toggleSort} />
+                            <HrSortableTh label="Horas" sortKey="hours" sort={otSort.sort} onToggle={otSort.toggleSort} align="right" />
+                            <HrSortableTh label="Tope 24h" sortKey="cap" sort={otSort.sort} onToggle={otSort.toggleSort} />
+                            <HrSortableTh label="Estado" sortKey="status" sort={otSort.sort} onToggle={otSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando horas extras...</td></tr>
-                        ) : records.length === 0 ? (
+                        ) : otSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin registros de horas extras o recargos.</td></tr>
-                        ) : records.map((r) => {
+                        ) : otSort.sortedRows.map((r) => {
                             const accHours = totalApprovedHoursByCollab[r.collaborator_id] || 0;
                             const pct = Math.min(100, Math.round((accHours / 24) * 100));
                             return (
@@ -153,7 +170,7 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                                     <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{r.collaborators?.contact_name || r.collaborator_id}</td>
                                     <td style={{ padding: '8px 12px' }}>{r.work_date}</td>
                                     <td style={{ padding: '8px 12px', fontWeight: 800 }}>{r.overtime_type}</td>
-                                    <td style={{ padding: '8px 12px' }}>{(Number(r.minutes) / 60).toFixed(2)}h</td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right' }}>{(Number(r.minutes) / 60).toFixed(2)}h</td>
                                     <td style={{ padding: '8px 12px' }}>
                                         <div style={{ width: '90px', height: '8px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden' }}>
                                             <div style={{ width: `${pct}%`, height: '100%', backgroundColor: accHours > 24 ? '#D97706' : '#0D7A57' }} />
@@ -166,7 +183,7 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                                         </span>
                                     </td>
                                     <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
-                                        {r.approval_status === 'suggested' && (canApproveDefault || hrRole === 'assistant') && (
+                                        {r.approval_status === 'suggested' && canApproveOvertime && (
                                             <>
                                                 <button type="button" onClick={() => void handleDecision(r.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
                                                     <CheckCircle2 size={12} /> Aprobar

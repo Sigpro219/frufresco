@@ -43,9 +43,10 @@ export async function GET(req: Request) {
         const [movRes, ordRes, segRes, rncRes, loanRes, legacyRes, cutoverRes] = await Promise.all([
             supabaseAdmin
                 .from('inventory_movements')
-                .select('id, collaborator_id, notes, payroll_amount_cop, reference_id, created_at, payroll_include_pre_cutover')
+                .select('id, collaborator_id, notes, payroll_amount_cop, reference_id, created_at, payroll_include_pre_cutover, applied_period_id, applied_settlement_id')
                 .eq('reference_type', 'employee_sale')
                 .not('collaborator_id', 'is', null)
+                .is('applied_settlement_id', null)
                 .or(`and(created_at.gte.${startUtcIso},created_at.lte.${endUtcIso}),payroll_include_pre_cutover.eq.true`),
             supabaseAdmin
                 .from('orders')
@@ -56,10 +57,11 @@ export async function GET(req: Request) {
                 .not('status', 'in', '("cancelled","rejected")'),
             supabaseAdmin
                 .from('hr_segundas_sales')
-                .select('id, collaborator_id, sale_date, product_name, quantity, unit, total_cop')
+                .select('id, collaborator_id, sale_date, product_name, quantity, unit, total_cop, applied_period_id, applied_settlement_id')
                 .gte('sale_date', startDate)
                 .lte('sale_date', endDate)
-                .is('voided_at', null),
+                .is('voided_at', null)
+                .is('applied_settlement_id', null),
             supabaseAdmin
                 .from('hr_rnc_deductions')
                 .select('id, collaborator_id, incident_date, original_amount_cop, approved_amount_cop, status')
@@ -89,13 +91,14 @@ export async function GET(req: Request) {
 
         const webStoreColN = (movRes.data || []).filter((m: any) => {
             if (String(m.notes || '').startsWith('[SIMULACIÓN]')) return false;
+            if (periodId && m.applied_period_id && m.applied_period_id !== periodId) return false;
             if (cutoverUtcIso && String(m.created_at || '') < cutoverUtcIso && m.payroll_include_pre_cutover !== true) {
                 return false;
             }
             return true;
         });
         const crates: Array<{ order_id: string; collaborator_id: string; amount_cop: number }> = [];
-        const segundas = segRes.data || [];
+        const segundas = (segRes.data || []).filter((s: any) => !periodId || !s.applied_period_id || s.applied_period_id === periodId);
         const rnc = rncRes.data || [];
         const loanInstallments = loanRes.data || [];
 

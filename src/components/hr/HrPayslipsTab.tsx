@@ -5,6 +5,8 @@ import { FileText, Printer, Lock, RefreshCw, Plus, AlertTriangle } from 'lucide-
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildPayslipPrintHtml, openGoldenPrintWindow, type CompanyLetterhead } from '@/lib/hr/hrGoldenPrint';
+import { getMonthLastDay } from '@/lib/hr/settlementEngine';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import HrBankWoPanel from './HrBankWoPanel';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -45,7 +47,16 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
 
     const [halfLabel, setHalfLabel] = useState<'1Q' | '2Q'>(dayNum <= 15 ? '1Q' : '2Q');
     const [periodStart, setPeriodStart] = useState(dayNum <= 15 ? `${ym}-01` : `${ym}-16`);
-    const [periodEnd, setPeriodEnd] = useState(dayNum <= 15 ? `${ym}-15` : `${ym}-30`);
+    const [periodEnd, setPeriodEnd] = useState(dayNum <= 15 ? `${ym}-15` : getMonthLastDay(ym));
+
+    const slipSort = useTriStateSort(payslips, {
+        name: (s) => s.collaborator_name,
+        days: (s) => Number(s.days_worked || 0),
+        base: (s) => Number(s.salary_period || 0),
+        extras: (s) => Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0),
+        ugpp: (s) => Number(s.ugpp_non_salaried_pct || 0),
+        net: (s) => Number(s.net_pay || 0),
+    });
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -171,7 +182,22 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
 
                 {canGenerate && (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                        <select value={halfLabel} onChange={(e) => setHalfLabel(e.target.value as '1Q' | '2Q')} style={{ padding: '6px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem', fontWeight: 700 }}>
+                        <select
+                            value={halfLabel}
+                            onChange={(e) => {
+                                const next = e.target.value as '1Q' | '2Q';
+                                setHalfLabel(next);
+                                const refYm = /^\d{4}-\d{2}/.test(periodStart) ? periodStart.slice(0, 7) : ym;
+                                if (next === '1Q') {
+                                    setPeriodStart(`${refYm}-01`);
+                                    setPeriodEnd(`${refYm}-15`);
+                                } else {
+                                    setPeriodStart(`${refYm}-16`);
+                                    setPeriodEnd(getMonthLastDay(refYm));
+                                }
+                            }}
+                            style={{ padding: '6px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem', fontWeight: 700 }}
+                        >
                             <option value="1Q">1Q</option>
                             <option value="2Q">2Q</option>
                         </select>
@@ -218,19 +244,24 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.78rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador', 'Días', 'Base Quinc.', 'Extras / Rec.', 'Movil. / No Sal.', 'UGPP 40%', 'Salud/Pens/FSP', 'Web + Seg + RNC + Prést.', 'Neto Pagar', 'Imprimir'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador" sortKey="name" sort={slipSort.sort} onToggle={slipSort.toggleSort} />
+                            <HrSortableTh label="Días" sortKey="days" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
+                            <HrSortableTh label="Base Quinc." sortKey="base" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
+                            <HrSortableTh label="Extras / Rec." sortKey="extras" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Movil. / No Sal.</th>
+                            <HrSortableTh label="UGPP 40%" sortKey="ugpp" sort={slipSort.sort} onToggle={slipSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Salud/Pens/FSP</th>
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Web + Seg + RNC + Prést.</th>
+                            <HrSortableTh label="Neto Pagar" sortKey="net" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Imprimir</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando desprendibles...</td></tr>
-                        ) : payslips.length === 0 ? (
+                        ) : slipSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin desprendibles para este periodo.</td></tr>
-                        ) : payslips.map((s) => {
+                        ) : slipSort.sortedRows.map((s) => {
                             const ssEmp = Number(s.health_deduction || 0) + Number(s.pension_deduction || 0) + Number(s.fsp_deduction || 0);
                             const otherDed = Number(s.web_store_deduction_amount || 0) + Number(s.segundas_deduction_amount || 0) + Number(s.rnc_deduction_amount || 0) + Number(s.loan_deductions_amount || 0);
                             const ugppPct = Number(s.ugpp_non_salaried_pct || 0);

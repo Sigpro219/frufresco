@@ -95,9 +95,9 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'manage_payroll');
         if (!auth.ok) {
-            return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
+            return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 403 });
         }
 
         const { data: pqrs } = await supabaseAdmin

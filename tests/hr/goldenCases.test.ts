@@ -8,10 +8,32 @@ import {
 import { buildLoanSchedule } from '../../src/lib/hr/loanCalculator';
 import { calculateCollaboratorCheckoutPricing } from '../../src/lib/hr/collaboratorCheckoutPricing';
 import { generateBankDispersionFile, validateBankExportReadiness } from '../../src/lib/hr/bankDispersionExport';
-import { buildWorldOfficePayrollEntries } from '../../src/lib/hr/worldOfficePayrollExport';
-import { buildBiometricConsent1581PrintHtml, escapeHtml } from '../../src/lib/hr/hrGoldenPrint';
+import { buildWorldOfficePayrollEntries, buildWorldOfficeSettlementEntries, WorldOfficeMissingNitError } from '../../src/lib/hr/worldOfficePayrollExport';
+import {
+    buildBiometricConsent1581PrintHtml,
+    buildPayslipPrintHtml,
+    buildVacationNoticePrintHtml,
+    buildFinalSettlementPrintHtml,
+    escapeHtml,
+} from '../../src/lib/hr/hrGoldenPrint';
 import { resolvePunchWorkDate } from '../../src/lib/hr/biometricsHelpers';
 import { checkUserPermission } from '../../src/lib/auth/permissionUtils';
+import {
+    calculateCommercial360Days,
+    calculateSettlement,
+    calculateVacationBalance,
+    countVacationBusinessAndCalendarDays,
+    getMonthLastDay,
+    splitVacationByFortnights,
+} from '../../src/lib/hr/settlementEngine';
+import {
+    calculatePilaContributorRow,
+    generatePilaFlatTxt,
+    roundPila100,
+    splitCollaboratorFullName,
+    validatePilaReadiness,
+} from '../../src/lib/hr/pilaExport';
+import { generateCesantiasFundsWorkbook, validateCesantiasFundsReadiness } from '../../src/lib/hr/bankDispersionExport';
 
 test('GC-01: Madrugada + Movilidad + Exceso 24h + Semáforo UGPP 40% + Cruce Medianoche', () => {
     const overtimeRecords = Array.from({ length: 6 }, (_, i) => ({
@@ -195,7 +217,7 @@ test('GC-04: Préstamo 12 cuotas + Mínimo Neto (violación vs. RNC pospuesto) +
     assert.equal(bogLines[0].length, 240);
     assert.equal(bogLines[1].length, 240);
 
-    // World Office: partida doble exacta
+    // World Office: partida doble exacta y separación VACACIONES_DISFRUTADAS vs INCAPACIDADES
     const wo = buildWorldOfficePayrollEntries({
         slips: [{
             collaborator_id: 'c1',
@@ -243,4 +265,443 @@ test('GC-05 & Golden Print: RBAC Zero-Trust y escapeHtml sin Google Fonts', () =
     assert.equal(html.includes('fonts.googleapis.com'), false);
     assert.equal(html.includes('<script>alert'), false);
     assert.ok(html.includes('&lt;script&gt;'));
+});
+
+test('GC-06: Liquidación Definitiva (sin_justa_causa) + SENA + Integral + Art. 53 + PILA Res. 2388/2016', () => {
+    const gc06 = calculateSettlement({
+        settlementType: 'final_termination',
+        contractType: 'termino_indefinido',
+        salaryModality: 'ordinario',
+        baseSalaryCop: 1750905,
+        variableAvgCop: 0,
+        hasTransportAllowance: true,
+        smlv: 1750905,
+        transportAllowance: 249095,
+        workedDays: 180,
+        pendingVacationDays: 7.5,
+        terminationCause: 'sin_justa_causa',
+    });
+    assert.equal(gc06.prestacionalBaseCop, 2000000);
+    assert.equal(gc06.cesantiasCop, 1000000);
+    assert.equal(gc06.cesantiasInterestCop, 60000);
+    assert.equal(gc06.primaCop, 1000000);
+    assert.equal(gc06.vacationCop, 437726);
+    assert.equal(gc06.indemnityCop, 1750905);
+    assert.equal(gc06.grossTotalCop, 4248631);
+    assert.equal(gc06.netPayableCop, 4248631);
+
+    // Aprendiz SENA = $0 en prestaciones/indemnización
+    const sena = calculateSettlement({
+        settlementType: 'final_termination',
+        contractType: 'aprendizaje',
+        baseSalaryCop: 1750905,
+        hasTransportAllowance: true,
+        workedDays: 180,
+        pendingVacationDays: 7.5,
+        terminationCause: 'sin_justa_causa',
+        pendingSalaryCop: 300000,
+    });
+    assert.equal(sena.cesantiasCop, 0);
+    assert.equal(sena.cesantiasInterestCop, 0);
+    assert.equal(sena.primaCop, 0);
+    assert.equal(sena.vacationCop, 0);
+    assert.equal(sena.indemnityCop, 0);
+    assert.equal(sena.grossTotalCop, 300000);
+
+    // Salario Integral Art. 132 CST (>= 10 SMLV -> 20 días primer año)
+    const integral = calculateSettlement({
+        settlementType: 'final_termination',
+        contractType: 'termino_indefinido',
+        salaryModality: 'integral',
+        baseSalaryCop: 20000000,
+        hasTransportAllowance: false,
+        smlv: 1750905,
+        workedDays: 360,
+        pendingVacationDays: 15,
+        terminationCause: 'sin_justa_causa',
+    });
+    assert.equal(integral.cesantiasCop, 0);
+    assert.equal(integral.cesantiasInterestCop, 0);
+    assert.equal(integral.primaCop, 0);
+    assert.equal(integral.vacationCop, 10000000);
+    assert.equal(integral.indemnityDays, 20);
+    assert.equal(integral.indemnityCop, Math.round((20000000 / 30) * 20));
+
+    // < 10 SMLV con 720 días -> 30 + 20 = 50 días; Art. 53 descuenta días no remunerados
+    const art53 = calculateSettlement({
+        settlementType: 'final_termination',
+        contractType: 'termino_indefinido',
+        baseSalaryCop: 1750905,
+        hasTransportAllowance: true,
+        smlv: 1750905,
+        transportAllowance: 249095,
+        workedDays: 720,
+        daysCesantias: 180,
+        daysSemester: 180,
+        art53UnpaidDaysCesantias: 18,
+        art53UnpaidDaysPrima: 18,
+        terminationCause: 'sin_justa_causa',
+    });
+    assert.equal(art53.indemnityDays, 50);
+    assert.equal(art53.effectiveCesantiasDays, 162);
+    assert.equal(art53.cesantiasCop, Math.round((2000000 * 162) / 360));
+
+    // PILA exacto GC-06 (centena superior Decreto 1990/2016)
+    assert.equal(roundPila100(280144.8), 280200);
+    assert.equal(roundPila100(70036.2), 70100);
+    assert.equal(roundPila100(42652.0458), 42700);
+    const pilaRow = calculatePilaContributorRow({
+        collaboratorId: 'c1',
+        documentType: 'CC',
+        documentId: '1000123456',
+        contactName: 'PEREZ LOPEZ JUAN CARLOS',
+        contractType: 'termino_indefinido',
+        salaryMonth: 1750905,
+        daysWorked: 30,
+        ibcBase: 1750905,
+        arlRiskClass: 3,
+        ley1607Exonerated: true,
+        smlv: 1750905,
+        afpCode: '230301',
+        epsCode: 'EPS010',
+        arlCode: '14-28',
+        ccfCode: 'CCF24',
+    });
+    assert.equal(pilaRow.cotizanteType, '01');
+    assert.equal(pilaRow.pensionCop, 280200);
+    assert.equal(pilaRow.saludCop, 70100);
+    assert.equal(pilaRow.ccfCop, 70100);
+    assert.equal(pilaRow.arlCop, 42700);
+    assert.equal(pilaRow.senaCop, 0);
+    assert.equal(pilaRow.icbfCop, 0);
+
+    // SENA 12 (lectiva) y 19 (practica)
+    const sena12 = calculatePilaContributorRow({
+        collaboratorId: 's1', documentType: 'CC', documentId: '1000999888', contactName: 'APPR LECTIVA',
+        contractType: 'aprendizaje', apprenticeshipStage: 'lectiva', salaryMonth: 875453, daysWorked: 30, ibcBase: 0, epsCode: 'EPS010',
+    });
+    assert.equal(sena12.cotizanteType, '12');
+    assert.equal(sena12.pensionCop, 0);
+    assert.equal(sena12.arlCop, 0);
+
+    const sena19 = calculatePilaContributorRow({
+        collaboratorId: 's2', documentType: 'CC', documentId: '1000999777', contactName: 'APPR PRACTICA',
+        contractType: 'aprendizaje', apprenticeshipStage: 'practica', salaryMonth: 1750905, daysWorked: 30, ibcBase: 0, arlRiskClass: 3, epsCode: 'EPS010', arlCode: '14-28',
+    });
+    assert.equal(sena19.cotizanteType, '19');
+    assert.equal(sena19.arlCop, 42700);
+
+    // Archivo plano Res. 2388/2016: Tipo 1 = 359 chars, Tipo 2 = 696 chars, CRLF, ASCII puro
+    const flat = generatePilaFlatTxt(
+        {
+            companyName: 'INVESTMENTS CORTES S.A.S.',
+            companyNit: '901393217-5',
+            pilaOperator: 'soi',
+            pilaEmail: 'nomina@frufresco.com',
+            daneDept: '11',
+            daneCity: '001',
+            aportanteClass: 'A',
+            legalNature: '2',
+            arlCode: '14-28',
+            paymentDate: '2026-12-30',
+        },
+        [pilaRow, sena12, sena19],
+        '2026-12'
+    );
+    const lines = flat.data.split('\r\n').filter((l) => l.length > 0);
+    assert.equal(lines.length, 4);
+    assert.equal(lines[0].length, 359);
+    assert.equal(lines[1].length, 696);
+    assert.equal(lines[2].length, 696);
+    assert.equal(lines[3].length, 696);
+    assert.ok(/^[\x20-\x7E\r\n]+$/.test(flat.data));
+});
+
+test('Ola 5 & Corte 2 Hardening: Vacaciones, Fin de Mes Real, WO Settlement/NIT 422, Cesantías Fondos & Golden Print #7/#8', () => {
+    // Fin de mes real (bisiesto y 31 días)
+    assert.equal(getMonthLastDay('2024-02'), '2024-02-29');
+    assert.equal(getMonthLastDay('2026-02'), '2026-02-28');
+    assert.equal(getMonthLastDay('2026-12'), '2026-12-31');
+
+    // Conteo días hábiles descontando domingo y festivo + división por quincena
+    const holidays = new Set(['2026-12-25']);
+    const cnt = countVacationBusinessAndCalendarDays('2026-12-24', '2026-12-28', holidays);
+    assert.equal(cnt.calendarDays, 5);
+    assert.equal(cnt.businessDays, 3); // 24, 26, 28 (excluye festivo 25 y domingo 27)
+    const segs = splitVacationByFortnights('2026-12-12', '2026-12-20');
+    assert.equal(segs.length, 2);
+    assert.equal(segs[0].calendarDays, 4);
+    assert.equal(segs[1].calendarDays, 5);
+
+    // Balance vacaciones + tope 50% Art. 189
+    const bal = calculateVacationBalance({
+        contractType: 'termino_indefinido',
+        hireDate: '2025-01-01',
+        cutoverDate: '2026-12-29',
+        asOfDate: '2026-12-29',
+        entries: [
+            { entry_type: 'opening_balance', direction: 'credit', business_days: 15, status: 'applied' },
+            { entry_type: 'taken', direction: 'debit', business_days: 3, status: 'pending' },
+        ],
+    });
+    assert.equal(bal.availableForRequestDays, 12.04);
+    assert.equal(bal.maxCompensableDays, 6);
+    assert.equal(bal.overdueAlert, true);
+
+    // World Office: separación VACACIONES_DISFRUTADAS vs INCAPACIDADES y error 422 si falta NIT SS
+    const woMap = [
+        { concept_code: 'SALARIO_BASE', cost_center_scope: 'ALL', puc_account: '520506', entry_type: 'debit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'INCAPACIDADES', cost_center_scope: 'ALL', puc_account: '520524', entry_type: 'debit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'VACACIONES_DISFRUTADAS', cost_center_scope: 'ALL', puc_account: '520539', entry_type: 'debit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'APORTE_SALUD_EMP', cost_center_scope: 'ALL', puc_account: '520569', entry_type: 'debit' as const, third_party_mode: 'entity_eps' as const },
+        { concept_code: 'PASIVO_SALUD_EMP', cost_center_scope: 'ALL', puc_account: '237006', entry_type: 'credit' as const, third_party_mode: 'entity_eps' as const },
+        { concept_code: 'SALARIOS_POR_PAGAR', cost_center_scope: 'ALL', puc_account: '250505', entry_type: 'credit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'PASIVO_CESANTIAS', cost_center_scope: 'ALL', puc_account: '251005', entry_type: 'credit' as const, third_party_mode: 'entity_cesantias' as const },
+        { concept_code: 'PASIVO_INT_CESANTIAS', cost_center_scope: 'ALL', puc_account: '251505', entry_type: 'credit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'PASIVO_PRIMA', cost_center_scope: 'ALL', puc_account: '252005', entry_type: 'credit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'PASIVO_VACACIONES', cost_center_scope: 'ALL', puc_account: '252505', entry_type: 'credit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'GASTO_INDEMNIZACION', cost_center_scope: 'ALL', puc_account: '520566', entry_type: 'debit' as const, third_party_mode: 'collaborator' as const },
+        { concept_code: 'LIQUIDACIONES_POR_PAGAR', cost_center_scope: 'ALL', puc_account: '250510', entry_type: 'credit' as const, third_party_mode: 'collaborator' as const },
+    ];
+    const slipCalc = calculatePayslipTotals({
+        salaryMonth: 1750905, daysWorked: 10, hasTransportAllowance: false, incapacityAmount: 100000, vacationEnjoyedAmount: 200000,
+    });
+    assert.equal(slipCalc.vacationEnjoyedAmount, 200000);
+    assert.equal(slipCalc.otherEarningsAmount, 0);
+
+    assert.throws(
+        () => buildWorldOfficePayrollEntries({
+            slips: [{ collaborator_id: 'c1', collaborator_name: 'ANA', document_id: '123', salary_period: 500000, incapacity_amount: 100000, vacation_enjoyed_amount: 200000, employer_health_cop: 50000, net_pay: 800000 }],
+            collaboratorsById: new Map([['c1', { contact_name: 'ANA', document_id: '123', eps_name: 'EPS FANTASMA' }]]),
+            accountMap: woMap,
+            ssEntities: [],
+            company: { nit: '901393217-5', name: 'INVESTMENTS CORTES SAS' },
+            periodLabel: '1Q Dic',
+        }),
+        WorldOfficeMissingNitError
+    );
+
+    const woSt = buildWorldOfficeSettlementEntries({
+        settlements: [{
+            collaborator_id: 'c1', settlement_type: 'final_termination', pending_salary_cop: 0,
+            cesantias_cop: 1000000, cesantias_interest_cop: 60000, prima_cop: 1000000,
+            vacation_cop: 437726, indemnity_cop: 1750905, net_payable_cop: 4248631,
+        }],
+        collaboratorsById: new Map([['c1', { contact_name: 'ANA', document_id: '123', cesantias_fund: 'Porvenir Cesantías' }]]),
+        accountMap: woMap,
+        ssEntities: [{ entity_type: 'cesantias', name: 'Porvenir Cesantías', nit: '800144331-3' }],
+        company: { nit: '901393217-5', name: 'INVESTMENTS CORTES SAS' },
+        batchLabel: 'LIQ-GC06',
+    });
+    assert.equal(woSt.totalDebit, 4248631);
+    assert.equal(woSt.totalCredit, 4248631);
+
+    // Cesantías por fondo Excel
+    const cesRecords = [{
+        collaboratorId: 'c1', collaboratorName: 'ANA PEREZ', documentType: 'CC', documentId: '1000123456',
+        fundName: 'Porvenir Cesantías', fundNit: '800144331-3', fundPilaCode: '230301', amountCop: 1000000,
+    }];
+    assert.deepEqual(validateCesantiasFundsReadiness(cesRecords), []);
+    const cesFile = generateCesantiasFundsWorkbook(cesRecords, '2026-12-30');
+    assert.equal(cesFile.totalCop, 1000000);
+    assert.ok(cesFile.data.length > 0);
+
+    // Golden Print #7 y #8 sin Google Fonts y con escapeHtml
+    const p7 = buildVacationNoticePrintHtml(
+        { name: 'EMP', nit: '901', phone: '313' },
+        { contact_name: '<b>X</b>', document_id: '123', base_salary: 1750905 },
+        { entry_type: 'taken', start_date: '2026-12-01', end_date: '2026-12-05', business_days: 5, calendar_days: 5, amount_cop: 291818, status: 'approved' },
+        10
+    );
+    assert.equal(p7.includes('fonts.googleapis.com'), false);
+    assert.ok(p7.includes('&lt;b&gt;X&lt;/b&gt;'));
+
+    const p8 = buildFinalSettlementPrintHtml(
+        { name: 'EMP', nit: '901', phone: '313' },
+        { contact_name: '<b>Y</b>', document_id: '123' },
+        {
+            settlement_type: 'final_termination', period_start: '2026-07-01', period_end: '2026-12-30',
+            worked_days: 180, base_salary_cop: 1750905, variable_avg_cop: 0, transport_allowance_cop: 249095,
+            prestacional_base_cop: 2000000, pending_salary_cop: 0, cesantias_cop: 1000000,
+            cesantias_interest_cop: 60000, prima_cop: 1000000, vacation_cop: 437726, vacation_days_settled: 7.5,
+            indemnity_cop: 1750905, termination_cause: 'sin_justa_causa', gross_total_cop: 4248631,
+            deductions_loans_cop: 0, deductions_store_web_cop: 0, deductions_segundas_cop: 0, deductions_rnc_cop: 0,
+            deductions_crates_cop: 0, deductions_statutory_cop: 0, deductions_other_cop: 0, deductions_total_cop: 0,
+            net_payable_cop: 4248631, status: 'closed',
+        }
+    );
+    assert.equal(p8.includes('fonts.googleapis.com'), false);
+    assert.ok(p8.includes('&lt;b&gt;Y&lt;/b&gt;'));
+});
+
+test('Goldfish Round 1 Hardening Regressions: PILA email/rates/integral/names/FSP, Feb 30d, OT excess, Print & Davivienda CC/CA', () => {
+    // 1. splitCollaboratorFullName con token único no genera 'ND' ni duplica token -> validatePilaReadiness bloquea
+    const single = splitCollaboratorFullName({ contactName: 'SOLO' });
+    assert.equal(single.firstName, '');
+
+    const badRow = calculatePilaContributorRow({
+        collaboratorId: 'c-bad',
+        documentType: 'CC',
+        documentId: '1000999888',
+        contactName: 'SOLO',
+        contractType: 'termino_indefinido',
+        salaryMonth: 1750905,
+        daysWorked: 30,
+        ibcBase: 1750905,
+        afpCode: '230301',
+        epsCode: 'EPS005',
+        arlCode: '14-28',
+        ccfCode: 'CCF04',
+    });
+    const readinessErrors = validatePilaReadiness(
+        [badRow],
+        {
+            companyName: 'INVESTMENTS CORTES SAS',
+            companyNit: '901393217-5',
+            pilaOperator: 'soi',
+            pilaEmail: 'nomina@frufresco.com',
+            daneDept: '11',
+            daneCity: '001',
+            aportanteClass: 'A',
+            legalNature: '2',
+            arlCode: '14-28',
+        }
+    );
+    assert.ok(readinessErrors.length > 0, 'Debe bloquear cotizante con nombre incompleto');
+
+    // 2. Email @ preservado en Tipo 1, fmtRate7 decimal (0016000 / 0002436) e 'X' en salario integral Tipo 2
+    const integralRow = calculatePilaContributorRow({
+        collaboratorId: 'c-int',
+        documentType: 'CC',
+        documentId: '1000555666',
+        contactName: 'GOMEZ PEREZ CARLOS ANDRES',
+        contractType: 'termino_indefinido',
+        salaryModality: 'integral',
+        salaryMonth: 25000000,
+        daysWorked: 30,
+        ibcBase: 17500000,
+        arlRiskClass: 3, // 2.436%
+        ley1607Exonerated: false,
+        afpCode: '230301',
+        epsCode: 'EPS005',
+        arlCode: '14-28',
+        ccfCode: 'CCF04',
+    });
+    assert.equal(integralRow.isIntegral, true);
+    const flatInt = generatePilaFlatTxt(
+        {
+            companyName: 'INVESTMENTS CORTES SAS',
+            companyNit: '901393217-5',
+            pilaOperator: 'soi',
+            pilaEmail: 'nomina@frufresco.com',
+            daneDept: '11',
+            daneCity: '001',
+            aportanteClass: 'A',
+            legalNature: '2',
+            arlCode: '14-28',
+            paymentDate: '2026-12-30',
+        },
+        [integralRow],
+        '2026-12'
+    );
+    const intLines = flatInt.data.split('\r\n').filter((l) => l.length > 0);
+    assert.equal(intLines[0].length, 359);
+    assert.ok(intLines[0].includes('nomina@frufresco.com'), 'Tipo 1 debe preservar @ en correo');
+    assert.equal(intLines[1].length, 696);
+    assert.ok(intLines[1].includes('0016000'), 'Tarifa pensión 16% debe codificarse como 0016000');
+    assert.ok(intLines[1].includes('0002436'), 'Tarifa ARL clase 3 (2.436%) debe codificarse como 0002436');
+    assert.ok(intLines[1].includes('025000000X'), 'Salario integral debe marcar X en Tipo 2');
+
+    // 3. daysWorked = 0 con IBC > 0 no dispara FSP 2% fantasma
+    const zeroDaysRow = calculatePilaContributorRow({
+        collaboratorId: 'c-zero',
+        documentType: 'CC',
+        documentId: '1000777888',
+        contactName: 'RUIZ DIAZ LAURA',
+        contractType: 'termino_indefinido',
+        salaryMonth: 5000000,
+        daysWorked: 0,
+        ibcBase: 5000000,
+        afpCode: '230301',
+        epsCode: 'EPS005',
+        arlCode: '14-28',
+        ccfCode: 'CCF04',
+    });
+    assert.equal(zeroDaysRow.fspCop, 0);
+
+    // 4. Comercial 360 días: febrero 28/29 normaliza a 30
+    assert.equal(calculateCommercial360Days('2026-02-01', '2026-02-28'), 30);
+    assert.equal(calculateCommercial360Days('2024-02-01', '2024-02-29'), 30);
+
+    // 5. calculatePayslipTotals preserva overtimeExcessBonusAmount sin overtimeRecords
+    const preserved = calculatePayslipTotals({
+        salaryMonth: 1750905,
+        daysWorked: 15,
+        hasTransportAllowance: true,
+        overtimeExcessBonusAmount: 150000,
+    });
+    const baseline = calculatePayslipTotals({
+        salaryMonth: 1750905,
+        daysWorked: 15,
+        hasTransportAllowance: true,
+    });
+    assert.equal(preserved.overtimeExcessBonusAmount, 150000);
+    assert.equal(preserved.totalEarnings - baseline.totalEarnings, 150000);
+    assert.equal(preserved.netPay - baseline.netPay, 150000);
+    assert.ok(preserved.ugppNonSalariedPct > 0);
+
+    // 6. buildPayslipPrintHtml incluye filas de vacaciones disfrutadas/compensadas y otros devengados sin Google Fonts
+    const p1 = buildPayslipPrintHtml(
+        { name: 'EMP', nit: '901', phone: '313' },
+        '1Q Dic 2026',
+        [{
+            collaborator_name: 'ANA PEREZ',
+            document_id: '123',
+            salary_month: 1750905,
+            days_worked: 10,
+            ibc_base: 1000000,
+            vacation_enjoyed_amount: 200000,
+            vacation_compensated_amount: 50000,
+            other_earnings_amount: 33000,
+            total_earnings: 1200000,
+            total_deductions: 80000,
+            net_pay: 1120000,
+        }]
+    );
+    assert.equal(p1.includes('fonts.googleapis.com'), false);
+    assert.ok(p1.includes('Vacaciones Disfrutadas / Comp.'));
+    assert.ok(p1.includes('250.000'));
+    assert.ok(p1.includes('33.000'));
+
+    // 7. Davivienda encabezado usa 'CC' para corriente y 'CA' para ahorros
+    const payee = [{
+        collaboratorId: 'c1',
+        name: 'ANA PEREZ',
+        documentType: 'CC' as const,
+        documentId: '1000123456',
+        bankName: 'Davivienda',
+        accountType: 'ahorros' as const,
+        accountNumber: '1234567890',
+        amountCop: 500000,
+    }];
+    const davCc = generateBankDispersionFile('davivienda', payee, {
+        companyNit: '901393217-5',
+        companyName: 'INVESTMENTS CORTES SAS',
+        payerBank: 'Davivienda',
+        payerAccount: '9876543210',
+        payerAccountType: 'corriente',
+        daviviendaAgreement: '12345',
+        transmissionDate: '2026-12-30',
+    });
+    const davCa = generateBankDispersionFile('davivienda', payee, {
+        companyNit: '901393217-5',
+        companyName: 'INVESTMENTS CORTES SAS',
+        payerBank: 'Davivienda',
+        payerAccount: '9876543210',
+        payerAccountType: 'ahorros',
+        daviviendaAgreement: '12345',
+        transmissionDate: '2026-12-30',
+    });
+    assert.equal(String(davCc.data).split('\r\n')[0].slice(44, 46), 'CC');
+    assert.equal(String(davCa.data).split('\r\n')[0].slice(44, 46), 'CA');
 });

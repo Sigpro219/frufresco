@@ -2,13 +2,14 @@
 
 import React from 'react';
 import dynamic from 'next/dynamic';
-import { Clock, Zap, FileWarning, Palmtree, Lock } from 'lucide-react';
+import { Clock, Zap, FileWarning, Palmtree } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 const HrAttendanceShiftsSubtab = dynamic(() => import('./HrAttendanceShiftsSubtab'), { ssr: false });
 const HrOvertimeSubtab = dynamic(() => import('./HrOvertimeSubtab'), { ssr: false });
 const HrNoveltiesSubtab = dynamic(() => import('./HrNoveltiesSubtab'), { ssr: false });
+const HrVacationsSubtab = dynamic(() => import('./HrVacationsSubtab'), { ssr: false });
 
 export type OperacionSubtab = 'asistencia' | 'extras' | 'novedades' | 'vacaciones';
 
@@ -24,7 +25,7 @@ export default function HrOperacionTab({ hrRole, subtab, onChangeSubtab, onNotif
         { id: 'asistencia', label: 'Asistencia & Turnos', icon: <Clock size={14} /> },
         { id: 'extras', label: 'Horas Extras (24h)', icon: <Zap size={14} /> },
         { id: 'novedades', label: 'Novedades & Incapacidades', icon: <FileWarning size={14} /> },
-        { id: 'vacaciones', label: 'Vacaciones CST (Ola 5)', icon: <Palmtree size={14} /> },
+        { id: 'vacaciones', label: 'Vacaciones CST', icon: <Palmtree size={14} /> },
     ];
 
     return (
@@ -57,17 +58,7 @@ export default function HrOperacionTab({ hrRole, subtab, onChangeSubtab, onNotif
             {subtab === 'asistencia' && <HrAttendanceShiftsSubtab hrRole={hrRole} onNotify={onNotify} />}
             {subtab === 'extras' && <HrOvertimeSubtab hrRole={hrRole} onNotify={onNotify} />}
             {subtab === 'novedades' && <HrNoveltiesSubtab hrRole={hrRole} onNotify={onNotify} />}
-            {subtab === 'vacaciones' && (
-                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '2.25rem', textAlign: 'center', color: '#475569' }}>
-                    <Lock size={28} color="#94A3B8" style={{ marginBottom: '0.5rem' }} />
-                    <div style={{ fontWeight: 800, fontSize: '0.96rem', color: '#0F172A' }}>
-                        Vacaciones CST — Programado para Ola 5
-                    </div>
-                    <div style={{ fontSize: '0.82rem', marginTop: '4px' }}>
-                        Este sub-módulo entrará en operación al ejecutar la Ola 5 del contrato Escenario 695.
-                    </div>
-                </div>
-            )}
+            {subtab === 'vacaciones' && <HrVacationsSubtab hrRole={hrRole} onNotify={onNotify} />}
         </div>
     );
 }

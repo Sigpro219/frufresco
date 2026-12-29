@@ -22,7 +22,6 @@ function isAuthorizedCron(req: NextRequest): boolean {
 
     if (cronSecret && token === cronSecret) return true;
     if (token && serviceKey && token === serviceKey) return true;
-    if (!cronSecret && req.headers.get('x-vercel-cron')) return true;
     return false;
 }
 

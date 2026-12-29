@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { RefreshCw, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -41,6 +42,13 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
         void loadAll();
     }, [loadAll]);
 
+    const rncSort = useTriStateSort(items, {
+        name: (it) => it.collaborators?.contact_name || it.raw_entity_label || '',
+        date: (it) => it.incident_date,
+        amount: (it) => Number(it.original_amount_cop || 0),
+        status: (it) => it.status,
+    });
+
     const handleSync = async () => {
         setSyncing(true);
         try {
@@ -53,6 +61,8 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
             if (res.ok) {
                 onNotify(`Sincronizados ${data.syncedCount || 0} registros RNC desde PQRS.`, 'success');
                 void loadAll();
+            } else {
+                onNotify(data.error || 'Error sincronizando PQRS.', 'error');
             }
         } finally {
             setSyncing(false);
@@ -79,7 +89,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
                 <strong style={{ fontSize: '0.9rem', color: '#0F172A' }}>Bandeja de Cobros RNC / PQRS</strong>
-                {hrRole !== 'auditor' && (
+                {(hrRole === 'admin' || hrRole === 'manager') && (
                     <button type="button" disabled={syncing} onClick={() => void handleSync()} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
                         <RefreshCw size={14} /> {syncing ? 'Sincronizando...' : 'Sincronizar PQRS'}
                     </button>
@@ -90,19 +100,19 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador / Etiqueta', 'Fecha Incidente', 'Original COP', 'Estado', 'Acciones Jefe TH'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador / Etiqueta" sortKey="name" sort={rncSort.sort} onToggle={rncSort.toggleSort} />
+                            <HrSortableTh label="Fecha Incidente" sortKey="date" sort={rncSort.sort} onToggle={rncSort.toggleSort} />
+                            <HrSortableTh label="Original COP" sortKey="amount" sort={rncSort.sort} onToggle={rncSort.toggleSort} align="right" />
+                            <HrSortableTh label="Estado" sortKey="status" sort={rncSort.sort} onToggle={rncSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones Jefe TH</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando cobros RNC...</td></tr>
-                        ) : items.length === 0 ? (
+                        ) : rncSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin cobros RNC pendientes.</td></tr>
-                        ) : items.map((it) => (
+                        ) : rncSort.sortedRows.map((it) => (
                             <tr key={it.id}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>
                                     {it.collaborators?.contact_name || (

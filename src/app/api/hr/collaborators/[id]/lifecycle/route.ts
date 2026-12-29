@@ -299,11 +299,22 @@ export async function POST(
 
                 if (activeLoans.length > 0 && parsed.data.loanSettlementMode === 'settled_on_termination') {
                     const loanIds = activeLoans.map((l) => l.id);
-                    await supabaseAdmin
+                    const { data: pendingInsts } = await supabaseAdmin
                         .from('hr_loan_installments')
-                        .update({ status: 'paid', payment_channel: 'termination_settlement', paid_at: nowIso })
+                        .select('id, total_installment_cop')
                         .in('loan_id', loanIds)
                         .eq('status', 'pending');
+                    for (const inst of pendingInsts || []) {
+                        await supabaseAdmin
+                            .from('hr_loan_installments')
+                            .update({
+                                status: 'paid',
+                                paid_amount_cop: Math.round(Number(inst.total_installment_cop) || 0),
+                                payment_channel: 'termination_settlement',
+                                paid_at: nowIso,
+                            })
+                            .eq('id', inst.id);
+                    }
                     await supabaseAdmin
                         .from('hr_loans')
                         .update({ status: 'settled_on_termination', remaining_balance_cop: 0 })
@@ -398,6 +409,45 @@ export async function POST(
                 { success: false, error: 'Solo se puede reingresar a un colaborador en estado retirado.' },
                 { status: 409 }
             );
+        }
+
+        // Verificar que no exista saldo previo de vacaciones sin liquidar (SPEC §8 rehire)
+        const vacLedgerRes = await supabaseAdmin
+            .from('hr_vacation_ledger')
+            .select('id, entry_type, direction, business_days, status')
+            .eq('collaborator_id', id);
+        if (!vacLedgerRes.error && vacLedgerRes.data) {
+            const activeVac = vacLedgerRes.data.filter((v: any) => v.status !== 'voided' && v.status !== 'rejected');
+            const credits = activeVac
+                .filter((v: any) => v.direction === 'credit' && (v.status === 'approved' || v.status === 'applied'))
+                .reduce((a: number, v: any) => a + Number(v.business_days || 0), 0);
+            const debits = activeVac
+                .filter((v: any) => v.direction === 'debit' && (v.status === 'approved' || v.status === 'applied'))
+                .reduce((a: number, v: any) => a + Number(v.business_days || 0), 0);
+            const hasTerminationPayout = activeVac.some((v: any) => v.entry_type === 'termination_payout');
+            if (credits - debits > 0.01 && !hasTerminationPayout) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: `El colaborador conserva saldo de vacaciones sin liquidar (${(credits - debits).toFixed(2)} días). Cierra primero la liquidación definitiva antes de reingresar.`,
+                    },
+                    { status: 422 }
+                );
+            }
+            const oldOpenIds = activeVac
+                .filter((v: any) => v.entry_type === 'opening_balance')
+                .map((v: any) => v.id);
+            if (oldOpenIds.length > 0) {
+                await supabaseAdmin
+                    .from('hr_vacation_ledger')
+                    .update({
+                        status: 'voided',
+                        void_reason: 'Cerrado automáticamente por reingreso',
+                        voided_at: nowIso,
+                        voided_by: auth.userId,
+                    })
+                    .in('id', oldOpenIds);
+            }
         }
 
         // Invalidar documentos de contrato/consentimiento/retiro previos y limpiar permisos delegados residuales

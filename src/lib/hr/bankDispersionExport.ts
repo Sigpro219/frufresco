@@ -192,13 +192,14 @@ export function generateBankDispersionFile(
         }
     } else if (bank === 'davivienda') {
         // Encabezado RC (exactamente 170 chars)
+        const headerProd = payer.payerAccountType === 'corriente' ? 'CC' : 'CA';
         const header =
             'RC' +
             nitDigits +
             'NOMI' +
             padDigits(payer.daviviendaAgreement || '0', 12) +
             payerAcc +
-            'CA' +
+            headerProd +
             padDigits(payees.length, 6) +
             formatAmountCents(totalCop, 18) +
             txDate +
@@ -271,5 +272,88 @@ export function generateBankDispersionFile(
         data: lines.join('\r\n') + '\r\n',
         totalCop,
         count: payees.length,
+    };
+}
+
+export interface CesantiasFundPayeeRecord {
+    collaboratorId: string;
+    collaboratorName: string;
+    documentType: string;
+    documentId: string;
+    fundName: string;
+    fundNit: string;
+    fundPilaCode: string;
+    amountCop: number;
+}
+
+export function validateCesantiasFundsReadiness(records: CesantiasFundPayeeRecord[]): string[] {
+    const errors: string[] = [];
+    for (const r of records) {
+        if (r.amountCop <= 0) continue;
+        if (!r.documentId || !/^\d{5,15}$/.test(r.documentId.replace(/\D/g, ''))) {
+            errors.push(`${r.collaboratorName}: falta document_id numérico válido.`);
+        }
+        if (!String(r.fundName || '').trim()) {
+            errors.push(`${r.collaboratorName}: falta Fondo de Cesantías asignado.`);
+        }
+        if (!String(r.fundNit || '').replace(/\D/g, '')) {
+            errors.push(`${r.collaboratorName}: Fondo '${r.fundName || 'vacío'}' sin NIT en hr_social_security_entities.`);
+        }
+        if (!String(r.fundPilaCode || '').trim()) {
+            errors.push(`${r.collaboratorName}: Fondo '${r.fundName || 'vacío'}' sin pila_code en hr_social_security_entities.`);
+        }
+    }
+    return errors;
+}
+
+export function generateCesantiasFundsWorkbook(
+    rawRecords: CesantiasFundPayeeRecord[],
+    transmissionDate?: string
+): { filename: string; contentType: string; data: Buffer; totalCop: number; count: number } {
+    const records = rawRecords.filter((r) => r.amountCop > 0);
+    const totalCop = records.reduce((a, r) => a + Math.round(r.amountCop), 0);
+    const txDate = (transmissionDate || getBogotaDateString()).replace(/-/g, '');
+
+    const detailRows = records.map((r) => ({
+        Fondo_Cesantias: r.fundName,
+        NIT_Fondo: r.fundNit,
+        Codigo_PILA: r.fundPilaCode,
+        Tipo_Doc: r.documentType,
+        Documento: r.documentId,
+        Colaborador: toCleanAscii(r.collaboratorName),
+        Valor_COP: Math.round(r.amountCop),
+    }));
+
+    const grouped = new Map<string, { Fondo_Cesantias: string; NIT_Fondo: string; Codigo_PILA: string; Colaboradores: number; Total_COP: number }>();
+    for (const r of records) {
+        const key = `${r.fundNit}::${r.fundPilaCode}`;
+        const cur = grouped.get(key) || {
+            Fondo_Cesantias: r.fundName,
+            NIT_Fondo: r.fundNit,
+            Codigo_PILA: r.fundPilaCode,
+            Colaboradores: 0,
+            Total_COP: 0,
+        };
+        cur.Colaboradores += 1;
+        cur.Total_COP += Math.round(r.amountCop);
+        grouped.set(key, cur);
+    }
+
+    const summaryTotal = Array.from(grouped.values()).reduce((a, b) => a + b.Total_COP, 0);
+    if (summaryTotal !== totalCop) {
+        throw new Error(`Aserción fondos cesantías fallida: ${summaryTotal} !== ${totalCop}`);
+    }
+
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(detailRows), 'Detalle_Por_Fondo');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(Array.from(grouped.values())), 'Resumen_Fondos');
+    const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+
+    return {
+        filename: `cesantias_fondos_${txDate}.xlsx`,
+        contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        data: buf,
+        totalCop,
+        count: records.length,
     };
 }

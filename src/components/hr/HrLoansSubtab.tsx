@@ -2,10 +2,11 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Banknote, CheckCircle2, Plus, Printer } from 'lucide-react';
-import { buildLoanReceiptPrintHtml, openGoldenPrintWindow } from '@/lib/hr/hrGoldenPrint';
+import { buildLoanReceiptPrintHtml, openGoldenPrintWindow, type CompanyLetterhead } from '@/lib/hr/hrGoldenPrint';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildLoanSchedule, type LoanInterestBasis } from '@/lib/hr/loanCalculator';
+import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -19,6 +20,11 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
 
     const [loans, setLoans] = useState<any[]>([]);
     const [collabs, setCollabs] = useState<Array<{ id: string; contact_name: string }>>([]);
+    const [company, setCompany] = useState<CompanyLetterhead>({
+        name: 'INVESTMENTS CORTES SAS',
+        nit: '901393217-5',
+        phone: '313 398 9069',
+    });
     const [loading, setLoading] = useState(true);
 
     const [selCollab, setSelCollab] = useState('');
@@ -36,13 +42,24 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
         try {
             const token = await getToken();
             const headers = { Authorization: `Bearer ${token}` };
-            const [lRes, cRes] = await Promise.all([
+            const [lRes, cRes, sRes] = await Promise.all([
                 fetch('/api/hr/loans', { headers }),
                 fetch('/api/hr/collaborators?includeRetired=false', { headers }),
+                fetch('/api/hr/settings', { headers }),
             ]);
-            const [lJson, cJson] = await Promise.all([lRes.json(), cRes.json()]);
+            const [lJson, cJson, sJson] = await Promise.all([lRes.json(), cRes.json(), sRes.json()]);
             if (lJson.success) setLoans(lJson.loans || []);
             if (cJson.success) setCollabs(cJson.collaborators || []);
+            if (sJson?.success && Array.isArray(sJson.settings)) {
+                const m = new Map<string, string>(sJson.settings.map((r: any) => [r.key, String(r.value || '')]));
+                setCompany({
+                    name: m.get('hr_payroll_company_name') || 'INVESTMENTS CORTES SAS',
+                    nit: m.get('hr_payroll_company_nit') || '901393217-5',
+                    phone: m.get('hr_payroll_company_phone') || '313 398 9069',
+                    address: m.get('hr_payroll_company_address') || '',
+                    logoUrl: m.get('hr_payroll_company_logo_url') || '',
+                });
+            }
         } finally {
             setLoading(false);
         }
@@ -51,6 +68,15 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
     useEffect(() => {
         void loadAll();
     }, [loadAll]);
+
+    const loanSort = useTriStateSort(loans, {
+        name: (r) => r.collaborators?.contact_name || r.collaborator_id,
+        principal: (r) => Number(r.principal_cop || 0),
+        total: (r) => Number(r.total_payable_cop || 0),
+        balance: (r) => Number(r.remaining_balance_cop || 0),
+        count: (r) => Number(r.installments_count || 0),
+        status: (r) => r.status,
+    });
 
     const preview = useMemo(() => buildLoanSchedule({
         principalCop: parseFloat(principalStr.replace(',', '.')) || 0,
@@ -146,24 +172,26 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
-                            {['Colaborador', 'Capital', 'Total Pagar', 'Saldo Vivo', 'Cuotas', 'Estado', 'Acción'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
-                                    {h}
-                                </th>
-                            ))}
+                            <HrSortableTh label="Colaborador" sortKey="name" sort={loanSort.sort} onToggle={loanSort.toggleSort} />
+                            <HrSortableTh label="Capital" sortKey="principal" sort={loanSort.sort} onToggle={loanSort.toggleSort} align="right" />
+                            <HrSortableTh label="Total Pagar" sortKey="total" sort={loanSort.sort} onToggle={loanSort.toggleSort} align="right" />
+                            <HrSortableTh label="Saldo Vivo" sortKey="balance" sort={loanSort.sort} onToggle={loanSort.toggleSort} align="right" />
+                            <HrSortableTh label="Cuotas" sortKey="count" sort={loanSort.sort} onToggle={loanSort.toggleSort} />
+                            <HrSortableTh label="Estado" sortKey="status" sort={loanSort.sort} onToggle={loanSort.toggleSort} />
+                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando préstamos...</td></tr>
-                        ) : loans.length === 0 ? (
+                        ) : loanSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={7} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin créditos registrados.</td></tr>
-                        ) : loans.map((l) => (
+                        ) : loanSort.sortedRows.map((l) => (
                             <tr key={l.id}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{l.collaborators?.contact_name || l.collaborator_id}</td>
-                                <td style={{ padding: '8px 12px' }}>${Number(l.principal_cop).toLocaleString('es-CO')}</td>
-                                <td style={{ padding: '8px 12px' }}>${Number(l.total_payable_cop).toLocaleString('es-CO')}</td>
-                                <td style={{ padding: '8px 12px', fontWeight: 800, color: '#0F172A' }}>${Number(l.remaining_balance_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right' }}>${Number(l.principal_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right' }}>${Number(l.total_payable_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 800, color: '#0F172A' }}>${Number(l.remaining_balance_cop).toLocaleString('es-CO')}</td>
                                 <td style={{ padding: '8px 12px' }}>{l.installments_count} ({l.interest_rate_pct}% {l.interest_basis})</td>
                                 <td style={{ padding: '8px 12px' }}>
                                     <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: l.status === 'active' || l.status === 'paid' ? '#ECFDF5' : '#FEF3C7', color: l.status === 'active' || l.status === 'paid' ? '#065F46' : '#92400E' }}>
@@ -179,7 +207,7 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                                     <button
                                         type="button"
                                         onClick={() => openGoldenPrintWindow(buildLoanReceiptPrintHtml(
-                                            { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
+                                            company,
                                             l,
                                             { contact_name: l.collaborators?.contact_name || 'Colaborador', document_id: l.collaborators?.document_id },
                                             (l.hr_loan_installments || []).sort((a: any, b: any) => Number(a.installment_number) - Number(b.installment_number)),
