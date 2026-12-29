@@ -338,6 +338,101 @@
         gap: 0.75rem;
     }
 }
+
+/* Escenarios 692 & 693: Mis Acuerdos & Mis Canastillas galerias-sticky */
+.b2b-agreements-kpi-grid,
+.b2b-crates-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.85rem;
+    margin-bottom: 1rem;
+}
+.b2b-agreements-sticky-toolbar,
+.b2b-crates-sticky-toolbar {
+    background-color: #FFFFFF;
+    border-radius: 12px;
+    margin-bottom: 0.85rem;
+}
+.b2b-sticky-pills-strip {
+    display: flex;
+    align-items: center;
+    gap: 0.38rem;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    min-width: 0;
+}
+.b2b-sticky-pills-strip::-webkit-scrollbar {
+    display: none;
+}
+.b2b-agreements-mobile-cards,
+.b2b-crates-mobile-cards {
+    display: none;
+}
+@media (min-width: 768px) {
+    .b2b-agreements-sticky-toolbar,
+    .b2b-crates-sticky-toolbar {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px));
+        z-index: 45;
+        background-color: #FFFFFF;
+        margin-bottom: 0;
+        border-bottom-left-radius: 0;
+        border-bottom-right-radius: 0;
+        border-bottom-color: transparent !important;
+        box-shadow: 0 -2px 0 #FFFFFF;
+        flex-wrap: nowrap !important;
+    }
+    .b2b-agreements-table-wrap,
+    .b2b-crates-table-wrap {
+        overflow: visible;
+        width: 100%;
+    }
+    .b2b-agreements-sticky-th {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-agreements-toolbar-height, 60px));
+        z-index: 40;
+        background-color: #F1F5F9;
+        color: #0F172A;
+        font-weight: 800;
+        font-size: 0.72rem;
+        border-bottom: 2px solid #CBD5E1;
+        box-shadow: 0 -1px 0 #F1F5F9;
+    }
+    .b2b-crates-sticky-th {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-crates-toolbar-height, 60px));
+        z-index: 40;
+        background-color: #F1F5F9;
+        color: #0F172A;
+        font-weight: 800;
+        font-size: 0.72rem;
+        border-bottom: 2px solid #CBD5E1;
+        box-shadow: 0 -1px 0 #F1F5F9;
+    }
+}
+@media (max-width: 1024px) {
+    .b2b-agreements-kpi-grid,
+    .b2b-crates-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+@media (max-width: 767px) {
+    .b2b-agreements-kpi-grid,
+    .b2b-crates-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .b2b-agreements-desktop-table,
+    .b2b-crates-desktop-table {
+        display: none;
+    }
+    .b2b-agreements-mobile-cards,
+    .b2b-crates-mobile-cards {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+    }
+}
 @media print {
     body * {
         visibility: hidden;

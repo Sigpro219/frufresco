@@ -232,14 +232,16 @@ export default function GoldenPrintStyles({
                 background-color: #CBD5E1 !important;
             }
 
-            /* Preservar intacto el estilo original de Remisiones de Entrega */
-            .order-remission-group .letterhead-container td {
+            /* Preservar intacto el estilo original de Remisiones de Entrega y Acuerdos Comerciales */
+            .order-remission-group .letterhead-container td,
+            .agreement-document-group .letterhead-container td {
                 border-bottom: 1px solid #E2E8F0 !important;
                 border-left: 1px solid #F1F5F9 !important;
                 border-right: 1px solid #F1F5F9 !important;
             }
 
-            .order-remission-group .letterhead-container tbody tr:nth-child(even) {
+            .order-remission-group .letterhead-container tbody tr:nth-child(even),
+            .agreement-document-group .letterhead-container tbody tr:nth-child(even) {
                 background-color: #F8FAFC !important;
             }
 

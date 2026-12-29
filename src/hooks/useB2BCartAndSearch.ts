@@ -32,6 +32,7 @@ interface UseB2BCartAndSearchParams {
     allowHolidays: boolean;
     getAuthHeaders: () => Promise<Record<string, string>>;
     setActiveTab: (tab: B2BTab) => void;
+    scarcityLockedMap?: Record<string, { id: string; sku: string; name: string; disabledAt: string; message: string; disabledBy: string }>;
 }
 
 export function useB2BCartAndSearch({
@@ -52,6 +53,7 @@ export function useB2BCartAndSearch({
     allowHolidays,
     getAuthHeaders,
     setActiveTab,
+    scarcityLockedMap = {},
 }: UseB2BCartAndSearchParams) {
     const [focusMode, setFocusMode] = useState<'split' | 'catalog' | 'cart'>('split');
     const [agreementFilter, setAgreementFilter] = useState<'agreement' | 'non_agreement' | 'all'>('agreement');
@@ -269,20 +271,46 @@ export function useB2BCartAndSearch({
     const handleQuickAdd = (product: any, qty: number) => {
         if (!canOrder || isUnpricedNoAgreement || qty <= 0) return;
         const baseName = locale === 'en' ? product.name_en || product.name : product.name;
+
+        const scarcityLock = product?.id ? scarcityLockedMap?.[product.id] : null;
+        if (scarcityLock) {
+            if (typeof window !== 'undefined' && (window as any).showToast) {
+                (window as any).showToast(
+                    `${baseName} no se encuentra disponible temporalmente: ${scarcityLock.message || 'Escasez en mercado'}`,
+                    'warning'
+                );
+            }
+            return;
+        }
+
+        const unitStr = String(product.unit_of_measure || 'Kg');
+        const normalizedUnit = unitStr.trim().toLowerCase();
+        const isDiscrete = ['unidad', 'unidades', 'und', 'paquete', 'paquetes', 'atado', 'bandeja', 'canastilla', 'bulto'].some((u) =>
+            normalizedUnit.includes(u)
+        );
+        const safeQty = isDiscrete ? Math.max(1, Math.round(qty)) : qty;
+        if (isDiscrete && safeQty !== qty && typeof window !== 'undefined' && (window as any).showToast) {
+            (window as any).showToast(`${baseName} se pide por ${unitStr} entero (${safeQty})`, 'info');
+        }
+
         const exists = orderItems.find((item) => item.product_id === product.id);
 
         if (exists) {
-            const newTotal = Math.round((exists.quantity + qty) * 100) / 100;
+            const newTotal = Math.round((exists.quantity + safeQty) * 100) / 100;
             updateQuantity(exists.id, newTotal);
             if (typeof window !== 'undefined' && (window as any).showToast) {
                 (window as any).showToast(
-                    `Se adicionaron ${qty} ${exists.unit} a ${baseName}. Nuevo total en pedido: ${newTotal} ${exists.unit}`,
+                    `Se adicionaron ${safeQty} ${exists.unit} a ${baseName}. Nuevo total en pedido: ${newTotal} ${exists.unit}`,
                     'info'
                 );
             }
         } else {
             const agreementPrice = agreementPricesMap[product.id];
-            const resolvedPrice = agreementPrice !== undefined ? Number(agreementPrice) : 0;
+            const fallbackPrice =
+                product.is_active_agreement === true && Number(product.agreement_unit_price) > 0
+                    ? Number(product.agreement_unit_price)
+                    : 0;
+            const resolvedPrice = agreementPrice !== undefined ? Number(agreementPrice) : fallbackPrice;
 
             const newItem: B2BOrderItem = {
                 id: Math.random().toString(36).substr(2, 9),
@@ -290,15 +318,15 @@ export function useB2BCartAndSearch({
                 product_name: product.name,
                 product_name_en: product.name_en,
                 product_image: product.image_url || '',
-                quantity: qty,
-                unit: product.unit_of_measure || 'Kg',
+                quantity: safeQty,
+                unit: unitStr,
                 unit_price: resolvedPrice,
                 added_at: Date.now(),
             };
             setOrderItems((prev) => [...prev, newItem]);
             if (typeof window !== 'undefined' && (window as any).showToast) {
                 (window as any).showToast(
-                    `${baseName} (${qty} ${product.unit_of_measure || 'Kg'}) agregado al pedido`,
+                    `${baseName} (${safeQty} ${unitStr}) agregado al pedido`,
                     'success'
                 );
             }
@@ -310,7 +338,7 @@ export function useB2BCartAndSearch({
             setOrderItems([]);
             setConfirmClearCart(false);
             if (typeof window !== 'undefined' && (window as any).showToast) {
-                (window as any).showToast('️ Pedido vaciado correctamente', 'info');
+                (window as any).showToast('Pedido vaciado correctamente', 'info');
             }
         } else {
             setConfirmClearCart(true);

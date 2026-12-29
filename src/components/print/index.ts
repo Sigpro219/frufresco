@@ -10,3 +10,5 @@ export { default as DirectPdfSaveButton } from './DirectPdfSaveButton';
 export * from './savePdfDirect';
 export { default as OfficialRemissionDocument } from './OfficialRemissionDocument';
 export type { OfficialRemissionDocumentProps } from './OfficialRemissionDocument';
+export { default as OfficialAgreementDocument } from './OfficialAgreementDocument';
+export type { OfficialAgreementDocumentProps } from './OfficialAgreementDocument';

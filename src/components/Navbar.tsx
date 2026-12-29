@@ -749,7 +749,7 @@ export default function Navbar() {
                     </button>
                 </div>
 
-                <div className="nav-right-actions" style={{ display: 'flex', gap: '0.4rem', alignItems: 'center' }}>
+                <div className="nav-right-actions" style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', minWidth: 0 }}>
                     {showB2CCart && (
                     <div className="cart-container" style={{ position: 'relative' }}>
                         <Link href="/checkout">
@@ -846,10 +846,10 @@ export default function Navbar() {
 
                     {mounted && !loading && (
                         user ? (
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', minWidth: 0 }}>
                                 {/* Selector rápido de perfil/espacio si tiene múltiples identidades */}
                                 {availableProfiles && availableProfiles.length > 1 && (
-                                    <div style={{ position: 'relative' }}>
+                                    <div style={{ position: 'relative', minWidth: 0 }}>
                                         <select
                                             value={profile?.id || ''}
                                             onChange={(e) => {
@@ -863,6 +863,7 @@ export default function Navbar() {
                                                 }
                                             }}
                                             style={{
+                                                maxWidth: '200px',
                                                 padding: '0.45rem 1.8rem 0.45rem 0.8rem',
                                                 borderRadius: 'var(--radius-full)',
                                                 border: '1.5px solid #0D7A57',
@@ -872,6 +873,7 @@ export default function Navbar() {
                                                 fontWeight: '800',
                                                 cursor: 'pointer',
                                                 outline: 'none',
+                                                textOverflow: 'ellipsis',
                                                 fontFamily: THEME.typography.fontFamilySecondary || 'var(--font-inter), sans-serif'
                                             }}
                                             title="Cambiar entre tu rol de colaborador y tu cuenta de cliente"
@@ -897,15 +899,24 @@ export default function Navbar() {
                                     display: 'flex', 
                                     alignItems: 'center', 
                                     gap: '8px', 
+                                    minWidth: 0,
                                     backgroundColor: 'white', 
-                                    padding: '0.5rem 1.2rem', 
+                                    padding: '0.5rem 1rem', 
                                     borderRadius: 'var(--radius-full)',
                                     border: '1px solid rgba(0,0,0,0.06)',
                                     boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
                                     fontFamily: THEME.typography.fontFamilySecondary || 'var(--font-inter), sans-serif'
                                 }}>
-                                    <User size={16} color="var(--primary)" />
-                                    <span style={{ fontSize: '0.9rem', fontWeight: '600', color: 'var(--text-main)' }}>
+                                    <User size={16} color="var(--primary)" style={{ flexShrink: 0 }} />
+                                    <span style={{
+                                        fontSize: '0.88rem',
+                                        fontWeight: '600',
+                                        color: 'var(--text-main)',
+                                        maxWidth: '180px',
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                    }}>
                                         {displayUserLabel}
                                     </span>
                                 </div>
@@ -913,8 +924,8 @@ export default function Navbar() {
                                     onClick={() => signOut()}
                                     className="btn"
                                     style={{ 
-                                        padding: '0.6rem 1.2rem', 
-                                        fontSize: '0.9rem', 
+                                        padding: '0.55rem 1.05rem', 
+                                        fontSize: '0.88rem', 
                                         border: '1px solid #fee2e2', 
                                         backgroundColor: '#fff1f1',
                                         color: '#ef4444',
@@ -925,6 +936,8 @@ export default function Navbar() {
                                         display: 'flex',
                                         alignItems: 'center',
                                         gap: '6px',
+                                        flexShrink: 0,
+                                        whiteSpace: 'nowrap',
                                         transition: 'all 0.2s'
                                     }}
                                     onMouseEnter={(e) => e.currentTarget.style.backgroundColor = '#fecaca'}

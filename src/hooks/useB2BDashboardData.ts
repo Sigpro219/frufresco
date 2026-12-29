@@ -12,6 +12,8 @@ import {
     resolveEffectiveStoreStatus,
     StoreVacationConfig,
 } from '@/lib/colombianHolidays';
+import type { B2BClientBillingMeta } from '@/lib/b2b/b2bAgreementUtils';
+import type { B2BCrateBranchSummary, B2BCratePendingPickup } from '@/lib/b2b/b2bCratesUtils';
 import {
     DEFAULT_B2B_CONSUMPTION_KPIS,
     type B2BConsumptionBranchSummary,
@@ -84,9 +86,12 @@ export function useB2BDashboardData() {
     const [invoicesCacheVersion, setInvoicesCacheVersion] = useState(0);
 
     const lastRawScarcityRef = useRef<string | null>(null);
+    const lastRawSettingsSnapshotRef = useRef<string | null>(null);
     const invoicesListCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
     const invoiceDetailCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
     const consumptionCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
+    const agreementsCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
+    const cratesCacheRef = useRef<Map<string, { ts: number; data: any }>>(new Map());
 
     const [consumptionData, setConsumptionData] = useState<B2BConsumptionParetoItem[]>([]);
     const [isLoadingConsumption, setIsLoadingConsumption] = useState(false);
@@ -106,14 +111,23 @@ export function useB2BDashboardData() {
 
     const [agreements, setAgreements] = useState<any[]>([]);
     const [isLoadingAgreements, setIsLoadingAgreements] = useState(false);
+    const [agreementsError, setAgreementsError] = useState<string | null>(null);
+    const [agreementTodayBogota, setAgreementTodayBogota] = useState<string>('');
+    const [agreementIsMaster, setAgreementIsMaster] = useState<boolean>(false);
+    const [agreementBillingMeta, setAgreementBillingMeta] = useState<B2BClientBillingMeta | null>(null);
+    const [agreementsCacheVersion, setAgreementsCacheVersion] = useState(0);
     const [agreementSearchTerm, setAgreementSearchTerm] = useState<string>('');
 
-    const [cratesInfo, setCratesInfo] = useState<B2BCratesInfo>({ crateBalance: 0, needsCrates: true });
+    const [cratesInfo, setCratesInfo] = useState<B2BCratesInfo>({ crateBalance: 0, needsCrates: false });
     const [crateMovements, setCrateMovements] = useState<any[]>([]);
     const [isLoadingCrateMovements, setIsLoadingCrateMovements] = useState(false);
+    const [cratesError, setCratesError] = useState<string | null>(null);
+    const [cratesIsMultiBranchScope, setCratesIsMultiBranchScope] = useState<boolean>(false);
+    const [cratesByBranch, setCratesByBranch] = useState<B2BCrateBranchSummary[]>([]);
+    const [cratesPendingPickups, setCratesPendingPickups] = useState<B2BCratePendingPickup[]>([]);
+    const [cratesHasMore, setCratesHasMore] = useState<boolean>(false);
+    const [cratesCacheVersion, setCratesCacheVersion] = useState(0);
     const [isPickupModalOpen, setIsPickupModalOpen] = useState(false);
-    const [pickupQuantity, setPickupQuantity] = useState<number>(1);
-    const [pickupNotes, setPickupNotes] = useState('');
     const [isSubmittingPickup, setIsSubmittingPickup] = useState(false);
 
     const [scarcityLockedMap, setScarcityLockedMap] = useState<
@@ -228,6 +242,7 @@ export function useB2BDashboardData() {
         const controller = new AbortController();
 
         const calculateTime = async (signal?: AbortSignal) => {
+            if (typeof document !== 'undefined' && document.hidden) return;
             try {
                 const { data: settingsData } = await supabase
                     .from('app_settings')
@@ -243,10 +258,20 @@ export function useB2BDashboardData() {
                     ])
                     .abortSignal(signal as any);
 
-                if (!isMounted.current) return;
+                if (!isMounted.current || !settingsData) return;
+
+                const rawSnapshot = JSON.stringify(
+                    [...settingsData]
+                        .sort((a, b) => String(a.key).localeCompare(String(b.key)))
+                        .map((s) => [s.key, s.value ?? null])
+                );
+                if (rawSnapshot === lastRawSettingsSnapshotRef.current) {
+                    return;
+                }
+                lastRawSettingsSnapshotRef.current = rawSnapshot;
 
                 try {
-                    const rawScarcity = settingsData?.find((s) => s.key === 'scarcity_locked_skus')?.value ?? null;
+                    const rawScarcity = settingsData.find((s) => s.key === 'scarcity_locked_skus')?.value ?? null;
                     if (rawScarcity !== lastRawScarcityRef.current) {
                         lastRawScarcityRef.current = rawScarcity;
                         setScarcityLockedMap(rawScarcity ? JSON.parse(rawScarcity) : {});
@@ -686,100 +711,202 @@ export function useB2BDashboardData() {
         getAuthHeaders,
     ]);
 
+    const retryAgreements = useCallback(() => {
+        agreementsCacheRef.current.clear();
+        setAgreementsCacheVersion((v) => v + 1);
+    }, []);
+
+    const retryCrates = useCallback(() => {
+        cratesCacheRef.current.clear();
+        setCratesCacheVersion((v) => v + 1);
+    }, []);
+
     useEffect(() => {
+        if (activeTab !== 'agreements' || !b2bContextLoaded) return;
         const targetProfileId = activeProfile?.id || user?.id;
-        if (activeTab !== 'agreements' || !targetProfileId) return;
+        if (!targetProfileId) return;
+
+        const cacheKey = `${targetProfileId}|${selectedBranchId || ''}`;
+        const cached = agreementsCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 60_000) {
+            const json = cached.data;
+            setAgreements(json.agreements || []);
+            setAgreementTodayBogota(json.todayBogota || '');
+            setAgreementIsMaster(Boolean(json.isMasterAgreement));
+            setAgreementBillingMeta(json.clientBillingMeta || null);
+            setAgreementsError(null);
+            setIsLoadingAgreements(false);
+            return;
+        }
+
+        const controller = new AbortController();
+        setAgreements([]);
+        setAgreementsError(null);
+
         const fetchAgreements = async () => {
             setIsLoadingAgreements(true);
             try {
                 const authHeaders = await getAuthHeaders();
                 const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
-                const res = await fetch(`/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                const res = await fetch(
+                    `/api/b2b/agreements?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                    { headers: authHeaders, signal: controller.signal }
+                );
+                if (controller.signal.aborted || !isMounted.current) return;
+
                 if (res.ok) {
                     const json = await res.json();
-                    if (isMounted.current) setAgreements(json.agreements || []);
-                } else if (isMounted.current) {
+                    agreementsCacheRef.current.set(cacheKey, { ts: Date.now(), data: json });
+                    setAgreements(json.agreements || []);
+                    setAgreementTodayBogota(json.todayBogota || '');
+                    setAgreementIsMaster(Boolean(json.isMasterAgreement));
+                    setAgreementBillingMeta(json.clientBillingMeta || null);
+                    setAgreementsError(null);
+                } else {
+                    const errJson = await res.json().catch(() => ({}));
                     setAgreements([]);
+                    setAgreementsError(errJson.error || 'No fue posible consultar el acuerdo comercial.');
                 }
-            } catch (err) {
+            } catch (err: any) {
+                if (isAbortError(err)) return;
                 console.warn('[agreements] API error:', err);
-                if (isMounted.current) setAgreements([]);
+                if (isMounted.current) {
+                    setAgreements([]);
+                    setAgreementsError(err?.message || 'Error de red consultando el acuerdo comercial.');
+                }
             } finally {
-                if (isMounted.current) setIsLoadingAgreements(false);
+                if (!controller.signal.aborted && isMounted.current) {
+                    setIsLoadingAgreements(false);
+                }
             }
         };
         fetchAgreements();
-    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+        return () => controller.abort();
+    }, [activeTab, b2bContextLoaded, activeProfile?.id, user?.id, selectedBranchId, agreementsCacheVersion, getAuthHeaders]);
 
     useEffect(() => {
+        if (activeTab !== 'crates' || !b2bContextLoaded) return;
         const targetProfileId = activeProfile?.id || user?.id;
-        if (activeTab !== 'crates' || !targetProfileId) return;
+        if (!targetProfileId) return;
+
+        const cacheKey = `${targetProfileId}|${selectedBranchId || ''}`;
+        const cached = cratesCacheRef.current.get(cacheKey);
+        if (cached && Date.now() - cached.ts < 60_000) {
+            const json = cached.data;
+            setCrateMovements(json.movements || []);
+            setCratesInfo({
+                crateBalance: Number(json.crateBalance || 0),
+                needsCrates: Boolean(json.needsCrates),
+            });
+            setCratesIsMultiBranchScope(Boolean(json.isMultiBranchScope));
+            setCratesByBranch(Array.isArray(json.byBranch) ? json.byBranch : []);
+            setCratesPendingPickups(Array.isArray(json.pendingPickups) ? json.pendingPickups : []);
+            setCratesHasMore(Boolean(json.hasMore));
+            setCratesError(null);
+            setIsLoadingCrateMovements(false);
+            return;
+        }
+
+        const controller = new AbortController();
+        setCrateMovements([]);
+        setCratesInfo({ crateBalance: 0, needsCrates: false });
+        setCratesByBranch([]);
+        setCratesPendingPickups([]);
+        setCratesHasMore(false);
+        setCratesError(null);
+
         const fetchCrateMovements = async () => {
             setIsLoadingCrateMovements(true);
             try {
                 const authHeaders = await getAuthHeaders();
                 const branchQuery = selectedBranchId ? `&branchId=${encodeURIComponent(selectedBranchId)}` : '';
-                const res = await fetch(`/api/b2b/crates?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`, { headers: authHeaders });
+                const res = await fetch(
+                    `/api/b2b/crates?clientId=${encodeURIComponent(targetProfileId)}${branchQuery}`,
+                    { headers: authHeaders, signal: controller.signal }
+                );
+                if (controller.signal.aborted || !isMounted.current) return;
+
                 if (res.ok) {
                     const json = await res.json();
-                    if (isMounted.current) {
-                        setCrateMovements(json.movements || []);
-                        setCratesInfo({
-                            crateBalance: Number(json.crateBalance || 0),
-                            needsCrates: json.needsCrates !== false,
-                        });
-                    }
+                    cratesCacheRef.current.set(cacheKey, { ts: Date.now(), data: json });
+                    setCrateMovements(json.movements || []);
+                    setCratesInfo({
+                        crateBalance: Number(json.crateBalance || 0),
+                        needsCrates: Boolean(json.needsCrates),
+                    });
+                    setCratesIsMultiBranchScope(Boolean(json.isMultiBranchScope));
+                    setCratesByBranch(Array.isArray(json.byBranch) ? json.byBranch : []);
+                    setCratesPendingPickups(Array.isArray(json.pendingPickups) ? json.pendingPickups : []);
+                    setCratesHasMore(Boolean(json.hasMore));
+                    setCratesError(null);
+                } else {
+                    const errJson = await res.json().catch(() => ({}));
+                    setCratesError(errJson.error || 'No fue posible consultar el historial de canastillas.');
                 }
-            } catch (err) {
+            } catch (err: any) {
+                if (isAbortError(err)) return;
                 console.error('Error en fetchCrateMovements:', err);
+                if (isMounted.current) {
+                    setCratesError(err?.message || 'Error de red consultando canastillas.');
+                }
             } finally {
-                if (isMounted.current) setIsLoadingCrateMovements(false);
+                if (!controller.signal.aborted && isMounted.current) {
+                    setIsLoadingCrateMovements(false);
+                }
             }
         };
         fetchCrateMovements();
-    }, [activeTab, activeProfile?.id, user?.id, selectedBranchId]);
+        return () => controller.abort();
+    }, [activeTab, b2bContextLoaded, activeProfile?.id, user?.id, selectedBranchId, cratesCacheVersion, getAuthHeaders]);
 
-    const onSubmitCratePickup = useCallback(async () => {
-        setIsSubmittingPickup(true);
-        try {
-            const clientId = activeProfile?.id || user?.id;
-            if (!clientId) {
-                throw new Error('No se pudo identificar el perfil del cliente.');
+    const onSubmitCratePickup = useCallback(
+        async (payload: { quantity: number; notes: string; branchId?: string }) => {
+            setIsSubmittingPickup(true);
+            try {
+                const clientId = activeProfile?.id || user?.id;
+                if (!clientId) {
+                    throw new Error('No se pudo identificar el perfil del cliente.');
+                }
+                const authHeaders = await getAuthHeaders();
+                const effectiveBranchId = payload.branchId || selectedBranchId || undefined;
+
+                const res = await fetch('/api/b2b/crates/pickup', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        ...authHeaders,
+                    },
+                    body: JSON.stringify({
+                        clientId,
+                        ...(effectiveBranchId ? { branchId: effectiveBranchId } : {}),
+                        quantity: Number(payload.quantity),
+                        notes: payload.notes,
+                    }),
+                });
+
+                const json = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    throw new Error(json.error || 'No se pudo radicar la solicitud de recogida.');
+                }
+
+                (window as any).showToast?.(
+                    `Solicitud radicada con éxito. Programaremos la recolección de las ${payload.quantity} canastillas en tu próximo despacho.`,
+                    'success'
+                );
+                setIsPickupModalOpen(false);
+                cratesCacheRef.current.clear();
+                setCratesCacheVersion((v) => v + 1);
+            } catch (err: any) {
+                console.error('Error enviando solicitud de recogida:', err);
+                (window as any).showToast?.('Error al radicar solicitud: ' + (err.message || 'Intente nuevamente'), 'error');
+            } finally {
+                if (isMounted.current) {
+                    setIsSubmittingPickup(false);
+                }
             }
-            const { data: { session } } = await supabase.auth.getSession();
-            const token = session?.access_token;
-
-            const res = await fetch('/api/b2b/crates/pickup', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                },
-                body: JSON.stringify({
-                    clientId,
-                    quantity: Number(pickupQuantity),
-                    notes: pickupNotes,
-                }),
-            });
-
-            const json = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                throw new Error(json.error || 'No se pudo radicar la solicitud de recogida.');
-            }
-
-            (window as any).showToast?.(
-                `Solicitud radicada con éxito. Programaremos la recolección de las ${pickupQuantity} canastillas en tu próximo despacho.`,
-                'success'
-            );
-            setIsPickupModalOpen(false);
-            setPickupNotes('');
-        } catch (err: any) {
-            console.error('Error enviando solicitud de recogida:', err);
-            (window as any).showToast?.('Error al radicar solicitud: ' + (err.message || 'Intente nuevamente'), 'error');
-        } finally {
-            setIsSubmittingPickup(false);
-        }
-    }, [activeProfile, user?.id, pickupQuantity, pickupNotes]);
+        },
+        [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]
+    );
 
     return {
         user,
@@ -842,17 +969,24 @@ export function useB2BDashboardData() {
         setConsumptionDocScope,
         agreements,
         isLoadingAgreements,
+        agreementsError,
+        retryAgreements,
+        agreementTodayBogota,
+        agreementIsMaster,
+        agreementBillingMeta,
         agreementSearchTerm,
         setAgreementSearchTerm,
         cratesInfo,
         crateMovements,
         isLoadingCrateMovements,
+        cratesError,
+        retryCrates,
+        cratesIsMultiBranchScope,
+        cratesByBranch,
+        cratesPendingPickups,
+        cratesHasMore,
         isPickupModalOpen,
         setIsPickupModalOpen,
-        pickupQuantity,
-        setPickupQuantity,
-        pickupNotes,
-        setPickupNotes,
         isSubmittingPickup,
         onSubmitCratePickup,
         scarcityLockedMap,

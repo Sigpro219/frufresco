@@ -1,17 +1,27 @@
 'use client';
 
-import React from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { X, Sparkles, Zap, FileText, Clock, Edit2, Trash2, Calendar, CheckCircle2, Truck } from 'lucide-react';
-import InvoiceDocumentModal from '@/components/InvoiceDocumentModal';
-import AgreementDocumentModal from '@/components/AgreementDocumentModal';
-import B2BReportNoveltyModal from '@/components/B2BReportNoveltyModal';
-import { B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
+import type { B2BCratesInfo } from '@/lib/b2b/b2bDashboardTypes';
+import type { B2BClientBillingMeta } from '@/lib/b2b/b2bAgreementUtils';
+import type { B2BCrateBranchSummary } from '@/lib/b2b/b2bCratesUtils';
 
-interface B2BAuxModalsProps {
+const AgreementDocumentModal = dynamic(() => import('@/components/AgreementDocumentModal'), { ssr: false });
+const InvoiceDocumentModal = dynamic(() => import('@/components/InvoiceDocumentModal'), { ssr: false });
+const B2BReportNoveltyModal = dynamic(() => import('@/components/B2BReportNoveltyModal'), { ssr: false });
+
+export interface B2BAuxModalsProps {
     activeProfile: any;
     cratesInfo: B2BCratesInfo;
+    cratesIsMultiBranchScope?: boolean;
+    cratesByBranch?: B2BCrateBranchSummary[];
+    selectedBranchId?: string;
     isAgreementModalOpen: boolean;
     selectedAgreementForModal: any | null;
+    agreementTodayBogota?: string;
+    agreementIsMaster?: boolean;
+    agreementBillingMeta?: B2BClientBillingMeta | null;
     onCloseAgreementModal: () => void;
     isInvoiceModalOpen: boolean;
     selectedInvoiceOrder: any | null;
@@ -28,19 +38,21 @@ interface B2BAuxModalsProps {
     onCloseHelpModal: () => void;
     isPickupModalOpen: boolean;
     onClosePickupModal: () => void;
-    pickupQuantity: number;
-    setPickupQuantity: (val: number) => void;
-    pickupNotes: string;
-    setPickupNotes: (val: string) => void;
     isSubmittingPickup: boolean;
-    onSubmitCratePickup: () => Promise<void>;
+    onSubmitCratePickup: (payload: { quantity: number; notes: string; branchId?: string }) => Promise<void>;
 }
 
 export default function B2BAuxModals({
     activeProfile,
     cratesInfo,
+    cratesIsMultiBranchScope = false,
+    cratesByBranch = [],
+    selectedBranchId = '',
     isAgreementModalOpen,
     selectedAgreementForModal,
+    agreementTodayBogota,
+    agreementIsMaster = false,
+    agreementBillingMeta = null,
     onCloseAgreementModal,
     isInvoiceModalOpen,
     selectedInvoiceOrder,
@@ -57,44 +69,106 @@ export default function B2BAuxModals({
     onCloseHelpModal,
     isPickupModalOpen,
     onClosePickupModal,
-    pickupQuantity,
-    setPickupQuantity,
-    pickupNotes,
-    setPickupNotes,
     isSubmittingPickup,
     onSubmitCratePickup,
 }: B2BAuxModalsProps) {
+    const branchesWithBalance = useMemo(
+        () => (cratesByBranch || []).filter((b) => b.crateBalance > 0),
+        [cratesByBranch]
+    );
+
+    const [modalBranchId, setModalBranchId] = useState<string>('');
+    const [qtyText, setQtyText] = useState<string>('1');
+    const [notes, setNotes] = useState<string>('');
+
+    useEffect(() => {
+        if (!isPickupModalOpen) return;
+        const defaultBranch = selectedBranchId || branchesWithBalance[0]?.profileId || '';
+        setModalBranchId(defaultBranch);
+        const branchBal = defaultBranch
+            ? cratesByBranch.find((b) => b.profileId === defaultBranch)?.crateBalance ?? cratesInfo.crateBalance
+            : cratesInfo.crateBalance;
+        setQtyText(String(Math.max(1, Math.min(1, branchBal || 1))));
+        setNotes('');
+    }, [isPickupModalOpen, selectedBranchId, branchesWithBalance, cratesByBranch, cratesInfo.crateBalance]);
+
+    useEffect(() => {
+        if (!isPickupModalOpen) return;
+        const onKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && !isSubmittingPickup) {
+                onClosePickupModal();
+            }
+        };
+        window.addEventListener('keydown', onKeyDown);
+        return () => window.removeEventListener('keydown', onKeyDown);
+    }, [isPickupModalOpen, isSubmittingPickup, onClosePickupModal]);
+
+    const effectiveMaxBalance = useMemo(() => {
+        if (cratesIsMultiBranchScope && modalBranchId) {
+            const hit = cratesByBranch.find((b) => b.profileId === modalBranchId);
+            if (hit) return Math.max(0, Number(hit.crateBalance || 0));
+        }
+        return Math.max(0, Number(cratesInfo.crateBalance || 0));
+    }, [cratesIsMultiBranchScope, modalBranchId, cratesByBranch, cratesInfo.crateBalance]);
+
+    const parsedQty = parseInt(qtyText, 10);
+    const isQtyValid = Number.isInteger(parsedQty) && parsedQty >= 1 && parsedQty <= effectiveMaxBalance;
+
+    const handleApplyPreset = (ratio: number) => {
+        if (effectiveMaxBalance <= 0) return;
+        const next = ratio >= 1 ? effectiveMaxBalance : Math.max(1, Math.round(effectiveMaxBalance * ratio));
+        setQtyText(String(next));
+    };
+
+    const handleSubmitPickup = async () => {
+        if (!isQtyValid || isSubmittingPickup) return;
+        await onSubmitCratePickup({
+            quantity: parsedQty,
+            notes: notes.trim(),
+            ...(cratesIsMultiBranchScope && modalBranchId ? { branchId: modalBranchId } : {}),
+        });
+    };
+
     return (
         <>
-            <AgreementDocumentModal
-                isOpen={isAgreementModalOpen}
-                onClose={onCloseAgreementModal}
-                agreement={selectedAgreementForModal}
-                clientProfile={activeProfile}
-            />
+            {isAgreementModalOpen && (
+                <AgreementDocumentModal
+                    isOpen={isAgreementModalOpen}
+                    onClose={onCloseAgreementModal}
+                    agreement={selectedAgreementForModal}
+                    clientProfile={activeProfile}
+                    todayBogota={agreementTodayBogota}
+                    isMasterAgreement={agreementIsMaster}
+                    clientBillingMeta={agreementBillingMeta}
+                />
+            )}
 
-            <InvoiceDocumentModal
-                isOpen={isInvoiceModalOpen}
-                onClose={onCloseInvoiceModal}
-                order={selectedInvoiceOrder}
-                clientProfile={activeProfile}
-                isLoadingDetail={isLoadingInvoiceDetail}
-            />
+            {isInvoiceModalOpen && (
+                <InvoiceDocumentModal
+                    isOpen={isInvoiceModalOpen}
+                    onClose={onCloseInvoiceModal}
+                    order={selectedInvoiceOrder}
+                    clientProfile={activeProfile}
+                    isLoadingDetail={isLoadingInvoiceDetail}
+                />
+            )}
 
-            <B2BReportNoveltyModal
-                isOpen={isReportNoveltyOpen}
-                onClose={onCloseNoveltyModal}
-                order={selectedOrderForNovelty}
-                clientProfile={activeProfile}
-                clientId={clientId}
-                branchId={branchId}
-                getAuthHeaders={getAuthHeaders}
-                isLoadingDetail={isLoadingInvoiceDetail}
-                onSuccess={() => {
-                    onNoveltySuccess?.();
-                    window.showToast?.('Tu reporte de novedad ha sido recibido por Calidad FruFresco', 'success');
-                }}
-            />
+            {isReportNoveltyOpen && (
+                <B2BReportNoveltyModal
+                    isOpen={isReportNoveltyOpen}
+                    onClose={onCloseNoveltyModal}
+                    order={selectedOrderForNovelty}
+                    clientProfile={activeProfile}
+                    clientId={clientId}
+                    branchId={branchId}
+                    getAuthHeaders={getAuthHeaders}
+                    isLoadingDetail={isLoadingInvoiceDetail}
+                    onSuccess={() => {
+                        onNoveltySuccess?.();
+                        window.showToast?.('Tu reporte de novedad ha sido recibido por Calidad FruFresco', 'success');
+                    }}
+                />
+            )}
 
             {isHelpModalOpen && (
                 <div
@@ -268,66 +342,175 @@ export default function B2BAuxModals({
             )}
 
             {isPickupModalOpen && (
-                <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(4px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-                    <div style={{ backgroundColor: 'white', borderRadius: '20px', maxWidth: '480px', width: '100%', padding: '1.75rem', boxShadow: '0 20px 40px rgba(0,0,0,0.2)' }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', borderBottom: '1px solid #E2E8F0', paddingBottom: '0.75rem' }}>
+                <div
+                    onClick={() => !isSubmittingPickup && onClosePickupModal()}
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Solicitar Recogida de Canastillas"
+                    style={{
+                        position: 'fixed',
+                        inset: 0,
+                        backgroundColor: 'rgba(15, 23, 42, 0.65)',
+                        backdropFilter: 'blur(4px)',
+                        zIndex: 9999,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: '1rem',
+                    }}
+                >
+                    <div
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: '18px',
+                            maxWidth: '480px',
+                            width: '100%',
+                            padding: '1.65rem',
+                            boxShadow: '0 20px 40px rgba(0,0,0,0.22)',
+                            border: '1px solid #E2E8F0',
+                        }}
+                    >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.15rem', borderBottom: '1px solid #E2E8F0', paddingBottom: '0.75rem' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-                                <div style={{ backgroundColor: '#E0F2FE', padding: '8px', borderRadius: '12px', color: '#0284C7' }}>
+                                <div style={{ backgroundColor: '#ECFDF5', padding: '8px', borderRadius: '10px', color: '#0D7A57', border: '1px solid #A7F3D0' }}>
                                     <Truck size={20} />
                                 </div>
                                 <div>
-                                    <h3 style={{ margin: 0, fontSize: '1.1rem', fontWeight: '900', color: '#0F172A' }}>Solicitar Recogida de Canastillas</h3>
-                                    <p style={{ margin: 0, fontSize: '0.75rem', color: '#64748B' }}>Torre de Control de Transporte FruFresco</p>
+                                    <h3 style={{ margin: 0, fontSize: '1.08rem', fontWeight: 900, color: '#0F172A' }}>Solicitar Recogida de Canastillas</h3>
+                                    <p style={{ margin: 0, fontSize: '0.75rem', color: '#475569' }}>Torre de Control de Transporte FruFresco</p>
                                 </div>
                             </div>
-                            <button onClick={onClosePickupModal} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748B', padding: '4px' }}>
+                            <button
+                                type="button"
+                                onClick={onClosePickupModal}
+                                disabled={isSubmittingPickup}
+                                aria-label="Cerrar"
+                                style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#475569', padding: '4px' }}
+                            >
                                 <X size={20} />
                             </button>
                         </div>
 
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
-                            <div style={{ backgroundColor: '#F0FDF4', border: '1px solid #BBF7D0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
-                                <div style={{ fontSize: '0.75rem', color: '#166534', fontWeight: '800', textTransform: 'uppercase' }}>Saldo Actual en Custodia</div>
-                                <div style={{ fontSize: '1.4rem', fontWeight: '950', color: '#15803D' }}>{cratesInfo.crateBalance} canastillas prestadas</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                            {cratesIsMultiBranchScope && branchesWithBalance.length > 0 && (
+                                <div>
+                                    <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                                        Sede de Recogida
+                                    </label>
+                                    <select
+                                        value={modalBranchId}
+                                        onChange={(e) => setModalBranchId(e.target.value)}
+                                        style={{ width: '100%', padding: '0.65rem 0.9rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.86rem', fontWeight: 700, color: '#0F172A', backgroundColor: '#F8FAFC' }}
+                                    >
+                                        {branchesWithBalance.map((b) => (
+                                            <option key={b.profileId} value={b.profileId}>
+                                                {b.branchName} ({b.crateBalance} und)
+                                            </option>
+                                        ))}
+                                    </select>
+                                </div>
+                            )}
+
+                            <div style={{ backgroundColor: '#ECFDF5', border: '1px solid #A7F3D0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
+                                <div style={{ fontSize: '0.72rem', color: '#065F46', fontWeight: 800, textTransform: 'uppercase' }}>Saldo Disponible para Recogida</div>
+                                <div style={{ fontSize: '1.35rem', fontWeight: 900, color: '#065F46' }}>{effectiveMaxBalance} canastillas en custodia</div>
                             </div>
 
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
-                                    ¿Cuántas canastillas vacías tienes listas para entregar?
-                                </label>
+                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', gap: '0.5rem', flexWrap: 'wrap' }}>
+                                    <label style={{ fontSize: '0.74rem', fontWeight: 800, color: '#334155', textTransform: 'uppercase' }}>
+                                        Cantidad a entregar
+                                    </label>
+                                    {effectiveMaxBalance > 0 && (
+                                        <div style={{ display: 'flex', gap: '0.35rem' }}>
+                                            {[
+                                                { label: '25%', ratio: 0.25 },
+                                                { label: '50%', ratio: 0.5 },
+                                                { label: `Todas (${effectiveMaxBalance})`, ratio: 1 },
+                                            ].map((preset) => (
+                                                <button
+                                                    key={preset.label}
+                                                    type="button"
+                                                    onClick={() => handleApplyPreset(preset.ratio)}
+                                                    style={{
+                                                        padding: '2px 8px',
+                                                        borderRadius: '6px',
+                                                        border: '1px solid #A7F3D0',
+                                                        backgroundColor: '#ECFDF5',
+                                                        color: '#065F46',
+                                                        fontWeight: 800,
+                                                        fontSize: '0.72rem',
+                                                        cursor: 'pointer',
+                                                    }}
+                                                >
+                                                    {preset.label}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
                                 <input
-                                    type="number"
-                                    min="1"
-                                    max={cratesInfo.crateBalance || 500}
-                                    value={pickupQuantity}
-                                    onChange={(e) => setPickupQuantity(Math.max(1, parseInt(e.target.value) || 1))}
-                                    style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '12px', border: '1px solid #CBD5E1', fontSize: '1.1rem', fontWeight: '900', color: '#0F172A', boxSizing: 'border-box' }}
+                                    type="text"
+                                    inputMode="numeric"
+                                    value={qtyText}
+                                    onChange={(e) => setQtyText(e.target.value.replace(/[^0-9]/g, ''))}
+                                    style={{
+                                        width: '100%',
+                                        padding: '0.7rem 0.95rem',
+                                        borderRadius: '10px',
+                                        border: !qtyText || isQtyValid ? '1px solid #CBD5E1' : '1.5px solid #DC2626',
+                                        fontSize: '1.05rem',
+                                        fontWeight: 900,
+                                        color: '#0F172A',
+                                        boxSizing: 'border-box',
+                                    }}
                                 />
+                                {qtyText !== '' && !isQtyValid && (
+                                    <div style={{ fontSize: '0.74rem', color: '#B91C1C', fontWeight: 700, marginTop: '4px' }}>
+                                        Ingresa un entero entre 1 y {effectiveMaxBalance} canastillas.
+                                    </div>
+                                )}
                             </div>
 
                             <div>
-                                <label style={{ display: 'block', fontSize: '0.75rem', fontWeight: '800', color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
+                                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 800, color: '#334155', textTransform: 'uppercase', marginBottom: '6px' }}>
                                     Instrucciones de Recepción / Horario
                                 </label>
                                 <textarea
-                                    value={pickupNotes}
-                                    onChange={(e) => setPickupNotes(e.target.value)}
-                                    placeholder="Ej: En muelle de descarga con el chef ejecutivo, disponible de 14:00 a 17:00..."
-                                    style={{ width: '100%', padding: '0.75rem 1rem', borderRadius: '12px', border: '1px solid #CBD5E1', fontSize: '0.85rem', color: '#0F172A', minHeight: '80px', boxSizing: 'border-box', fontFamily: 'inherit' }}
+                                    value={notes}
+                                    onChange={(e) => setNotes(e.target.value)}
+                                    placeholder="Ej: En muelle de descarga con bodega, disponible de 14:00 a 17:00..."
+                                    style={{ width: '100%', padding: '0.7rem 0.95rem', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.84rem', color: '#0F172A', minHeight: '78px', boxSizing: 'border-box', fontFamily: 'inherit' }}
                                 />
                             </div>
 
-                            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '0.5rem', paddingTop: '0.85rem', borderTop: '1px solid #E2E8F0' }}>
+                            <div style={{ display: 'flex', gap: '0.75rem', justifyContent: 'flex-end', marginTop: '0.35rem', paddingTop: '0.85rem', borderTop: '1px solid #E2E8F0' }}>
                                 <button
+                                    type="button"
                                     onClick={onClosePickupModal}
-                                    style={{ padding: '0.65rem 1.25rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: 'white', color: '#64748B', fontWeight: '700', fontSize: '0.85rem', cursor: 'pointer' }}
+                                    disabled={isSubmittingPickup}
+                                    style={{ padding: '0.6rem 1.15rem', borderRadius: '10px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
                                 >
                                     Cancelar
                                 </button>
                                 <button
-                                    disabled={isSubmittingPickup}
-                                    onClick={onSubmitCratePickup}
-                                    style={{ padding: '0.65rem 1.5rem', borderRadius: '10px', border: 'none', backgroundColor: '#0284C7', color: 'white', fontWeight: '900', fontSize: '0.85rem', cursor: isSubmittingPickup ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}
+                                    type="button"
+                                    disabled={isSubmittingPickup || !isQtyValid}
+                                    onClick={handleSubmitPickup}
+                                    style={{
+                                        padding: '0.6rem 1.35rem',
+                                        borderRadius: '10px',
+                                        border: 'none',
+                                        backgroundColor: isSubmittingPickup || !isQtyValid ? '#CBD5E1' : '#0D7A57',
+                                        color: isSubmittingPickup || !isQtyValid ? '#334155' : '#FFFFFF',
+                                        fontWeight: 900,
+                                        fontSize: '0.84rem',
+                                        cursor: isSubmittingPickup || !isQtyValid ? 'not-allowed' : 'pointer',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: '6px',
+                                    }}
                                 >
                                     <Truck size={16} /> {isSubmittingPickup ? 'Radicando...' : 'Confirmar Solicitud'}
                                 </button>

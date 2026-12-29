@@ -8,7 +8,7 @@ import {
     ShoppingCart,
     FileText,
     BarChart3,
-    Rocket,
+    FileCheck2,
     Maximize2,
     Columns,
     AlertTriangle,
@@ -85,6 +85,7 @@ export default function B2BDashboard() {
         allowHolidays: data.allowHolidays,
         getAuthHeaders: data.getAuthHeaders,
         setActiveTab: data.setActiveTab,
+        scarcityLockedMap: data.scarcityLockedMap,
     });
 
     if (data.authLoading || data.loading) {
@@ -251,7 +252,7 @@ export default function B2BDashboard() {
                                 { key: 'order', icon: <ShoppingCart size={13} strokeWidth={2} />, label: t.b2b.dashboard.tabQuickOrder },
                                 { key: 'invoices', icon: <FileText size={13} strokeWidth={2} />, label: t.b2b.dashboard.tabInvoices },
                                 { key: 'consumption', icon: <BarChart3 size={13} strokeWidth={2} />, label: t.b2b.dashboard.tabConsumption },
-                                { key: 'agreements', icon: <Rocket size={13} strokeWidth={2} />, label: t.b2b.dashboard.tabAgreements },
+                                { key: 'agreements', icon: <FileCheck2 size={13} strokeWidth={2} />, label: t.b2b.dashboard.tabAgreements },
                                 { key: 'crates', icon: <Package size={13} strokeWidth={2} />, label: 'Mis Canastillas' },
                             ].map((tab) => (
                                 <button
@@ -583,11 +584,18 @@ export default function B2BDashboard() {
                         t={t}
                         agreements={data.agreements}
                         isLoadingAgreements={data.isLoadingAgreements}
-                        agreementSearchTerm={data.agreementSearchTerm}
-                        setAgreementSearchTerm={data.setAgreementSearchTerm}
-                        quickAddQuantities={cart.quickAddQuantities}
-                        setQuickAddQuantities={cart.setQuickAddQuantities}
+                        agreementsError={data.agreementsError}
+                        onRetryAgreements={data.retryAgreements}
+                        todayBogota={data.agreementTodayBogota}
+                        isMasterAgreement={data.agreementIsMaster}
+                        clientBillingMeta={data.agreementBillingMeta}
+                        cartItems={cart.orderItems}
+                        scarcityLockedMap={data.scarcityLockedMap}
                         handleQuickAdd={cart.handleQuickAdd}
+                        onOpenAgreementModal={(agreement) => {
+                            setSelectedAgreementForModal(agreement);
+                            setIsAgreementModalOpen(true);
+                        }}
                         canOrder={data.canOrder}
                         isUnpricedNoAgreement={data.isUnpricedNoAgreement}
                     />
@@ -595,14 +603,27 @@ export default function B2BDashboard() {
 
                 {data.activeTab === 'crates' && (
                     <B2BCratesTab
-                        activeProfile={data.activeProfile}
                         cratesInfo={data.cratesInfo}
                         crateMovements={data.crateMovements}
                         isLoadingCrateMovements={data.isLoadingCrateMovements}
-                        onOpenPickupModal={() => {
-                            data.setPickupQuantity(Math.min(Math.max(1, data.cratesInfo.crateBalance || 1), 30));
-                            data.setIsPickupModalOpen(true);
+                        cratesError={data.cratesError}
+                        onRetryCrates={data.retryCrates}
+                        canRequestPickup={!data.isStaffInspector && (data.canOrder || data.activeMembership?.b2b_role === 'corporate_admin')}
+                        isMultiBranchScope={data.cratesIsMultiBranchScope}
+                        byBranch={data.cratesByBranch}
+                        pendingPickups={data.cratesPendingPickups}
+                        hasMore={data.cratesHasMore}
+                        onSelectBranch={(branchId) => data.setSelectedBranchId(branchId)}
+                        onViewOrder={async (orderId) => {
+                            const detail = await data.fetchInvoiceDetail(orderId);
+                            if (!detail) {
+                                (window as any).showToast?.('No se encontró el documento de la remisión', 'warning');
+                                return;
+                            }
+                            setSelectedInvoiceOrder(detail);
+                            setIsInvoiceModalOpen(true);
                         }}
+                        onOpenPickupModal={() => data.setIsPickupModalOpen(true)}
                     />
                 )}
             </div>
@@ -647,8 +668,14 @@ export default function B2BDashboard() {
             <B2BAuxModals
                 activeProfile={data.activeProfile}
                 cratesInfo={data.cratesInfo}
+                cratesIsMultiBranchScope={data.cratesIsMultiBranchScope}
+                cratesByBranch={data.cratesByBranch}
+                selectedBranchId={data.selectedBranchId}
                 isAgreementModalOpen={isAgreementModalOpen}
                 selectedAgreementForModal={selectedAgreementForModal}
+                agreementTodayBogota={data.agreementTodayBogota}
+                agreementIsMaster={data.agreementIsMaster}
+                agreementBillingMeta={data.agreementBillingMeta}
                 onCloseAgreementModal={() => {
                     setIsAgreementModalOpen(false);
                     setSelectedAgreementForModal(null);
@@ -674,10 +701,6 @@ export default function B2BDashboard() {
                 onCloseHelpModal={() => setIsHelpModalOpen(false)}
                 isPickupModalOpen={data.isPickupModalOpen}
                 onClosePickupModal={() => data.setIsPickupModalOpen(false)}
-                pickupQuantity={data.pickupQuantity}
-                setPickupQuantity={data.setPickupQuantity}
-                pickupNotes={data.pickupNotes}
-                setPickupNotes={data.setPickupNotes}
                 isSubmittingPickup={data.isSubmittingPickup}
                 onSubmitCratePickup={data.onSubmitCratePickup}
             />
