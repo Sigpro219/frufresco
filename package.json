@@ -41,6 +41,7 @@
     "@supabase/supabase-js": "^2.90.1",
     "@types/canvas-confetti": "^1.9.0",
     "@vis.gl/react-google-maps": "^1.7.1",
+    "@vladmandic/human": "^3.3.6",
     "canvas-confetti": "^1.9.4",
     "date-fns": "^4.1.0",
     "dotenv": "^17.3.1",

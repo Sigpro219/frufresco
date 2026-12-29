@@ -1,11 +1,14 @@
 'use client';
 
 import React from 'react';
-import { Sliders, ShieldCheck, Wrench, Lock } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { Sliders, ShieldCheck, Wrench } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 import HrPayrollSettingsTab from './HrPayrollSettingsTab';
 import HrDayZeroSubtab from './HrDayZeroSubtab';
+
+const HrAuditLogsSubtab = dynamic(() => import('./HrAuditLogsSubtab'), { ssr: false });
 
 export type ConfigSubtab = 'parametros' | 'auditoria' | 'dia-cero';
 
@@ -67,7 +70,7 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                             color: effectiveSub === 'auditoria' ? '#065F46' : '#475569',
                         }}
                     >
-                        <ShieldCheck size={14} /> Auditoría Forense (Ola 4)
+                        <ShieldCheck size={14} /> Auditoría Forense
                     </button>
                 )}
                 {canSeeDayZero && (
@@ -93,19 +96,9 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                 )}
             </div>
 
-            {effectiveSub === 'parametros' && <HrPayrollSettingsTab onNotify={onNotify} />}
+            {effectiveSub === 'parametros' && <HrPayrollSettingsTab hrRole={hrRole} onNotify={onNotify} />}
             {effectiveSub === 'dia-cero' && canSeeDayZero && <HrDayZeroSubtab onNotify={onNotify} />}
-            {effectiveSub === 'auditoria' && (
-                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '2.25rem', textAlign: 'center', color: '#475569' }}>
-                    <Lock size={28} color="#94A3B8" style={{ marginBottom: '0.5rem' }} />
-                    <div style={{ fontWeight: 800, fontSize: '0.96rem', color: '#0F172A' }}>
-                        Visor de Auditoría Forense HR — Programado para Ola 4
-                    </div>
-                    <div style={{ fontSize: '0.82rem', marginTop: '4px' }}>
-                        Las políticas de seguridad de auditoría ya están activas en base de datos (Ola 1); la interfaz de consulta se habilita en Ola 4.
-                    </div>
-                </div>
-            )}
+            {effectiveSub === 'auditoria' && canSeeAudit && <HrAuditLogsSubtab />}
         </div>
     );
 }

@@ -1,11 +1,15 @@
 'use client';
 
 import React from 'react';
-import { QrCode, ShoppingBag, Banknote, AlertCircle, Lock } from 'lucide-react';
+import dynamic from 'next/dynamic';
+import { QrCode, ShoppingBag, Banknote, AlertCircle } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 import HrPickupQrSubtab from './HrPickupQrSubtab';
 import HrInternalStoreTab from './HrInternalStoreTab';
+
+const HrLoansSubtab = dynamic(() => import('./HrLoansSubtab'), { ssr: false });
+const HrRncSubtab = dynamic(() => import('./HrRncSubtab'), { ssr: false });
 
 export type BeneficiosSubtab = 'qr' | 'segundas' | 'prestamos' | 'rnc';
 
@@ -20,8 +24,8 @@ export default function HrBeneficiosTab({ hrRole, subtab, onChangeSubtab, onNoti
     const subs: Array<{ id: BeneficiosSubtab; label: string; icon: React.ReactNode }> = [
         { id: 'qr', label: 'Entregas QR Bodega', icon: <QrCode size={14} /> },
         { id: 'segundas', label: 'Tienda Segundas', icon: <ShoppingBag size={14} /> },
-        { id: 'prestamos', label: 'Préstamos (Ola 3)', icon: <Banknote size={14} /> },
-        { id: 'rnc', label: 'Cobros RNC/PQRS (Ola 3)', icon: <AlertCircle size={14} /> },
+        { id: 'prestamos', label: 'Préstamos', icon: <Banknote size={14} /> },
+        { id: 'rnc', label: 'Cobros RNC / PQRS', icon: <AlertCircle size={14} /> },
     ];
 
     return (
@@ -53,17 +57,8 @@ export default function HrBeneficiosTab({ hrRole, subtab, onChangeSubtab, onNoti
 
             {subtab === 'qr' && <HrPickupQrSubtab hrRole={hrRole} onNotify={onNotify} />}
             {subtab === 'segundas' && <HrInternalStoreTab hrRole={hrRole} onNotify={onNotify} />}
-            {(subtab === 'prestamos' || subtab === 'rnc') && (
-                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '2rem', textAlign: 'center', color: '#475569' }}>
-                    <Lock size={28} color="#94A3B8" style={{ marginBottom: '0.5rem' }} />
-                    <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#0F172A' }}>
-                        Sub-módulo programado para Ola 3
-                    </div>
-                    <div style={{ fontSize: '0.82rem', marginTop: '4px' }}>
-                        La gestión de {subtab === 'prestamos' ? 'Créditos y Adelantos (1..60 cuotas)' : 'Cobros RNC / PQRS'} se habilitará al desplegar Ola 3.
-                    </div>
-                </div>
-            )}
+            {subtab === 'prestamos' && <HrLoansSubtab hrRole={hrRole} onNotify={onNotify} />}
+            {subtab === 'rnc' && <HrRncSubtab hrRole={hrRole} onNotify={onNotify} />}
         </div>
     );
 }

@@ -65,7 +65,7 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
             </div>
 
             {effectiveSub === 'quincena' ? (
-                <HrPayslipsTab onNotify={onNotify} />
+                <HrPayslipsTab hrRole={hrRole} onNotify={onNotify} />
             ) : (
                 <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '2.25rem', textAlign: 'center', color: '#475569' }}>
                     <Lock size={28} color="#94A3B8" style={{ marginBottom: '0.5rem' }} />

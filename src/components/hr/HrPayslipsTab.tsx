@@ -1,36 +1,12 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { FileText, Printer, Lock, RefreshCw, Plus, CheckCircle2 } from 'lucide-react';
+import { FileText, Printer, Lock, RefreshCw, Plus, AlertTriangle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
-
-interface PayslipRow {
-    id: string;
-    period_id: string;
-    collaborator_id: string;
-    collaborator_name: string;
-    document_id: string | null;
-    salary_month: number;
-    days_worked: number;
-    salary_period: number;
-    incapacity_amount: number;
-    overtime_ordinary_amount: number;
-    transport_allowance_amount: number;
-    salary_bonuses_amount: number;
-    other_earnings_amount: number;
-    total_earnings: number;
-    ibc_base: number;
-    health_deduction: number;
-    pension_deduction: number;
-    ordinary_deductions_amount: number;
-    crates_deduction_amount: number;
-    payroll_advances_amount: number;
-    loan_deductions_amount: number;
-    total_deductions: number;
-    net_pay: number;
-    status: 'draft' | 'closed' | 'reopened' | 'voided';
-}
+import { buildPayslipPrintHtml, openGoldenPrintWindow, type CompanyLetterhead } from '@/lib/hr/hrGoldenPrint';
+import HrBankWoPanel from './HrBankWoPanel';
+import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface PeriodRow {
     id: string;
@@ -41,392 +17,280 @@ interface PeriodRow {
 }
 
 interface Props {
+    hrRole?: HrEffectiveRole;
     onNotify: (msg: string, type?: 'success' | 'error' | 'warning') => void;
 }
 
 const fmt = (n: number) => Math.round(Number(n) || 0).toLocaleString('es-CO');
 
-const fmtDash = (n: number) => (Math.round(Number(n) || 0) === 0 ? '-' : fmt(n));
+export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
+    const canClose = hrRole === 'admin' || hrRole === 'manager';
+    const canGenerate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
 
-const formatDateDMY = (iso: string) => {
-    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
-    const [y, m, d] = iso.split('-');
-    return `${d}-${m}-${y}`;
-};
-
-export default function HrPayslipsTab({ onNotify }: Props) {
     const today = getBogotaDateString();
     const ym = today.slice(0, 7);
     const dayNum = Number(today.slice(8, 10));
-    const defaultHalf: '1Q' | '2Q' = dayNum <= 15 ? '1Q' : '2Q';
-    const [yearMonth, setYearMonth] = useState(ym);
-    const [halfLabel, setHalfLabel] = useState<'1Q' | '2Q'>(defaultHalf);
+
     const [periods, setPeriods] = useState<PeriodRow[]>([]);
-    const [activePeriodId, setActivePeriodId] = useState<string | null>(null);
-    const [payslips, setPayslips] = useState<PayslipRow[]>([]);
+    const [activePeriodId, setActivePeriodId] = useState<string>('');
+    const [payslips, setPayslips] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [generating, setGenerating] = useState(false);
-    const [printTarget, setPrintTarget] = useState<PayslipRow[] | null>(null);
+    const [blockers, setBlockers] = useState<Array<{ collaborator: string; reason: string }>>([]);
+    const [company, setCompany] = useState<CompanyLetterhead>({
+        name: 'INVESTMENTS CORTES SAS',
+        nit: '901393217-5',
+        phone: '313 398 9069',
+    });
 
-    const getAuthHeaders = useCallback(async () => {
-        const { data } = await supabase.auth.getSession();
-        const token = data?.session?.access_token;
-        return {
-            'Content-Type': 'application/json',
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        };
-    }, []);
+    const [halfLabel, setHalfLabel] = useState<'1Q' | '2Q'>(dayNum <= 15 ? '1Q' : '2Q');
+    const [periodStart, setPeriodStart] = useState(dayNum <= 15 ? `${ym}-01` : `${ym}-16`);
+    const [periodEnd, setPeriodEnd] = useState(dayNum <= 15 ? `${ym}-15` : `${ym}-30`);
 
-    const loadPayslips = useCallback(async (periodId?: string | null) => {
+    const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
+
+    const loadData = useCallback(async (pid?: string) => {
         setLoading(true);
         try {
-            const headers = await getAuthHeaders();
-            const qs = periodId ? `?periodId=${encodeURIComponent(periodId)}` : '';
-            const res = await fetch(`/api/hr/payslips${qs}`, { headers, cache: 'no-store' });
-            const json = await res.json();
-            if (json.success) {
-                setPeriods(json.periods || []);
-                setPayslips(json.payslips || []);
-                setActivePeriodId(json.activePeriodId || null);
+            const token = await getToken();
+            const headers = { Authorization: `Bearer ${token}` };
+            const [res, setRes] = await Promise.all([
+                fetch(`/api/hr/payslips${pid ? `?periodId=${pid}` : ''}`, { headers }),
+                fetch('/api/hr/settings', { headers }),
+            ]);
+            const [data, sData] = await Promise.all([res.json(), setRes.json()]);
+            if (data?.success) {
+                setPeriods(data.periods || []);
+                setPayslips(data.payslips || []);
+                if (data.activePeriodId) setActivePeriodId(data.activePeriodId);
             }
-        } catch (err: any) {
-            onNotify(err?.message || 'Error cargando desprendibles', 'error');
+            if (sData?.success && Array.isArray(sData.settings)) {
+                const m = new Map<string, string>(sData.settings.map((r: any) => [r.key, r.value]));
+                setCompany({
+                    name: m.get('hr_payroll_company_name') || 'INVESTMENTS CORTES SAS',
+                    nit: m.get('hr_payroll_company_nit') || '901393217-5',
+                    phone: m.get('hr_payroll_company_phone') || '313 398 9069',
+                    address: m.get('hr_payroll_company_address') || '',
+                    logoUrl: m.get('hr_payroll_company_logo_url') || '',
+                });
+            }
         } finally {
             setLoading(false);
         }
-    }, [getAuthHeaders, onNotify]);
+    }, []);
 
     useEffect(() => {
-        loadPayslips();
-    }, [loadPayslips]);
+        void loadData();
+    }, [loadData]);
 
-    const handleGenerateOrSync = async () => {
+    const handleGenerate = async () => {
         setGenerating(true);
+        setBlockers([]);
         try {
-            const [yStr, mStr] = yearMonth.split('-');
-            const y = Number(yStr);
-            const m = Number(mStr);
-            const lastDay = new Date(Date.UTC(y, m, 0)).getUTCDate();
-            const periodStart = halfLabel === '1Q' ? `${yearMonth}-01` : `${yearMonth}-16`;
-            const periodEnd = halfLabel === '1Q' ? `${yearMonth}-15` : `${yearMonth}-${String(lastDay).padStart(2, '0')}`;
-
-            const headers = await getAuthHeaders();
+            const token = await getToken();
             const res = await fetch('/api/hr/payslips', {
                 method: 'POST',
-                headers,
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                 body: JSON.stringify({ periodStart, periodEnd, halfLabel }),
             });
-            const json = await res.json();
-            if (!res.ok || !json.success) {
-                onNotify(json.error || 'No se pudo generar la quincena.', 'error');
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify(data.error || 'Error generando nómina.', 'error');
                 return;
             }
-            setActivePeriodId(json.period.id);
-            setPayslips(json.payslips || []);
-            loadPayslips(json.period.id);
-            onNotify('Quincena generada y cruzada con compras de nómina (Col N) y fletes.', 'success');
-        } catch (err: any) {
-            onNotify(err?.message || 'Error generando quincena.', 'error');
+            onNotify('Borrador quincenal liquidado con motor CST/SENA/UGPP.', 'success');
+            if (data.period?.id) {
+                setActivePeriodId(data.period.id);
+                setPayslips(data.payslips || []);
+            }
+            void loadData(data.period?.id);
         } finally {
             setGenerating(false);
         }
     };
 
-    const handleFieldChange = async (payslipId: string, field: string, value: number) => {
-        try {
-            const headers = await getAuthHeaders();
-            const res = await fetch('/api/hr/payslips', {
-                method: 'PATCH',
-                headers,
-                body: JSON.stringify({ payslipId, [field]: value }),
-            });
-            const json = await res.json();
-            if (!res.ok || !json.success) {
-                onNotify(json.error || 'Error actualizando desprendible.', 'error');
-                return;
-            }
-            setPayslips((prev) => prev.map((p) => (p.id === payslipId ? json.payslip : p)));
-        } catch (err: any) {
-            onNotify(err?.message || 'Error actualizando rubro.', 'error');
+    const handleClosePeriod = async (confirmOddOnlyOrdinary = false) => {
+        if (!activePeriodId) return;
+        setBlockers([]);
+        const token = await getToken();
+        const res = await fetch('/api/hr/payslips', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ action: 'close_period', periodId: activePeriodId, confirmOddOnlyOrdinary }),
+        });
+        const data = await res.json();
+        if (res.status === 422 && Array.isArray(data?.blockers)) {
+            setBlockers(data.blockers);
+            onNotify('Cierre bloqueado (422): revisa las alertas antes de cerrar.', 'warning');
+            return;
         }
+        if (!res.ok) {
+            onNotify(data.error || 'Error cerrando quincena.', 'error');
+            return;
+        }
+        onNotify('Quincena cerrada y lote World Office generado.', 'success');
+        void loadData(activePeriodId);
     };
 
-    const handleClosePeriod = async () => {
-        if (!activePeriodId) return;
-        try {
-            const headers = await getAuthHeaders();
-            const res = await fetch('/api/hr/payslips', {
-                method: 'PATCH',
-                headers,
-                body: JSON.stringify({ action: 'close_period', periodId: activePeriodId }),
-            });
-            const json = await res.json();
-            if (!res.ok || !json.success) {
-                onNotify(json.error || 'No se pudo cerrar el periodo.', 'error');
-                return;
-            }
-            onNotify('Periodo quincenal cerrado e inmutable.', 'success');
-            loadPayslips(activePeriodId);
-        } catch (err: any) {
-            onNotify(err?.message || 'Error cerrando periodo.', 'error');
+    const handleInlineUpdate = async (payslipId: string, field: string, value: number | boolean) => {
+        const token = await getToken();
+        const res = await fetch('/api/hr/payslips', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({ payslipId, [field]: value }),
+        });
+        const data = await res.json();
+        if (res.ok && data.payslip) {
+            setPayslips((prev) => prev.map((p) => (p.id === payslipId ? data.payslip : p)));
+        } else {
+            onNotify(data.error || 'Error actualizando desprendible.', 'error');
         }
     };
 
     const activePeriod = periods.find((p) => p.id === activePeriodId) || null;
-
-    const triggerPrint = (rows: PayslipRow[]) => {
-        setPrintTarget(rows);
-        setTimeout(() => {
-            window.print();
-        }, 180);
-    };
+    const isEditable = activePeriod && (activePeriod.status === 'draft' || activePeriod.status === 'reopened') && canGenerate;
 
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            {/* Controles superiores */}
-            <div className="no-print" style={{
-                backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '14px', padding: '1rem',
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem'
-            }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flexWrap: 'wrap' }}>
-                    <input
-                        type="month"
-                        value={yearMonth}
-                        onChange={(e) => setYearMonth(e.target.value)}
-                        style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: '700' }}
-                    />
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.9rem 1rem', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center', justifyContent: 'space-between' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <FileText size={18} color="#0D7A57" />
                     <select
-                        value={halfLabel}
-                        onChange={(e) => setHalfLabel(e.target.value === '2Q' ? '2Q' : '1Q')}
-                        style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: '700' }}
+                        value={activePeriodId}
+                        onChange={(e) => { setActivePeriodId(e.target.value); void loadData(e.target.value); }}
+                        style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 800 }}
                     >
-                        <option value="1Q">1ra Quincena (1 - 15)</option>
-                        <option value="2Q">2da Quincena (16 - Fin)</option>
+                        {periods.map((p) => (
+                            <option key={p.id} value={p.id}>{p.half_label} ({p.period_start} a {p.period_end}) [{p.status}]</option>
+                        ))}
                     </select>
-                    <button
-                        type="button"
-                        disabled={generating}
-                        onClick={handleGenerateOrSync}
-                        style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.5rem 0.9rem',
-                            borderRadius: '8px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF',
-                            fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer'
-                        }}
-                    >
-                        {generating ? <RefreshCw size={14} /> : <Plus size={14} />}
-                        <span>{generating ? 'Calculando...' : 'Generar / Sincronizar Quincena'}</span>
+                    <button type="button" onClick={() => void loadData(activePeriodId)} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.76rem', fontWeight: 700 }}>
+                        <RefreshCw size={13} /> Actualizar
                     </button>
+                </div>
 
-                    {periods.length > 0 && (
-                        <select
-                            value={activePeriodId || ''}
-                            onChange={(e) => loadPayslips(e.target.value)}
-                            style={{ padding: '0.45rem 0.7rem', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
-                        >
-                            {periods.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                    {p.half_label} · {formatDateDMY(p.period_start)} al {formatDateDMY(p.period_end)} ({p.status === 'closed' ? 'Cerrada' : 'Borrador'})
-                                </option>
-                            ))}
+                {canGenerate && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <select value={halfLabel} onChange={(e) => setHalfLabel(e.target.value as '1Q' | '2Q')} style={{ padding: '6px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem', fontWeight: 700 }}>
+                            <option value="1Q">1Q</option>
+                            <option value="2Q">2Q</option>
                         </select>
-                    )}
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
-                    {activePeriod && activePeriod.status === 'draft' && (
-                        <button
-                            type="button"
-                            onClick={handleClosePeriod}
-                            style={{
-                                display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.48rem 0.85rem',
-                                borderRadius: '8px', border: '1px solid #F59E0B', backgroundColor: '#FFFBEB', color: '#92400E',
-                                fontWeight: '800', fontSize: '0.78rem', cursor: 'pointer'
-                            }}
-                        >
-                            <Lock size={14} /> Cerrar Quincena
+                        <input type="date" value={periodStart} onChange={(e) => setPeriodStart(e.target.value)} style={{ padding: '6px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }} />
+                        <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} style={{ padding: '6px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem' }} />
+                        <button type="button" disabled={generating} onClick={() => void handleGenerate()} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
+                            <Plus size={14} /> {generating ? 'Liquidando...' : 'Calcular Quincena'}
                         </button>
-                    )}
-                    {activePeriod && activePeriod.status === 'closed' && (
-                        <span style={{
-                            display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '0.4rem 0.75rem',
-                            borderRadius: '999px', backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0',
-                            fontWeight: '800', fontSize: '0.74rem'
-                        }}>
-                            <CheckCircle2 size={13} /> Quincena Cerrada
-                        </span>
-                    )}
-                    {payslips.length > 0 && (
-                        <button
-                            type="button"
-                            onClick={() => triggerPrint(payslips)}
-                            style={{
-                                display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '0.5rem 0.9rem',
-                                borderRadius: '8px', border: 'none', backgroundColor: '#1E3A8A', color: '#FFFFFF',
-                                fontWeight: '800', fontSize: '0.8rem', cursor: 'pointer'
-                            }}
-                        >
-                            <Printer size={14} /> Imprimir Lote Golden Print ({payslips.length})
-                        </button>
-                    )}
-                </div>
-            </div>
-
-            {/* Tabla editable en borrador */}
-            <div className="no-print" style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '14px', overflowX: 'auto' }}>
-                {loading ? (
-                    <div style={{ padding: '2rem', textAlign: 'center', color: '#64748B', fontSize: '0.85rem' }}>Cargando desprendibles...</div>
-                ) : payslips.length === 0 ? (
-                    <div style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B', fontSize: '0.85rem' }}>
-                        <FileText size={28} style={{ margin: '0 auto 8px', display: 'block', color: '#94A3B8' }} />
-                        Selecciona el mes y quincena y presiona <strong>Generar / Sincronizar Quincena</strong>.
+                        {canClose && activePeriod && (activePeriod.status === 'draft' || activePeriod.status === 'reopened') && (
+                            <button type="button" onClick={() => void handleClosePeriod(false)} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
+                                <Lock size={14} /> Cerrar Nómina
+                            </button>
+                        )}
                     </div>
-                ) : (
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
-                        <thead>
-                            <tr style={{ backgroundColor: '#F1F5F9', color: '#0F172A', borderBottom: '2px solid #CBD5E1' }}>
-                                <th style={{ padding: '0.6rem', textAlign: 'left' }}>Colaborador</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Salario Mes</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Días</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>H. Ext</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Otros Dev.</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Devengado</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Salud+Pen</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Desc. Ord.</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Canast.</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Prést.</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'right' }}>Neto Pagar</th>
-                                <th style={{ padding: '0.6rem', textAlign: 'center' }}>PDF</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {payslips.map((s) => {
-                                const editable = s.status === 'draft';
-                                const numInput = (field: keyof PayslipRow, val: number, w = 74) => (
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        defaultValue={val}
-                                        disabled={!editable}
-                                        onBlur={(e) => {
-                                            const next = parseFloat(e.target.value.replace(',', '.')) || 0;
-                                            if (next !== Number(val)) handleFieldChange(s.id, field, next);
-                                        }}
-                                        style={{
-                                            width: `${w}px`, textAlign: 'right', padding: '0.25rem 0.35rem',
-                                            borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '0.75rem',
-                                            backgroundColor: editable ? '#FFFFFF' : '#F8FAFC'
-                                        }}
-                                    />
-                                );
-                                return (
-                                    <tr key={s.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                        <td style={{ padding: '0.55rem 0.6rem' }}>
-                                            <div style={{ fontWeight: '700', color: '#0F172A' }}>{s.collaborator_name}</div>
-                                            <div style={{ fontSize: '0.68rem', color: '#64748B' }}>CC {s.document_id || 'S/N'}</div>
-                                        </td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>${fmt(s.salary_month)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>{numInput('days_worked', s.days_worked, 46)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>{numInput('overtime_ordinary_amount', s.overtime_ordinary_amount)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>{numInput('other_earnings_amount', s.other_earnings_amount)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right', fontWeight: '700' }}>${fmt(s.total_earnings)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right', color: '#475569' }}>${fmt(s.health_deduction + s.pension_deduction)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right', color: '#B45309', fontWeight: '700' }}>${fmt(s.ordinary_deductions_amount)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>{numInput('crates_deduction_amount', s.crates_deduction_amount, 64)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right' }}>{numInput('loan_deductions_amount', s.loan_deductions_amount, 68)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'right', fontWeight: '900', color: '#0D7A57' }}>${fmt(s.net_pay)}</td>
-                                        <td style={{ padding: '0.55rem 0.6rem', textAlign: 'center' }}>
-                                            <button
-                                                type="button"
-                                                onClick={() => triggerPrint([s])}
-                                                style={{
-                                                    padding: '0.3rem 0.55rem', borderRadius: '6px', border: '1px solid #CBD5E1',
-                                                    backgroundColor: '#F8FAFC', color: '#1E3A8A', cursor: 'pointer', fontWeight: '700', fontSize: '0.72rem'
-                                                }}
-                                            >
-                                                <Printer size={13} />
-                                            </button>
-                                        </td>
-                                    </tr>
-                                );
-                            })}
-                        </tbody>
-                    </table>
                 )}
             </div>
 
-            {/* Golden Print Oficial INVESTMENTS CORTES SAS */}
-            {printTarget && activePeriod && (
-                <div className="print-only-payslips">
-                    <style>{`
-                        @media screen { .print-only-payslips { display: none; } }
-                        @media print {
-                            .no-print { display: none !important; }
-                            .print-only-payslips { display: block !important; }
-                            .payslip-sheet { page-break-after: always; padding: 16px; font-family: Arial, sans-serif; color: #0F172A; }
-                            .payslip-sheet:last-child { page-break-after: auto; }
-                        }
-                    `}</style>
-                    {printTarget.map((s) => {
-                        const rows: Array<[string, string, boolean?]> = [
-                            ['NOMBRE', s.collaborator_name],
-                            ['CEDULA', s.document_id || 'S/N'],
-                            ['SALARIO MES', fmt(s.salary_month)],
-                            ['DIAS LAB', String(s.days_worked)],
-                            ['SALARIO QUIN', fmt(s.salary_period)],
-                            ['INCAPACIDADES', fmtDash(s.incapacity_amount)],
-                            ['VR. H. EXT ORDINARIA', fmtDash(s.overtime_ordinary_amount)],
-                            ['AUX. TRANSP.', fmtDash(s.transport_allowance_amount)],
-                            ['BONIFICACIONES SALARIALES', fmtDash(s.salary_bonuses_amount)],
-                            ['OTROS DEVENGOS', fmtDash(s.other_earnings_amount)],
-                            ['TOTAL DEVENGADO', fmt(s.total_earnings), true],
-                            ['SALUD', fmt(s.health_deduction)],
-                            ['PENSION', fmt(s.pension_deduction)],
-                            ['DESCUENTOS ORDINARIOS', fmtDash(s.ordinary_deductions_amount)],
-                            ['CANASTILLAS', fmtDash(s.crates_deduction_amount)],
-                            ['ADELANTOS DE NOMINA', fmtDash(s.payroll_advances_amount)],
-                            ['DESCUENTOS PRESTAMOS', fmtDash(s.loan_deductions_amount)],
-                            ['TOTAL DEDUCCION', fmt(s.total_deductions), true],
-                            ['VALOR A PAGAR', fmt(s.net_pay), true],
-                        ];
-                        return (
-                            <div key={s.id} className="payslip-sheet" style={{ maxWidth: '640px', margin: '0 auto' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px' }}>
-                                    <div style={{ fontWeight: '900', fontSize: '14px' }}>INVESTMENTS CORTES SAS</div>
-                                    <div style={{ fontWeight: '700', fontSize: '11px', color: '#475569' }}>INVESTMENTS CORTES SAS</div>
-                                </div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', fontWeight: '700', marginBottom: '6px' }}>
-                                    <span>NIT 901393217-5</span>
-                                    <span>CEL: 313 398 9069</span>
-                                </div>
-                                <div style={{ fontStyle: 'italic', fontWeight: '700', color: '#1E3A8A', fontSize: '13px', marginBottom: '8px' }}>
-                                    Nómina correspondiente al periodo del {formatDateDMY(activePeriod.period_start)} al {formatDateDMY(activePeriod.period_end)}
-                                </div>
-                                <table style={{ width: '100%', borderCollapse: 'collapse', border: '1.5px solid #0F172A', fontSize: '12px' }}>
-                                    <tbody>
-                                        {rows.map(([label, val, bold]) => (
-                                            <tr key={label}>
-                                                <td style={{
-                                                    width: '48%', backgroundColor: '#1B4975', color: '#FFFFFF',
-                                                    fontWeight: '700', padding: '4px 8px', border: '1px solid #0F172A', textAlign: 'center'
-                                                }}>
-                                                    {label}
-                                                </td>
-                                                <td style={{
-                                                    padding: '4px 10px', border: '1px solid #0F172A',
-                                                    textAlign: (label === 'NOMBRE') ? 'left' : 'right',
-                                                    fontWeight: bold ? '900' : '500'
-                                                }}>
-                                                    {val}
-                                                </td>
-                                            </tr>
-                                        ))}
-                                    </tbody>
-                                </table>
-                            </div>
-                        );
-                    })}
+            {blockers.length > 0 && (
+                <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #DC2626', borderRadius: '12px', padding: '0.85rem 1rem', color: '#991B1B', fontSize: '0.8rem' }}>
+                    <div style={{ fontWeight: 900, display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px', justifyContent: 'space-between' }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><AlertTriangle size={16} /> Bloqueo de Cierre (422)</span>
+                        {canClose && blockers.some((b) => b.collaborator === 'Asistencia') && blockers.every((b) => b.collaborator === 'Asistencia') && (
+                            <button type="button" onClick={() => void handleClosePeriod(true)} style={{ backgroundColor: '#D97706', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer' }}>
+                                Confirmar Cierre Solo-Ordinario
+                            </button>
+                        )}
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: '1.2rem' }}>
+                        {blockers.map((b, i) => <li key={i}><strong>{b.collaborator}:</strong> {b.reason}</li>)}
+                    </ul>
                 </div>
             )}
+
+            <HrBankWoPanel
+                hrRole={hrRole}
+                period={activePeriod}
+                payslips={payslips}
+                company={company}
+                onReopened={() => void loadData(activePeriodId)}
+                onNotify={onNotify}
+            />
+
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.78rem' }}>
+                    <thead>
+                        <tr>
+                            {['Colaborador', 'Días', 'Base Quinc.', 'Extras / Rec.', 'Movil. / No Sal.', 'UGPP 40%', 'Salud/Pens/FSP', 'Web + Seg + RNC + Prést.', 'Neto Pagar', 'Imprimir'].map((h) => (
+                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>
+                                    {h}
+                                </th>
+                            ))}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {loading ? (
+                            <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando desprendibles...</td></tr>
+                        ) : payslips.length === 0 ? (
+                            <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin desprendibles para este periodo.</td></tr>
+                        ) : payslips.map((s) => {
+                            const ssEmp = Number(s.health_deduction || 0) + Number(s.pension_deduction || 0) + Number(s.fsp_deduction || 0);
+                            const otherDed = Number(s.web_store_deduction_amount || 0) + Number(s.segundas_deduction_amount || 0) + Number(s.rnc_deduction_amount || 0) + Number(s.loan_deductions_amount || 0);
+                            const ugppPct = Number(s.ugpp_non_salaried_pct || 0);
+                            return (
+                                <tr key={s.id} style={{ backgroundColor: s.net_pay_violation ? '#FEF2F2' : '#FFFFFF' }}>
+                                    <td style={{ padding: '7px 10px', fontWeight: 700, color: '#0F172A' }}>
+                                        {s.collaborator_name}
+                                        {s.net_pay_violation && <span style={{ display: 'block', fontSize: '0.66rem', color: '#DC2626', fontWeight: 800 }}>Mín. protegido: ${fmt(s.min_net_pay_protected_cop)}</span>}
+                                    </td>
+                                    <td style={{ padding: '7px 10px' }}>
+                                        {isEditable ? (
+                                            <input
+                                                type="text"
+                                                inputMode="decimal"
+                                                defaultValue={String(s.days_worked)}
+                                                onBlur={(e) => {
+                                                    const n = parseFloat(e.target.value.replace(',', '.'));
+                                                    if (Number.isFinite(n) && n !== Number(s.days_worked)) {
+                                                        void handleInlineUpdate(s.id, 'days_worked', Math.max(0, Math.min(15, n)));
+                                                    }
+                                                }}
+                                                style={{ width: '48px', padding: '4px', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'right', fontWeight: 700 }}
+                                            />
+                                        ) : s.days_worked}
+                                    </td>
+                                    <td style={{ padding: '7px 10px' }}>${fmt(s.salary_period)}</td>
+                                    <td style={{ padding: '7px 10px' }}>${fmt(Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0))}</td>
+                                    <td style={{ padding: '7px 10px' }}>${fmt(Number(s.mobility_allowance_amount || 0) + Number(s.overtime_excess_bonus_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td>
+                                    <td style={{ padding: '7px 10px' }}>
+                                        <span style={{ padding: '2px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: ugppPct > 40 ? '#FEF3C7' : '#ECFDF5', color: ugppPct > 40 ? '#92400E' : '#065F46' }}>
+                                            {ugppPct.toFixed(1)}%
+                                        </span>
+                                        {ugppPct > 40 && canClose && isEditable && (
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleInlineUpdate(s.id, 'ugpp_include_excess_in_ibc', !s.ugpp_include_excess_in_ibc)}
+                                                style={{ marginLeft: '4px', fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: s.ugpp_include_excess_in_ibc ? '#D97706' : '#FFFFFF', color: s.ugpp_include_excess_in_ibc ? '#FFFFFF' : '#92400E', cursor: 'pointer', fontWeight: 700 }}
+                                            >
+                                                {s.ugpp_include_excess_in_ibc ? 'IBC+' : '+IBC?'}
+                                            </button>
+                                        )}
+                                    </td>
+                                    <td style={{ padding: '7px 10px' }}>${fmt(ssEmp)}</td>
+                                    <td style={{ padding: '7px 10px' }}>${fmt(otherDed)}</td>
+                                    <td style={{ padding: '7px 10px', fontWeight: 900, color: s.net_pay_violation ? '#DC2626' : '#065F46' }}>${fmt(s.net_pay)}</td>
+                                    <td style={{ padding: '7px 10px' }}>
+                                        <button
+                                            type="button"
+                                            onClick={() => openGoldenPrintWindow(buildPayslipPrintHtml(company, `${activePeriod?.half_label || ''} (${activePeriod?.period_start || ''})`, [s], window.location.origin))}
+                                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}
+                                        >
+                                            <Printer size={12} /> PDF
+                                        </button>
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
+                </table>
+            </div>
         </div>
     );
 }

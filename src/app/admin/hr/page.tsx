@@ -145,6 +145,7 @@ function HrShellContent() {
                         hrRole={hrRole}
                         subtab={(activeSub as OperacionSubtab) || 'asistencia'}
                         onChangeSubtab={(s) => navigateTab('operacion', s)}
+                        onNotify={onNotify}
                     />
                 )}
                 {activeTab === 'beneficios' && (

@@ -1,0 +1,284 @@
+'use client';
+
+import React, { useState, useEffect, useCallback } from 'react';
+import { Clock, Calendar, AlertTriangle, CheckCircle2, Plus, Eye } from 'lucide-react';
+import { supabase } from '@/lib/supabase';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import type { HrEffectiveRole } from './HrCollaboratorDrawer';
+
+interface Props {
+    hrRole: HrEffectiveRole;
+    onNotify?: (msg: string, type?: 'success' | 'error' | 'warning') => void;
+}
+
+export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
+    const canOperate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
+    const [workDate, setWorkDate] = useState(getBogotaDateString());
+    const [punches, setPunches] = useState<any[]>([]);
+    const [shifts, setShifts] = useState<any[]>([]);
+    const [assignments, setAssignments] = useState<any[]>([]);
+    const [collabs, setCollabs] = useState<Array<{ id: string; contact_name: string }>>([]);
+    const [loading, setLoading] = useState(true);
+    const [onlyOdd, setOnlyOdd] = useState(false);
+
+    const [selCollab, setSelCollab] = useState('');
+    const [selShift, setSelShift] = useState('');
+    const [effFrom, setEffFrom] = useState(getBogotaDateString());
+    const [manualPunchType, setManualPunchType] = useState<'clock_in' | 'lunch_out' | 'lunch_in' | 'clock_out'>('clock_out');
+    const [manualReason, setManualReason] = useState('');
+
+    const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
+
+    const loadAll = useCallback(async () => {
+        setLoading(true);
+        try {
+            const token = await getToken();
+            const headers = { Authorization: `Bearer ${token}` };
+            const [pRes, sRes, cRes] = await Promise.all([
+                fetch(`/api/hr/biometrics/punch?workDate=${workDate}&onlyOdd=${onlyOdd}`, { headers }),
+                fetch('/api/hr/shifts', { headers }),
+                fetch('/api/hr/collaborators?includeRetired=false', { headers }),
+            ]);
+            const [pJson, sJson, cJson] = await Promise.all([pRes.json(), sRes.json(), cRes.json()]);
+            if (pJson.success) setPunches(pJson.punches || []);
+            if (sJson.success) {
+                setShifts(sJson.shifts || []);
+                setAssignments(sJson.assignments || []);
+                if (!selShift && sJson.shifts?.[0]?.id) setSelShift(sJson.shifts[0].id);
+            }
+            if (cJson.success) setCollabs(cJson.collaborators || []);
+        } finally {
+            setLoading(false);
+        }
+    }, [workDate, onlyOdd, selShift]);
+
+    useEffect(() => {
+        void loadAll();
+    }, [loadAll]);
+
+    const handleAssignShift = async (e: React.FormEvent) => {
+        e.preventDefault();
+        if (!selCollab || !selShift) return;
+        const token = await getToken();
+        const res = await fetch('/api/hr/shifts', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+                action: 'assign_shift',
+                collaborator_id: selCollab,
+                shift_id: selShift,
+                effective_from: effFrom,
+                rest_days: [0],
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            onNotify?.(data.error || 'Error asignando turno.', 'error');
+            return;
+        }
+        onNotify?.('Turno asignado correctamente.', 'success');
+        void loadAll();
+    };
+
+    const handleManualPunch = async () => {
+        if (!selCollab || manualReason.trim().length < 3) {
+            onNotify?.('Selecciona colaborador e ingresa motivo de regularización.', 'warning');
+            return;
+        }
+        const token = await getToken();
+        const res = await fetch('/api/hr/biometrics/punch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+                client_event_id: crypto.randomUUID(),
+                collaborator_id: selCollab,
+                punch_type: manualPunchType,
+                captured_at_client: new Date().toISOString(),
+                method: 'manual_hr',
+                manual_reason: manualReason.trim(),
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            onNotify?.(data.error || 'Error registrando marcación manual.', 'error');
+            return;
+        }
+        onNotify?.('Marcación manual registrada y auditada.', 'success');
+        setManualReason('');
+        void loadAll();
+    };
+
+    const handleApprovePunch = async (punchId: string, status: 'approved' | 'rejected') => {
+        const token = await getToken();
+        const res = await fetch('/api/hr/biometrics/punch', {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+            body: JSON.stringify({
+                punch_id: punchId,
+                verification_status: status,
+                manual_reason: status === 'approved' ? 'Validado por RH' : 'Rechazado por RH',
+            }),
+        });
+        if (res.ok) {
+            onNotify?.(`Marcación ${status === 'approved' ? 'aprobada' : 'rechazada'}.`, 'success');
+            void loadAll();
+        }
+    };
+
+    const handleViewEvidence = async (path: string) => {
+        const token = await getToken();
+        const res = await fetch(`/api/hr/biometrics/evidence?path=${encodeURIComponent(path)}`, {
+            headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (data?.signedUrl) window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+    };
+
+    return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.9rem 1rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <Clock size={18} color="#0D7A57" />
+                    <strong style={{ fontSize: '0.92rem', color: '#0F172A' }}>Control de Asistencia Biométrica & Turnos</strong>
+                    <a
+                        href="/display/biometria"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#0D7A57', backgroundColor: '#ECFDF5', padding: '4px 10px', borderRadius: '999px', textDecoration: 'none', border: '1px solid #A7F3D0' }}
+                    >
+                        Abrir Kiosco PWA
+                    </a>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <input
+                        type="date"
+                        value={workDate}
+                        onChange={(e) => setWorkDate(e.target.value)}
+                        style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', fontWeight: 700 }}
+                    />
+                    <button
+                        type="button"
+                        onClick={() => setOnlyOdd((v) => !v)}
+                        style={{
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            border: onlyOdd ? '1.5px solid #D97706' : '1px solid #CBD5E1',
+                            backgroundColor: onlyOdd ? '#FEF3C7' : '#FFFFFF',
+                            color: onlyOdd ? '#92400E' : '#475569',
+                            fontSize: '0.78rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                        }}
+                    >
+                        Solo Marcaciones Impares
+                    </button>
+                </div>
+            </div>
+
+            {canOperate && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1rem' }}>
+                    <form onSubmit={handleAssignShift} style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <Calendar size={15} color="#0D7A57" /> Asignar Turno
+                        </div>
+                        <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                            <option value="">Seleccionar colaborador...</option>
+                            {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
+                        </select>
+                        <select value={selShift} onChange={(e) => setSelShift(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                            {shifts.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                        </select>
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                            <input type="date" value={effFrom} onChange={(e) => setEffFrom(e.target.value)} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
+                            <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                                <Plus size={14} /> Asignar
+                            </button>
+                        </div>
+                    </form>
+
+                    <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                        <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <AlertTriangle size={15} color="#D97706" /> Regularización Manual / Salida Pendiente
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                            <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                <option value="">Colaborador...</option>
+                                {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
+                            </select>
+                            <select value={manualPunchType} onChange={(e) => setManualPunchType(e.target.value as any)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                <option value="clock_in">Entrada</option>
+                                <option value="lunch_out">Sal. Almuerzo</option>
+                                <option value="lunch_in">Ent. Almuerzo</option>
+                                <option value="clock_out">Salida</option>
+                            </select>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px' }}>
+                            <input
+                                type="text"
+                                value={manualReason}
+                                onChange={(e) => setManualReason(e.target.value)}
+                                placeholder="Motivo obligatorio en auditoría..."
+                                style={{ flex: 1, padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                            />
+                            <button type="button" onClick={() => void handleManualPunch()} style={{ backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                                Registrar
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
+                    <thead>
+                        <tr>
+                            {['Colaborador', 'Tipo Marca', 'Método', 'Hora Efectiva', 'Estado', 'Acciones'].map((h) => (
+                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>
+                                    {h}
+                                </th>
+                            ))}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {loading ? (
+                            <tr><td colSpan={6} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando marcaciones...</td></tr>
+                        ) : punches.length === 0 ? (
+                            <tr><td colSpan={6} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin marcaciones para {workDate}.</td></tr>
+                        ) : punches.map((p) => (
+                            <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{p.collaborators?.contact_name || p.collaborator_id}</td>
+                                <td style={{ padding: '8px 12px' }}>{p.punch_type}</td>
+                                <td style={{ padding: '8px 12px' }}>{p.method}</td>
+                                <td style={{ padding: '8px 12px' }}>{new Date(p.effective_at).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}</td>
+                                <td style={{ padding: '8px 12px' }}>
+                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontWeight: 800, fontSize: '0.7rem', backgroundColor: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#FEF3C7' : '#ECFDF5', color: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#92400E' : '#065F46' }}>
+                                        {p.is_odd_unresolved ? 'SALIDA_PENDIENTE' : p.verification_status}
+                                    </span>
+                                </td>
+                                <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
+                                    {p.evidence_photo_path && (
+                                        <button type="button" onClick={() => void handleViewEvidence(p.evidence_photo_path)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', fontSize: '0.72rem' }}>
+                                            <Eye size={12} /> Foto
+                                        </button>
+                                    )}
+                                    {canOperate && p.verification_status === 'pending_review' && (
+                                        <button type="button" onClick={() => void handleApprovePunch(p.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>
+                                            <CheckCircle2 size={12} /> Aprobar
+                                        </button>
+                                    )}
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            </div>
+
+            {assignments.length > 0 && (
+                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#475569' }}>
+                    <strong>Turnos vigentes ({assignments.length}):</strong>{' '}
+                    {assignments.slice(0, 8).map((a) => `${a.collaborators?.contact_name}: ${a.hr_shifts?.code}`).join(' • ')}
+                </div>
+            )}
+        </div>
+    );
+}
