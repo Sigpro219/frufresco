@@ -225,7 +225,19 @@ export default function PricingSettingsPage({
     const [uploadingExcel, setUploadingExcel] = useState(false);
     const [excelError, setExcelError] = useState<string | null>(null);
     const [excelSuccess, setExcelSuccess] = useState<string | null>(null);
+    const isManualFixedModel = (m: any) => m?.pricing_mode === 'manual_fixed';
     const [modelAverages, setModelAverages] = useState<Record<string, number>>({});
+    const [manualPriceCounts, setManualPriceCounts] = useState<Record<string, number>>({});
+    const [manualCatalogProducts, setManualCatalogProducts] = useState<any[]>([]);
+    const [editingFixedPrices, setEditingFixedPrices] = useState<Record<string, string>>({});
+    const [savingFixedPrices, setSavingFixedPrices] = useState<Record<string, 'saving' | 'success' | 'error'>>({});
+    const [isAddManualProductOpen, setIsAddManualProductOpen] = useState(false);
+    const [addManualProductQuery, setAddManualProductQuery] = useState('');
+    const [selectedManualProductToAdd, setSelectedManualProductToAdd] = useState<any>(null);
+    const [addManualProductPrice, setAddManualProductPrice] = useState('');
+    const [addingManualProduct, setAddingManualProduct] = useState(false);
+    const [removingManualProductId, setRemovingManualProductId] = useState<string | null>(null);
+    const [manualActionMsg, setManualActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
     const fetchModels = async () => {
         setLoadingModels(true);
@@ -255,7 +267,9 @@ export default function PricingSettingsPage({
                 const giAvg = avgMap[GENERAL_INSTITUCIONAL_ID] || 25;
                 data.forEach(m => {
                     const isCorp = m.id === FAMILIA_CORTES_CORPORATIVO_ID || m.name?.toLowerCase().includes('corporativo');
-                    if (isCorp) {
+                    if (isManualFixedModel(m)) {
+                        avgMap[m.id] = 0; // Modelo Precio Fijo Manual no hereda cascada de márgenes
+                    } else if (isCorp) {
                         avgMap[m.id] = 0; // Modelo Corporativo es Costo Puro (Utilidad 0%)
                     } else if (m.id !== GENERAL_INSTITUCIONAL_ID && (!sumMap[m.id] || sumMap[m.id].count === 0)) {
                         avgMap[m.id] = giAvg + (Number(m.base_margin_percent) || 0);
@@ -263,10 +277,28 @@ export default function PricingSettingsPage({
                 });
             } else {
                 data.forEach(m => {
-                    avgMap[m.id] = Number(m.base_margin_percent) || 0;
+                    avgMap[m.id] = isManualFixedModel(m) ? 0 : (Number(m.base_margin_percent) || 0);
                 });
             }
             setModelAverages(avgMap);
+
+            // Contar tarifas activas reales en pricing_model_prices para modelos manual_fixed
+            const manualModelIds = data.filter(isManualFixedModel).map(m => m.id);
+            if (manualModelIds.length > 0) {
+                const { data: manualRows } = await supabase
+                    .from('pricing_model_prices')
+                    .select('model_id')
+                    .in('model_id', manualModelIds)
+                    .gt('price', 0);
+                const countsMap: Record<string, number> = {};
+                manualModelIds.forEach(id => { countsMap[id] = 0; });
+                manualRows?.forEach((r: any) => {
+                    countsMap[r.model_id] = (countsMap[r.model_id] || 0) + 1;
+                });
+                setManualPriceCounts(countsMap);
+            } else {
+                setManualPriceCounts({});
+            }
 
             // Lógica de ordenamiento personalizado
             const sortedData = [...data].sort((a, b) => {
@@ -326,6 +358,7 @@ export default function PricingSettingsPage({
             
             if (modelErr || !modelData) throw modelErr || new Error("Model not found");
             const isB2C = modelData.name === 'Clientes B2C';
+            const isManualFixed = isManualFixedModel(modelData);
 
             // 1. Fetch active products with range-looping to bypass 1000 limit
             let allProds: any[] = [];
@@ -423,14 +456,34 @@ export default function PricingSettingsPage({
                 }
             });
 
-            // 5. Fetch conversions
+            // 5. Fetch conversions (and manual_fixed prices when applicable)
             const { data: convData } = await supabase
                 .from('product_conversions')
                 .select('*');
             const conversions = convData || [];
 
+            const fixedPriceMap = new Map<string, number>();
+            if (isManualFixed) {
+                setManualCatalogProducts(allProds);
+                const { data: fixedRows, error: fixedErr } = await supabase
+                    .from('pricing_model_prices')
+                    .select('product_id, price')
+                    .eq('model_id', modelId)
+                    .gt('price', 0);
+                if (fixedErr) throw fixedErr;
+                fixedRows?.forEach((r: any) => {
+                    fixedPriceMap.set(r.product_id, Number(r.price));
+                });
+            } else {
+                setManualCatalogProducts([]);
+            }
+
+            const productsToRender = isManualFixed
+                ? allProds.filter(prod => fixedPriceMap.has(prod.id))
+                : allProds;
+
             // 6. Build the matrix data using canonical "ÚLTIMO" price precedence (SDD Escenarios 337 & 343)
-            const matrix = allProds.map(prod => {
+            const matrix = productsToRender.map(prod => {
                 const directResolved = resolveLatestProductCost(
                     costMap.get(prod.id),
                     purchasesMap.get(prod.id)
@@ -476,7 +529,11 @@ export default function PricingSettingsPage({
 
                 const isCorp = modelId === FAMILIA_CORTES_CORPORATIVO_ID || modelData.name?.toLowerCase().includes('corporativo');
 
-                if (isCorp) {
+                if (isManualFixed) {
+                    absoluteMargin = 0;
+                    adjustment = 0;
+                    isInherited = false;
+                } else if (isCorp) {
                     // Modelo Corporativo: Costo Puro sin margen comercial (Utilidad 0%), salvo excepción explícita
                     absoluteMargin = rule ? Number(rule.margin_adjustment) : 0;
                     adjustment = absoluteMargin;
@@ -512,6 +569,7 @@ export default function PricingSettingsPage({
                     margin_adjustment: adjustment,
                     margin: absoluteMargin,
                     is_inherited: isInherited,
+                    fixed_price: isManualFixed ? (fixedPriceMap.get(prod.id) || 0) : undefined,
                     utility_deviation_pct: prod.utility_deviation_pct || 0,
                     theoretical_shrinkage_pct: Number(prod.theoretical_shrinkage_pct) || 0
                 };
@@ -520,6 +578,9 @@ export default function PricingSettingsPage({
             // Sort by product name
             matrix.sort((a, b) => a.name.localeCompare(b.name));
             setMatrixData(matrix);
+            if (isManualFixed) {
+                setManualPriceCounts(prev => ({ ...prev, [modelId]: matrix.length }));
+            }
             // set legacy rules for compatibility if any other code relies on it
             setRules(rulesData || []);
         } catch (err: any) {
@@ -540,11 +601,158 @@ export default function PricingSettingsPage({
             setIsEditingModel(false);
             setMatrixSearch('');
             setMatrixPage(1);
+            setIsAddManualProductOpen(false);
+            setAddManualProductQuery('');
+            setSelectedManualProductToAdd(null);
+            setAddManualProductPrice('');
+            setManualActionMsg(null);
+            setEditingFixedPrices({});
+            setSavingFixedPrices({});
         } else {
             setMatrixData([]);
             setRules([]);
         }
     }, [selectedModel]);
+
+    const getAuthToken = async (): Promise<string> => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) {
+            throw new Error('Sesión expirada. Recarga la página e inicia sesión de nuevo.');
+        }
+        return accessToken;
+    };
+
+    const saveFixedPriceEdit = async (productId: string, rawVal: string) => {
+        if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        const cleaned = rawVal.replace(/[^\d.,]/g, '').replace(/\./g, '').replace(',', '.');
+        const parsed = Math.round(Number(cleaned));
+
+        setEditingFixedPrices(prev => {
+            const next = { ...prev };
+            delete next[productId];
+            return next;
+        });
+
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            setSavingFixedPrices(prev => ({ ...prev, [productId]: 'error' }));
+            setManualActionMsg({ type: 'error', text: 'El precio fijo debe ser un valor en COP mayor a 0.' });
+            return;
+        }
+
+        setSavingFixedPrices(prev => ({ ...prev, [productId]: 'saving' }));
+        try {
+            const token = await getAuthToken();
+            const res = await fetch('/api/commercial/pricing-model-prices', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    rows: [{ model_id: selectedModel.id, product_id: productId, price: parsed }]
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json?.success) {
+                throw new Error(json?.error || 'Error guardando precio fijo');
+            }
+            setMatrixData(prev => prev.map(item =>
+                item.product_id === productId ? { ...item, fixed_price: parsed } : item
+            ));
+            setSavingFixedPrices(prev => ({ ...prev, [productId]: 'success' }));
+            setTimeout(() => {
+                setSavingFixedPrices(prev => {
+                    const next = { ...prev };
+                    delete next[productId];
+                    return next;
+                });
+            }, 2000);
+        } catch (err: any) {
+            setSavingFixedPrices(prev => ({ ...prev, [productId]: 'error' }));
+            setManualActionMsg({ type: 'error', text: err?.message || 'Error guardando precio fijo' });
+        }
+    };
+
+    const handleAddManualProduct = async () => {
+        if (!selectedModel || !isManualFixedModel(selectedModel) || !selectedManualProductToAdd) return;
+        const parsed = Math.round(Number(String(addManualProductPrice).replace(/[^\d]/g, '')));
+        if (!Number.isFinite(parsed) || parsed <= 0) {
+            setManualActionMsg({ type: 'error', text: 'Ingresa un precio fijo válido en COP mayor a 0.' });
+            return;
+        }
+
+        setAddingManualProduct(true);
+        setManualActionMsg(null);
+        try {
+            const token = await getAuthToken();
+            const res = await fetch('/api/commercial/pricing-model-prices', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    rows: [{
+                        model_id: selectedModel.id,
+                        product_id: selectedManualProductToAdd.id,
+                        price: parsed
+                    }]
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json?.success) {
+                throw new Error(json?.error || 'Error agregando producto al modelo');
+            }
+
+            const addedName = selectedManualProductToAdd.name;
+            setSelectedManualProductToAdd(null);
+            setAddManualProductQuery('');
+            setAddManualProductPrice('');
+            setIsAddManualProductOpen(false);
+            setManualActionMsg({ type: 'success', text: `"${addedName}" agregado con precio fijo ${formatMoney(parsed)}.` });
+            await fetchMatrixData(selectedModel.id);
+        } catch (err: any) {
+            setManualActionMsg({ type: 'error', text: err?.message || 'Error agregando producto' });
+        } finally {
+            setAddingManualProduct(false);
+        }
+    };
+
+    const handleRemoveManualProduct = async (productId: string, productName: string) => {
+        if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        setRemovingManualProductId(productId);
+        setManualActionMsg(null);
+        try {
+            const token = await getAuthToken();
+            const res = await fetch('/api/commercial/pricing-model-prices', {
+                method: 'DELETE',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    model_id: selectedModel.id,
+                    product_id: productId
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json?.success) {
+                throw new Error(json?.error || 'Error retirando producto del modelo');
+            }
+
+            setMatrixData(prev => {
+                const next = prev.filter(item => item.product_id !== productId);
+                setManualPriceCounts(c => ({ ...c, [selectedModel.id]: next.length }));
+                return next;
+            });
+            setManualActionMsg({ type: 'success', text: `"${productName}" retirado de ${selectedModel.name}.` });
+        } catch (err: any) {
+            setManualActionMsg({ type: 'error', text: err?.message || 'Error retirando producto' });
+        } finally {
+            setRemovingManualProductId(null);
+        }
+    };
 
     useEffect(() => {
         if (activeTab === 'templates') {
@@ -1771,6 +1979,11 @@ export default function PricingSettingsPage({
                 return matrixSortOrder === 'asc' ? valA - valB : valB - valA;
             }
             case 'final_price': {
+                if (isManualFixedModel(selectedModel)) {
+                    const valA = Number(a.fixed_price) || 0;
+                    const valB = Number(b.fixed_price) || 0;
+                    return matrixSortOrder === 'asc' ? valA - valB : valB - valA;
+                }
                 const effA = computeEffectiveCost(Number(a.base_cost) || 0, Number(a.theoretical_shrinkage_pct) || 0);
                 const effB = computeEffectiveCost(Number(b.base_cost) || 0, Number(b.theoretical_shrinkage_pct) || 0);
                 const priceBeforeTaxA = effA * (1 + (Number(a.margin) || 0) / 100);
@@ -1880,10 +2093,13 @@ export default function PricingSettingsPage({
                                     {(() => {
                                         const isSelMaster = (selectedModel?.id === GENERAL_INSTITUCIONAL_ID || selectedModel?.name?.toLowerCase().includes('general institucional'));
                                         const isSelCorp = (selectedModel?.id === FAMILIA_CORTES_CORPORATIVO_ID || selectedModel?.name?.toLowerCase().includes('corporativo'));
+                                        const isSelManualFixed = isManualFixedModel(selectedModel);
                                         const displayVal = isModelPickerOpen 
                                             ? modelSearchQuery 
                                             : (selectedModel 
-                                                ? (isSelCorp ? `${selectedModel.name} — Utilidad: 0% (A Costo Base)` : `${selectedModel.name} — Margen Base: ${selectedModel.base_margin_percent}%`) 
+                                                ? (isSelManualFixed
+                                                    ? `${selectedModel.name} — Precio Fijo Manual`
+                                                    : (isSelCorp ? `${selectedModel.name} — Utilidad: 0% (A Costo Base)` : `${selectedModel.name} — Margen Base: ${selectedModel.base_margin_percent}%`))
                                                 : '');
 
                                         return (
@@ -2118,20 +2334,37 @@ export default function PricingSettingsPage({
                                 </button>
 
                                 {selectedModel && (
-                                    <div style={{
-                                        display: 'inline-flex',
-                                        alignItems: 'center',
-                                        gap: '0.35rem',
-                                        backgroundColor: '#ECFDF5',
-                                        border: '1px solid #A7F3D0',
-                                        padding: '0.3rem 0.65rem',
-                                        borderRadius: '6px'
-                                    }}>
-                                        <span style={{ fontSize: '0.62rem', fontWeight: '800', textTransform: 'uppercase', color: '#065F46' }}>Promedio Real:</span>
-                                        <span style={{ fontSize: '0.88rem', fontWeight: '900', color: '#0D7A57' }}>
-                                            {formatNumber(modelAverages[selectedModel.id] !== undefined ? modelAverages[selectedModel.id] : (selectedModel.base_margin_percent || 0), 1)}%
-                                        </span>
-                                    </div>
+                                    isManualFixedModel(selectedModel) ? (
+                                        <div style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.4rem',
+                                            backgroundColor: '#EEF2FF',
+                                            border: '1px solid #C7D2FE',
+                                            padding: '0.3rem 0.7rem',
+                                            borderRadius: '6px'
+                                        }}>
+                                            <Tag size={12} style={{ color: '#4338CA' }} />
+                                            <span style={{ fontSize: '0.68rem', fontWeight: '800', textTransform: 'uppercase', color: '#4338CA' }}>
+                                                Precio Fijo Manual · {manualPriceCounts[selectedModel.id] ?? matrixData.length} productos
+                                            </span>
+                                        </div>
+                                    ) : (
+                                        <div style={{
+                                            display: 'inline-flex',
+                                            alignItems: 'center',
+                                            gap: '0.35rem',
+                                            backgroundColor: '#ECFDF5',
+                                            border: '1px solid #A7F3D0',
+                                            padding: '0.3rem 0.65rem',
+                                            borderRadius: '6px'
+                                        }}>
+                                            <span style={{ fontSize: '0.62rem', fontWeight: '800', textTransform: 'uppercase', color: '#065F46' }}>Promedio Real:</span>
+                                            <span style={{ fontSize: '0.88rem', fontWeight: '900', color: '#0D7A57' }}>
+                                                {formatNumber(modelAverages[selectedModel.id] !== undefined ? modelAverages[selectedModel.id] : (selectedModel.base_margin_percent || 0), 1)}%
+                                            </span>
+                                        </div>
+                                    )
                                 )}
                             </div>
 
@@ -2227,21 +2460,24 @@ export default function PricingSettingsPage({
                                     {(() => {
                                         const isSelMaster = (selectedModel.id === GENERAL_INSTITUCIONAL_ID || selectedModel.name?.toLowerCase().includes('general institucional'));
                                         const isSelCorp = (selectedModel.id === FAMILIA_CORTES_CORPORATIVO_ID || selectedModel.name?.toLowerCase().includes('corporativo'));
+                                        const isSelManualFixed = isManualFixedModel(selectedModel);
 
                                         return (
                                             <>
                                                 <span style={{ 
                                                     fontSize: '0.72rem', 
                                                     fontWeight: '700', 
-                                                    backgroundColor: isSelCorp ? '#EEF2FF' : '#EAFDF4', 
-                                                    color: isSelCorp ? '#4338CA' : '#0D7A57', 
+                                                    backgroundColor: (isSelCorp || isSelManualFixed) ? '#EEF2FF' : '#EAFDF4', 
+                                                    color: (isSelCorp || isSelManualFixed) ? '#4338CA' : '#0D7A57', 
                                                     padding: '0.2rem 0.55rem', 
                                                     borderRadius: '10px', 
                                                     display: 'inline-flex', 
                                                     alignItems: 'center', 
                                                     gap: '0.25rem' 
                                                 }}>
-                                                    {isSelCorp ? 'Utilidad: 0% (A Costo Base)' : `Margen Base: ${selectedModel.base_margin_percent}%`}
+                                                    {isSelManualFixed
+                                                        ? 'Precio Fijo Manual (sin cascada de márgenes)'
+                                                        : (isSelCorp ? 'Utilidad: 0% (A Costo Base)' : `Margen Base: ${selectedModel.base_margin_percent}%`)}
                                                 </span>
 
                                                 {isSelMaster && (
@@ -2516,18 +2752,27 @@ export default function PricingSettingsPage({
                                         style={{ width: '100%', padding: '0.5rem', border: `1px solid ${THEME.colors.border}`, borderRadius: '6px', fontSize: '0.85rem' }}
                                     />
                                 </div>
-                                <div>
-                                    <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Margen Base (%)</label>
-                                    <input
-                                        type="number"
-                                        value={editModelData.margin || ''}
-                                        onChange={e => {
-                                            const val = parseFloat(e.target.value);
-                                            setEditModelData({ ...editModelData, margin: isNaN(val) ? 0 : val });
-                                        }}
-                                        style={{ width: '100%', padding: '0.5rem', fontSize: '0.9rem', fontWeight: 'bold', color: THEME.colors.primary, border: `1px solid ${THEME.colors.border}`, borderRadius: '6px' }}
-                                    />
-                                </div>
+                                {isManualFixedModel(selectedModel) ? (
+                                    <div>
+                                        <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Modo de Tarificación</label>
+                                        <div style={{ padding: '0.5rem 0.65rem', fontSize: '0.82rem', fontWeight: '700', color: '#4338CA', backgroundColor: '#EEF2FF', border: '1px solid #C7D2FE', borderRadius: '6px' }}>
+                                            Precio Fijo Manual (gestionado por producto)
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <div>
+                                        <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Margen Base (%)</label>
+                                        <input
+                                            type="number"
+                                            value={editModelData.margin || ''}
+                                            onChange={e => {
+                                                const val = parseFloat(e.target.value);
+                                                setEditModelData({ ...editModelData, margin: isNaN(val) ? 0 : val });
+                                            }}
+                                            style={{ width: '100%', padding: '0.5rem', fontSize: '0.9rem', fontWeight: 'bold', color: THEME.colors.primary, border: `1px solid ${THEME.colors.border}`, borderRadius: '6px' }}
+                                        />
+                                    </div>
+                                )}
                                 <div>
                                     <label style={{ fontSize: '0.75rem', fontWeight: '700', color: THEME.colors.textSecondary, display: 'block', marginBottom: '0.25rem' }}>Clasificación Semáforo B2B</label>
                                     <div style={{ display: 'flex', gap: '6px' }}>
@@ -2637,14 +2882,44 @@ export default function PricingSettingsPage({
                                 }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap', width: '100%' }}>
                                         <div style={{ flex: 1, minWidth: '280px' }}>
-                                            <h3 style={{ fontSize: '1.15rem', fontWeight: '800', margin: 0, color: THEME.colors.textMain }}>Matriz de Precios y Utilidades</h3>
+                                            <h3 style={{ fontSize: '1.15rem', fontWeight: '800', margin: 0, color: THEME.colors.textMain }}>
+                                                {isManualFixedModel(selectedModel) ? 'Catálogo de Precio Fijo Manual' : 'Matriz de Precios y Utilidades'}
+                                            </h3>
                                             <p style={{ fontSize: '0.8rem', color: THEME.colors.textSecondary, margin: '0.15rem 0 0 0' }}>
-                                                Listado completo de productos activos. Edita el margen directamente y se guardará automáticamente.
+                                                {isManualFixedModel(selectedModel)
+                                                    ? 'Solo los productos agregados aquí tienen tarifa activa (sin cascada automática).'
+                                                    : 'Listado completo de productos activos. Edita el margen directamente y se guardará automáticamente.'}
                                             </p>
                                         </div>
                                         
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', width: '350px' }}>
-                                            <div style={{ position: 'relative', width: '100%' }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', width: isManualFixedModel(selectedModel) ? 'auto' : '350px', flexWrap: 'wrap' }}>
+                                            {isManualFixedModel(selectedModel) && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setIsAddManualProductOpen(prev => !prev);
+                                                        setManualActionMsg(null);
+                                                    }}
+                                                    style={{
+                                                        backgroundColor: THEME.colors.primary,
+                                                        color: 'white',
+                                                        border: 'none',
+                                                        padding: '0.5rem 0.9rem',
+                                                        borderRadius: '8px',
+                                                        fontWeight: '700',
+                                                        fontSize: '0.82rem',
+                                                        cursor: 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.35rem',
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    <Plus size={15} /> Agregar producto
+                                                </button>
+                                            )}
+
+                                            <div style={{ position: 'relative', width: isManualFixedModel(selectedModel) ? '260px' : '100%' }}>
                                                 <span style={{ position: 'absolute', left: '0.75rem', top: '50%', transform: 'translateY(-50%)', color: THEME.colors.textSecondary, display: 'flex', alignItems: 'center' }}>
                                                     <Search size={16} />
                                                 </span>
@@ -2655,7 +2930,7 @@ export default function PricingSettingsPage({
                                                         setMatrixSearch(e.target.value);
                                                         setMatrixPage(1);
                                                     }}
-                                                    placeholder="Buscar por SKU, ID, nombre..."
+                                                    placeholder={isManualFixedModel(selectedModel) ? 'Buscar por #ID o nombre...' : 'Buscar por SKU, ID, nombre...'}
                                                     style={{ 
                                                         width: '100%', 
                                                         padding: '0.55rem 0.55rem 0.55rem 2.2rem', 
@@ -2688,11 +2963,259 @@ export default function PricingSettingsPage({
                                     </div>
                                 </div>
 
+                                {isManualFixedModel(selectedModel) && manualActionMsg && (
+                                    <div style={{
+                                        margin: '0.75rem 1.25rem 0',
+                                        padding: '0.65rem 0.9rem',
+                                        borderRadius: '8px',
+                                        backgroundColor: manualActionMsg.type === 'success' ? '#ECFDF5' : '#FEF2F2',
+                                        border: `1px solid ${manualActionMsg.type === 'success' ? '#A7F3D0' : '#FECACA'}`,
+                                        color: manualActionMsg.type === 'success' ? '#065F46' : '#991B1B',
+                                        fontSize: '0.82rem',
+                                        fontWeight: '600',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: '0.5rem'
+                                    }}>
+                                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                                            {manualActionMsg.type === 'success' ? <CheckCircle2 size={15} /> : <AlertCircle size={15} />}
+                                            {manualActionMsg.text}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setManualActionMsg(null)}
+                                            style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: 'inherit', padding: 0, display: 'flex' }}
+                                        >
+                                            <X size={14} />
+                                        </button>
+                                    </div>
+                                )}
+
+                                {isManualFixedModel(selectedModel) && isAddManualProductOpen && (() => {
+                                    const existingIds = new Set(matrixData.map(m => m.product_id));
+                                    const q = addManualProductQuery.toLowerCase().trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                                    const availableCandidates = manualCatalogProducts
+                                        .filter(p => !existingIds.has(p.id))
+                                        .filter(p => {
+                                            if (!q) return true;
+                                            const pName = (p.name || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+                                            const pId = String(p.accounting_id || '').toLowerCase();
+                                            return pName.includes(q) || pId.includes(q);
+                                        })
+                                        .sort((a, b) => {
+                                            const aSeg = (a.name || '').toLowerCase().includes('segunda') ? 0 : 1;
+                                            const bSeg = (b.name || '').toLowerCase().includes('segunda') ? 0 : 1;
+                                            if (aSeg !== bSeg) return aSeg - bSeg;
+                                            return (a.name || '').localeCompare(b.name || '', 'es');
+                                        })
+                                        .slice(0, 30);
+
+                                    return (
+                                        <div style={{
+                                            margin: '0.75rem 1.25rem 0',
+                                            padding: '1rem',
+                                            borderRadius: '10px',
+                                            backgroundColor: '#F8FAFC',
+                                            border: '1px solid #E2E8F0',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.75rem'
+                                        }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+                                                <span style={{ fontSize: '0.82rem', fontWeight: '800', color: THEME.colors.textMain }}>
+                                                    Agregar producto con precio fijo a {selectedModel.name}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setIsAddManualProductOpen(false);
+                                                        setSelectedManualProductToAdd(null);
+                                                        setAddManualProductQuery('');
+                                                        setAddManualProductPrice('');
+                                                    }}
+                                                    style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', display: 'flex' }}
+                                                >
+                                                    <X size={16} />
+                                                </button>
+                                            </div>
+
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 2fr) minmax(160px, 1fr) auto', gap: '0.75rem', alignItems: 'start' }}>
+                                                <div style={{ position: 'relative' }}>
+                                                    <input
+                                                        type="text"
+                                                        value={selectedManualProductToAdd
+                                                            ? `${selectedManualProductToAdd.accounting_id ? `#${selectedManualProductToAdd.accounting_id} · ` : ''}${selectedManualProductToAdd.name}`
+                                                            : addManualProductQuery}
+                                                        onChange={e => {
+                                                            setSelectedManualProductToAdd(null);
+                                                            setAddManualProductQuery(e.target.value);
+                                                        }}
+                                                        placeholder="Buscar producto activo por #ID o nombre (prioriza Segunda)..."
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '0.55rem 2rem 0.55rem 0.75rem',
+                                                            border: `1px solid ${selectedManualProductToAdd ? '#10B981' : THEME.colors.border}`,
+                                                            borderRadius: '8px',
+                                                            fontSize: '0.85rem',
+                                                            backgroundColor: 'white',
+                                                            fontWeight: selectedManualProductToAdd ? '700' : '500'
+                                                        }}
+                                                    />
+                                                    {(selectedManualProductToAdd || addManualProductQuery) && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => {
+                                                                setSelectedManualProductToAdd(null);
+                                                                setAddManualProductQuery('');
+                                                            }}
+                                                            style={{ position: 'absolute', right: '0.55rem', top: '0.6rem', border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: 0 }}
+                                                        >
+                                                            <X size={14} />
+                                                        </button>
+                                                    )}
+
+                                                    {!selectedManualProductToAdd && (
+                                                        <div style={{
+                                                            marginTop: '0.35rem',
+                                                            maxHeight: '210px',
+                                                            overflowY: 'auto',
+                                                            backgroundColor: 'white',
+                                                            border: '1px solid #E2E8F0',
+                                                            borderRadius: '8px',
+                                                            boxShadow: '0 6px 16px rgba(15, 23, 42, 0.08)'
+                                                        }}>
+                                                            {availableCandidates.length === 0 ? (
+                                                                <div style={{ padding: '0.75rem', fontSize: '0.8rem', color: '#64748B' }}>
+                                                                    No hay productos disponibles que coincidan.
+                                                                </div>
+                                                            ) : (
+                                                                availableCandidates.map(cand => (
+                                                                    <button
+                                                                        key={cand.id}
+                                                                        type="button"
+                                                                        onClick={() => {
+                                                                            setSelectedManualProductToAdd(cand);
+                                                                            setAddManualProductQuery('');
+                                                                        }}
+                                                                        style={{
+                                                                            width: '100%',
+                                                                            textAlign: 'left',
+                                                                            padding: '0.5rem 0.75rem',
+                                                                            border: 'none',
+                                                                            borderBottom: '1px solid #F1F5F9',
+                                                                            backgroundColor: 'white',
+                                                                            cursor: 'pointer',
+                                                                            display: 'flex',
+                                                                            justifyContent: 'space-between',
+                                                                            alignItems: 'center',
+                                                                            gap: '0.5rem',
+                                                                            fontSize: '0.82rem'
+                                                                        }}
+                                                                    >
+                                                                        <span style={{ fontWeight: '700', color: THEME.colors.textMain }}>
+                                                                            {cand.accounting_id ? `#${cand.accounting_id} · ` : ''}{cand.name}
+                                                                        </span>
+                                                                        <span style={{ fontSize: '0.72rem', color: '#64748B', whiteSpace: 'nowrap' }}>
+                                                                            {CATEGORY_MAP[cand.category] || cand.category || 'General'} · {cand.unit_of_measure || 'Kg'}
+                                                                        </span>
+                                                                    </button>
+                                                                ))
+                                                            )}
+                                                        </div>
+                                                    )}
+                                                </div>
+
+                                                <div style={{ position: 'relative' }}>
+                                                    <span style={{ position: 'absolute', left: '0.75rem', top: '0.58rem', fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
+                                                    <input
+                                                        type="number"
+                                                        min={1}
+                                                        step={50}
+                                                        value={addManualProductPrice}
+                                                        onChange={e => setAddManualProductPrice(e.target.value)}
+                                                        onKeyDown={e => {
+                                                            if (e.key === 'Enter') handleAddManualProduct();
+                                                        }}
+                                                        placeholder="Precio fijo COP"
+                                                        style={{
+                                                            width: '100%',
+                                                            padding: '0.55rem 0.75rem 0.55rem 1.5rem',
+                                                            border: `1px solid ${THEME.colors.border}`,
+                                                            borderRadius: '8px',
+                                                            fontSize: '0.85rem',
+                                                            fontWeight: '700',
+                                                            backgroundColor: 'white'
+                                                        }}
+                                                    />
+                                                </div>
+
+                                                <button
+                                                    type="button"
+                                                    disabled={addingManualProduct || !selectedManualProductToAdd || !(Number(addManualProductPrice) > 0)}
+                                                    onClick={handleAddManualProduct}
+                                                    style={{
+                                                        backgroundColor: (!selectedManualProductToAdd || !(Number(addManualProductPrice) > 0)) ? '#CBD5E1' : THEME.colors.primary,
+                                                        color: 'white',
+                                                        border: 'none',
+                                                        padding: '0.58rem 1rem',
+                                                        borderRadius: '8px',
+                                                        fontWeight: '700',
+                                                        fontSize: '0.82rem',
+                                                        cursor: (!selectedManualProductToAdd || !(Number(addManualProductPrice) > 0) || addingManualProduct) ? 'not-allowed' : 'pointer',
+                                                        display: 'inline-flex',
+                                                        alignItems: 'center',
+                                                        gap: '0.35rem',
+                                                        whiteSpace: 'nowrap'
+                                                    }}
+                                                >
+                                                    {addingManualProduct ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                                                    Guardar
+                                                </button>
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+
                                 {filteredProducts.length === 0 ? (
                                     <div style={{ padding: '4rem 2rem', textAlign: 'center', color: THEME.colors.textSecondary }}>
-                                        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '1rem' }}><Search size={40} color="#94A3B8" /></div>
-                                        <p style={{ fontWeight: 'bold', margin: 0 }}>No se encontraron productos</p>
-                                        <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>Prueba con otros términos de búsqueda.</p>
+                                        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '1rem' }}>
+                                            {isManualFixedModel(selectedModel) && matrixData.length === 0
+                                                ? <Tag size={40} color="#94A3B8" />
+                                                : <Search size={40} color="#94A3B8" />}
+                                        </div>
+                                        <p style={{ fontWeight: 'bold', margin: 0 }}>
+                                            {isManualFixedModel(selectedModel) && matrixData.length === 0
+                                                ? 'Este modelo de precio fijo no tiene productos configurados'
+                                                : 'No se encontraron productos'}
+                                        </p>
+                                        <p style={{ fontSize: '0.85rem', marginTop: '0.25rem' }}>
+                                            {isManualFixedModel(selectedModel) && matrixData.length === 0
+                                                ? 'Agrega manualmente las referencias (ej. productos Segunda o alta rotación) con su precio fijo en COP.'
+                                                : 'Prueba con otros términos de búsqueda.'}
+                                        </p>
+                                        {isManualFixedModel(selectedModel) && matrixData.length === 0 && !isAddManualProductOpen && (
+                                            <button
+                                                type="button"
+                                                onClick={() => setIsAddManualProductOpen(true)}
+                                                style={{
+                                                    marginTop: '1rem',
+                                                    backgroundColor: THEME.colors.primary,
+                                                    color: 'white',
+                                                    border: 'none',
+                                                    padding: '0.55rem 1rem',
+                                                    borderRadius: '8px',
+                                                    fontWeight: '700',
+                                                    fontSize: '0.85rem',
+                                                    cursor: 'pointer',
+                                                    display: 'inline-flex',
+                                                    alignItems: 'center',
+                                                    gap: '0.35rem'
+                                                }}
+                                            >
+                                                <Plus size={15} /> Agregar primer producto
+                                            </button>
+                                        )}
                                     </div>
                                 ) : (
                                     <div style={{ width: '100%', position: 'relative' }}>
@@ -2716,7 +3239,7 @@ export default function PricingSettingsPage({
                                                         }}
                                                     >
                                                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: matrixSortField === 'id' ? THEME.colors.primary : THEME.colors.textSecondary }}>
-                                                            <span>ID ERP</span>
+                                                            <span>{isManualFixedModel(selectedModel) ? '#ID' : 'ID ERP'}</span>
                                                             {matrixSortField === 'id' ? (
                                                                 matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
                                                             ) : (
@@ -2826,64 +3349,68 @@ export default function PricingSettingsPage({
                                                             )}
                                                         </div>
                                                     </th>
-                                                    <th 
-                                                        onClick={() => handleMatrixSort('margin')}
-                                                        style={{ 
-                                                            ...THEME.typography.tableHeader, 
-                                                            padding: '0.65rem 1.25rem', 
-                                                            width: '12%', 
-                                                            textAlign: 'right', 
-                                                            position: 'sticky', 
-                                                            top: embedded ? '208px' : '151px', 
-                                                            backgroundColor: '#F8FAFC', 
-                                                            zIndex: 30, 
-                                                            borderBottom: `1.5px solid ${THEME.colors.border}`, 
-                                                            boxShadow: '0 2px 4px rgba(0,0,0,0.04)',
-                                                            cursor: 'pointer',
-                                                            userSelect: 'none'
-                                                        }}
-                                                    >
-                                                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '100%', color: matrixSortField === 'margin' ? THEME.colors.primary : THEME.colors.textSecondary }}>
-                                                            <span>Utilidad</span>
-                                                            {matrixSortField === 'margin' ? (
-                                                                matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
-                                                            ) : (
-                                                                <ArrowUpDown size={11} style={{ opacity: 0.35 }} />
-                                                            )}
-                                                        </div>
-                                                    </th>
-                                                    <th 
-                                                        onClick={() => handleMatrixSort('suggested_price')}
-                                                        style={{ 
-                                                            ...THEME.typography.tableHeader, 
-                                                            padding: '0.65rem 1.25rem', 
-                                                            width: '10%', 
-                                                            textAlign: 'right', 
-                                                            position: 'sticky', 
-                                                            top: embedded ? '208px' : '151px', 
-                                                            backgroundColor: '#F8FAFC', 
-                                                            zIndex: 30, 
-                                                            borderBottom: `1.5px solid ${THEME.colors.border}`, 
-                                                            boxShadow: '0 2px 4px rgba(0,0,0,0.04)',
-                                                            cursor: 'pointer',
-                                                            userSelect: 'none'
-                                                        }}
-                                                    >
-                                                        <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '100%', color: matrixSortField === 'suggested_price' ? THEME.colors.primary : THEME.colors.textSecondary }}>
-                                                            <span>Sug. sin IVA</span>
-                                                            {matrixSortField === 'suggested_price' ? (
-                                                                matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
-                                                            ) : (
-                                                                <ArrowUpDown size={11} style={{ opacity: 0.35 }} />
-                                                            )}
-                                                        </div>
-                                                    </th>
+                                                    {!isManualFixedModel(selectedModel) && (
+                                                        <>
+                                                            <th 
+                                                                onClick={() => handleMatrixSort('margin')}
+                                                                style={{ 
+                                                                    ...THEME.typography.tableHeader, 
+                                                                    padding: '0.65rem 1.25rem', 
+                                                                    width: '12%', 
+                                                                    textAlign: 'right', 
+                                                                    position: 'sticky', 
+                                                                    top: embedded ? '208px' : '151px', 
+                                                                    backgroundColor: '#F8FAFC', 
+                                                                    zIndex: 30, 
+                                                                    borderBottom: `1.5px solid ${THEME.colors.border}`, 
+                                                                    boxShadow: '0 2px 4px rgba(0,0,0,0.04)',
+                                                                    cursor: 'pointer',
+                                                                    userSelect: 'none'
+                                                                }}
+                                                            >
+                                                                <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '100%', color: matrixSortField === 'margin' ? THEME.colors.primary : THEME.colors.textSecondary }}>
+                                                                    <span>Utilidad</span>
+                                                                    {matrixSortField === 'margin' ? (
+                                                                        matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
+                                                                    ) : (
+                                                                        <ArrowUpDown size={11} style={{ opacity: 0.35 }} />
+                                                                    )}
+                                                                </div>
+                                                            </th>
+                                                            <th 
+                                                                onClick={() => handleMatrixSort('suggested_price')}
+                                                                style={{ 
+                                                                    ...THEME.typography.tableHeader, 
+                                                                    padding: '0.65rem 1.25rem', 
+                                                                    width: '10%', 
+                                                                    textAlign: 'right', 
+                                                                    position: 'sticky', 
+                                                                    top: embedded ? '208px' : '151px', 
+                                                                    backgroundColor: '#F8FAFC', 
+                                                                    zIndex: 30, 
+                                                                    borderBottom: `1.5px solid ${THEME.colors.border}`, 
+                                                                    boxShadow: '0 2px 4px rgba(0,0,0,0.04)',
+                                                                    cursor: 'pointer',
+                                                                    userSelect: 'none'
+                                                                }}
+                                                            >
+                                                                <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '100%', color: matrixSortField === 'suggested_price' ? THEME.colors.primary : THEME.colors.textSecondary }}>
+                                                                    <span>Sug. sin IVA</span>
+                                                                    {matrixSortField === 'suggested_price' ? (
+                                                                        matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
+                                                                    ) : (
+                                                                        <ArrowUpDown size={11} style={{ opacity: 0.35 }} />
+                                                                    )}
+                                                                </div>
+                                                            </th>
+                                                        </>
+                                                    )}
                                                     <th 
                                                         onClick={() => handleMatrixSort('final_price')}
                                                         style={{ 
                                                             ...THEME.typography.tableHeader, 
                                                             padding: '0.65rem 1.25rem', 
-                                                            width: '10%', 
+                                                            width: isManualFixedModel(selectedModel) ? '16%' : '10%', 
                                                             textAlign: 'right', 
                                                             position: 'sticky', 
                                                             top: embedded ? '208px' : '151px', 
@@ -2896,7 +3423,7 @@ export default function PricingSettingsPage({
                                                         }}
                                                     >
                                                         <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: '6px', width: '100%', color: matrixSortField === 'final_price' ? THEME.colors.primary : THEME.colors.textSecondary }}>
-                                                            <span>Precio Final</span>
+                                                            <span>{isManualFixedModel(selectedModel) ? 'Precio Fijo ($ COP)' : 'Precio Final'}</span>
                                                             {matrixSortField === 'final_price' ? (
                                                                 matrixSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />
                                                             ) : (
@@ -2904,6 +3431,24 @@ export default function PricingSettingsPage({
                                                             )}
                                                         </div>
                                                     </th>
+                                                    {isManualFixedModel(selectedModel) && (
+                                                        <th
+                                                            style={{
+                                                                ...THEME.typography.tableHeader,
+                                                                padding: '0.65rem 1rem',
+                                                                width: '7%',
+                                                                textAlign: 'center',
+                                                                position: 'sticky',
+                                                                top: embedded ? '208px' : '151px',
+                                                                backgroundColor: '#F8FAFC',
+                                                                zIndex: 30,
+                                                                borderBottom: `1.5px solid ${THEME.colors.border}`,
+                                                                boxShadow: '0 2px 4px rgba(0,0,0,0.04)'
+                                                            }}
+                                                        >
+                                                            <span>Acción</span>
+                                                        </th>
+                                                    )}
                                                 </tr>
                                             </thead>
                                             <tbody>
@@ -2930,9 +3475,11 @@ export default function PricingSettingsPage({
                                                             backgroundColor: 'transparent',
                                                             transition: 'background-color 0.2s'
                                                         }}>
-                                                            {/* ERP ID */}
+                                                            {/* #ID */}
                                                             <td style={{ padding: '0.65rem 1.25rem', fontSize: '0.85rem', fontFamily: 'monospace', color: '#475569', fontWeight: 'bold' }}>
-                                                                {p.accounting_id || p.sku || '-'}
+                                                                {isManualFixedModel(selectedModel)
+                                                                    ? (p.accounting_id ? `#${p.accounting_id}` : '-')
+                                                                    : (p.accounting_id || p.sku || '-')}
                                                             </td>
                                                             
                                                             {/* Product Name */}
@@ -2980,63 +3527,134 @@ export default function PricingSettingsPage({
                                                                 {p.iva_rate}%
                                                             </td>
                                                             
-                                                            {/* Utilidad / Margen Input Inline */}
-                                                            <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right' }}>
-                                                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.4rem' }}>
-                                                                    {savingMargins[p.product_id] === 'saving' && (
-                                                                        <RefreshCw size={12} className="animate-spin" style={{ color: THEME.colors.primary }} />
-                                                                    )}
-                                                                    {savingMargins[p.product_id] === 'success' && (
-                                                                        <Check size={14} style={{ color: '#10B981' }} />
-                                                                    )}
-                                                                    {savingMargins[p.product_id] === 'error' && (
-                                                                        <AlertCircle size={14} style={{ color: '#EF4444' }} />
-                                                                    )}
+                                                            {isManualFixedModel(selectedModel) ? (
+                                                                <>
+                                                                    {/* Precio Fijo Manual Editable */}
+                                                                    <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right' }}>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.4rem' }}>
+                                                                            {savingFixedPrices[p.product_id] === 'saving' && (
+                                                                                <RefreshCw size={12} className="animate-spin" style={{ color: THEME.colors.primary }} />
+                                                                            )}
+                                                                            {savingFixedPrices[p.product_id] === 'success' && (
+                                                                                <Check size={14} style={{ color: '#10B981' }} />
+                                                                            )}
+                                                                            {savingFixedPrices[p.product_id] === 'error' && (
+                                                                                <AlertCircle size={14} style={{ color: '#EF4444' }} />
+                                                                            )}
+                                                                            <span style={{ fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
+                                                                            <input
+                                                                                type="text"
+                                                                                value={editingFixedPrices[p.product_id] !== undefined ? editingFixedPrices[p.product_id] : String(p.fixed_price || 0)}
+                                                                                onChange={e => {
+                                                                                    const val = e.target.value;
+                                                                                    setEditingFixedPrices(prev => ({ ...prev, [p.product_id]: val }));
+                                                                                }}
+                                                                                onBlur={e => saveFixedPriceEdit(p.product_id, e.target.value)}
+                                                                                onKeyDown={e => {
+                                                                                    if (e.key === 'Enter') {
+                                                                                        saveFixedPriceEdit(p.product_id, (e.target as HTMLInputElement).value);
+                                                                                    }
+                                                                                }}
+                                                                                style={{
+                                                                                    width: '105px',
+                                                                                    padding: '0.35rem 0.55rem',
+                                                                                    border: `1px solid ${THEME.colors.border}`,
+                                                                                    borderRadius: '6px',
+                                                                                    textAlign: 'right',
+                                                                                    fontSize: '0.88rem',
+                                                                                    fontWeight: '800',
+                                                                                    color: THEME.colors.primary,
+                                                                                    outline: 'none',
+                                                                                    backgroundColor: 'white'
+                                                                                }}
+                                                                            />
+                                                                        </div>
+                                                                    </td>
+                                                                    <td style={{ padding: '0.65rem 1rem', textAlign: 'center' }}>
+                                                                        <button
+                                                                            type="button"
+                                                                            disabled={removingManualProductId === p.product_id}
+                                                                            onClick={() => handleRemoveManualProduct(p.product_id, p.name)}
+                                                                            title={`Retirar ${p.name} de ${selectedModel.name}`}
+                                                                            style={{
+                                                                                border: '1px solid #FECACA',
+                                                                                backgroundColor: '#FEF2F2',
+                                                                                color: '#DC2626',
+                                                                                borderRadius: '6px',
+                                                                                padding: '0.35rem 0.45rem',
+                                                                                cursor: removingManualProductId === p.product_id ? 'not-allowed' : 'pointer',
+                                                                                display: 'inline-flex',
+                                                                                alignItems: 'center',
+                                                                                justifyContent: 'center'
+                                                                            }}
+                                                                        >
+                                                                            {removingManualProductId === p.product_id
+                                                                                ? <Loader2 size={14} className="animate-spin" />
+                                                                                : <Trash2 size={14} />}
+                                                                        </button>
+                                                                    </td>
+                                                                </>
+                                                            ) : (
+                                                                <>
+                                                                    {/* Utilidad / Margen Input Inline */}
+                                                                    <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right' }}>
+                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.4rem' }}>
+                                                                            {savingMargins[p.product_id] === 'saving' && (
+                                                                                <RefreshCw size={12} className="animate-spin" style={{ color: THEME.colors.primary }} />
+                                                                            )}
+                                                                            {savingMargins[p.product_id] === 'success' && (
+                                                                                <Check size={14} style={{ color: '#10B981' }} />
+                                                                            )}
+                                                                            {savingMargins[p.product_id] === 'error' && (
+                                                                                <AlertCircle size={14} style={{ color: '#EF4444' }} />
+                                                                            )}
 
-                                                                    <div 
-                                                                        title={isInherited ? `Margen dinámico heredado (+${formatNumber(p.margin_adjustment, 1)}% sobre base General Institucional)` : (isModified ? `Margen personalizado exclusivo para este modelo (${formatNumber(p.margin, 1)}%)` : undefined)}
-                                                                        style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
-                                                                    >
-                                                                        <input 
-                                                                            type="text"
-                                                                            value={displayMarginValue}
-                                                                            onChange={e => {
-                                                                                const val = e.target.value;
-                                                                                setEditingMargins(prev => ({ ...prev, [p.product_id]: val }));
-                                                                            }}
-                                                                            onBlur={e => saveMarginEdit(p.product_id, e.target.value)}
-                                                                            onKeyDown={e => {
-                                                                                if (e.key === 'Enter') {
-                                                                                    saveMarginEdit(p.product_id, (e.target as HTMLInputElement).value);
-                                                                                }
-                                                                            }}
-                                                                            style={{ 
-                                                                                width: '65px', 
-                                                                                padding: '0.35rem 0.5rem', 
-                                                                                border: `1px solid ${isModified ? '#A7F3D0' : THEME.colors.border}`, 
-                                                                                borderRadius: '6px', 
-                                                                                textAlign: 'right',
-                                                                                fontSize: '0.85rem',
-                                                                                fontWeight: 'bold',
-                                                                                color: isModified ? '#065F46' : THEME.colors.textMain,
-                                                                                outline: 'none',
-                                                                                backgroundColor: isModified ? '#ECFDF5' : 'white'
-                                                                            }}
-                                                                        />
-                                                                        <span style={{ fontSize: '0.85rem', color: isModified ? '#065F46' : THEME.colors.textSecondary, marginLeft: '2px', fontWeight: 'bold' }}>%</span>
-                                                                    </div>
-                                                                </div>
-                                                            </td>
-                                                            
-                                                            {/* Sugerido sin IVA */}
-                                                            <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right', fontSize: '0.85rem', color: THEME.colors.textSecondary, fontWeight: '500' }}>
-                                                                {formatMoney(priceBeforeTax)}
-                                                            </td>
-                                                            
-                                                            {/* Precio Final (con IVA, redondeado a 50) */}
-                                                            <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right', fontSize: '0.9rem', fontWeight: '800', color: THEME.colors.primary }}>
-                                                                {formatMoney(finalPriceRounded)}
-                                                            </td>
+                                                                            <div 
+                                                                                title={isInherited ? `Margen dinámico heredado (+${formatNumber(p.margin_adjustment, 1)}% sobre base General Institucional)` : (isModified ? `Margen personalizado exclusivo para este modelo (${formatNumber(p.margin, 1)}%)` : undefined)}
+                                                                                style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}
+                                                                            >
+                                                                                <input 
+                                                                                    type="text"
+                                                                                    value={displayMarginValue}
+                                                                                    onChange={e => {
+                                                                                        const val = e.target.value;
+                                                                                        setEditingMargins(prev => ({ ...prev, [p.product_id]: val }));
+                                                                                    }}
+                                                                                    onBlur={e => saveMarginEdit(p.product_id, e.target.value)}
+                                                                                    onKeyDown={e => {
+                                                                                        if (e.key === 'Enter') {
+                                                                                            saveMarginEdit(p.product_id, (e.target as HTMLInputElement).value);
+                                                                                        }
+                                                                                    }}
+                                                                                    style={{ 
+                                                                                        width: '65px', 
+                                                                                        padding: '0.35rem 0.5rem', 
+                                                                                        border: `1px solid ${isModified ? '#A7F3D0' : THEME.colors.border}`, 
+                                                                                        borderRadius: '6px', 
+                                                                                        textAlign: 'right',
+                                                                                        fontSize: '0.85rem',
+                                                                                        fontWeight: 'bold',
+                                                                                        color: isModified ? '#065F46' : THEME.colors.textMain,
+                                                                                        outline: 'none',
+                                                                                        backgroundColor: isModified ? '#ECFDF5' : 'white'
+                                                                                    }}
+                                                                                />
+                                                                                <span style={{ fontSize: '0.85rem', color: isModified ? '#065F46' : THEME.colors.textSecondary, marginLeft: '2px', fontWeight: 'bold' }}>%</span>
+                                                                            </div>
+                                                                        </div>
+                                                                    </td>
+                                                                    
+                                                                    {/* Sugerido sin IVA */}
+                                                                    <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right', fontSize: '0.85rem', color: THEME.colors.textSecondary, fontWeight: '500' }}>
+                                                                        {formatMoney(priceBeforeTax)}
+                                                                    </td>
+                                                                    
+                                                                    {/* Precio Final (con IVA, redondeado a 50) */}
+                                                                    <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right', fontSize: '0.9rem', fontWeight: '800', color: THEME.colors.primary }}>
+                                                                        {formatMoney(finalPriceRounded)}
+                                                                    </td>
+                                                                </>
+                                                            )}
                                                         </tr>
                                                     );
                                                 })}
@@ -3825,7 +4443,7 @@ export default function PricingSettingsPage({
                                                     <tr style={{ backgroundColor: '#F8FAFC' }}>
                                                         <th onClick={() => handleTemplateSort('id')} style={{ ...THEME.typography.tableHeader, padding: '0.65rem 1.25rem', width: '7%', position: 'sticky', top: stickyTheadTop, zIndex: 30, backgroundColor: '#F8FAFC', borderBottom: `1.5px solid ${THEME.colors.border}`, boxShadow: '0 2px 4px rgba(0,0,0,0.04)', cursor: 'pointer', userSelect: 'none' }}>
                                                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: templateSortField === 'id' ? THEME.colors.primary : THEME.colors.textSecondary }}>
-                                                                <span>ID ERP</span>
+                                                                <span>{isManualFixedModel(selectedModel) ? '#ID' : 'ID ERP'}</span>
                                                                 {templateSortField === 'id' ? (templateSortOrder === 'asc' ? <ArrowUp size={12} strokeWidth={2.5} /> : <ArrowDown size={12} strokeWidth={2.5} />) : <ArrowUpDown size={11} style={{ opacity: 0.35 }} />}
                                                             </div>
                                                         </th>
