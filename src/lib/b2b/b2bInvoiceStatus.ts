@@ -5,6 +5,7 @@ import {
     type BillingOrderRecordLike,
 } from '@/lib/commercial/billingOrderUtils';
 import { isGiftRemissionProfile } from '@/lib/commercial/giftRemissionGuard';
+import { getBogotaDateString } from '@/lib/dateUtils';
 
 export type B2BDocumentKind =
     | 'invoice'
@@ -57,6 +58,7 @@ export interface B2BInvoiceListRow {
     pqr_count: number;
     pqr_open_count: number;
     is_unpriced_off_agreement: boolean;
+    can_report_novelty: boolean;
     items_count: number;
     document_url: string | null;
 }
@@ -68,14 +70,16 @@ export interface B2BInvoicesSummaryKpis {
     totalCount: number;
     invoicedCount: number;
     pendingInvoiceCount: number;
+    otherDocsCount: number;
     openNoveltiesCount: number;
+    pqrOrdersCount: number;
 }
 
 export interface B2BInvoicesQueryParams {
     page: number;
     pageSize: number;
     q: string;
-    docType: 'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note';
+    docType: 'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note' | 'other' | 'pqr';
     from: string;
     to: string;
 }
@@ -87,7 +91,9 @@ export const DEFAULT_B2B_INVOICES_SUMMARY: B2BInvoicesSummaryKpis = {
     totalCount: 0,
     invoicedCount: 0,
     pendingInvoiceCount: 0,
+    otherDocsCount: 0,
     openNoveltiesCount: 0,
+    pqrOrdersCount: 0,
 };
 
 export const DEFAULT_B2B_INVOICES_QUERY: B2BInvoicesQueryParams = {
@@ -98,6 +104,32 @@ export const DEFAULT_B2B_INVOICES_QUERY: B2BInvoicesQueryParams = {
     from: '',
     to: '',
 };
+
+/**
+ * Determina elegibilidad real de radicación de novedades/PQRS en modo híbrido
+ * (operación manual + digital): cualquier pedido no cancelado que esté en ruta/entregado,
+ * ya tenga factura emitida o cuya fecha de entrega en Bogotá ya sea vigente (<= hoy).
+ */
+export function isB2BOrderEligibleForNovelty(params: {
+    status?: string | null;
+    effectiveDate?: string | null;
+    hasInvoice?: boolean;
+    todayBogota?: string;
+}): boolean {
+    const code = String(params.status || '').trim().toLowerCase();
+    if (code === 'cancelled') return false;
+
+    if (resolveB2BHumanStatus(code).canReportNovelty) return true;
+    if (params.hasInvoice === true) return true;
+
+    const eff = String(params.effectiveDate || '').trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(eff)) {
+        const today = params.todayBogota || getBogotaDateString();
+        if (eff <= today) return true;
+    }
+
+    return false;
+}
 
 /**
  * Diccionario humano de estados operativos B2B con colores WCAG >= 4.5:1.

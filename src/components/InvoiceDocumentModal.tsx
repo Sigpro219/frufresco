@@ -6,7 +6,7 @@ import { X, Printer, FileText, Loader2 } from 'lucide-react';
 import { printViaNewWindow } from '@/components/print';
 import { formatBogotaDate } from '@/lib/dateUtils';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
-import { resolveB2BHumanStatus } from '@/lib/b2b/b2bInvoiceStatus';
+import { getDocumentKindBadge, type B2BDocumentKind } from '@/lib/b2b/b2bInvoiceStatus';
 
 interface OrderItem {
     id?: string;
@@ -123,7 +123,10 @@ export default function InvoiceDocumentModal({
         }
     };
 
-    const statusObj = resolveB2BHumanStatus(order.status);
+    const resolvedDocKind: B2BDocumentKind =
+        order.document_kind ||
+        (invoiceNumber ? 'invoice' : isUnpriced ? 'remission_zero' : 'remission');
+    const docBadge = getDocumentKindBadge(resolvedDocKind, 'es');
     const resolvedAddress = order.shipping_address || order.profile?.address || clientProfile?.address || '';
     const resolvedCompany =
         order.branch_name || order.profile?.company_name || clientProfile?.company_name || 'Cliente Institucional';
@@ -311,19 +314,20 @@ export default function InvoiceDocumentModal({
                             <div style={{ fontSize: '0.70rem', color: '#334155', lineHeight: '1.35' }}>
                                 <div>Fecha Pedido: {orderDate}</div>
                                 <div style={{ marginTop: '2px' }}>
-                                    Estado:{' '}
+                                    Tipo:{' '}
                                     <span
                                         style={{
                                             fontWeight: '800',
-                                            backgroundColor: statusObj.bg,
-                                            color: statusObj.color,
+                                            backgroundColor: docBadge.bg,
+                                            color: docBadge.color,
+                                            border: `1px solid ${docBadge.border}`,
                                             padding: '1px 6px',
                                             borderRadius: '3px',
                                             fontSize: '0.65rem',
                                             display: 'inline-block',
                                         }}
                                     >
-                                        {statusObj.labelEs.toUpperCase()}
+                                        {docBadge.label.toUpperCase()}
                                     </span>
                                 </div>
                                 {deliveryDateStr && <div style={{ marginTop: '1px' }}>Entrega: {deliveryDateStr}</div>}

@@ -463,6 +463,47 @@ export function useB2BDashboardData() {
         [activeProfile?.id, user?.id, selectedBranchId, getAuthHeaders]
     );
 
+    const exportAllFilteredInvoices = useCallback(async (): Promise<B2BInvoiceListRow[]> => {
+        if (!invoicesHasMore && invoicesQuery.page === 1) {
+            return invoices;
+        }
+        const targetProfileId = activeProfile?.id || user?.id;
+        if (!targetProfileId) return invoices;
+
+        const params = new URLSearchParams({
+            clientId: targetProfileId,
+            export: 'all',
+        });
+        if (selectedBranchId) params.set('branchId', selectedBranchId);
+        if (invoicesQuery.q.trim()) params.set('q', invoicesQuery.q.trim());
+        if (invoicesQuery.docType && invoicesQuery.docType !== 'all') params.set('docType', invoicesQuery.docType);
+        if (invoicesQuery.from) params.set('from', invoicesQuery.from);
+        if (invoicesQuery.to) params.set('to', invoicesQuery.to);
+
+        try {
+            const authHeaders = await getAuthHeaders();
+            const res = await fetch(`/api/b2b/invoices?${params.toString()}`, { headers: authHeaders });
+            if (!res.ok) return invoices;
+            const json = await res.json();
+            return Array.isArray(json.invoices) ? json.invoices : invoices;
+        } catch (err) {
+            console.error('Error exporting all B2B invoices:', err);
+            return invoices;
+        }
+    }, [
+        invoicesHasMore,
+        invoicesQuery.page,
+        invoicesQuery.q,
+        invoicesQuery.docType,
+        invoicesQuery.from,
+        invoicesQuery.to,
+        invoices,
+        activeProfile?.id,
+        user?.id,
+        selectedBranchId,
+        getAuthHeaders,
+    ]);
+
     useEffect(() => {
         if (activeTab !== 'invoices') return;
         const targetProfileId = activeProfile?.id || user?.id;
@@ -706,6 +747,7 @@ export function useB2BDashboardData() {
         fetchInvoiceDetail,
         prefetchInvoiceDetail,
         invalidateInvoicesCache,
+        exportAllFilteredInvoices,
         consumptionData,
         isLoadingConsumption,
         consumptionHistory,

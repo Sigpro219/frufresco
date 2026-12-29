@@ -2,7 +2,8 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
-import { resolveB2BHumanStatus } from '@/lib/b2b/b2bInvoiceStatus';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import { isB2BOrderEligibleForNovelty, resolveB2BHumanStatus } from '@/lib/b2b/b2bInvoiceStatus';
 import { buildRcaMetadataTag } from '@/lib/rcaTaxonomy';
 
 export const dynamic = 'force-dynamic';
@@ -125,7 +126,7 @@ export async function POST(request: Request) {
 
         const { data: order, error: orderErr } = await access.supabaseAdmin
             .from('orders')
-            .select('id, profile_id, sequence_id, created_at, status, profile:profiles(company_name, contact_name)')
+            .select('id, profile_id, sequence_id, created_at, delivery_date, invoice_id, status, profile:profiles(company_name, contact_name)')
             .eq('id', input.orderId)
             .maybeSingle();
 
@@ -145,11 +146,40 @@ export async function POST(request: Request) {
             );
         }
 
-        const humanStatus = resolveB2BHumanStatus(order.status);
-        if (!humanStatus.canReportNovelty) {
+        const effectiveDate =
+            order.delivery_date && /^\d{4}-\d{2}-\d{2}$/.test(String(order.delivery_date).trim())
+                ? String(order.delivery_date).trim()
+                : getBogotaDateString(order.created_at);
+
+        let hasInvoice = Boolean(order.invoice_id);
+        let isEligible = isB2BOrderEligibleForNovelty({
+            status: order.status,
+            effectiveDate,
+            hasInvoice,
+        });
+
+        if (!isEligible && String(order.status || '').trim().toLowerCase() !== 'cancelled') {
+            const { data: invRows } = await access.supabaseAdmin
+                .from('billing_invoices')
+                .select('id')
+                .eq('order_id', order.id)
+                .not('is_credit_note', 'is', true)
+                .limit(1);
+            if (Array.isArray(invRows) && invRows.length > 0) {
+                hasInvoice = true;
+                isEligible = isB2BOrderEligibleForNovelty({
+                    status: order.status,
+                    effectiveDate,
+                    hasInvoice,
+                });
+            }
+        }
+
+        if (!isEligible) {
+            const humanStatus = resolveB2BHumanStatus(order.status);
             return NextResponse.json(
                 {
-                    error: `El pedido ${getFriendlyOrderId(order)} está en estado "${humanStatus.labelEs}". Solo puedes reportar novedades cuando está en ruta o entregado.`,
+                    error: `El pedido ${getFriendlyOrderId(order)} está en estado "${humanStatus.labelEs}" con entrega programada para ${effectiveDate}. Solo puedes reportar novedades sobre pedidos no cancelados cuya entrega ya esté vigente, en ruta o facturada.`,
                 },
                 { status: 409 }
             );

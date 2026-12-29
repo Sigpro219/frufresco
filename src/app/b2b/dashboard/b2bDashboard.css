@@ -188,6 +188,25 @@
 .b2b-invoices-desktop-table {
     display: block;
 }
+@media (min-width: 768px) {
+    .b2b-invoices-sticky-toolbar {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px));
+        z-index: 45;
+        background-color: #FFFFFF;
+    }
+    .b2b-invoices-table-wrap {
+        overflow-x: clip;
+    }
+    .b2b-invoices-sticky-th {
+        position: sticky;
+        top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-invoices-toolbar-height, 64px));
+        z-index: 40;
+        background-color: #FFFFFF;
+        border-bottom: 1px solid #E2E8F0;
+        box-shadow: 0 -2px 0 #FFFFFF;
+    }
+}
 @media (max-width: 767px) {
     .b2b-invoices-desktop-table {
         display: none;

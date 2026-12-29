@@ -2,12 +2,12 @@
 ## Contrato Canónico de Arquitectura de Software & Especificación de Negocio (SDD)
 ### Tenant Insignia: Ecosistema Agro-Logístico FruFresco (Investments Cortés S.A.S.)
 
-> **Versión:** 1.9.684 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..684)  
+> **Versión:** 1.9.686 (Fase I: Escenarios 1..397 | Extensiones Gemba, Blindaje Digital/Transporte/OPS & Seguridad Zero-Trust: Escenarios 398..686)  
 > **Fecha:** 28 de Diciembre, 2026  
-> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 684 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
+> **Estado:** 🟢 Fase I (`v1.9.x`) & Extensiones Gemba hasta Escenario 686 | Cobertura real en disco: `89` Pantallas (`54` Admin, `19` OPS, `3` B2B, `1` Display, `12` Públicas) y `130` Endpoints `/api/**` (+ `/auth/callback` = `131` `route.ts`) | 🚀 Fase II (`onFRU v2.0`) En Backlog Comercial Facturable Independiente  
 > **Área:** Dirección General, Operaciones Agro-Logísticas (WMS/TMS), Mesa Comercial & B2B, Calidad & SAC, Facturación & Cartera, Finanzas y Tecnología (IT)  
 > **Metodología:** Spec-Driven Development (SDD) & Cuádruple Certificación Militar (Reglas de Negocio, Pipeline de Datos, Lógica Poka-Yoke, Diseño Industrial Suizo)  
-> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..684 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
+> **Cobertura Canónica:** Fase I: 10 Dominios, 76 Pantallas Núcleo + 13 Pantallas de Extensión (`89` Pantallas Físicas en disco), 130 Endpoints `/api/**` (+ `/auth/callback`), 44 Capítulos Arquitectónicos (Escenarios 1..397) | Extensiones Gemba: Escenarios 398..686 | Fase II (`onFRU v2.0`): Capítulos 45, 46 y 47 (Escenarios 400..409)
 
 ---
 
@@ -9903,13 +9903,13 @@ La pestaña de facturación y despachos corporativos (`/b2b/dashboard?tab=invoic
 
 #### B. Arquitectura de Custodia Documental & Tramitación de Novedades
 1. **Historial de Despachos y Consecutivos Amigables:**
-   - Despliegue de órdenes asociadas al cliente corporativo con consecutivo operativo canónico `DDMM_XXXX` (`getFriendlyOrderId()` en `src/lib/orderUtils.ts`) junto al número fiscal `FV-XXXXX` cuando exista factura en `billing_invoices`, fecha efectiva (`delivery_date` prioritario, fallback `created_at` en `America/Bogota`) y estado humano B2B (`Recibido`, `En alistamiento`, `En ruta`, `Entregado` — evolución desde `#PED-XXXX` y enums internos crudos conforme a **Escenario 684**).
+   - Despliegue de órdenes asociadas al cliente corporativo con consecutivo operativo canónico `DDMM_XXXX` (`getFriendlyOrderId()` en `src/lib/orderUtils.ts`) junto al número fiscal `FV-XXXXX` cuando exista factura en `billing_invoices` y fecha efectiva (`delivery_date` prioritario, fallback `created_at` en `America/Bogota`). En `/b2b/dashboard?tab=invoices` prevalece la clasificación documental contable verídica (`Factura`, `Remisión`, `Remisión $0`, `Reposición`, `Obsequio` + indicador `PQRS` cuando exista), eliminando la columna de estado operativo (`Recibido` / `En alistamiento`) para evitar falsos positivos durante la operación híbrida/manual (evolución conforme a **Escenario 684** y **Escenario 686**).
    - Resumen financiero de cada despacho con valor total en COP, notas crédito aplicadas (`billing_returns` / `billing_invoices.is_credit_note`), neto a pagar y acceso directo para visualizar e imprimir el comprobante.
 2. **Visualizador de Remisión / Factura Oficial (`InvoiceDocumentModal`):**
-   - Modal de alta fidelidad que reproduce la factura o remisión oficial de despacho con membrete de Investments Cortés S.A.S. (NIT 901.393.217) y título dinámico (`FACTURA DE VENTA FV-XXXXX` vs `REMISIÓN DE ENTREGA` vs `REMISIÓN $0 (PENDIENTE DE VALORIZACIÓN)`).
+   - Modal de alta fidelidad que reproduce la factura o remisión oficial de despacho con membrete de Investments Cortés S.A.S. (NIT 901.393.217) y título dinámico (`FACTURA DE VENTA FV-XXXXX` vs `REMISIÓN DE ENTREGA` vs `REMISIÓN $0 (PENDIENTE DE VALORIZACIÓN)`), mostrando el tipo/estado documental real (`getDocumentKindBadge`) en lugar de estados operativos congelados.
    - Desglose línea por línea de productos entregados identificados por `#ID` (`accounting_id`, prohibido `SKU`), `shipping_address`, cantidades despachadas, precio unitario de acuerdo, `order.tax` real (IVA), resumen de notas crédito aplicadas y total neto liquidado, con botón integrado de impresión rápida (`printViaNewWindow`).
 3. **Módulo de Novedades de Calidad y Reclamos (`B2BReportNoveltyModal`):**
-   - Canal Poka-Yoke para que el cliente corporativo radique novedades en un plazo máximo de 12 horas pos-entrega.
+   - Canal Poka-Yoke para que el cliente corporativo radique novedades en un plazo máximo de 12 horas pos-entrega, habilitado bajo `isB2BOrderEligibleForNovelty` (**Escenario 686**) para pedidos no cancelados que ya estén en ruta/entregados, facturados o con fecha de entrega vigente (`effective_date <= hoy Bogotá`).
    - Tipificación dual: Novedad sobre producto específico (`product`) vs Novedad general del servicio (`general`).
    - Categorización taxonómica: `producto` (avería, maduración, fitopatología), `entrega` (demora, faltante) o `facturacion` (precio discordante).
    - Poka-Yoke de límite estricto: la cantidad reclamada no puede exceder la cantidad física despachada en la remisión original.
@@ -25036,3 +25036,84 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   - `GC-3` *(Anti-Fatiga de Badges y Cero Colisión en Foto)*: En filtro `Convenio` no se repite `Precio de acuerdo` en las tarjetas (solo visible en `Todos`); `En pedido · X Kg` se trunca con elipsis sin superponerse a `#accounting_id`.
   - `GC-4` *(Pulido Editorial del Carrito y Popover)*: Las filas del popover tienen hover suave, borde izquierdo verde en el pedido activo y alineación tabular (`minWidth: 90px`); las papeleras por fila son gris neutro en reposo y rojas con fondo `#FEF2F2` en hover; `Finalizar Pedido` usa `borderRadius: '10px'`.
   - `GC-5` *(Verificación Automática e Invariantes)*: `'use client';` en línea 1 en los 3 componentes, cero emojis (100% `lucide-react`), cero `SKU` en UI, cero `products.base_price`, `npx.cmd tsc --noEmit` (`0` errores), `node scripts/audit-bogota-dates.mjs` (`0` violaciones), `npm.cmd run bdd-guard` (`EXIT 0`) y `node scripts/run-unit-tests.mjs` (`100%` verde).
+
+---
+
+### Escenario 686 — Refinamiento Editorial, Verdad Contable (Cero Falsos Positivos), Sticky Docked, Desbloqueo PQRS Híbrido y Conciliación Exacta en Centro Documental B2B (/b2b/dashboard?tab=invoices) (2026-12-28)
+- **Estado:** `🟢 EN PRODUCCIÓN (2026-12-28)`
+- **Contexto / Origen (Revisión PO sobre captura real de `Escenario 684`):**
+  1. Mientras la operación de bodega/logística funcione en modo híbrido/manual, `orders.status` permanece en `pending` o `para_compra` tras la entrega física, generando falsos positivos visuales (`Recibido`, `En alistamiento` en pedidos entregados días atrás) y bloqueando silenciosamente la radicación de novedades (`canReportNovelty: false` -> `409 Conflict` y opción oculta en menú `•••`).
+  2. La franja verde *"Garantía de Calidad B2B"* ocupa ~50 px permanentes con texto redundante y desalineado con la operación manual.
+  3. Al desplazarse por decenas de documentos, la barra de filtros y el encabezado de columnas se pierden en el scroll.
+  4. Descuadre visual en tarjetas KPI (`totalCount` suma reposiciones y obsequios, mientras `invoicedCount / pendingInvoiceCount` no los desglosa, p. ej. `72` vs `24 / 40`).
+  5. `Exportar Excel` solo exportaba los `25` registros de la página actual en vez de todo el período filtrado que suma `NETO PERIODO`.
+  6. Tarjetas KPI no eran clicables (p. ej. `NOVEDADES ABIERTAS: 1` sin filtro directo), faltaban atajos de mes en fechas (`America/Bogota`), ordenamiento estricto por `FECHA ENTREGA`, pluralización (`1 ítems` -> `1 ítem`) y apertura hacia arriba del menú `•••` en las últimas filas.
+- **Sin cambios de esquema SQL ni nuevos archivos `route.ts`.**
+- **Arquitectura, Contratos Tipados Exactos y Archivos en Alcance:**
+  1. **`src/lib/b2b/b2bInvoiceStatus.ts`:**
+     - **Extender `B2BInvoiceListRow`** agregando `can_report_novelty: boolean` (calculado en servidor con `isB2BOrderEligibleForNovelty`).
+     - **Extender `B2BInvoicesSummaryKpis`** agregando `otherDocsCount: number` (conteo de `document_kind` en `replacement | gift | credit_note`, cumpliendo el invariante `invoicedCount + pendingInvoiceCount + otherDocsCount === totalCount`) y `pqrOrdersCount: number` (conteo de órdenes filtradas con `pqr_open_count > 0`). Actualizar `DEFAULT_B2B_INVOICES_SUMMARY` con `otherDocsCount: 0, pqrOrdersCount: 0`.
+     - **Extender `B2BInvoicesQueryParams['docType']`** a `'all' | 'invoice' | 'remission' | 'remission_zero' | 'credit_note' | 'other' | 'pqr'`.
+     - **Exportar nueva función pura `isB2BOrderEligibleForNovelty`:**
+       ```ts
+       export function isB2BOrderEligibleForNovelty(params: {
+           status?: string | null;
+           effectiveDate?: string | null;
+           hasInvoice?: boolean;
+           todayBogota?: string;
+       }): boolean
+       ```
+       Reglas exactas (usando `getBogotaDateString()` de `@/lib/dateUtils` como default de `todayBogota`):
+       - `status` normalizado === `'cancelled'` -> `false`.
+       - `resolveB2BHumanStatus(params.status).canReportNovelty === true` -> `true`.
+       - `params.hasInvoice === true` -> `true`.
+       - `params.effectiveDate` cumple `/^\d{4}-\d{2}-\d{2}$/` y `params.effectiveDate <= todayBogota` -> `true`.
+       - En cualquier otro caso (entrega futura aún no despachada ni facturada) -> `false`.
+     - Mantener intacta la firma y comportamiento de `resolveB2BHumanStatus` como diccionario puro de estados.
+  2. **`src/app/api/b2b/invoices/route.ts` (`GET /api/b2b/invoices`):**
+     - Soportar nuevos valores de `docType`: `'other'` (`row.document_kind === 'replacement' || row.document_kind === 'gift'`) y `'pqr'` (`row.pqr_open_count > 0`).
+     - Calcular `can_report_novelty` por fila usando `isB2BOrderEligibleForNovelty({ status: ord.status, effectiveDate, hasInvoice: Boolean(invoiceNumber) })`.
+     - Ordenar `filteredRows` en orden descendente determinista por `effective_date` y desempate por `sequence_id DESC` (`b.effective_date.localeCompare(a.effective_date) || (b.sequence_id ?? 0) - (a.sequence_id ?? 0)`) antes de paginar.
+     - Poblar `summary.otherDocsCount` y `summary.pqrOrdersCount` asegurando `invoicedCount + pendingInvoiceCount + otherDocsCount === totalCount`.
+     - Soportar query param opcional `export=all`: cuando `searchParams.get('export') === 'all'`, omitir el `slice` de paginación y retornar todo `filteredRows` (acotado por `.limit(1000)` del universo ya existente) junto con `totalCount`, `summary`, `isMultiBranchScope` y `hasMore: false`.
+  3. **`src/app/api/b2b/novelties/route.ts` (`POST /api/b2b/novelties`):**
+     - Ampliar el `select` sobre `orders` (`L128`) para incluir `delivery_date, invoice_id`.
+     - Derivar `effectiveDate` (`delivery_date` si cumple `/^\d{4}-\d{2}-\d{2}$/`, sino `getBogotaDateString(order.created_at)`).
+     - Evaluar `hasInvoice`: `Boolean(order.invoice_id)`; solo si aún resulta no elegible por estado/fecha, verificar en `billing_invoices` (`order_id = order.id`, `is_credit_note.neq.true`, `.limit(1)`).
+     - Reemplazar la validación `!humanStatus.canReportNovelty` por `!isB2BOrderEligibleForNovelty({ status: order.status, effectiveDate, hasInvoice })`, devolviendo `409` con mensaje claro cuando sea un pedido cancelado o con fecha futura aún no despachado/facturado.
+  4. **`src/hooks/useB2BDashboardData.ts`:**
+     - Exponer `exportAllFilteredInvoices: () => Promise<B2BInvoiceListRow[]>` en el retorno del hook: si `!invoicesHasMore && invoicesQuery.page === 1`, retornar `invoices` directamente sin petición extra; de lo contrario, consultar `/api/b2b/invoices?...&export=all` con los mismos filtros activos (`clientId`, `branchId`, `q`, `docType`, `from`, `to`) y headers de auth. (Sin alterar líneas reservadas a Escenario 683).
+  5. **`src/app/b2b/dashboard/page.tsx`:**
+     - Medir la barra sticky de `CESAP / Pestañas` con `callback ref` + `ResizeObserver` y publicar `--b2b-subbar-height` en `document.documentElement.style` (con limpieza al desmontar, mismo patrón de `--b2b-banner-height` en `GlobalBanner.tsx`).
+     - Pasar `onExportAllInvoices={data.exportAllFilteredInvoices}` a `B2BInvoicesTab`.
+  6. **`src/components/InvoiceDocumentModal.tsx`:**
+     - Sustituir el badge operativo `resolveB2BHumanStatus(order.status)` en la hoja imprimible (`L311-L327`) por el badge documental verídico `getDocumentKindBadge(resolvedDocKind, 'es')` (derivado de `order.document_kind` o fallback `invoiceNumber ? 'invoice' : isUnpriced ? 'remission_zero' : 'remission'`), etiquetado como `Documento:` / `Tipo:`, eliminando falsos positivos (`En alistamiento`) también en el PDF impreso.
+  7. **`src/components/b2b/B2BInvoicesTab.tsx` y `src/app/b2b/dashboard/b2bDashboard.css`:**
+     - Agregar prop opcional `onExportAllInvoices?: () => Promise<B2BInvoiceListRow[]>`.
+     - **Eliminar la franja verde** *"Garantía de Calidad B2B"*.
+     - **Eliminar la columna `ESTADO`** en tabla desktop y el pill de estado operativo en tarjetas móviles `< 768px` (Opción A: cero falsos positivos). Mostrar el badge `PQRS (N)` (solo cuando `inv.pqr_count > 0`) junto a la metadata de la celda `DOCUMENTO` y en las tarjetas móviles.
+     - Habilitar `Garantía / Novedad` usando `canOrder && inv.can_report_novelty` (con fallback `isB2BOrderEligibleForNovelty` si viniera indefinido).
+     - **Sticky Docked 3 Niveles (solo `@media (min-width: 768px)`, sin tocar reglas de Escenarios 679/683/685):**
+       - Medir la barra de búsqueda/filtros con `ResizeObserver` y setear `--b2b-invoices-toolbar-height` en la tarjeta contenedora.
+       - `.b2b-invoices-sticky-toolbar`: `position: sticky; top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px)); z-index: 45; background-color: #FFFFFF;`.
+       - `.b2b-invoices-table-wrap`: `overflow-x: clip;` en desktop (`>= 768px`) para no romper `position: sticky` ni recortar menús `•••`.
+       - `.b2b-invoices-sticky-th`: `position: sticky; top: calc(var(--b2b-banner-height, 44px) + var(--b2b-subbar-height, 56px) + var(--b2b-invoices-toolbar-height, 64px)); z-index: 40; background-color: #FFFFFF; border-bottom: 1px solid #E2E8F0; box-shadow: 0 -2px 0 #FFFFFF;`.
+     - **KPIs Cuadrados e Interactivos (botones accesibles `<button type="button">`):**
+       - Card 1 (`NETO PERIODO`): clic -> `docType: 'all'`; subtítulo indica `{summary.totalCount} {doc/docs}` + rango de fechas activo o `Histórico`.
+       - Card 2 (`NOTAS CRÉDITO`): clic -> toggle `docType: 'credit_note'`.
+       - Card 3 (`FACTURADOS / REMISIONES`): muestra `{summary.invoicedCount} / {summary.pendingInvoiceCount}` y si `summary.otherDocsCount > 0` agrega `· +{summary.otherDocsCount} rep./otros` en el subtítulo para conciliación exacta con `summary.totalCount`; clic alterna `invoice` -> `remission` -> `all`.
+       - Card 4 (`NOVEDADES ABIERTAS`): clic -> toggle `docType: 'pqr'`.
+       - Píldoras de filtro en toolbar: `Todos`, `Facturas`, `Remisiones`, `Remisión $0`, `Con NC`, más píldoras condicionales `Otros / Rep.` (cuando `summary.otherDocsCount > 0 || query.docType === 'other'`) y `Con PQRS` (cuando `summary.openNoveltiesCount > 0 || query.docType === 'pqr'`).
+     - **Atajos de período (`America/Bogota` vía `getBogotaDateString`):** botones compactos `Este mes`, `Mes pasado`, `Todo` junto a los inputs `from`/`to` (calculando primer/último día del mes anterior mediante aritmética entera `YYYY`/`MM` y `new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate()` sin parseos locales inseguros ni `.toISOString().split('T')[0]`).
+     - **Exportación `.xlsx` completa:** `handleExportExcel` usa `onExportAllInvoices` con estado `isExportingExcel` (`<Loader2 />`), exportando todas las filas filtradas (sin columna de estado operativo falso, incluyendo `Tipo` y `PQRS Abiertas`) y nombre `Centro_Documental_B2B_${query.from || 'historico'}_${query.to || getBogotaDateString()}.xlsx`.
+     - **Micro-pulidos:** pluralización exacta (`1 ítem` vs `N ítems`, siempre visible incluso en facturas `Pedido DDMM_XXXX · N ítems`), y flip hacia arriba (`bottom: 'calc(100% + 4px)', top: 'auto'`) del menú `•••` en las últimas 2 filas (`idx >= invoices.length - 2 && invoices.length > 2`).
+  8. **`tests/b2b/b2bInvoices684.test.ts`:**
+     - Añadir suite de pruebas unitarias para `isB2BOrderEligibleForNovelty` (cancelado -> `false`, `para_compra`/`pending` con `effectiveDate <= todayBogota` -> `true`, `pending` con fecha futura sin factura -> `false`, `pending` con fecha futura con factura -> `true`, `shipped`/`delivered` -> `true`).
+- **Criterios de Aceptación (`GC-1` a `GC-7`):**
+  - `GC-1` *(Cero Falsos Positivos)*: Ni la tabla desktop, ni las tarjetas móviles ni `InvoiceDocumentModal` muestran estados operativos falsos (`Recibido`, `En alistamiento`); la franja verde de garantía queda eliminada.
+  - `GC-2` *(Desbloqueo Híbrido PQRS)*: `isB2BOrderEligibleForNovelty` habilita novedades tanto en UI como en `POST /api/b2b/novelties` para pedidos no cancelados con fecha de entrega vigente (`<= hoy Bogotá`) o facturados/despachados, bloqueando solo cancelados y futuros no despachados (`409`).
+  - `GC-3` *(Conciliación Exacta KPI + Excel Completo)*: `invoicedCount + pendingInvoiceCount + otherDocsCount === totalCount`; las 4 KPI cards son clicables con filtros `credit_note`, `invoice`/`remission`, `pqr` y `all`; `Exportar Excel` descarga todo el universo filtrado (`export=all`) cuadrando al peso con `NETO PERIODO`.
+  - `GC-4` *(Sticky Docked Cero-Fuga)*: En `>= 768px`, toolbar de filtros y cabecera `thead` se acoplan bajo `CESAP` mediante `--b2b-banner-height`, `--b2b-subbar-height` y `--b2b-invoices-toolbar-height` sin solapamiento ni fuga visual y con `overflow-x: clip`.
+  - `GC-5` *(Atajos de Fecha `America/Bogota`, Orden & Micro-Pulido)*: Presets `Este mes` / `Mes pasado` / `Todo` 100% conformes a `@/lib/dateUtils`, filas ordenadas por `effective_date DESC, sequence_id DESC`, pluralización `1 ítem` / `N ítems` y menú `•••` invertido hacia arriba en las últimas 2 filas.
+  - `GC-6` *(Compatibilidad Estricta)*: Cero regresiones sobre Escenarios 679, 682, 683, 684 y 685; `'use client';` en línea 1, 100% `lucide-react`, cero `SKU`, cero `products.base_price`.
+  - `GC-7` *(Compuertas Automáticas)*: `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npm.cmd run audit:dates` y `npm.cmd test` en verde.

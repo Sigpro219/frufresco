@@ -7,6 +7,7 @@ import {
     classifyB2BDocumentKind,
     computeOrderCreditNotesAndNet,
     DEFAULT_B2B_INVOICES_SUMMARY,
+    isB2BOrderEligibleForNovelty,
     type B2BInvoiceListRow,
     type B2BInvoicesSummaryKpis,
 } from '@/lib/b2b/b2bInvoiceStatus';
@@ -65,6 +66,7 @@ export async function GET(request: Request) {
 
         const q = (searchParams.get('q') || '').trim().toLowerCase();
         const docType = (searchParams.get('docType') || 'all').trim().toLowerCase();
+        const exportAll = searchParams.get('export') === 'all';
         const rawFrom = (searchParams.get('from') || '').trim();
         const rawTo = (searchParams.get('to') || '').trim();
         const fromDate = DATE_ONLY_REGEX.test(rawFrom) ? rawFrom : '';
@@ -276,6 +278,11 @@ export async function GET(request: Request) {
                 pqr_count: orderPqrs.length,
                 pqr_open_count: pqrOpenCount,
                 is_unpriced_off_agreement: isUnpricedOffAgreement,
+                can_report_novelty: isB2BOrderEligibleForNovelty({
+                    status: ord.status,
+                    effectiveDate,
+                    hasInvoice: Boolean(invoiceNumber),
+                }),
                 items_count: Number(itemsCountRaw || 0),
                 document_url: ord.document_url || null,
             };
@@ -293,6 +300,16 @@ export async function GET(request: Request) {
                 row.credit_notes.length === 0 &&
                 row.document_kind !== 'credit_note'
             ) {
+                return false;
+            }
+            if (
+                docType === 'other' &&
+                row.document_kind !== 'replacement' &&
+                row.document_kind !== 'gift'
+            ) {
+                return false;
+            }
+            if (docType === 'pqr' && row.pqr_open_count <= 0) {
                 return false;
             }
 
@@ -313,17 +330,27 @@ export async function GET(request: Request) {
             return true;
         });
 
+        filteredRows.sort(
+            (a, b) =>
+                b.effective_date.localeCompare(a.effective_date) ||
+                (b.sequence_id ?? 0) - (a.sequence_id ?? 0)
+        );
+
         const summary: B2BInvoicesSummaryKpis = filteredRows.reduce<B2BInvoicesSummaryKpis>(
             (acc, row) => {
                 acc.totalBilledCop += row.total;
                 acc.totalCreditNotesCop += row.credit_note_total;
                 acc.netTotalCop += row.net_total;
                 acc.totalCount += 1;
-                if (row.document_kind === 'invoice') acc.invoicedCount += 1;
-                if (row.document_kind === 'remission' || row.document_kind === 'remission_zero') {
+                if (row.document_kind === 'invoice') {
+                    acc.invoicedCount += 1;
+                } else if (row.document_kind === 'remission' || row.document_kind === 'remission_zero') {
                     acc.pendingInvoiceCount += 1;
+                } else {
+                    acc.otherDocsCount += 1;
                 }
                 acc.openNoveltiesCount += row.pqr_open_count;
+                if (row.pqr_open_count > 0) acc.pqrOrdersCount += 1;
                 return acc;
             },
             { ...DEFAULT_B2B_INVOICES_SUMMARY }
@@ -331,8 +358,8 @@ export async function GET(request: Request) {
 
         const totalCount = filteredRows.length;
         const startIdx = (page - 1) * pageSize;
-        const pagedRows = filteredRows.slice(startIdx, startIdx + pageSize);
-        const hasMore = startIdx + pagedRows.length < totalCount;
+        const pagedRows = exportAll ? filteredRows : filteredRows.slice(startIdx, startIdx + pageSize);
+        const hasMore = exportAll ? false : startIdx + pagedRows.length < totalCount;
 
         return NextResponse.json({
             invoices: pagedRows,

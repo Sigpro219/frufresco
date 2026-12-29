@@ -4,6 +4,7 @@ import {
     resolveB2BHumanStatus,
     classifyB2BDocumentKind,
     computeOrderCreditNotesAndNet,
+    isB2BOrderEligibleForNovelty,
 } from '@/lib/b2b/b2bInvoiceStatus';
 
 test('resolveB2BHumanStatus mapea estados reales sin exponer enums internos crudos', () => {
@@ -126,4 +127,38 @@ test('computeOrderCreditNotesAndNet deduplica NC entre billing_invoices y billin
     );
     assert.equal(floorRes.creditNoteTotal, 35000);
     assert.equal(floorRes.netTotal, 0);
+});
+
+test('isB2BOrderEligibleForNovelty habilita operación híbrida manual y bloquea futuros/cancelados', () => {
+    const today = '2026-12-28';
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'cancelled', effectiveDate: '2026-12-24', hasInvoice: true, todayBogota: today }),
+        false
+    );
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'para_compra', effectiveDate: '2026-12-24', hasInvoice: false, todayBogota: today }),
+        true
+    );
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'pending', effectiveDate: '2026-12-28', hasInvoice: false, todayBogota: today }),
+        true
+    );
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'pending', effectiveDate: '2026-12-30', hasInvoice: false, todayBogota: today }),
+        false
+    );
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'pending', effectiveDate: '2026-12-30', hasInvoice: true, todayBogota: today }),
+        true
+    );
+
+    assert.equal(
+        isB2BOrderEligibleForNovelty({ status: 'delivered', effectiveDate: '2026-12-30', hasInvoice: false, todayBogota: today }),
+        true
+    );
 });

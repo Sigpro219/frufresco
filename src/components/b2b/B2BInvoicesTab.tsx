@@ -15,16 +15,15 @@ import {
     ChevronLeft,
     ChevronRight,
     AlertTriangle,
-    CheckCircle2,
-    Clock,
+    Loader2,
     X,
 } from 'lucide-react';
 import { THEME } from '@/lib/adminTheme';
 import { formatB2BPrice } from '@/lib/b2b/b2bDashboardTypes';
-import { formatBogotaDate } from '@/lib/dateUtils';
+import { formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
     getDocumentKindBadge,
-    resolveB2BHumanStatus,
+    isB2BOrderEligibleForNovelty,
     type B2BInvoiceListRow,
     type B2BInvoicesQueryParams,
     type B2BInvoicesSummaryKpis,
@@ -45,6 +44,7 @@ interface B2BInvoicesTabProps {
     hasMore: boolean;
     summary: B2BInvoicesSummaryKpis;
     isMultiBranchScope: boolean;
+    onExportAllInvoices?: () => Promise<B2BInvoiceListRow[]>;
     onPrefetchInvoice?: (orderId: string) => void;
     onViewInvoice: (inv: B2BInvoiceListRow) => void | Promise<void>;
     onReportNovelty: (inv: B2BInvoiceListRow) => void | Promise<void>;
@@ -78,6 +78,7 @@ export default function B2BInvoicesTab({
     hasMore,
     summary,
     isMultiBranchScope,
+    onExportAllInvoices,
     onPrefetchInvoice,
     onViewInvoice,
     onReportNovelty,
@@ -89,7 +90,27 @@ export default function B2BInvoicesTab({
     const [openMenuId, setOpenMenuId] = useState<string | null>(null);
     const [pendingReorderInv, setPendingReorderInv] = useState<B2BInvoiceListRow | null>(null);
     const [isReordering, setIsReordering] = useState(false);
+    const [isExportingExcel, setIsExportingExcel] = useState(false);
+    const [cardEl, setCardEl] = useState<HTMLDivElement | null>(null);
+    const [toolbarEl, setToolbarEl] = useState<HTMLDivElement | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!cardEl || !toolbarEl) return;
+        const updateHeight = () => {
+            cardEl.style.setProperty('--b2b-invoices-toolbar-height', `${toolbarEl.offsetHeight}px`);
+        };
+        updateHeight();
+        let observer: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            observer = new ResizeObserver(updateHeight);
+            observer.observe(toolbarEl);
+        }
+        return () => {
+            observer?.disconnect();
+            cardEl.style.removeProperty('--b2b-invoices-toolbar-height');
+        };
+    }, [cardEl, toolbarEl]);
 
     useEffect(() => {
         setSearchInput(query.q || '');
@@ -142,30 +163,85 @@ export default function B2BInvoicesTab({
         }
     };
 
-    const handleExportExcel = () => {
-        if (!invoices || invoices.length === 0) return;
-        const rows = invoices.map((inv) => {
-            const docBadge = getDocumentKindBadge(inv.document_kind, locale);
-            const humanStatus = resolveB2BHumanStatus(inv.status);
-            return {
-                'Fecha Entrega': inv.effective_date,
-                Tipo: docBadge.label,
-                'Factura / Ref': inv.invoice_number || inv.friendly_id,
-                Pedido: inv.friendly_id,
-                '#OC': inv.purchase_order_number || '',
-                Sede: inv.branch_name || '',
-                Estado: isEn ? humanStatus.labelEn : humanStatus.labelEs,
-                Subtotal: Math.round(inv.subtotal),
-                IVA: Math.round(inv.tax),
-                'Notas Crédito': Math.round(inv.credit_note_total),
-                'Valor Neto': Math.round(inv.net_total),
-            };
-        });
-        const ws = XLSX.utils.json_to_sheet(rows);
-        const wb = XLSX.utils.book_new();
-        XLSX.utils.book_append_sheet(wb, ws, 'Documentos_B2B');
-        XLSX.writeFile(wb, `Centro_Documental_B2B_P${query.page}.xlsx`);
+    const handleExportExcel = async () => {
+        if (isExportingExcel || summary.totalCount === 0) return;
+        setIsExportingExcel(true);
+        try {
+            const exportRows = onExportAllInvoices ? await onExportAllInvoices() : invoices;
+            if (!exportRows || exportRows.length === 0) return;
+            const rows = exportRows.map((inv) => {
+                const docBadge = getDocumentKindBadge(inv.document_kind, locale);
+                return {
+                    'Fecha Entrega': inv.effective_date,
+                    Tipo: docBadge.label,
+                    'Factura / Ref': inv.invoice_number || inv.friendly_id,
+                    Pedido: inv.friendly_id,
+                    '#OC': inv.purchase_order_number || '',
+                    Sede: inv.branch_name || '',
+                    'PQRS Abiertas': inv.pqr_open_count,
+                    Subtotal: Math.round(inv.subtotal),
+                    IVA: Math.round(inv.tax),
+                    'Notas Crédito': Math.round(inv.credit_note_total),
+                    'Valor Neto': Math.round(inv.net_total),
+                };
+            });
+            const ws = XLSX.utils.json_to_sheet(rows);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, 'Documentos_B2B');
+            const fromTag = query.from || 'historico';
+            const toTag = query.to || getBogotaDateString();
+            XLSX.writeFile(wb, `Centro_Documental_B2B_${fromTag}_${toTag}.xlsx`);
+        } finally {
+            setIsExportingExcel(false);
+        }
     };
+
+    const applyMonthPreset = (preset: 'this_month' | 'last_month' | 'all') => {
+        if (preset === 'all') {
+            onQueryChange({ from: '', to: '', page: 1 });
+            return;
+        }
+        const todayStr = getBogotaDateString();
+        const [yearStr, monthStr] = todayStr.split('-');
+        const yearNum = parseInt(yearStr, 10);
+        const monthNum = parseInt(monthStr, 10);
+
+        if (preset === 'this_month') {
+            onQueryChange({
+                from: `${yearStr}-${monthStr}-01`,
+                to: todayStr,
+                page: 1,
+            });
+            return;
+        }
+
+        const prevYear = monthNum === 1 ? yearNum - 1 : yearNum;
+        const prevMonth = monthNum === 1 ? 12 : monthNum - 1;
+        const prevMonthPadded = String(prevMonth).padStart(2, '0');
+        const lastDay = new Date(Date.UTC(prevYear, prevMonth, 0)).getUTCDate();
+        onQueryChange({
+            from: `${prevYear}-${prevMonthPadded}-01`,
+            to: `${prevYear}-${prevMonthPadded}-${String(lastDay).padStart(2, '0')}`,
+            page: 1,
+        });
+    };
+
+    const visibleFilters = [
+        ...DOC_FILTERS,
+        ...(summary.otherDocsCount > 0 || query.docType === 'other'
+            ? [{ key: 'other' as const, labelEs: 'Otros / Rep.', labelEn: 'Other / Repl.' }]
+            : []),
+        ...(summary.openNoveltiesCount > 0 || query.docType === 'pqr'
+            ? [{ key: 'pqr' as const, labelEs: 'Con PQRS', labelEn: 'With Claims' }]
+            : []),
+    ];
+
+    const periodSubtitle =
+        query.from || query.to
+            ? `${query.from || '...'} – ${query.to || (isEn ? 'Today' : 'Hoy')}`
+            : isEn
+              ? 'All time'
+              : 'Histórico';
 
     const hasActiveFilters = Boolean(query.q || query.docType !== 'all' || query.from || query.to);
     const startItem = totalCount === 0 ? 0 : (query.page - 1) * query.pageSize + 1;
@@ -173,6 +249,7 @@ export default function B2BInvoicesTab({
 
     return (
         <div
+            ref={setCardEl}
             className="b2b-responsive-card"
             style={{
                 backgroundColor: 'white',
@@ -216,7 +293,7 @@ export default function B2BInvoicesTab({
                 <button
                     type="button"
                     onClick={handleExportExcel}
-                    disabled={invoices.length === 0}
+                    disabled={summary.totalCount === 0 || isExportingExcel}
                     style={{
                         display: 'inline-flex',
                         alignItems: 'center',
@@ -224,19 +301,20 @@ export default function B2BInvoicesTab({
                         padding: '0.55rem 1rem',
                         borderRadius: THEME.radius.md,
                         border: '1px solid #CBD5E1',
-                        backgroundColor: invoices.length === 0 ? '#F8FAFC' : '#FFFFFF',
-                        color: invoices.length === 0 ? '#64748B' : '#0F172A',
+                        backgroundColor: summary.totalCount === 0 ? '#F8FAFC' : '#FFFFFF',
+                        color: summary.totalCount === 0 ? '#64748B' : '#0F172A',
                         fontWeight: 700,
                         fontSize: '0.82rem',
-                        cursor: invoices.length === 0 ? 'not-allowed' : 'pointer',
+                        cursor: summary.totalCount === 0 ? 'not-allowed' : isExportingExcel ? 'wait' : 'pointer',
                         minHeight: '40px',
                     }}
                 >
-                    <Download size={15} /> {isEn ? 'Export Excel' : 'Exportar Excel'}
+                    {isExportingExcel ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}{' '}
+                    {isEn ? 'Export Excel' : 'Exportar Excel'}
                 </button>
             </div>
 
-            {/* 4 KPI Strip */}
+            {/* 4 KPI Strip (Clickable & Reconciled) */}
             <div
                 className="b2b-invoices-kpi-grid"
                 style={{
@@ -246,7 +324,19 @@ export default function B2BInvoicesTab({
                     marginBottom: '1.15rem',
                 }}
             >
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
+                <button
+                    type="button"
+                    onClick={() => onQueryChange({ docType: 'all', page: 1 })}
+                    style={{
+                        textAlign: 'left',
+                        backgroundColor: query.docType === 'all' ? '#F0FDF4' : '#F8FAFC',
+                        border: `1.5px solid ${query.docType === 'all' ? '#0D7A57' : '#E2E8F0'}`,
+                        borderRadius: '12px',
+                        padding: '0.85rem 1rem',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s, background-color 0.15s',
+                    }}
+                >
                     <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                         {isEn ? 'Net Billed' : 'Neto Periodo'}
                     </div>
@@ -254,11 +344,28 @@ export default function B2BInvoicesTab({
                         ${formatB2BPrice(summary.netTotalCop)}
                     </div>
                     <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
-                        {summary.totalCount} {isEn ? 'documents' : 'documentos'}
+                        {summary.totalCount} {summary.totalCount === 1 ? (isEn ? 'document' : 'documento') : (isEn ? 'documents' : 'documentos')} · {periodSubtitle}
                     </div>
-                </div>
+                </button>
 
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
+                <button
+                    type="button"
+                    onClick={() =>
+                        onQueryChange({
+                            docType: query.docType === 'credit_note' ? 'all' : 'credit_note',
+                            page: 1,
+                        })
+                    }
+                    style={{
+                        textAlign: 'left',
+                        backgroundColor: query.docType === 'credit_note' ? '#FEF2F2' : '#F8FAFC',
+                        border: `1.5px solid ${query.docType === 'credit_note' ? '#DC2626' : '#E2E8F0'}`,
+                        borderRadius: '12px',
+                        padding: '0.85rem 1rem',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s, background-color 0.15s',
+                    }}
+                >
                     <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                         {isEn ? 'Credit Notes' : 'Notas Crédito'}
                     </div>
@@ -268,21 +375,71 @@ export default function B2BInvoicesTab({
                     <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
                         {isEn ? 'Adjustments applied' : 'Ajustes aplicados'}
                     </div>
-                </div>
+                </button>
 
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
+                <button
+                    type="button"
+                    onClick={() =>
+                        onQueryChange({
+                            docType:
+                                query.docType === 'invoice'
+                                    ? 'remission'
+                                    : query.docType === 'remission'
+                                      ? 'all'
+                                      : 'invoice',
+                            page: 1,
+                        })
+                    }
+                    style={{
+                        textAlign: 'left',
+                        backgroundColor:
+                            query.docType === 'invoice' || query.docType === 'remission' ? '#EFF6FF' : '#F8FAFC',
+                        border: `1.5px solid ${
+                            query.docType === 'invoice' || query.docType === 'remission' ? '#2563EB' : '#E2E8F0'
+                        }`,
+                        borderRadius: '12px',
+                        padding: '0.85rem 1rem',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s, background-color 0.15s',
+                    }}
+                >
                     <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                        {isEn ? 'Invoiced vs Remissions' : 'Facturados / Remisiones'}
+                        {isEn ? 'Invoiced / Remissions' : 'Facturados / Remisiones'}
                     </div>
                     <div style={{ fontSize: '1.2rem', fontWeight: 900, color: '#0F172A', marginTop: '3px', fontVariantNumeric: 'tabular-nums' }}>
-                        {summary.invoicedCount} <span style={{ fontSize: '0.85rem', color: '#475569', fontWeight: 700 }}>/ {summary.pendingInvoiceCount}</span>
+                        {summary.invoicedCount}{' '}
+                        <span style={{ fontSize: '0.85rem', color: '#475569', fontWeight: 700 }}>
+                            / {summary.pendingInvoiceCount}
+                        </span>
                     </div>
                     <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
                         {isEn ? 'FV issued / Pending' : 'Con FV / Por facturar'}
+                        {summary.otherDocsCount > 0
+                            ? isEn
+                                ? ` · +${summary.otherDocsCount} other`
+                                : ` · +${summary.otherDocsCount} rep./otros`
+                            : ''}
                     </div>
-                </div>
+                </button>
 
-                <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem' }}>
+                <button
+                    type="button"
+                    onClick={() =>
+                        onQueryChange({
+                            docType: query.docType === 'pqr' ? 'all' : 'pqr',
+                            page: 1,
+                        })
+                    }
+                    style={{
+                        textAlign: 'left',
+                        backgroundColor: query.docType === 'pqr' ? '#FFFBEB' : '#F8FAFC',
+                        border: `1.5px solid ${query.docType === 'pqr' ? '#D97706' : '#E2E8F0'}`,
+                        borderRadius: '12px',
+                        padding: '0.85rem 1rem',
+                        cursor: 'pointer',
+                        transition: 'border-color 0.15s, background-color 0.15s',
+                    }}
+                >
                     <div style={{ fontSize: '0.72rem', fontWeight: 800, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                         {isEn ? 'Open Claims' : 'Novedades Abiertas'}
                     </div>
@@ -292,25 +449,27 @@ export default function B2BInvoicesTab({
                     <div style={{ fontSize: '0.72rem', color: '#475569', marginTop: '2px', fontWeight: 600 }}>
                         {isEn ? 'Active PQRS' : 'PQRS en trámite'}
                     </div>
-                </div>
+                </button>
             </div>
 
-            {/* Search & Filter Toolbar */}
+            {/* Sticky Search & Filter Toolbar */}
             <div
+                ref={setToolbarEl}
+                className="b2b-invoices-sticky-toolbar"
                 style={{
                     display: 'flex',
                     flexWrap: 'wrap',
                     gap: '0.65rem',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    marginBottom: '1rem',
+                    marginBottom: '0.85rem',
                     padding: '0.75rem',
                     backgroundColor: '#F8FAFC',
                     borderRadius: '12px',
                     border: '1px solid #E2E8F0',
                 }}
             >
-                <div style={{ position: 'relative', flex: '1 1 230px', minWidth: '200px' }}>
+                <div style={{ position: 'relative', flex: '1 1 220px', minWidth: '190px' }}>
                     <Search
                         size={15}
                         color="#475569"
@@ -336,7 +495,7 @@ export default function B2BInvoicesTab({
                 </div>
 
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px' }}>
-                    {DOC_FILTERS.map((f) => {
+                    {visibleFilters.map((f) => {
                         const active = query.docType === f.key;
                         return (
                             <button
@@ -362,6 +521,61 @@ export default function B2BInvoicesTab({
                 </div>
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', gap: '4px' }}>
+                        <button
+                            type="button"
+                            onClick={() => applyMonthPreset('this_month')}
+                            style={{
+                                padding: '0.35rem 0.6rem',
+                                borderRadius: '7px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#334155',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                minHeight: '34px',
+                            }}
+                        >
+                            {isEn ? 'This month' : 'Este mes'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => applyMonthPreset('last_month')}
+                            style={{
+                                padding: '0.35rem 0.6rem',
+                                borderRadius: '7px',
+                                border: '1px solid #CBD5E1',
+                                backgroundColor: '#FFFFFF',
+                                color: '#334155',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                minHeight: '34px',
+                            }}
+                        >
+                            {isEn ? 'Last month' : 'Mes pasado'}
+                        </button>
+                        {(query.from || query.to) && (
+                            <button
+                                type="button"
+                                onClick={() => applyMonthPreset('all')}
+                                style={{
+                                    padding: '0.35rem 0.6rem',
+                                    borderRadius: '7px',
+                                    border: '1px solid #CBD5E1',
+                                    backgroundColor: '#FFFFFF',
+                                    color: '#334155',
+                                    fontSize: '0.72rem',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    minHeight: '34px',
+                                }}
+                            >
+                                {isEn ? 'All' : 'Todo'}
+                            </button>
+                        )}
+                    </div>
                     <input
                         type="date"
                         aria-label={isEn ? 'From date' : 'Desde'}
@@ -483,28 +697,6 @@ export default function B2BInvoicesTab({
                 </div>
             )}
 
-            {/* Compact Guarantee Banner */}
-            <div
-                style={{
-                    backgroundColor: '#F0FDF4',
-                    border: '1px solid #A7F3D0',
-                    borderRadius: '10px',
-                    padding: '0.65rem 1rem',
-                    marginBottom: '1rem',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '10px',
-                }}
-            >
-                <ShieldCheck size={19} color="#047857" style={{ flexShrink: 0 }} />
-                <div style={{ fontSize: '0.8rem', color: '#064E3B', fontWeight: 600 }}>
-                    <strong>Garantía de Calidad B2B:</strong>{' '}
-                    {isEn
-                        ? 'Click any delivered order or use the actions menu to report quality claims with photo evidence.'
-                        : 'En pedidos en ruta o entregados puedes radicar novedades con foto desde el menú de acciones (•••).'}
-                </div>
-            </div>
-
             {isLoadingInvoices ? (
                 <div style={{ padding: '3rem', textAlign: 'center' }}>
                     <div className="spinner" style={{ margin: '0 auto 1.25rem' }}></div>
@@ -513,7 +705,7 @@ export default function B2BInvoicesTab({
             ) : invoices.length > 0 ? (
                 <>
                     {/* Desktop Editorial Table (>= 768px) */}
-                    <div className="b2b-invoices-desktop-table" style={{ overflowX: 'auto' }}>
+                    <div className="b2b-invoices-desktop-table b2b-invoices-table-wrap">
                         <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: '0 0.5rem' }}>
                             <thead>
                                 <tr
@@ -526,21 +718,46 @@ export default function B2BInvoicesTab({
                                         letterSpacing: '0.05em',
                                     }}
                                 >
-                                    <th style={{ padding: '0 0.85rem' }}>{isEn ? 'Document' : 'Documento'}</th>
-                                    {isMultiBranchScope && <th style={{ padding: '0 0.85rem' }}>{isEn ? 'Branch' : 'Sede'}</th>}
-                                    <th style={{ padding: '0 0.85rem' }}>{isEn ? 'Delivery Date' : 'Fecha Entrega'}</th>
-                                    <th style={{ padding: '0 0.85rem' }}>{t.b2b.dashboard.status}</th>
-                                    <th style={{ padding: '0 0.85rem', textAlign: 'right' }}>{isEn ? 'Net Amount' : 'Valor Neto'}</th>
-                                    <th style={{ padding: '0 0.85rem', textAlign: 'right' }}>{t.b2b.dashboard.actions}</th>
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
+                                        {isEn ? 'Document' : 'Documento'}
+                                    </th>
+                                    {isMultiBranchScope && (
+                                        <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
+                                            {isEn ? 'Branch' : 'Sede'}
+                                        </th>
+                                    )}
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem' }}>
+                                        {isEn ? 'Delivery Date' : 'Fecha Entrega'}
+                                    </th>
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem', textAlign: 'right' }}>
+                                        {isEn ? 'Net Amount' : 'Valor Neto'}
+                                    </th>
+                                    <th className="b2b-invoices-sticky-th" style={{ padding: '0.65rem 0.85rem', textAlign: 'right' }}>
+                                        {t.b2b.dashboard.actions}
+                                    </th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {invoices.map((inv) => {
+                                {invoices.map((inv, idx) => {
                                     const docBadge = getDocumentKindBadge(inv.document_kind, locale);
-                                    const humanStatus = resolveB2BHumanStatus(inv.status);
-                                    const statusLabel = isEn ? humanStatus.labelEn : humanStatus.labelEs;
-                                    const canNovelty = canOrder && humanStatus.canReportNovelty;
+                                    const canNovelty =
+                                        canOrder &&
+                                        (inv.can_report_novelty ??
+                                            isB2BOrderEligibleForNovelty({
+                                                status: inv.status,
+                                                effectiveDate: inv.effective_date,
+                                                hasInvoice: Boolean(inv.invoice_number),
+                                            }));
                                     const canReorderRow = canOrder && !isUnpricedNoAgreement;
+                                    const itemsLabel =
+                                        inv.items_count === 1
+                                            ? isEn
+                                                ? '1 item'
+                                                : '1 ítem'
+                                            : isEn
+                                              ? `${inv.items_count} items`
+                                              : `${inv.items_count} ítems`;
+                                    const openMenuUp = idx >= invoices.length - 2 && invoices.length > 2;
 
                                     return (
                                         <tr
@@ -573,50 +790,6 @@ export default function B2BInvoicesTab({
                                                     <span style={{ fontWeight: 900, color: '#0F172A', fontFamily: 'monospace', fontSize: '0.88rem' }}>
                                                         {inv.invoice_number || inv.friendly_id}
                                                     </span>
-                                                </div>
-                                                <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '3px', fontWeight: 600 }}>
-                                                    {inv.invoice_number ? `Pedido ${inv.friendly_id}` : `${inv.items_count} ítems`}
-                                                    {inv.purchase_order_number ? ` · OC ${inv.purchase_order_number}` : ''}
-                                                </div>
-                                            </td>
-
-                                            {isMultiBranchScope && (
-                                                <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 700, fontSize: '0.82rem' }}>
-                                                    {inv.branch_name || '—'}
-                                                </td>
-                                            )}
-
-                                            <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 600, fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
-                                                {formatBogotaDate(inv.effective_date, {
-                                                    day: '2-digit',
-                                                    month: 'short',
-                                                    year: 'numeric',
-                                                })}
-                                            </td>
-
-                                            <td style={{ padding: '0.85rem' }}>
-                                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                                    <span
-                                                        style={{
-                                                            padding: '0.28rem 0.65rem',
-                                                            borderRadius: '999px',
-                                                            fontSize: '0.72rem',
-                                                            fontWeight: 800,
-                                                            backgroundColor: humanStatus.bg,
-                                                            color: humanStatus.color,
-                                                            border: `1px solid ${humanStatus.border}`,
-                                                            display: 'inline-flex',
-                                                            alignItems: 'center',
-                                                            gap: '4px',
-                                                        }}
-                                                    >
-                                                        {humanStatus.step === 4 ? (
-                                                            <CheckCircle2 size={12} />
-                                                        ) : (
-                                                            <Clock size={12} />
-                                                        )}
-                                                        {statusLabel}
-                                                    </span>
                                                     {inv.pqr_count > 0 && (
                                                         <span
                                                             style={{
@@ -633,6 +806,24 @@ export default function B2BInvoicesTab({
                                                         </span>
                                                     )}
                                                 </div>
+                                                <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '3px', fontWeight: 600 }}>
+                                                    {inv.invoice_number ? `Pedido ${inv.friendly_id} · ${itemsLabel}` : itemsLabel}
+                                                    {inv.purchase_order_number ? ` · OC ${inv.purchase_order_number}` : ''}
+                                                </div>
+                                            </td>
+
+                                            {isMultiBranchScope && (
+                                                <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 700, fontSize: '0.82rem' }}>
+                                                    {inv.branch_name || '—'}
+                                                </td>
+                                            )}
+
+                                            <td style={{ padding: '0.85rem', color: '#334155', fontWeight: 600, fontSize: '0.84rem', whiteSpace: 'nowrap' }}>
+                                                {formatBogotaDate(inv.effective_date, {
+                                                    day: '2-digit',
+                                                    month: 'short',
+                                                    year: 'numeric',
+                                                })}
                                             </td>
 
                                             <td style={{ padding: '0.85rem', textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
@@ -703,7 +894,9 @@ export default function B2BInvoicesTab({
                                                                 style={{
                                                                     position: 'absolute',
                                                                     right: 0,
-                                                                    top: 'calc(100% + 4px)',
+                                                                    ...(openMenuUp
+                                                                        ? { bottom: 'calc(100% + 4px)', top: 'auto' }
+                                                                        : { top: 'calc(100% + 4px)' }),
                                                                     minWidth: '195px',
                                                                     backgroundColor: '#FFFFFF',
                                                                     border: '1px solid #CBD5E1',
@@ -802,10 +995,23 @@ export default function B2BInvoicesTab({
                     <div className="b2b-invoices-mobile-cards">
                         {invoices.map((inv) => {
                             const docBadge = getDocumentKindBadge(inv.document_kind, locale);
-                            const humanStatus = resolveB2BHumanStatus(inv.status);
-                            const statusLabel = isEn ? humanStatus.labelEn : humanStatus.labelEs;
-                            const canNovelty = canOrder && humanStatus.canReportNovelty;
+                            const canNovelty =
+                                canOrder &&
+                                (inv.can_report_novelty ??
+                                    isB2BOrderEligibleForNovelty({
+                                        status: inv.status,
+                                        effectiveDate: inv.effective_date,
+                                        hasInvoice: Boolean(inv.invoice_number),
+                                    }));
                             const canReorderRow = canOrder && !isUnpricedNoAgreement;
+                            const itemsLabel =
+                                inv.items_count === 1
+                                    ? isEn
+                                        ? '1 item'
+                                        : '1 ítem'
+                                    : isEn
+                                      ? `${inv.items_count} items`
+                                      : `${inv.items_count} ítems`;
 
                             return (
                                 <div
@@ -844,6 +1050,7 @@ export default function B2BInvoicesTab({
                                             </div>
                                             <div style={{ fontSize: '0.76rem', color: '#475569', marginTop: '3px', fontWeight: 600 }}>
                                                 {formatBogotaDate(inv.effective_date, { day: '2-digit', month: 'short', year: 'numeric' })}
+                                                {` · ${itemsLabel}`}
                                                 {isMultiBranchScope && inv.branch_name ? ` · ${inv.branch_name}` : ''}
                                             </div>
                                         </div>
@@ -859,26 +1066,30 @@ export default function B2BInvoicesTab({
                                         </div>
                                     </div>
 
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                                        <span
-                                            style={{
-                                                padding: '0.25rem 0.6rem',
-                                                borderRadius: '999px',
-                                                fontSize: '0.72rem',
-                                                fontWeight: 800,
-                                                backgroundColor: humanStatus.bg,
-                                                color: humanStatus.color,
-                                                border: `1px solid ${humanStatus.border}`,
-                                            }}
-                                        >
-                                            {statusLabel}
-                                        </span>
-                                        {inv.purchase_order_number && (
-                                            <span style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 700 }}>
-                                                OC {inv.purchase_order_number}
-                                            </span>
-                                        )}
-                                    </div>
+                                    {(inv.pqr_count > 0 || inv.purchase_order_number) && (
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                            {inv.pqr_count > 0 && (
+                                                <span
+                                                    style={{
+                                                        padding: '2px 6px',
+                                                        borderRadius: '6px',
+                                                        fontSize: '0.68rem',
+                                                        fontWeight: 800,
+                                                        backgroundColor: inv.pqr_open_count > 0 ? '#FEF3C7' : '#F1F5F9',
+                                                        color: inv.pqr_open_count > 0 ? '#92400E' : '#334155',
+                                                        border: `1px solid ${inv.pqr_open_count > 0 ? '#FCD34D' : '#CBD5E1'}`,
+                                                    }}
+                                                >
+                                                    PQRS ({inv.pqr_count})
+                                                </span>
+                                            )}
+                                            {inv.purchase_order_number && (
+                                                <span style={{ fontSize: '0.74rem', color: '#475569', fontWeight: 700 }}>
+                                                    OC {inv.purchase_order_number}
+                                                </span>
+                                            )}
+                                        </div>
+                                    )}
 
                                     <div
                                         style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', paddingTop: '4px' }}

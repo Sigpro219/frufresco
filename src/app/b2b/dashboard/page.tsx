@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { useSearchParams } from 'next/navigation';
 import {
     Package,
@@ -43,6 +43,27 @@ export default function B2BDashboard() {
     const [selectedOrderForNovelty, setSelectedOrderForNovelty] = useState<any | null>(null);
     const [isReportNoveltyOpen, setIsReportNoveltyOpen] = useState<boolean>(false);
     const [isHelpModalOpen, setIsHelpModalOpen] = useState<boolean>(false);
+    const [b2bSubbarEl, setB2bSubbarEl] = useState<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+        if (!b2bSubbarEl) {
+            document.documentElement.style.removeProperty('--b2b-subbar-height');
+            return;
+        }
+        const updateHeight = () => {
+            document.documentElement.style.setProperty('--b2b-subbar-height', `${b2bSubbarEl.offsetHeight}px`);
+        };
+        updateHeight();
+        let observer: ResizeObserver | null = null;
+        if (typeof ResizeObserver !== 'undefined') {
+            observer = new ResizeObserver(updateHeight);
+            observer.observe(b2bSubbarEl);
+        }
+        return () => {
+            observer?.disconnect();
+            document.documentElement.style.removeProperty('--b2b-subbar-height');
+        };
+    }, [b2bSubbarEl]);
 
     const data = useB2BDashboardData();
     const cart = useB2BCartAndSearch({
@@ -79,6 +100,7 @@ export default function B2BDashboard() {
         <main className="b2b-dashboard-main" style={{ minHeight: 'calc(100dvh - 108px)', backgroundColor: THEME.colors.background, fontFamily: THEME.typography.fontFamilySecondary, overflowX: 'clip' }}>
             <div className="container b2b-main-container" style={{ padding: '0.5rem 1.25rem 0.75rem', maxWidth: '1600px', margin: '0 auto' }}>
                 <div
+                    ref={setB2bSubbarEl}
                     style={{
                         position: 'sticky',
                         top: 'var(--b2b-banner-height, 44px)',
@@ -490,6 +512,7 @@ export default function B2BDashboard() {
                         hasMore={data.invoicesHasMore}
                         summary={data.invoicesSummary}
                         isMultiBranchScope={data.invoicesIsMultiBranchScope}
+                        onExportAllInvoices={data.exportAllFilteredInvoices}
                         onPrefetchInvoice={(orderId) => data.prefetchInvoiceDetail(orderId)}
                         onViewInvoice={async (inv) => {
                             setSelectedInvoiceOrder(inv);
