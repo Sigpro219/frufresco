@@ -4,6 +4,7 @@ import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { getOrderReplacementInfo } from '@/lib/orderUtils';
 import { formatBogotaDate } from '@/lib/dateUtils';
 import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
+import { hasBillingApiPermission } from '@/lib/billing/billingPaymentsService';
 
 export const dynamic = 'force-dynamic';
 
@@ -20,6 +21,14 @@ export async function POST(req: NextRequest) {
         if (!auth.ok) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
         }
+        const canLiquidate = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
+            'admin.commercial.billing.invoicing',
+            'admin.commercial.agreements',
+            'admin.commercial.cost-matrix',
+        ]);
+        if (!canLiquidate) {
+            return NextResponse.json({ error: 'Acceso denegado: requiere permiso comercial o facturación.' }, { status: 403 });
+        }
 
         const body = await req.json();
         const orderIds: string[] = body.orderIds || (body.orderId ? [body.orderId] : []);
@@ -29,10 +38,11 @@ export async function POST(req: NextRequest) {
         }
 
         // 1. Cargar matriz de costos comerciales activa
-        const { data: costMatrixData } = await supabaseAdmin
+        const { data: costMatrixData, error: costErr } = await supabaseAdmin
             .from('commercial_cost_matrix')
             .select('product_id, manual_cost')
             .eq('is_active', true);
+        if (costErr) return NextResponse.json({ error: costErr.message }, { status: 500 });
 
         const costMap: Record<string, number> = {};
         (costMatrixData || []).forEach(r => {
@@ -42,10 +52,11 @@ export async function POST(req: NextRequest) {
         });
 
         // 2. Cargar precios del modelo general institucional como fallback secundario
-        const { data: genPricesData } = await supabaseAdmin
+        const { data: genPricesData, error: genErr } = await supabaseAdmin
             .from('pricing_model_prices')
             .select('product_id, price')
             .eq('model_id', GENERAL_INSTITUCIONAL_ID);
+        if (genErr) return NextResponse.json({ error: genErr.message }, { status: 500 });
 
         const genPricesMap: Record<string, number> = {};
         (genPricesData || []).forEach(r => {
@@ -60,11 +71,12 @@ export async function POST(req: NextRequest) {
         let skippedUnpricedCommercial = 0;
 
         for (const orderId of orderIds) {
-            const { data: ordHeader } = await supabaseAdmin
+            const { data: ordHeader, error: ordHdrErr } = await supabaseAdmin
                 .from('orders')
                 .select('id, admin_notes, logistics_data, origin_source')
                 .eq('id', orderId)
                 .maybeSingle();
+            if (ordHdrErr) throw ordHdrErr;
 
             // Poka-Yoke: Jamás liquidar precios comerciales a Pedidos Hijos de Reposición por Calidad ($0 COP)
             if (
@@ -91,7 +103,8 @@ export async function POST(req: NextRequest) {
                 .select('id, product_id, quantity, unit_price, products:product_id (id, name, iva_rate)')
                 .eq('order_id', orderId);
 
-            if (itemsErr || !items || items.length === 0) {
+            if (itemsErr) throw itemsErr;
+            if (!items || items.length === 0) {
                 continue;
             }
 
@@ -100,7 +113,7 @@ export async function POST(req: NextRequest) {
             let orderModified = false;
 
             for (const item of items) {
-                const prod = (item.products as any) || {};
+                const prod = (item.products as { iva_rate?: number | null } | null) || {};
                 let currentPrice = Number(item.unit_price) || 0;
                 const qty = Number(item.quantity) || 0;
                 const ivaRate = Number(prod.iva_rate) || 0;
@@ -111,10 +124,11 @@ export async function POST(req: NextRequest) {
                     if (activeCost > 0) {
                         currentPrice = activeCost;
                         // Actualizar order_item en BD
-                        await supabaseAdmin
+                        const { error: updItemErr } = await supabaseAdmin
                             .from('order_items')
                             .update({ unit_price: currentPrice })
                             .eq('id', item.id);
+                        if (updItemErr) throw updItemErr;
 
                         orderModified = true;
                         totalUpdatedItems++;
@@ -132,11 +146,12 @@ export async function POST(req: NextRequest) {
                 const nowStr = formatBogotaDate(new Date(), { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
                 
                 // Actualizar totales de la orden
-                const { data: currentOrder } = await supabaseAdmin
+                const { data: currentOrder, error: curOrdErr } = await supabaseAdmin
                     .from('orders')
                     .select('admin_notes')
                     .eq('id', orderId)
                     .single();
+                if (curOrdErr) throw curOrdErr;
 
                 let updatedNotes = currentOrder?.admin_notes || '';
                 const liquidationTag = `[LIQUIDADO A COSTO VIGENTE: ${nowStr}]`;
@@ -144,7 +159,7 @@ export async function POST(req: NextRequest) {
                     updatedNotes = `${liquidationTag}\n${updatedNotes}`.trim();
                 }
 
-                await supabaseAdmin
+                const { error: updOrderErr } = await supabaseAdmin
                     .from('orders')
                     .update({
                         subtotal: orderSubtotal,
@@ -153,6 +168,7 @@ export async function POST(req: NextRequest) {
                         admin_notes: updatedNotes
                     })
                     .eq('id', orderId);
+                if (updOrderErr) throw updOrderErr;
 
                 totalUpdatedOrders++;
             }
@@ -164,8 +180,9 @@ export async function POST(req: NextRequest) {
             updatedOrdersCount: totalUpdatedOrders,
             updatedItemsCount: totalUpdatedItems
         });
-    } catch (err: any) {
+    } catch (err: unknown) {
         console.error('Error liquidating open orders:', err);
-        return NextResponse.json({ error: err.message || 'Error interno al liquidar pedidos.' }, { status: 500 });
+        const msg = err instanceof Error ? err.message : 'Error interno al liquidar pedidos.';
+        return NextResponse.json({ error: msg }, { status: 500 });
     }
 }

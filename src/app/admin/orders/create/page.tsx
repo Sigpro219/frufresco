@@ -5,7 +5,7 @@ import { isInsidePolygon, Point } from '@/lib/geoUtils';
 import { translations, Locale } from '@/lib/translations';
 import { supabase } from '@/lib/supabase';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
+import { addBogotaDays, diffBogotaDays, formatBogotaDate, getBogotaDateString } from '@/lib/dateUtils';
 import {
     formatShortDeliveryDateLabel,
     hasNonWorkingDayJump,
@@ -4029,41 +4029,40 @@ function CreateOrderContent() {
         }, 100);
     };
 
-    // GAP-01: Interbloqueo de Control de Cupo de Crédito y Cartera Vencida B2B
+    // GAP-01: Interbloqueo de Control de Cupo de Crédito y Cartera Vencida B2B (server-side)
     const checkClientCreditStatus = async (profileId: string, orderTotal: number): Promise<{ allowed: boolean; reason?: string }> => {
         try {
-            const client = clients.find((c: any) => c.id === profileId);
+            const client = clients.find((c) => c.id === profileId);
             if (!client) return { allowed: true };
 
-            const creditLimit = Number(client.logistics_data?.credit_limit ?? client.credit_limit) || 0;
-            const paymentDays = Number(client.payment_days) || 0;
-            
-            // Consultar órdenes del cliente para evaluar saldo pendiente y facturas en mora
-            const { data: unpaidOrders } = await supabase
-                .from('orders')
-                .select('id, total, payment_status, delivery_date')
-                .eq('profile_id', profileId)
-                .neq('payment_status', 'paid')
-                .neq('status', 'cancelled');
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            if (!token) return { allowed: true };
 
-            let pendingDebt = 0;
-            let hasOverdue = false;
-            let overdueCount = 0;
-
-            if (unpaidOrders && unpaidOrders.length > 0) {
-                const now = new Date();
-                unpaidOrders.forEach((ord: any) => {
-                    pendingDebt += Number(ord.total) || 0;
-                    if (ord.delivery_date) {
-                        const dueDate = new Date(ord.delivery_date);
-                        dueDate.setDate(dueDate.getDate() + paymentDays);
-                        if (dueDate < now) {
-                            hasOverdue = true;
-                            overdueCount++;
-                        }
-                    }
-                });
+            const res = await fetch(
+                `/api/commercial/billing/credit-status?profileId=${encodeURIComponent(profileId)}`,
+                {
+                    headers: { Authorization: `Bearer ${token}` },
+                }
+            );
+            if (!res.ok) {
+                return { allowed: true };
             }
+
+            const statusData = (await res.json()) as {
+                creditLimit: number;
+                paymentDays: number;
+                pendingDebt: number;
+                hasOverdue: boolean;
+                overdueCount: number;
+                guardMode: 'alert' | 'block';
+            };
+
+            const creditLimit = Number(statusData.creditLimit || 0);
+            const pendingDebt = Number(statusData.pendingDebt || 0);
+            const hasOverdue = Boolean(statusData.hasOverdue);
+            const overdueCount = Number(statusData.overdueCount || 0);
+            const guardMode = statusData.guardMode === 'block' ? 'block' : 'alert';
 
             const projectedDebt = pendingDebt + orderTotal;
             const exceedsLimit = creditLimit > 0 && projectedDebt > creditLimit;
@@ -4079,36 +4078,17 @@ function CreateOrderContent() {
                     msg += `• Total de este pedido: $${formatNumber(orderTotal)} COP.\n`;
                     msg += `• Saldo proyectado: $${formatNumber(projectedDebt)} COP (Excede por $${formatNumber(projectedDebt - creditLimit)} COP).\n`;
                 }
-                msg += `\n¿Deseas autorizar la captura de este pedido como EXCEPCIÓN COMERCIAL auditada?`;
-
-                const proceed = window.confirm(msg);
-                if (!proceed) {
-                    return { allowed: false, reason: 'Operación cancelada: El pedido excede el cupo de crédito o registra cartera vencida.' };
+                if (guardMode === 'alert') {
+                    msg += `\nModo preventivo activo: puedes continuar bajo tu criterio o validar con Cartera.`;
+                    showToast(msg, 'info');
+                    return { allowed: true };
                 }
 
-                // Registrar trazabilidad inmutable en auditoría
-                supabase.auth.getSession().then(({ data: { session } }) => fetch('/api/audit/log', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {})
-                    },
-                    body: JSON.stringify({
-                        action: 'CREDIT_LIMIT_EXCEPTION_AUTHORIZED',
-                        module: 'COMMERCIAL',
-                        collaborator_name: 'Administrador Comercial',
-                        details: {
-                            client_id: profileId,
-                            client_name: client.company_name || client.contact_name,
-                            credit_limit: creditLimit,
-                            pending_debt: pendingDebt,
-                            order_total: orderTotal,
-                            projected_debt: projectedDebt,
-                            has_overdue: hasOverdue,
-                            overdue_count: overdueCount
-                        }
-                    })
-                })).catch(e => console.warn('Audit error in credit check:', e));
+                showToast(msg, 'error');
+                return {
+                    allowed: false,
+                    reason: 'Bloqueo de cartera activo: el cliente registra mora o excede el cupo de crédito.',
+                };
             }
 
             return { allowed: true };

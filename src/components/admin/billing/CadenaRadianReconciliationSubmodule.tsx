@@ -113,6 +113,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
     // Estado de guardado
     const [savingChanges, setSavingChanges] = useState(false);
     const [saveSuccessMessage, setSaveSuccessMessage] = useState<string | null>(null);
+    const [saveErrorMessage, setSaveErrorMessage] = useState<string | null>(null);
     
     // Historial previo de auditorías
     const [auditHistory, setAuditHistory] = useState<any[]>([]);
@@ -246,7 +247,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             const rows: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: '' });
 
             if (!rows || rows.length === 0) {
-                alert('El archivo no contiene filas de datos.');
+                setSaveErrorMessage('El archivo no contiene filas de datos.');
                 setProcessingFile(false);
                 return;
             }
@@ -483,9 +484,10 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             const hasMissing = results.some(r => r.reconciliationStatus === 'missing_in_cadena');
             setFilterCategory(hasMissing ? 'missing' : 'all');
 
-        } catch (error: any) {
+        } catch (error: unknown) {
             console.error('Error procesando archivo de conciliación:', error);
-            alert(`Error al procesar el archivo: ${error.message || 'Formato no reconocido'}`);
+            const msg = error instanceof Error ? error.message : 'Formato no reconocido';
+            setSaveErrorMessage(`Error al procesar el archivo: ${msg}`);
         } finally {
             setProcessingFile(false);
             if (fileInputRef.current) fileInputRef.current.value = '';
@@ -546,9 +548,9 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Facturas Cadena');
             XLSX.writeFile(wb, 'Plantilla_Ejemplo_Reporte_Cadena_RADIAN.xlsx');
-        } catch (e: any) {
+        } catch (e: unknown) {
             console.error('Error generando plantilla:', e);
-            alert('Error al descargar plantilla');
+            setSaveErrorMessage('Error al descargar plantilla.');
         }
     };
 
@@ -556,7 +558,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
     const handleExportMissingReport = async () => {
         const missingList = reconciledItems.filter(r => r.reconciliationStatus === 'missing_in_cadena');
         if (missingList.length === 0) {
-            alert('No hay facturas faltantes detectadas en este cruce.');
+            setSaveErrorMessage('No hay facturas faltantes detectadas en este cruce.');
             return;
         }
 
@@ -579,9 +581,9 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             const wb = XLSX.utils.book_new();
             XLSX.utils.book_append_sheet(wb, ws, 'Faltantes en Cadena');
             XLSX.writeFile(wb, `URGENTE_Facturas_Faltantes_Cadena_${getBogotaDateString()}.xlsx`);
-        } catch (e: any) {
+        } catch (e: unknown) {
             console.error('Error exportando reporte de faltantes:', e);
-            alert('Error al generar Excel');
+            setSaveErrorMessage('Error al generar Excel.');
         }
     };
 
@@ -591,6 +593,7 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
 
         setSavingChanges(true);
         setSaveSuccessMessage(null);
+        setSaveErrorMessage(null);
 
         try {
             const reconciledList = reconciledItems.filter(r => r.reconciliationStatus === 'reconciled');
@@ -618,16 +621,17 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                     }
                 };
 
-                await supabase
+                const { error: ordErr } = await supabase
                     .from('orders')
                     .update({ logistics_data: updatedLogistics })
                     .eq('id', item.orderId);
+                if (ordErr) throw ordErr;
 
                 // Si ya existe factura en billing_invoices, actualizar el consecutivo oficial y su tupla (prefix, raw)
                 if (existingOrder?.invoice_id && item.cadenaInvoiceNumber) {
                     const cleanCadenaNum = String(item.cadenaInvoiceNumber).trim();
                     const numMatch = cleanCadenaNum.match(/^([A-Za-z]+)-(\d+)$/);
-                    const updatePayload: Record<string, any> = {
+                    const updatePayload: Record<string, string | number> = {
                         invoice_number: cleanCadenaNum,
                         worldoffice_sync_status: 'reconciled_cadena'
                     };
@@ -635,10 +639,11 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                         updatePayload.invoice_prefix = numMatch[1].toUpperCase();
                         updatePayload.invoice_number_raw = Number(numMatch[2]);
                     }
-                    await supabase
+                    const { error: invErr } = await supabase
                         .from('billing_invoices')
                         .update(updatePayload)
                         .eq('id', existingOrder.invoice_id);
+                    if (invErr) throw invErr;
                 }
 
                 updatedCount++;
@@ -659,13 +664,14 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             const updatedHistory = [newAuditEntry, ...auditHistory.slice(0, 19)];
             setAuditHistory(updatedHistory);
 
-            await supabase
+            const { error: histErr } = await supabase
                 .from('app_settings')
                 .upsert({
                     key: 'cadena_reconciliations_history',
                     value: JSON.stringify(updatedHistory),
                     description: 'Bitácora histórica de cruces de facturación Cadena / RADIAN'
                 }, { onConflict: 'key' });
+            if (histErr) throw histErr;
 
             setSaveSuccessMessage(`¡Conciliación aplicada con éxito! Se sincronizaron ${updatedCount} facturas con CUFE y estado RADIAN en la base de datos.`);
             
@@ -673,9 +679,10 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
             await loadUniverse();
             if (onSyncComplete) onSyncComplete();
 
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error('Error aplicando conciliación:', err);
-            alert(`Error al guardar en base de datos: ${err.message || 'Fallo desconocido'}`);
+            const errMsg = err instanceof Error ? err.message : 'Fallo desconocido';
+            setSaveErrorMessage(`Error al guardar en base de datos: ${errMsg}`);
         } finally {
             setSavingChanges(false);
         }
@@ -878,6 +885,24 @@ export default function CadenaRadianReconciliationSubmodule({ onSyncComplete }: 
                 }}>
                     <CheckCircle2 size={18} style={{ color: '#059669', flexShrink: 0 }} />
                     <span>{saveSuccessMessage}</span>
+                </div>
+            )}
+
+            {saveErrorMessage && (
+                <div style={{ 
+                    backgroundColor: '#FEF2F2', 
+                    border: '1.5px solid #EF4444', 
+                    borderRadius: '12px', 
+                    padding: '0.85rem 1.25rem', 
+                    display: 'flex', 
+                    alignItems: 'center', 
+                    gap: '10px',
+                    color: '#991B1B',
+                    fontSize: '0.82rem',
+                    fontWeight: '700'
+                }}>
+                    <AlertTriangle size={18} style={{ color: '#DC2626', flexShrink: 0 }} />
+                    <span>{saveErrorMessage}</span>
                 </div>
             )}
 

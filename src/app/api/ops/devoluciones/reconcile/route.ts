@@ -8,6 +8,8 @@ import {
   type FamilyHierarchyProduct,
 } from '@/lib/inventory/productFamilyHierarchy';
 import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
+import { getBogotaDateString } from '@/lib/dateUtils';
+import { mapRouteStopMethodToPaymentMethod, recordAutomaticOrderPayment } from '@/lib/billing/billingPaymentsService';
 
 export const dynamic = 'force-dynamic';
 
@@ -83,7 +85,7 @@ export async function POST(request: Request) {
 
       const { data: stopRow, error: stopFetchErr } = await admin
         .from('route_stops')
-        .select('id, collected_amount, cash_reconciled_at')
+        .select('id, order_id, collected_amount, collected_method, cash_reconciled_at')
         .eq('id', stopId)
         .maybeSingle();
       if (stopFetchErr) throw stopFetchErr;
@@ -92,6 +94,27 @@ export async function POST(request: Request) {
       }
       if (stopRow.cash_reconciled_at) {
         return NextResponse.json({ ok: true, action: 'reconcile_cash', stopId, alreadyReconciled: true });
+      }
+
+      const collectedAmount = Number(stopRow.collected_amount || 0);
+      if (collectedAmount > 0 && stopRow.order_id) {
+        const { data: stopOrder } = await admin
+          .from('orders')
+          .select('profile_id')
+          .eq('id', stopRow.order_id)
+          .maybeSingle();
+
+        await recordAutomaticOrderPayment(admin, {
+          orderId: stopRow.order_id,
+          profileId: stopOrder?.profile_id ?? null,
+          amountReceived: collectedAmount,
+          paymentMethod: mapRouteStopMethodToPaymentMethod(stopRow.collected_method),
+          origin: 'route_stop',
+          paymentDate: getBogotaDateString(),
+          sourceRouteStopId: stopId,
+          notes: body.notes ? String(body.notes).trim() : 'Recaudo contraentrega conciliado en ruta',
+          createdBy: userId,
+        });
       }
 
       const { error: updErr } = await admin

@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
+import dynamic from 'next/dynamic';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { logAuditEventClient } from '@/lib/audit/auditClient';
 import { useAuth, checkUserPermission } from '@/lib/authContext';
@@ -48,6 +49,11 @@ import { AntigravityDotsSpinner } from '@/components/ui/AntigravityDotsSpinner';
 import { GalleryOmnibox, matchesUniversalSearch } from '@/components/common/GalleryOmnibox';
 import { canCreateHistoricalBillingOrder } from '@/lib/billing/historicalBillingAuth';
 import { HistoricalBillingOrderModal } from '@/components/admin/billing/HistoricalBillingOrderModal';
+
+const PortfolioSubmodule = dynamic(
+    () => import('@/components/admin/billing/PortfolioSubmodule'),
+    { ssr: false }
+);
 import {
     indexInvoiceAdjustmentAlerts,
     type InvoiceAdjustmentAlertSummary,
@@ -181,14 +187,18 @@ interface Invoice {
     invoice_number_raw?: number;
     order_id: string;
     cut_id: string;
+    is_credit_note?: boolean | null;
+    parent_invoice_id?: string | null;
     total_base: number;
     total_tax: number;
     total_final: number;
+    net_balance?: number | null;
     status: 'pending' | 'printed' | 'exported' | 'cancelled';
-    payment_status: 'pending' | 'paid' | 'overdue';
+    payment_status: 'pending' | 'partial' | 'paid' | 'overdue';
     due_date: string | null;
     created_at: string;
     orders: {
+        profile_id?: string | null;
         sequence_id: number;
         created_at: string;
         profiles: {
@@ -783,7 +793,7 @@ export default function BillingDashboard() {
     const [isProcessing, setIsProcessing] = useState(false);
     const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
     const [selectedInvoice, setSelectedInvoice] = useState<Invoice | null>(null);
-    const [paymentMethod, setPaymentMethod] = useState('Transferencia');
+    const [paymentMethod, setPaymentMethod] = useState('transferencia');
     const [pendingOrdersCount, setPendingOrdersCount] = useState(0);
 
     // Toast Notification & Action Confirmation States (Poka-Yoke Zero-Alert Standard)
@@ -903,9 +913,7 @@ export default function BillingDashboard() {
     };
 
     const getBogotaDate = (offsetDays: number = 0) => {
-        const d = new Date();
-        d.setDate(d.getDate() + offsetDays);
-        return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Bogota' }).format(d);
+        return addBogotaDays(getBogotaDateString(), offsetDays);
     };
 
     const [selectedBillingDate, setSelectedBillingDate] = useState<string>(getBogotaDate(0));
@@ -1024,6 +1032,8 @@ export default function BillingDashboard() {
     // Escenario 302: Integración Contable World Office Desktop
     const [woClassification, setWoClassification] = useState('');
     const [woWarehouse, setWoWarehouse] = useState('Principal');
+    const [creditGuardMode, setCreditGuardMode] = useState<'alert' | 'block'>('alert');
+    const [portfolioViewMode, setPortfolioViewMode] = useState<'ledger' | 'invoices'>('ledger');
 
     // Cut Preview Modal State
     const [isPreviewModalOpen, setIsPreviewModalOpen] = useState(false);
@@ -1451,7 +1461,9 @@ export default function BillingDashboard() {
         pagare_firma_codeudor: { nombre: '', identificacion: '', direccion: '', barrio: '', celular: '', telefono: '', email: '' },
     };
 
-    const [dossierForm, setDossierForm] = useState(initialDossierForm);
+    const [dossierForm, setDossierForm] = useState<
+        typeof initialDossierForm & { cupo_aprobado?: number | string | null; plazo_aprobado?: number | string | null }
+    >(initialDossierForm);
 
     const fetchDossiersData = async () => {
         try {
@@ -1602,7 +1614,6 @@ export default function BillingDashboard() {
                             contact_name: dossierForm.rep_legal_nombre,
                             contact_phone: dossierForm.rep_legal_celular,
                             email: dossierForm.rep_legal_email,
-                            profile_type: 'employee',
                             is_active: true
                         }])
                         .select('id')
@@ -1614,10 +1625,16 @@ export default function BillingDashboard() {
                 }
             }
 
+            const { aprobacion_empresa: _ignoredAprobacion, ...cleanDossierForm } = dossierForm;
+            const mappedCupo = Number(cleanDossierForm.cupo_aprobado ?? _ignoredAprobacion?.cupo_aprobado ?? 0);
+            const mappedPlazo = Number(cleanDossierForm.plazo_aprobado ?? _ignoredAprobacion?.plazo_aprobado ?? 0);
+
             const { error } = await supabase
                 .from('client_credit_dossiers')
                 .upsert({
-                    ...dossierForm,
+                    ...cleanDossierForm,
+                    cupo_aprobado: mappedCupo,
+                    plazo_aprobado: mappedPlazo,
                     profile_id: targetProfileId,
                     updated_at: new Date().toISOString()
                 }, { onConflict: 'profile_id' });
@@ -1751,6 +1768,7 @@ export default function BillingDashboard() {
                         .select(`
                             *,
                             orders:orders!billing_invoices_order_id_fkey (
+                                profile_id,
                                 sequence_id,
                                 created_at,
                                 profiles (
@@ -1810,7 +1828,8 @@ export default function BillingDashboard() {
                         'billing_delivery_grace_minutes',
                         'billing_cut_close_time',
                         'billing_wo_classification',
-                        'billing_wo_warehouse'
+                        'billing_wo_warehouse',
+                        'billing_credit_guard_mode'
                     ]),
                 supabase
                     .from('orders')
@@ -1882,11 +1901,30 @@ export default function BillingDashboard() {
                     : Promise.resolve({ data: null })
             ]);
 
+            const liveBalancesRes = await fetchAllRows<{ id: string; net_balance: number | null }>((from, to) =>
+                supabase
+                    .from('v_billing_invoice_balances')
+                    .select('id, net_balance')
+                    .order('id', { ascending: true })
+                    .range(from, to)
+            );
+            if (liveBalancesRes.error) throw liveBalancesRes.error;
+            const liveBalanceMap = new Map<string, number>();
+            for (const b of liveBalancesRes?.data || []) {
+                liveBalanceMap.set(b.id, Number(b.net_balance || 0));
+            }
+            const enrichedInvoices = invoicesData.map((inv: Invoice) => ({
+                ...inv,
+                net_balance: inv.payment_status === 'paid'
+                    ? 0
+                    : (liveBalanceMap.has(inv.id) ? liveBalanceMap.get(inv.id)! : Number(inv.total_final || 0)),
+            }));
+
             // 3. Commit único de estado al final del ciclo
             setCuts(cutsData);
             setZombieCutAlert(openOrStuckCut ? { cut: openOrStuckCut, stuckOrdersCount: (stuckRes as any).count || 0 } : null);
             setReturns(returnsData);
-            setInvoices(invoicesData);
+            setInvoices(enrichedInvoices);
             if (!invoiceAdjRes?.error && invoiceAdjRes?.data) {
                 setInvoiceAdjustmentMap(indexInvoiceAdjustmentAlerts(invoiceAdjRes.data));
             }
@@ -1922,6 +1960,9 @@ export default function BillingDashboard() {
                     if (s.key === 'billing_cut_close_time' && s.value) setCutCloseTime(String(s.value));
                     if (s.key === 'billing_wo_classification' && s.value) setWoClassification(String(s.value));
                     if (s.key === 'billing_wo_warehouse' && s.value) setWoWarehouse(String(s.value));
+                    if (s.key === 'billing_credit_guard_mode' && s.value) {
+                        setCreditGuardMode(String(s.value).toLowerCase() === 'block' ? 'block' : 'alert');
+                    }
                 });
             }
 
@@ -2052,7 +2093,7 @@ export default function BillingDashboard() {
             showToast({
                 type: 'warning',
                 title: 'Tarifa Comercial Requerida',
-                message: 'Ingresa un precio unitario mayor a $0 para al menos un SKU fuera de acuerdo antes de guardar.'
+                message: 'Ingresa un precio unitario mayor a $0 para al menos un producto fuera de acuerdo antes de guardar.'
             });
             return;
         }
@@ -2181,6 +2222,7 @@ export default function BillingDashboard() {
 
         let debounceTimer: ReturnType<typeof setTimeout> | null = null;
         const triggerSilentRefresh = () => {
+            if (activeTab === 'portfolio') return;
             if (debounceTimer) clearTimeout(debounceTimer);
             debounceTimer = setTimeout(() => {
                 fetchData(true);
@@ -2206,7 +2248,7 @@ export default function BillingDashboard() {
         document.addEventListener('visibilitychange', handleFocusOrVisibility);
 
         const heartbeatInterval = setInterval(() => {
-            if (document.visibilityState === 'visible') {
+            if (document.visibilityState === 'visible' && activeTab !== 'portfolio') {
                 fetchData(true);
             }
         }, 60000);
@@ -2218,7 +2260,7 @@ export default function BillingDashboard() {
             document.removeEventListener('visibilitychange', handleFocusOrVisibility);
             supabase.removeChannel(channel);
         };
-    }, [permissionsLoaded, hasInvoicingAccess, hasPortfolioAccess, hasConfigAccess, fetchData]);
+    }, [permissionsLoaded, hasInvoicingAccess, hasPortfolioAccess, hasConfigAccess, fetchData, activeTab]);
 
     // Memoized Status Counts for Pending Orders
     const pendingGraceCounts = useMemo(() => {
@@ -2626,7 +2668,7 @@ export default function BillingDashboard() {
         return b2bClients.filter(client => {
             const dossier = dossiersDataMap[client.id];
             const hasDossier = !!dossier;
-            const status = hasDossier ? (dossier.aprobacion_empresa?.cupo_aprobado > 0 ? 'aprobado' : 'radicado') : 'pendiente';
+            const status = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'aprobado' : 'radicado') : 'pendiente';
 
             if (dossierStatusFilter !== 'all' && status !== dossierStatusFilter) return false;
 
@@ -2656,7 +2698,7 @@ export default function BillingDashboard() {
         b2bClients.forEach(client => {
             const dossier = dossiersDataMap[client.id];
             const hasDossier = !!dossier;
-            const status = hasDossier ? (dossier.aprobacion_empresa?.cupo_aprobado > 0 ? 'aprobado' : 'radicado') : 'pendiente';
+            const status = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'aprobado' : 'radicado') : 'pendiente';
             if (status === 'aprobado') aprobados++;
             else if (status === 'radicado') radicados++;
             else pendientes++;
@@ -3296,11 +3338,12 @@ export default function BillingDashboard() {
                 const creditDays = typeof rawDays === 'number' && !Number.isNaN(rawDays) ? rawDays : (isB2B ? 30 : 0);
                 const ordMethod = String(orderObj?.payment_method || '').toLowerCase();
                 const ordPayStatus = String(orderObj?.payment_status || '').toLowerCase();
+                const isAlreadyPaid = ['paid', 'pagado', 'approved'].includes(ordPayStatus)
+                    || /\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(orderObj?.admin_notes || ''));
                 const isUnpaidWompi = (ordMethod.includes('wompi') || ordMethod.includes('bold') || ordMethod.includes('pasarela'))
-                    && !['paid', 'pagado', 'approved'].includes(ordPayStatus)
-                    && !/\[PAGO:\s*Wompi\b.*APPROVED/i.test(String(orderObj?.admin_notes || ''));
+                    && !isAlreadyPaid;
                 return {
-                    payment_status: (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
+                    payment_status: isAlreadyPaid ? 'paid' : (isB2B || isUnpaidWompi) ? 'pending' : 'paid',
                     due_date: addBogotaDays(getBogotaDateString(), creditDays)
                 };
             };
@@ -3608,28 +3651,46 @@ export default function BillingDashboard() {
         }
     };
 
-    // Register Payment
+    // Register Payment via canonical Libro Mayor API (RED-CAR-06)
     const handleRegisterPayment = async () => {
         if (!selectedInvoice) return;
         setIsProcessing(true);
         try {
-            const { error } = await supabase
-                .from('billing_invoices')
-                .update({
-                    payment_status: 'paid',
-                    paid_at: new Date().toISOString(),
-                    payment_method: paymentMethod
-                })
-                .eq('id', selectedInvoice.id);
-
-            if (error) throw error;
-            showToast({ type: 'success', message: 'Pago registrado exitosamente.' });
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            const payerProfileId = (selectedInvoice.orders as { profile_id?: string | null } | null)?.profile_id || null;
+            if (!payerProfileId) {
+                throw new Error('La factura no tiene un perfil pagador asociado para registrar en Libro Mayor.');
+            }
+            const res = await fetch('/api/commercial/billing/payments', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                    profile_id: payerProfileId,
+                    payment_date: getBogotaDateString(),
+                    amount_received: Number(selectedInvoice.net_balance ?? selectedInvoice.total_final ?? 0),
+                    payment_method: paymentMethod || 'transferencia',
+                    allocations: [
+                        {
+                            invoice_id: selectedInvoice.id,
+                            amount_applied: Number(selectedInvoice.net_balance ?? selectedInvoice.total_final ?? 0),
+                        },
+                    ],
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(json?.error || 'Error registrando pago en Libro Mayor');
+            showToast({ type: 'success', message: 'Pago registrado exitosamente en el Libro Mayor.' });
             setIsPaymentModalOpen(false);
             setSelectedInvoice(null);
             fetchData();
-        } catch (err: any) {
+        } catch (err: unknown) {
             console.error('Error registering payment:', err);
-            showToast({ type: 'error', message: `Error al registrar el pago: ${err.message}` });
+            const msg = err instanceof Error ? err.message : 'Error desconocido';
+            showToast({ type: 'error', message: `Error al registrar el pago: ${msg}` });
         } finally {
             setIsProcessing(false);
         }
@@ -3801,7 +3862,7 @@ export default function BillingDashboard() {
                 const ivaRatePct = line.ivaRatePct;
                 const lineBase = ivaRatePct > 0 ? round2(lineTotal / (1 + ivaRatePct / 100)) : lineTotal;
                 const lineIva = round2(lineTotal - lineBase);
-                const prodCode = item.products?.accounting_id ?? item.products?.sku ?? `FRU-${item.id?.slice(0, 4) || 'ITEM'}`;
+                const prodCode = item.products?.accounting_id ?? `FRU-${item.id?.slice(0, 4) || 'ITEM'}`;
 
                 exportRows.push({
                     tipoDocumento: 'FV',
@@ -5436,10 +5497,11 @@ export default function BillingDashboard() {
                 { key: 'billing_cut_close_time', value: String(cutCloseTime || '17:00'), description: 'Hora límite de cierre del corte de facturación (HH:MM) para el countdown de novedades de remisiones fuera de acuerdo a $0' },
                 { key: 'billing_wo_classification', value: String(woClassification || ''), description: 'Clasificación oficial contable en World Office Desktop (Columna AE) - Dejar vacío para importación estándar' },
                 { key: 'billing_wo_warehouse', value: String(woWarehouse || 'Principal'), description: 'Nombre exacto de la bodega física en World Office Desktop (Columna AG)' },
+                { key: 'billing_credit_guard_mode', value: creditGuardMode, description: 'Política de control de mora y cupo B2B (alert | block)' },
             ];
 
             for (const item of updates) {
-                await supabase
+                const { error: upsertErr } = await supabase
                     .from('app_settings')
                     .upsert({
                         key: item.key,
@@ -5447,6 +5509,7 @@ export default function BillingDashboard() {
                         description: item.description,
                         updated_at: new Date().toISOString()
                     }, { onConflict: 'key' });
+                if (upsertErr) throw upsertErr;
             }
 
             setPersistedInvoicePrefix(invoicePrefix.trim().toUpperCase() || 'FV');
@@ -5476,15 +5539,30 @@ export default function BillingDashboard() {
         let countPaid = 0;
 
         const todayStr = getBogotaDateString();
+        const ncByParent = new Map<string, number>();
+        for (const inv of invoices) {
+            if (inv.is_credit_note && inv.parent_invoice_id) {
+                ncByParent.set(
+                    inv.parent_invoice_id,
+                    (ncByParent.get(inv.parent_invoice_id) || 0) + Number(inv.total_final || 0)
+                );
+            }
+        }
 
         invoices.forEach(inv => {
+            if (inv.is_credit_note) return;
             if (inv.payment_status === 'paid') {
                 countPaid++;
                 return;
             }
             const rawDiff = diffBogotaDays(inv.due_date, todayStr);
             const diffDays = Number.isFinite(rawDiff) ? rawDiff : 0;
-            const amount = Number(inv.total_final || 0);
+            const amount = Math.max(
+                0,
+                inv.net_balance !== undefined && inv.net_balance !== null
+                    ? Number(inv.net_balance)
+                    : Number(inv.total_final || 0) - (ncByParent.get(inv.id) || 0)
+            );
             totalPendiente += amount;
 
             if (diffDays <= 0) {
@@ -5532,20 +5610,13 @@ export default function BillingDashboard() {
 
     const formatCreatedAtCompact = (dateStr?: string) => {
         if (!dateStr) return 'N/A';
-        try {
-            const d = new Date(dateStr);
-            const day = d.getDate();
-            const months = ['ene', 'feb', 'mar', 'abr', 'may', 'jun', 'jul', 'ago', 'sep', 'oct', 'nov', 'dic'];
-            const month = months[d.getMonth()];
-            let hours = d.getHours();
-            const minutes = d.getMinutes().toString().padStart(2, '0');
-            const ampm = hours >= 12 ? 'pm' : 'am';
-            hours = hours % 12;
-            hours = hours ? hours : 12;
-            return `${day} ${month} · ${hours}:${minutes}${ampm}`;
-        } catch {
-            return dateStr;
-        }
+        return formatBogotaDate(dateStr, {
+            day: 'numeric',
+            month: 'short',
+            hour: 'numeric',
+            minute: '2-digit',
+            hour12: true,
+        });
     };
 
     const resolveDeliveryWindowLabel = (order: any) => {
@@ -8623,6 +8694,45 @@ export default function BillingDashboard() {
                     <div>
                         {portfolioSubTab === 'invoices' ? (
                             <>
+                                <div style={{ display: 'flex', gap: '8px', marginBottom: '0.85rem' }}>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPortfolioViewMode('ledger')}
+                                        style={{
+                                            padding: '0.45rem 0.9rem',
+                                            borderRadius: '8px',
+                                            fontWeight: 800,
+                                            fontSize: '0.78rem',
+                                            border: '1px solid #CBD5E1',
+                                            backgroundColor: portfolioViewMode === 'ledger' ? '#0D7A57' : 'white',
+                                            color: portfolioViewMode === 'ledger' ? 'white' : '#334155',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Libro Mayor (Por Cliente / Recaudos)
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => setPortfolioViewMode('invoices')}
+                                        style={{
+                                            padding: '0.45rem 0.9rem',
+                                            borderRadius: '8px',
+                                            fontWeight: 800,
+                                            fontSize: '0.78rem',
+                                            border: '1px solid #CBD5E1',
+                                            backgroundColor: portfolioViewMode === 'invoices' ? '#0D7A57' : 'white',
+                                            color: portfolioViewMode === 'invoices' ? 'white' : '#334155',
+                                            cursor: 'pointer'
+                                        }}
+                                    >
+                                        Detalle por Factura ({invoices.length})
+                                    </button>
+                                </div>
+
+                                {portfolioViewMode === 'ledger' ? (
+                                    <PortfolioSubmodule onPaymentChanged={fetchData} />
+                                ) : (
+                                <>
                                 {/* 1. Aging Receivable Interactive Metric Cards */}
                                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.65rem', marginBottom: '0.85rem' }}>
                                     {/* Card 1: Al Día */}
@@ -8991,8 +9101,11 @@ export default function BillingDashboard() {
                                                                 {inv.payment_status !== 'paid' && (
                                                                     <button
                                                                         onClick={() => {
-                                                                            setSelectedInvoice(inv);
-                                                                            setIsPaymentModalOpen(true);
+                                                                            setPortfolioViewMode('ledger');
+                                                                            showToast({
+                                                                                type: 'info',
+                                                                                message: `Usa "+ Registrar Recaudo" en Libro Mayor para cruzar la factura ${inv.invoice_number}.`,
+                                                                            });
                                                                         }}
                                                                         style={{
                                                                             backgroundColor: '#0D7A57',
@@ -9058,6 +9171,8 @@ export default function BillingDashboard() {
                                         </div>
                                     )}
                                 </div>
+                                </>
+                                )}
                             </>
                         ) : (
                             /* Dossiers Sub-tab View */
@@ -9180,7 +9295,7 @@ export default function BillingDashboard() {
                                             ) : filteredDossiers.map((client) => {
                                                 const dossier = dossiersDataMap[client.id];
                                                 const hasDossier = !!dossier;
-                                                const statusText = hasDossier ? (dossier.aprobacion_empresa?.cupo_aprobado > 0 ? 'APROBADO' : 'RADICADO') : 'PENDIENTE';
+                                                const statusText = hasDossier ? (Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 ? 'APROBADO' : 'RADICADO') : 'PENDIENTE';
                                                 const statusColor = statusText === 'APROBADO' ? '#ECFDF5' : statusText === 'RADICADO' ? '#FFFBEB' : '#F1F5F9';
                                                 const statusTextColor = statusText === 'APROBADO' ? '#065F46' : statusText === 'RADICADO' ? '#92400E' : '#475569';
                                                 const statusBorder = statusText === 'APROBADO' ? '#A7F3D0' : statusText === 'RADICADO' ? '#FDE68A' : '#CBD5E1';
@@ -9196,8 +9311,8 @@ export default function BillingDashboard() {
                                                             {client.nit || 'N/A'}
                                                         </td>
                                                         <td style={{ padding: '0.65rem 0.75rem', fontVariantNumeric: 'tabular-nums', fontWeight: '800', color: '#0F172A' }}>
-                                                            {hasDossier && dossier.aprobacion_empresa?.cupo_aprobado > 0 
-                                                                ? formatMoney(dossier.aprobacion_empresa.cupo_aprobado) 
+                                                            {hasDossier && Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0) > 0 
+                                                                ? formatMoney(Number(dossier.cupo_aprobado ?? dossier.aprobacion_empresa?.cupo_aprobado ?? 0)) 
                                                                 : 'Sin cupo'}
                                                         </td>
                                                         <td style={{ padding: '0.65rem 0.75rem' }}>
@@ -9400,6 +9515,17 @@ export default function BillingDashboard() {
                                         placeholder="Ej: Principal"
                                         title="Nombre exacto con el que está creada la bodega en World Office Desktop"
                                     />
+                                </div>
+                                <div>
+                                    <label style={labelStyle}>Control Mora y Cupo B2B</label>
+                                    <select
+                                        value={creditGuardMode}
+                                        onChange={(e) => setCreditGuardMode(e.target.value === 'block' ? 'block' : 'alert')}
+                                        style={{ ...inputStyle, fontWeight: '700' }}
+                                    >
+                                        <option value="alert">Alerta preventiva (permite continuar)</option>
+                                        <option value="block">Bloqueo duro por mora/cupo</option>
+                                    </select>
                                 </div>
                             </div>
                         </form>

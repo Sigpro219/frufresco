@@ -62,6 +62,9 @@ export interface B2BInvoiceListRow {
     can_report_novelty: boolean;
     items_count: number;
     document_url: string | null;
+    due_date?: string | null;
+    net_balance?: number;
+    derived_payment_status?: 'pending' | 'partial' | 'paid' | 'remission_only';
     self_service_edit?: B2BSelfServiceEditMeta;
 }
 
@@ -586,4 +589,41 @@ export function getDocumentKindBadge(
                 border: '#CBD5E1',
             };
     }
+}
+
+export interface LiveInvoiceBalanceRow {
+    id: string;
+    net_balance: number | null;
+    derived_payment_status: string | null;
+}
+
+export type BalanceChunkQueryFn = (
+    ids: string[]
+) => PromiseLike<{
+    data: LiveInvoiceBalanceRow[] | null;
+    error: { message: string; code?: string } | null;
+}>;
+
+export async function fetchInvoiceBalancesStrict(
+    queryChunk: BalanceChunkQueryFn,
+    invoiceIds: string[],
+    chunkSize: number = 150
+): Promise<LiveInvoiceBalanceRow[]> {
+    if (invoiceIds.length === 0) return [];
+    const chunks: string[][] = [];
+    for (let i = 0; i < invoiceIds.length; i += chunkSize) {
+        chunks.push(invoiceIds.slice(i, i + chunkSize));
+    }
+    const results = await Promise.all(
+        chunks.map(async (chunk) => {
+            const { data, error } = await queryChunk(chunk);
+            if (error) {
+                throw new Error(
+                    `[v_billing_invoice_balances] ${error.code ? `${error.code}: ` : ''}${error.message}`
+                );
+            }
+            return data || [];
+        })
+    );
+    return results.flat();
 }

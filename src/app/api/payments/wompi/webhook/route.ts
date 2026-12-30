@@ -1,15 +1,20 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import crypto from 'crypto';
 import { isSandboxMode } from '@/lib/sandboxGuard';
 import { rebalanceStagingSpacesForDates } from '@/lib/server/rebalanceStagingSpacesServer';
+import { validateWompiApprovalPayload } from '@/lib/payments/wompiValidation';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
+import { insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { recordAutomaticOrderPayment } from '@/lib/billing/billingPaymentsService';
+import { getBogotaDateString } from '@/lib/dateUtils';
 
 const sanitize = (val?: string) => (val || '').trim().replace(/^["']|["']$/g, '');
 const supabaseUrl = sanitize(process.env.NEXT_PUBLIC_SUPABASE_URL);
 const supabaseKey = sanitize(process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY);
 
 const isUrlValid = supabaseUrl.startsWith('http');
-const supabase = isUrlValid ? createClient(supabaseUrl, supabaseKey) : (null as any);
+const supabase: SupabaseClient | null = isUrlValid ? createClient(supabaseUrl, supabaseKey) : null;
 
 function resolveNestedPath(obj: unknown, path: string): unknown {
     return path.split('.').reduce<unknown>((acc, key) => {
@@ -94,6 +99,44 @@ export async function POST(request: Request) {
             const methodLabel = transaction.payment_method_type || 'ONLINE';
 
             if (txStatus === 'APPROVED') {
+                const approvalCheck = validateWompiApprovalPayload({
+                    currency: transaction.currency,
+                    amountInCents: transaction.amount_in_cents,
+                    orderTotalCop: order.total,
+                });
+
+                if (approvalCheck.ok === false) {
+                    await reportServerErrorToBlackBox({
+                        source: 'api',
+                        module: 'payments',
+                        route: '/api/payments/wompi/webhook',
+                        error: new Error(`Wompi approval rejected: ${approvalCheck.reason}`),
+                        metadata: {
+                            orderId: reference,
+                            txId,
+                            currency: approvalCheck.currency,
+                            providedCents: approvalCheck.providedCents,
+                            expectedCents: approvalCheck.expectedCents,
+                            reason: approvalCheck.reason,
+                        },
+                    });
+                    await insertAuditLogSafe(supabase, {
+                        action: 'WOMPI_WEBHOOK_AMOUNT_MISMATCH',
+                        module: 'payments',
+                        collaboratorName: 'Wompi Webhook',
+                        collaboratorId: null,
+                        details: {
+                            orderId: reference,
+                            txId,
+                            ...approvalCheck,
+                        },
+                    });
+                    return NextResponse.json(
+                        { received: true, rejected: 'amount_or_currency_mismatch' },
+                        { status: 200 }
+                    );
+                }
+
                 nextPaymentStatus = 'Pagado';
                 if (order.status === 'cancelled' || order.status === 'pending_payment') {
                     nextStatus = 'pending_approval';
@@ -168,6 +211,22 @@ export async function POST(request: Request) {
                 }
             }
 
+            if (txStatus === 'APPROVED' && nextPaymentStatus === 'Pagado') {
+                const extTxId = txId || `WOMPI-${reference}`;
+                const { data: voidedPay } = await supabase
+                    .from('billing_payments')
+                    .select('id')
+                    .eq('origin', 'wompi')
+                    .eq('external_tx_id', extTxId)
+                    .eq('status', 'voided')
+                    .limit(1)
+                    .maybeSingle();
+
+                if (voidedPay) {
+                    return NextResponse.json({ received: true, skipped: 'payment_voided' });
+                }
+            }
+
             const { error: updateError } = await supabase
                 .from('orders')
                 .update({
@@ -179,6 +238,34 @@ export async function POST(request: Request) {
                 .eq('id', reference);
 
             if (updateError) throw updateError;
+
+            if (txStatus === 'APPROVED' && nextPaymentStatus === 'Pagado') {
+                const extTxId = txId || `WOMPI-${reference}`;
+                try {
+                    await recordAutomaticOrderPayment(supabase, {
+                        orderId: reference,
+                        profileId: profileId ?? null,
+                        amountReceived: Number(transaction.amount_in_cents || 0) / 100 || Number(order.total || 0),
+                        paymentMethod: 'wompi',
+                        origin: 'wompi',
+                        paymentDate: getBogotaDateString(),
+                        externalTxId: extTxId,
+                        notes: `Pago Wompi ${methodLabel} (tx ${txId})`,
+                    });
+                } catch (ledgerErr) {
+                    await reportServerErrorToBlackBox({
+                        source: 'api',
+                        module: 'payments',
+                        route: '/api/payments/wompi/webhook',
+                        error: ledgerErr,
+                        metadata: { orderId: reference, txId, stage: 'recordAutomaticOrderPayment' },
+                    });
+                    return NextResponse.json(
+                        { error: 'Failed to persist payment in billing ledger' },
+                        { status: 500 }
+                    );
+                }
+            }
 
             if (nextStatus === 'pending_approval' || nextStatus === 'cancelled') {
                 try {

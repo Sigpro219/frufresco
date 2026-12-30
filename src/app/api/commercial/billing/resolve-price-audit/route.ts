@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { insertAuditLogSafe, verifyStaffBearer } from '@/lib/auth/verifyStaffBearer';
+import { hasBillingApiPermission } from '@/lib/billing/billingPaymentsService';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import {
     extractAgreementDiscountPct,
@@ -42,6 +43,17 @@ export async function POST(req: Request) {
         const auth = await verifyStaffBearer(req, supabaseAdmin);
         if (auth.ok === false) {
             return NextResponse.json({ success: false, error: auth.error }, { status: auth.status });
+        }
+        const canResolve = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
+            'admin.commercial.billing.invoicing',
+            'admin.commercial.agreements',
+            'admin.commercial.cost-matrix',
+        ]);
+        if (!canResolve) {
+            return NextResponse.json(
+                { success: false, error: 'Acceso denegado: requiere permiso comercial o facturación.' },
+                { status: 403 }
+            );
         }
 
         const body = await req.json().catch(() => ({}));
@@ -120,7 +132,7 @@ export async function POST(req: Request) {
                 action: 'F10_REQUEST_COMMERCIAL_REVIEW',
                 module: 'billing_pre_cut_audit',
                 collaboratorName: auth.actorName,
-                collaboratorId: auth.userId,
+                collaboratorId: auth.collaboratorId,
                 details: {
                     order_ids: targetResults.map((r) => r.orderId),
                     sequences: targetResults.map((r) => r.sequenceId),
@@ -305,7 +317,7 @@ export async function POST(req: Request) {
                     action: 'F10_ALIGN_TO_AGREEMENT',
                     module: 'commercial_price_audit',
                     collaboratorName: auth.actorName,
-                    collaboratorId: auth.userId,
+                    collaboratorId: auth.collaboratorId,
                     details: {
                         order_id: orderId,
                         sequence_id: (orderRow as any).sequence_id,
@@ -365,7 +377,7 @@ export async function POST(req: Request) {
                 action: 'F10_RATIFY_SPECIAL_PRICE',
                 module: 'commercial_price_audit',
                 collaboratorName: auth.actorName,
-                collaboratorId: auth.userId,
+                collaboratorId: auth.collaboratorId,
                 details: {
                     order_id: orderId,
                     sequence_id: (orderRow as any).sequence_id,
@@ -473,7 +485,7 @@ export async function POST(req: Request) {
                 action: 'F10_BILLING_CONFIRM_REMISSION_PRICE',
                 module: 'billing_pre_cut_audit',
                 collaboratorName: auth.actorName,
-                collaboratorId: auth.userId,
+                collaboratorId: auth.collaboratorId,
                 details: {
                     order_ids: targetIds,
                     updated_count: updatedCount,

@@ -1224,6 +1224,9 @@ export default function B2BInvoicesTab({
                                                 <div style={{ fontSize: '0.74rem', color: '#475569', marginTop: '3px', fontWeight: 600 }}>
                                                     {inv.invoice_number ? `Pedido ${inv.friendly_id} · ${itemsLabel}` : itemsLabel}
                                                     {inv.purchase_order_number ? ` · OC ${inv.purchase_order_number}` : ''}
+                                                    {inv.derived_payment_status === 'paid' && ' · Pagada'}
+                                                    {inv.derived_payment_status === 'partial' && ' · Abono parcial'}
+                                                    {inv.due_date && inv.derived_payment_status !== 'paid' && ` · Vence ${inv.due_date}`}
                                                 </div>
                                                 {isEditableRow && editMeta?.deadlineLabel && (
                                                     <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.7rem', fontWeight: 800, color: '#065F46', marginTop: '3px' }}>

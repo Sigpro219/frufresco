@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { verifyB2BClientAccess } from '@/lib/b2b/b2bAuthServer';
+import { reportServerErrorToBlackBox } from '@/lib/telemetry/serverBlackBox';
 import { getFriendlyOrderId } from '@/lib/orderUtils';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { getLaunchCutoffSettingKey } from '@/lib/orders/dispatchSnapshot';
@@ -20,6 +21,7 @@ import {
     computeOrderCreditNotesAndNet,
     DEFAULT_B2B_INVOICES_FACETS,
     DEFAULT_B2B_INVOICES_SUMMARY,
+    fetchInvoiceBalancesStrict,
     isB2BOrderEligibleForNovelty,
     matchesB2BInvoiceOmnibox,
     sortB2BInvoiceRows,
@@ -196,14 +198,14 @@ export async function GET(request: Request) {
             fetchInChunks<any>(
                 access.supabaseAdmin,
                 'billing_invoices',
-                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at',
+                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at, due_date, payment_status',
                 'order_id',
                 orderIds
             ),
             fetchInChunks<any>(
                 access.supabaseAdmin,
                 'billing_invoices',
-                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at',
+                'id, order_id, invoice_number, is_credit_note, total_base, total_tax, total_final, created_at, due_date, payment_status',
                 'id',
                 linkedInvoiceIds
             ),
@@ -254,6 +256,50 @@ export async function GET(request: Request) {
         for (const cand of splitRes.data || []) {
             const parentId = getSplitParentOrderId(cand.logistics_data);
             if (parentId) linkedSplitParentIds.add(parentId);
+        }
+
+        const allCandidateInvoiceIds = Array.from(
+            new Set([
+                ...(invoicesByOrder || []).filter((bi: { id?: string | null; is_credit_note?: boolean | null }) => !bi.is_credit_note).map((bi: { id?: string | null; is_credit_note?: boolean | null }) => bi.id),
+                ...(invoicesById || []).filter((bi: { id?: string | null; is_credit_note?: boolean | null }) => !bi.is_credit_note).map((bi: { id?: string | null; is_credit_note?: boolean | null }) => bi.id),
+            ].filter(Boolean))
+        ) as string[];
+
+        const invoiceBalanceMap = new Map<string, { net_balance: number; derived_payment_status: 'pending' | 'partial' | 'paid' }>();
+        if (allCandidateInvoiceIds.length > 0) {
+            try {
+                const balRows = await fetchInvoiceBalancesStrict(
+                    (ids) =>
+                        access.supabaseAdmin
+                            .from('v_billing_invoice_balances')
+                            .select('id, net_balance, derived_payment_status')
+                            .in('id', ids),
+                    allCandidateInvoiceIds
+                );
+                for (const b of balRows) {
+                    invoiceBalanceMap.set(b.id, {
+                        net_balance: Number(b.net_balance || 0),
+                        derived_payment_status:
+                            b.derived_payment_status === 'paid'
+                                ? 'paid'
+                                : b.derived_payment_status === 'partial'
+                                    ? 'partial'
+                                    : 'pending',
+                    });
+                }
+            } catch (balErr: unknown) {
+                await reportServerErrorToBlackBox({
+                    source: 'api',
+                    module: 'b2b_invoices',
+                    route: '/api/b2b/invoices',
+                    error: balErr,
+                    metadata: { candidateCount: allCandidateInvoiceIds.length },
+                });
+                return NextResponse.json(
+                    { error: 'Error consultando saldos vivos de facturas.' },
+                    { status: 500 }
+                );
+            }
         }
 
         const invoicesByOrderMap = new Map<string, any[]>();
@@ -369,6 +415,24 @@ export async function GET(request: Request) {
                 }
             );
 
+            const activeFv = primaryOrderFv || fallbackLinkedFv || null;
+            const dueDate = activeFv?.due_date ? String(activeFv.due_date) : null;
+            const viewBal = activeFv?.id ? invoiceBalanceMap.get(activeFv.id) : undefined;
+            const derivedPaymentStatus: 'pending' | 'partial' | 'paid' | 'remission_only' = !activeFv
+                ? 'remission_only'
+                : viewBal
+                    ? viewBal.derived_payment_status
+                    : activeFv.payment_status === 'paid'
+                        ? 'paid'
+                        : activeFv.payment_status === 'partial'
+                            ? 'partial'
+                            : 'pending';
+            const netBalance = !activeFv || derivedPaymentStatus === 'paid'
+                ? 0
+                : viewBal
+                    ? viewBal.net_balance
+                    : Math.max(0, netTotal);
+
             return {
                 id: ord.id,
                 sequence_id: ord.sequence_id != null ? Number(ord.sequence_id) : null,
@@ -402,6 +466,9 @@ export async function GET(request: Request) {
                 }),
                 items_count: Number(itemsCountRaw || 0),
                 document_url: ord.document_url || null,
+                due_date: dueDate,
+                net_balance: netBalance,
+                derived_payment_status: derivedPaymentStatus,
                 self_service_edit: selfServiceEdit,
             };
         });

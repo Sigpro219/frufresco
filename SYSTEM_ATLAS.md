@@ -768,3 +768,74 @@ flowchart LR
 - **Certificación D10 (Post-Poda `2026-12-29`):**
   - **Total Estrellas Rojas activas en disco:** **13** (**7** 🔴 P0 · **6** 🟠 P1).
   - **Índice de Alineación SPEC-Código D10:** **~38%** (motor `payrollEngine` y base de `Escenario 544` desplegados, con `Escenario 695` integral en diseño para Bloques 1 a 11 pre-codificación).
+
+---
+
+## Anexo Cartográfico — Módulo de Cartera, Facturación & Recaudos (D13 / `/admin/commercial/billing` ↔ `/ops/devoluciones` ↔ Wompi ↔ Portal B2B — Levantamiento Pericial 2026-12-30)
+
+> **Vínculo Constitucional con el SDD:**  
+> Este anexo vincula la realidad física en disco del ecosistema de **Cartera, Facturación, Recaudos y Crédito (`D13`)** con el [`SPEC.md`](./SPEC.md) (`v1.9.703`: **Escenarios `461`, `466`, `542–547`, `586`, `612`, `629`, `645`, `654`, `656`, `659`, `691`**).  
+> **Nota de Topología Real:** `/ops/control-caja` (`1.530 L`) opera exclusivamente el **Arqueo de Caja de Compradores (Corabastos)** (`cash_budgets`/`cash_movements`/`purchases`), **no** cartera de clientes. El recaudo contraentrega de conductores vive en `/ops/devoluciones` (`route_stops.collected_amount`), y las tablas `billing_payments` y `cash_reconciliation` **no existen** en Supabase.
+
+### 1. 📊 Macro-Diagrama de Valor Transaccional (4 Capas — Estado Real en Disco)
+
+```mermaid
+flowchart LR
+    ORD["Pedidos & Entregas (orders + route_stops)"] -->|"Cortes FV/RM"| BIL["/admin/commercial/billing (12.145 L)"]
+    BIL -->|"RPC emit_billing_invoices_batch (SIN guard auth)"| DB_INV[("billing_invoices (1.957) + billing_cuts")]
+    BIL -->|"Tab Cartera: toggle binary paid (cliente directo)"| DB_INV
+    BIL -->|"Tab Dossiers: profile_type='employee' bug"| DB_DOS[("client_credit_dossiers (0) — RLS ABIERTO")]
+    BIL -->|"Submódulo RADIAN (updates sin check error)"| DB_INV
+    RET["/ops/devoluciones + PQR"] -->|"billing_returns (481) / NC"| API_NC["/api/commercial/credit-notes/review"]
+    RET -.->|"route_stops.cash_reconciled_at (NO actualiza Cartera)"| DB_INV
+    WMP["Wompi Webhook + /api/payments/status"] -->|"orders.payment_status='Pagado' (sin validar monto ni sync billing_invoices)"| ORD
+    B2B["Portal B2B (B2BInvoicesTab 1.979 L)"] -->|"GET /api/b2b/invoices (sin due_date/mora)"| DB_INV
+    BIL -.->|"Aging bruto (NO resta NC ni abonos parciales)"| KPI["Cartera Al Día / 1-15 / 16-30 / +30d"]
+```
+
+### 2. 📦 Inventario Físico Real (4 Capas + Realidad BD Supabase)
+
+| Capa | Archivo / Artefacto | Líneas | Rol Actual & Observación Forense |
+| :--- | :--- | :---: | :--- |
+| **UI Admin (Monolito)** | `src/app/admin/commercial/billing/page.tsx` | 12.145 | 4 tabs (`invoicing`, `cadena_radian`, `portfolio` [Facturas + Dossiers], `configuration`). Escrituras directas cliente→Supabase sin API ni `audit_logs`; recarga masiva `fetchAllRows` en Realtime/focus/60s. |
+| **UI Impresión** | `billing/print/[id]/page.tsx` · `billing/print-credit/[id]/page.tsx` | 822 · 1.401 | Impresión de facturas/remisiones y Notas Crédito. |
+| **UI Submódulos Billing** | `CadenaRadianReconciliationSubmodule.tsx` · `HistoricalBillingOrderModal.tsx` · `OverweightBillingArbitrationModal.tsx` · `InvoiceDocumentModal.tsx` | 1.637 · 1.187 · 645 · 203 | Conciliación Cadena/RADIAN (3 writes directos sin revisar `{ error }` + `alert()`), pedidos históricos, arbitraje sobrepeso y visor documental. |
+| **UI Portal B2B** | `src/components/b2b/B2BInvoicesTab.tsx` | 1.979 | Componente presentacional puro (consume `/api/b2b/invoices`). No muestra `due_date` ni estado de mora/cartera. |
+| **UI Recaudo OPS** | `src/app/ops/devoluciones/page.tsx` · `src/app/ops/control-caja/page.tsx` | — · 1.530 | `devoluciones` concilia `route_stops.collected_amount` sin impactar `billing_invoices`; `control-caja` solo arquea caja de compradores Corabastos (`cash_budgets`). |
+| **Endpoints Billing** | `assign-off-agreement-prices` (545) · `audit-pre-cut-prices` (56) · `historical-order` (590) · `liquidate-open-order` (171) · `resolve-price-audit` (502) · `sequence-override` (273) · `credit-notes/review` (270) | 2.407 | Solo `sequence-override`, `historical-order` y `credit-notes/review` aplican RBAC granular; los otros 4 validan solo `isStaff`. `liquidate-open-order` ignora errores de `.update()`. |
+| **Endpoints B2B & Pagos** | `b2b/invoices` (488) · `b2b/invoices/[id]` (277) · `payments/status` (156) · `payments/wompi/integrity` (80) · `payments/wompi/webhook` (198) | 1.199 | B2B bien aislado anti-IDOR (trunca a 1.000 pedidos y omite `due_date`). `payments/status` público por UUID; `wompi/webhook` no valida `amount_in_cents` ni `currency` ni sincroniza `billing_invoices`. |
+| **Motores & Helpers** | `billingOrderUtils.ts` (489) · `creditNoteReviewUtils.ts` (145) · `b2bInvoiceStatus.ts` (589) · `historicalBillingAuth.ts` (50) · `postInvoiceAdjustmentGuard.ts` (110) | 1.383 | Reglas puras de orden canónico documental, estados B2B, whitelist histórica y guarda post-facturación. |
+| **BD Real (`csqurhdykbalvlnpowcz`)** | `billing_invoices`, `billing_returns`, `client_credit_dossiers`, `billing_cuts`, `route_stops` | — | `billing_invoices = 1.957` filas (muestra inicial 1.000: `968` `pending|pending`, `32` `pending|paid`); `billing_returns = 481`; `client_credit_dossiers = 0`; tablas `billing_payments` y `cash_reconciliation` **inexistentes**. |
+
+### 3. 🚨 Tablero de Control de Estrellas Rojas (`RED-CAR-01` a `RED-CAR-12`)
+
+| Tag ID | Severidad | Tipo | Archivo & Línea | Evidencia Física & Impacto Gemba |
+| :--- | :---: | :---: | :--- | :--- |
+| **`RED-CAR-01`** | 🔴 **P0** | Tipo E | `supabase/migrations/20260611_client_credit_dossiers.sql:107-120` | `SELECT TO anon USING (true)` y `FOR ALL TO authenticated USING (true) WITH CHECK (true)`: expone PII financiera/pagarés públicamente y permite a cualquier cliente auto-aprobarse cupo/plazo de crédito. |
+| **`RED-CAR-02`** | 🔴 **P0** | Tipo E | `supabase/migrations/20261215111500_escenario_629_contiguous_billing_engine.sql:24-189` | RPCs `SECURITY DEFINER` (`emit_billing_invoices_batch`, `rewind_billing_sequence_on_cut_delete`) con `GRANT EXECUTE TO authenticated` y **cero** validación de rol/staff dentro de la función: cualquier usuario autenticado puede emitir facturas o rebobinar consecutivos DIAN. |
+| **`RED-CAR-03`** | 🔴 **P0** | Tipo E | `supabase/migrations/20260708_secure_remaining_tables.sql:335-351` | Policy `Allow clients to manage own returns` otorga `FOR ALL TO authenticated` sobre `billing_returns` sin restringir `status`/`calculated_amount`: un cliente puede auto-aprobar sus devoluciones/NC vía PostgREST. |
+| **`RED-CAR-04`** | 🔴 **P0** | Tipo E | `src/app/api/payments/wompi/webhook/route.ts:95-106` | Al recibir `APPROVED` marca `orders.payment_status = 'Pagado'` sin verificar `transaction.amount_in_cents === Math.round(order.total * 100)` ni `currency === 'COP'`. |
+| **`RED-CAR-05`** | 🟠 **P1** | Tipo E | `assign-off-agreement-prices/route.ts:29,224,244`, `liquidate-open-order/route.ts:19`, `resolve-price-audit/route.ts:42`, `20261001_fix_billing_lider_facturacion_rls.sql:70-164`, `20261229160000_...:942-984` | Endpoints críticos de precios/liquidación y RLS de `billing_invoices`/`billing_cuts`/`billing_returns` + `app_settings (billing_*)` permiten escritura a cualquier `is_staff` (sin RBAC granular); `assign-off-agreement-prices` acepta `body.assignedBy` (spoofing de auditoría). |
+| **`RED-CAR-06`** | 🟠 **P1** | Tipo D | `billing/page.tsx:3611-3634`, `api/ops/devoluciones/reconcile/route.ts:78-107`, `api/payments/wompi/webhook/route.ts:169-177`, `api/payments/status/route.ts:127-134` | **Desconexión triple de recaudos y ausencia de `billing_payments`:** pago en Cartera es toggle binario cliente-directo sin API, sin abonos parciales, sin `audit_logs` y sin actualizar `orders`; recaudo en ruta (`route_stops`) no impacta `orders` ni `billing_invoices`; Wompi marca `orders` sin sincronizar `billing_invoices`. |
+| **`RED-CAR-07`** | 🟠 **P1** | Tipo C | `billing/page.tsx:1750-1772,5465-5518` | El cálculo de Aging/Cartera (`alDia`, `vencido1_15`, `vencido16_30`, `vencido30Mas`, `totalPendiente`) excluye `is_credit_note = true` y suma `inv.total_final` bruto sin descontar Notas Crédito ni abonos parciales. |
+| **`RED-CAR-08`** | 🟠 **P1** | Tipo D | `CadenaRadianReconciliationSubmodule.tsx:622-668`, `liquidate-open-order/route.ts:116,146`, `billing/page.tsx:3240-3416,4065-4199` | Escrituras directas cliente→Supabase sin transacción y con `{ error }` ignorado (colisiones de índice único en RADIAN reportan éxito silencioso; `liquidate-open-order` ignora errores de `.update()`; cortes/anulaciones con rollback manual en navegador). |
+| **`RED-CAR-09`** | 🟠 **P1** | Tipo B | `billing/page.tsx:1592-1607` (`L1605`) | `handleSaveDossier` inserta `profile_type: 'employee'` al crear un cliente `role: 'b2b_client'` desde el modal de Ficha de Crédito. |
+| **`RED-CAR-10`** | 🟡 **P2** | Tipo E | `src/app/api/payments/status/route.ts:13-62`, `src/app/api/payments/wompi/integrity/route.ts:30-35` | `GET /api/payments/status` sin autenticación expone estado, monto exacto, secuencia y fecha de entrega de cualquier orden conociendo su UUID. |
+| **`RED-CAR-11`** | 🟡 **P2** | Tipo F | `billing/page.tsx` (`12.145 L`, `L1700-1820,2179-2221`) | Monolito de 12k líneas; `fetchData()` dispara `fetchAllRows` completo de 5 tablas ante cada evento WebSocket, cambio de pestaña o heartbeat cada 60s; paginación de Cartera solo en memoria. |
+| **`RED-CAR-12`** | 🟡 **P2** | Tipo A/B | `billing/page.tsx:905-909,2055,3804,5533-5549` | `formatCreatedAtCompact` y `getBogotaDate` operan sobre TZ local del navegador (incumple Soberanía `America/Bogota`); `L2055` muestra texto `"SKU"` en toast y `L3804` mantiene fallback `item.products?.sku`. |
+
+### 4. 🎯 Plan Táctico de Cierre & Certificación Pericial D13
+
+- **Ola 1 — Blindaje de Seguridad P0 (Inmediata — `RED-CAR-01..04`):**
+  1. Migración Expand-Only para `client_credit_dossiers` (revocar `anon`, restringir `authenticated` a `admin`/`sys_admin`/`LIDER DE CARTERA` + `SELECT` propio por `profile_id`), `billing_returns` (clientes solo `SELECT`/`INSERT` con `status = 'pending'`, nunca `UPDATE` de aprobación/monto), y guardas `is_staff`/`has_hierarchical_permission` + `SET search_path = ''` dentro de `emit_billing_invoices_batch` y `rewind_billing_sequence_on_cut_delete`.
+  2. Validar `transaction.amount_in_cents === Math.round(order.total * 100)` y `currency === 'COP'` en `api/payments/wompi/webhook/route.ts`.
+- **Ola 2 — Libro Mayor de Cartera & Conciliación Unificada (`RED-CAR-05..09`):**
+  1. Crear tabla `billing_payments` (abonos parciales, método, soporte, origen `manual`/`wompi`/`route_stop`, `audit_logs`) y API `POST /api/commercial/billing/payments` con RBAC granular (`admin.commercial.billing.portfolio`) que sincronice atómicamente `billing_invoices` y `orders.payment_status`.
+  2. Conectar recaudo de `route_stops` (`/api/ops/devoluciones/reconcile`) y `wompi/webhook` al mismo libro mayor de recaudos.
+  3. Corregir Aging de Cartera descontando Notas Crédito (`is_credit_note = true`) y abonos acumulados; corregir `profile_type` en `handleSaveDossier`; verificar `{ error }` en `CadenaRadianReconciliationSubmodule.tsx` y `liquidate-open-order/route.ts`; endurecer RBAC granular en endpoints de precios/facturación.
+- **Ola 3 — Desmantelamiento & Rendimiento (`RED-CAR-10..12`):**
+  1. Separar `billing/page.tsx` (`12.145 L`) en sub-vistas `next/dynamic` por pestaña con paginación server-side para Cartera (`billing_invoices`), eliminar recarga total de 5 tablas en Realtime, y sanear `America/Bogota` + Anti-SKU.
+  2. Exponer `due_date` y estado de vencimiento en `/api/b2b/invoices` y `B2BInvoicesTab.tsx`.
+- **Certificación D13 (`2026-12-30`):**
+  - **Total Estrellas Rojas activas en disco:** **12** (**4** 🔴 P0 · **5** 🟠 P1 · **3** 🟡 P2).
+  - **Índice de Alineación SPEC-Código D13:** **~62%** (facturación 2 cortes, RADIAN, NC y portal B2B operativos, pero Cartera carece de libro mayor de abonos parciales, desconectada de Wompi/ruta y con 4 brechas críticas P0 de RLS/RPC/Webhook).

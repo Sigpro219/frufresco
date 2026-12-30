@@ -1,6 +1,7 @@
 ﻿import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
-import { verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
+import { insertAuditLogSafe, verifyStaffRequest } from '@/lib/auth/verifyStaffBearer';
+import { hasBillingApiPermission } from '@/lib/billing/billingPaymentsService';
 import { GENERAL_INSTITUCIONAL_ID } from '@/lib/pricingUtils';
 import { isOrderUnpricedOffAgreement, type BillingParentProfileInfo } from '@/lib/commercial/billingOrderUtils';
 import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
@@ -31,6 +32,14 @@ export async function GET(req: NextRequest) {
         const auth = await verifyStaffRequest(req, supabaseAdmin);
         if (!auth.ok) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
+        }
+        const canRead = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
+            'admin.commercial.billing.invoicing',
+            'admin.commercial.agreements',
+            'admin.commercial.cost-matrix',
+        ]);
+        if (!canRead) {
+            return NextResponse.json({ error: 'Acceso denegado: requiere permiso comercial o facturación.' }, { status: 403 });
         }
 
         const { searchParams } = new URL(req.url);
@@ -236,6 +245,14 @@ export async function POST(req: NextRequest) {
         if (!auth.ok) {
             return NextResponse.json({ error: auth.error }, { status: auth.status });
         }
+        const canWrite = await hasBillingApiPermission(supabaseAdmin, auth.userId, auth.role, [
+            'admin.commercial.billing.invoicing',
+            'admin.commercial.agreements',
+            'admin.commercial.cost-matrix',
+        ]);
+        if (!canWrite) {
+            return NextResponse.json({ error: 'Acceso denegado: requiere permiso comercial o facturación.' }, { status: 403 });
+        }
 
         const body = await req.json();
         let assignments: Array<{
@@ -253,7 +270,7 @@ export async function POST(req: NextRequest) {
             }));
         }
         const deliveryDate: string | undefined = body.deliveryDate;
-        const assignedBy: string = body.assignedBy || 'Jefe Comercial';
+        const assignedBy: string = auth.actorName || 'Jefe Comercial';
 
         if (!Array.isArray(assignments) || assignments.length === 0) {
             return NextResponse.json(
@@ -528,6 +545,18 @@ export async function POST(req: NextRequest) {
                 }
             }
         }
+
+        await insertAuditLogSafe(supabaseAdmin, {
+            action: 'ASSIGN_OFF_AGREEMENT_PRICES',
+            module: 'billing_invoicing',
+            collaboratorName: assignedBy,
+            collaboratorId: auth.collaboratorId,
+            details: {
+                updatedOrdersCount,
+                updatedItemsCount,
+                deliveryDate: deliveryDate || null,
+            },
+        });
 
         return NextResponse.json({
             success: true,
