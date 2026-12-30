@@ -6799,6 +6799,19 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
     setConfirmingOrder(true);
 
     try {
+      // Escenario 711: Guardia pre-escritura de sesión para evitar inserciones como anon (42501) y quema de sequence_id
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+      const needsRefresh =
+        !sessionData?.session?.access_token ||
+        Boolean(sessionErr) ||
+        (typeof sessionData.session.expires_at === 'number' && sessionData.session.expires_at * 1000 <= Date.now() + 30_000);
+      if (needsRefresh) {
+        const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+        if (refreshErr || !refreshed?.session?.access_token) {
+          throw new Error('Tu sesión expiró o se cerró en otra ventana. Recarga la página e inicia sesión nuevamente para confirmar el pedido.');
+        }
+      }
+
       const metadata = getDraftMetadata(selectedDraft);
       let finalProfileId = selectedDraft.profile_id;
       let finalAdminNotes = `[PEDIDO CORREO] Asunto: ${selectedDraft.email_subject || ''}\n---\n${selectedDraft.email_body || ''}\n---\n`;
@@ -7065,6 +7078,9 @@ export default function EmailDraftsModule({ onDraftsChange, topOffset }: EmailDr
       }
 
       if (orderError) {
+        if (orderError.code === '42501' || orderError.message?.toLowerCase().includes('row-level security')) {
+          throw new Error('No se pudo registrar el pedido por sesión expirada o falta de permisos (42501). Recarga la página e inicia sesión nuevamente.');
+        }
         throw new Error('Error al registrar pedido: ' + orderError.message);
       }
 

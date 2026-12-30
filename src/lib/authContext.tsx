@@ -241,7 +241,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         console.warn('El perfil de usuario está INACTIVO. Cerrando sesión...');
                         resetSessionState();
                         setUser(null);
-                        await supabase.auth.signOut();
+                        await supabase.auth.signOut({ scope: 'global' });
                         if (typeof window !== 'undefined') {
                             localStorage.clear();
                             window.location.href = '/login?error=deactivated';
@@ -316,7 +316,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                         console.error('Sesión inválida detectada:', sessionError.message);
                         // Solo resetear si es un error fatal de token (no un fallo de red)
                         if (sessionError.message?.includes('invalid_grant') || sessionError.message?.includes('refresh_token_not_found')) {
-                            await supabase.auth.signOut();
+                            await supabase.auth.signOut({ scope: 'local' });
                             localStorage.clear();
                             window.location.href = '/login?error=reset';
                             return;
@@ -535,7 +535,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const currentId = user?.id;
         const currentName = profile?.contact_name || profile?.company_name;
         await logAuthEvent('LOGOUT', currentEmail, currentId, currentName);
-        await supabase.auth.signOut();
+        await supabase.auth.signOut({ scope: 'local' });
         lastUserIdRef.current = null;
         resetSessionState();
         setUser(null);
@@ -566,7 +566,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                     if (nextRow.is_active === false) {
                         resetSessionState();
                         setUser(null);
-                        await supabase.auth.signOut();
+                        await supabase.auth.signOut({ scope: 'global' });
                         if (typeof window !== 'undefined') {
                             localStorage.clear();
                             window.location.href = '/login?error=deactivated';
