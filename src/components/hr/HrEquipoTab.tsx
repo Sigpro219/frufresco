@@ -8,6 +8,7 @@ import {
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatContractTypeLabel, formatEmploymentStatusLabel } from '@/lib/hr/hrUiLabels';
 import HrCollaboratorDrawer, { type HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -93,6 +94,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
 
     const counts = useMemo(() => ({
         all: collaborators.length,
+        activeCount: collaborators.filter((c) => c.employment_status !== 'retirado').length,
         ready: collaborators.filter((c) => c.payrollReady).length,
         incomplete: collaborators.filter((c) => !c.payrollReady).length,
         expiring: collaborators.filter((c) => (c.docsSummary?.expiredCount || 0) + (c.docsSummary?.expiringSoonCount || 0) > 0).length,
@@ -195,7 +197,38 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
     };
 
     return (
-        <div style={{ maxWidth: '1600px', margin: '0 auto', overflow: 'visible' }}>
+        <div style={{ maxWidth: '1600px', margin: '0 auto', overflow: 'visible', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+            {/* Executive KPI Strip */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.85rem' }}>
+                {[
+                    { id: 'all' as const, title: 'COLABORADORES ACTIVOS', value: counts.activeCount, color: '#0F172A', hint: 'Plantilla vigente' },
+                    { id: 'ready' as const, title: 'LISTOS PARA NÓMINA', value: counts.ready, color: '#065F46', hint: 'Expediente completo' },
+                    { id: 'expiring' as const, title: 'DOCUMENTOS POR VENCER', value: counts.expiring, color: counts.expiring > 0 ? '#B45309' : '#065F46', hint: 'Vencidos o próximos' },
+                    { id: 'no_access' as const, title: 'SIN USUARIO DEL SISTEMA', value: counts.no_access, color: '#334155', hint: 'Pendientes de vincular' },
+                ].map((kpi) => (
+                    <button
+                        key={kpi.id}
+                        type="button"
+                        onClick={() => setPillFilter(kpi.id)}
+                        style={{
+                            textAlign: 'left',
+                            backgroundColor: '#FFFFFF',
+                            border: pillFilter === kpi.id ? `2px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
+                            borderRadius: '12px',
+                            padding: '1rem 1.15rem',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '4px',
+                        }}
+                    >
+                        <span style={{ fontSize: '0.7rem', fontWeight: 800, color: '#475569', letterSpacing: '0.03em' }}>{kpi.title}</span>
+                        <span style={{ fontSize: '1.55rem', fontWeight: 900, color: kpi.color, fontVariantNumeric: 'tabular-nums', lineHeight: 1.1 }}>{kpi.value}</span>
+                        <span style={{ fontSize: '0.72rem', color: '#64748B' }}>{kpi.hint}</span>
+                    </button>
+                ))}
+            </div>
+
             {/* Sticky Level 2 Toolbar */}
             <div
                 ref={toolbarRef}
@@ -204,8 +237,9 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     top: `${navTopPx}px`,
                     zIndex: 20,
                     backgroundColor: '#FFFFFF',
-                    borderBottom: '1px solid #E2E8F0',
-                    padding: '0.75rem 1rem',
+                    border: '1px solid #E2E8F0',
+                    borderRadius: '12px',
+                    padding: '0.85rem 1rem',
                     display: 'flex',
                     flexWrap: 'wrap',
                     alignItems: 'center',
@@ -213,18 +247,18 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     gap: '0.65rem',
                 }}
             >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flex: '1 1 320px' }}>
-                    <div style={{ position: 'relative', flex: 1, maxWidth: '380px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', flex: '1 1 280px' }}>
+                    <div style={{ position: 'relative', flex: 1, maxWidth: '360px' }}>
                         <Search size={15} color="#64748B" style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)' }} />
                         <input
                             type="text"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Buscar nombre, cédula, cargo o @incompleto @vence @cumple..."
-                            style={{ width: '100%', padding: '7px 10px 7px 32px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', color: '#0F172A', boxSizing: 'border-box' }}
+                            placeholder="Buscar por nombre, cédula o cargo..."
+                            style={{ width: '100%', minHeight: '40px', padding: '7px 10px 7px 32px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', color: '#0F172A', boxSizing: 'border-box' }}
                         />
                     </div>
-                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569' }}>
+                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#475569', fontVariantNumeric: 'tabular-nums' }}>
                         ({filteredRows.length}/{collaborators.length})
                     </span>
                 </div>
@@ -244,20 +278,21 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                             type="button"
                             onClick={() => setPillFilter(p.id)}
                             style={{
-                                padding: '5px 10px',
+                                minHeight: '40px',
+                                padding: '6px 11px',
                                 borderRadius: '999px',
                                 fontSize: '0.74rem',
                                 fontWeight: 700,
                                 cursor: 'pointer',
                                 border: pillFilter === p.id ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
                                 backgroundColor: pillFilter === p.id ? '#ECFDF5' : '#F8FAFC',
-                                color: pillFilter === p.id ? '#065F46' : '#475569',
+                                color: pillFilter === p.id ? '#065F46' : '#334155',
                             }}
                         >
                             {p.label}
                         </button>
                     ))}
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', fontWeight: 700, color: '#475569', marginLeft: '6px', cursor: 'pointer' }}>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginLeft: '6px', cursor: 'pointer' }}>
                         <input type="checkbox" checked={includeRetired} onChange={(e) => setIncludeRetired(e.target.checked)} />
                         Ver retirados
                     </label>
@@ -265,7 +300,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                         <button
                             type="button"
                             onClick={() => setShowCreate(true)}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '44px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
                         >
                             <Plus size={15} /> Nuevo Colaborador
                         </button>
@@ -318,7 +353,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                                     <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{c.cost_center || 'OPERACIONES'}</div>
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', fontSize: '0.8rem', color: '#334155' }}>
-                                    {c.contract_type === 'aprendizaje' ? `SENA (${c.apprenticeship_stage || 'lectiva'})` : 'Indefinido'}
+                                    {formatContractTypeLabel(c.contract_type, c.apprenticeship_stage)}
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', textAlign: 'right', fontWeight: 700, fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', color: '#0F172A' }}>
                                     ${Math.round(Number(c.base_salary) || 0).toLocaleString('es-CO')}
@@ -336,14 +371,14 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                                         )}
                                     </div>
                                 </td>
-                                <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', fontSize: '0.78rem', fontWeight: 700, color: c.employment_status === 'retirado' ? '#DC2626' : c.employment_status === 'retiro_en_proceso' ? '#D97706' : '#059669' }}>
-                                    {c.employment_status || 'active'}
+                                <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', fontSize: '0.78rem', fontWeight: 700, color: c.employment_status === 'retirado' ? '#DC2626' : c.employment_status === 'retiro_en_proceso' ? '#B45309' : '#065F46' }}>
+                                    {formatEmploymentStatusLabel(c.employment_status)}
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', textAlign: 'right' }}>
                                     <button
                                         type="button"
                                         onClick={() => setSelectedCollabId(c.id)}
-                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
+                                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', minHeight: '44px', padding: '5px 10px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', fontSize: '0.76rem', fontWeight: 700, cursor: 'pointer' }}
                                     >
                                         <Eye size={13} /> Abrir 360°
                                     </button>

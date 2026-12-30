@@ -1,4 +1,4 @@
-const CACHE_NAME = 'frufresco-biometria-v2';
+const CACHE_NAME = 'frufresco-biometria-v3';
 const PRECACHE_URLS = ['/display/biometria', '/manifest-biometria.json'];
 
 self.addEventListener('install', (event) => {
@@ -27,8 +27,8 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(req.url);
     if (url.origin !== self.location.origin) return;
 
-    // Cache-First sobre pesos locales @vladmandic/human y shell del kiosco
-    if (url.pathname.startsWith('/models/human/') || url.pathname.startsWith('/display/biometria')) {
+    // Cache-First sobre pesos locales @vladmandic/human; Network-First sobre shell /display/biometria
+    if (url.pathname.startsWith('/models/human/')) {
         event.respondWith(
             caches.match(req).then((cached) => {
                 if (cached) return cached;
@@ -40,6 +40,18 @@ self.addEventListener('fetch', (event) => {
                     return res;
                 });
             })
+        );
+    } else if (url.pathname.startsWith('/display/biometria')) {
+        event.respondWith(
+            fetch(req)
+                .then((res) => {
+                    if (res && res.status === 200) {
+                        const clone = res.clone();
+                        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+                    }
+                    return res;
+                })
+                .catch(() => caches.match(req))
         );
     }
 });

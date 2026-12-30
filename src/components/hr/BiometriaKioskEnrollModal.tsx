@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import { Camera, CheckCircle2, Lock, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { Camera, CheckCircle2, Eye, EyeOff, Lock, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { evaluateLivenessScores, extractValidEmbedding } from '@/lib/hr/biometricsHelpers';
 
 interface BiometriaKioskEnrollModalProps {
@@ -58,6 +58,7 @@ export default function BiometriaKioskEnrollModal({
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [showPassword, setShowPassword] = useState(false);
     const [accessToken, setAccessToken] = useState<string | null>(null);
     const [candidates, setCandidates] = useState<CandidateItem[]>([]);
     const [search, setSearch] = useState('');
@@ -210,17 +211,17 @@ export default function BiometriaKioskEnrollModal({
     const canCapture = Boolean(accessToken && selectedCandidate?.has_consent_1581 && cameraReady && modelReady && !busy);
 
     return (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 60, backgroundColor: 'rgba(2, 44, 34, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0.75rem' }}>
+        <div role="dialog" aria-modal="true" aria-labelledby="enroll-modal-title" style={{ position: 'fixed', inset: 0, zIndex: 60, backgroundColor: 'rgba(2, 44, 34, 0.88)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '0.75rem' }}>
             <div style={{ width: '100%', maxWidth: '430px', maxHeight: '90dvh', overflowY: 'auto', backgroundColor: '#FFFFFF', color: '#0F172A', borderRadius: '14px', border: '2px solid #10B981', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <div style={{ fontWeight: 900, fontSize: '0.92rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <Lock size={16} color="#0D7A57" /> Enrolamiento In-Situ (RH)
+                    <div id="enroll-modal-title" style={{ fontWeight: 900, fontSize: '0.94rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <Lock size={16} color="#0D7A57" /> Registro Facial en Estación (RH)
                     </div>
                     <button
                         type="button"
                         onClick={handleClose}
                         aria-label="Cerrar modal de enrolamiento"
-                        style={{ border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', borderRadius: '8px', padding: '4px 8px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.75rem', fontWeight: 700, color: '#334155' }}
+                        style={{ minHeight: '44px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', borderRadius: '8px', padding: '6px 12px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.78rem', fontWeight: 700, color: '#0F172A' }}
                     >
                         <X size={14} /> Cerrar
                     </button>
@@ -233,14 +234,25 @@ export default function BiometriaKioskEnrollModal({
                 )}
 
                 {!accessToken ? (
-                    <form onSubmit={handleHrLogin} style={{ display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                        <div style={{ fontSize: '0.76rem', color: '#475569' }}>
+                    <form onSubmit={handleHrLogin} style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                        <div style={{ fontSize: '0.78rem', color: '#334155', lineHeight: 1.4 }}>
                             Ingresa con tu cuenta de Jefe o Auxiliar de Talento Humano. La sesión se cierra automáticamente al salir.
                         </div>
-                        <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Correo RH..." style={{ padding: '10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem' }} />
-                        <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Contraseña..." style={{ padding: '10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem' }} />
-                        <button type="submit" disabled={busy} style={{ padding: '10px', borderRadius: '8px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF', fontWeight: 800, fontSize: '0.85rem', cursor: 'pointer' }}>
-                            {busy ? 'Validando...' : 'Autenticar RH (Efímero)'}
+                        <div>
+                            <label htmlFor="enroll-rh-email" style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>Correo de Talento Humano</label>
+                            <input id="enroll-rh-email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="nombre@frufresco.com" style={{ width: '100%', minHeight: '44px', padding: '10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem', boxSizing: 'border-box' }} />
+                        </div>
+                        <div>
+                            <label htmlFor="enroll-rh-password" style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, color: '#0F172A', marginBottom: '4px' }}>Contraseña</label>
+                            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+                                <input id="enroll-rh-password" type={showPassword ? 'text' : 'password'} required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Ingresa tu contraseña" style={{ width: '100%', minHeight: '44px', padding: '10px 44px 10px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem', boxSizing: 'border-box' }} />
+                                <button type="button" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'} style={{ position: 'absolute', right: '2px', minWidth: '44px', minHeight: '44px', border: 'none', background: 'transparent', color: '#334155', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                                </button>
+                            </div>
+                        </div>
+                        <button type="submit" disabled={busy} style={{ minHeight: '44px', padding: '10px', borderRadius: '8px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF', fontWeight: 800, fontSize: '0.85rem', cursor: 'pointer' }}>
+                            {busy ? 'Validando...' : 'Ingresar como Talento Humano'}
                         </button>
                     </form>
                 ) : (
@@ -291,7 +303,7 @@ export default function BiometriaKioskEnrollModal({
                             type="button"
                             disabled={!canCapture}
                             onClick={() => void handleCaptureEnroll()}
-                            style={{ padding: '11px', borderRadius: '10px', border: 'none', backgroundColor: canCapture ? '#0D7A57' : '#94A3B8', color: '#FFFFFF', fontWeight: 800, fontSize: '0.86rem', cursor: canCapture ? 'pointer' : 'not-allowed', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
+                            style={{ minHeight: '44px', padding: '11px', borderRadius: '10px', border: 'none', backgroundColor: canCapture ? '#0D7A57' : '#94A3B8', color: '#FFFFFF', fontWeight: 800, fontSize: '0.86rem', cursor: canCapture ? 'pointer' : 'not-allowed', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}
                         >
                             {busy ? <CheckCircle2 size={16} /> : <Camera size={16} />}
                             {busy ? 'Procesando...' : 'Capturar y Enrolar Aquí'}

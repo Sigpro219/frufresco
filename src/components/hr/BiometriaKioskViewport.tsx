@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Eye, Sun } from 'lucide-react';
+import { CameraOff, Eye, Sun } from 'lucide-react';
 
 interface BiometriaKioskViewportProps {
     videoRef: React.RefObject<HTMLVideoElement | null>;
@@ -18,8 +18,9 @@ export default function BiometriaKioskViewport({
         <div
             style={{
                 position: 'relative',
-                flex: 1,
-                margin: '0.6rem 0',
+                flex: '0 0 auto',
+                height: 'clamp(220px, 34dvh, 300px)',
+                margin: '0.5rem 0',
                 borderRadius: '16px',
                 overflow: 'hidden',
                 backgroundColor: '#022C22',
@@ -36,16 +37,16 @@ export default function BiometriaKioskViewport({
                     left: '8px',
                     right: '8px',
                     zIndex: 10,
-                    backgroundColor: 'rgba(2, 44, 34, 0.92)',
+                    backgroundColor: '#022C22',
                     border: '1px solid #34D399',
                     borderRadius: '10px',
-                    padding: '6px 10px',
+                    padding: '7px 12px',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     gap: '6px',
-                    color: '#ECFDF5',
-                    fontSize: '0.72rem',
+                    color: '#FFFFFF',
+                    fontSize: '0.75rem',
                     fontWeight: 800,
                     textAlign: 'center',
                 }}
@@ -58,20 +59,22 @@ export default function BiometriaKioskViewport({
                 ref={videoRef}
                 playsInline
                 muted
-                style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }}
+                style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)', display: cameraReady ? 'block' : 'none' }}
             />
             <canvas ref={canvasRef} style={{ display: 'none' }} />
 
-            <div
-                style={{
-                    position: 'absolute',
-                    width: '64%',
-                    aspectRatio: '3 / 4',
-                    borderRadius: '50%',
-                    border: '3px dashed rgba(167, 243, 208, 0.88)',
-                    pointerEvents: 'none',
-                }}
-            />
+            {cameraReady && (
+                <div
+                    style={{
+                        position: 'absolute',
+                        width: '64%',
+                        aspectRatio: '3 / 4',
+                        borderRadius: '50%',
+                        border: '3px dashed rgba(167, 243, 208, 0.92)',
+                        pointerEvents: 'none',
+                    }}
+                />
+            )}
 
             <div
                 style={{
@@ -80,21 +83,21 @@ export default function BiometriaKioskViewport({
                     left: '50%',
                     transform: 'translateX(-50%)',
                     zIndex: 10,
-                    backgroundColor: 'rgba(2, 44, 34, 0.9)',
-                    border: '1px solid #10B981',
+                    backgroundColor: 'rgba(2, 44, 34, 0.92)',
+                    border: '1px solid #34D399',
                     borderRadius: '999px',
-                    padding: '4px 12px',
+                    padding: '5px 14px',
                     display: 'inline-flex',
                     alignItems: 'center',
-                    gap: '5px',
-                    color: '#D1FAE5',
-                    fontSize: '0.7rem',
+                    gap: '6px',
+                    color: '#FFFFFF',
+                    fontSize: '0.72rem',
                     fontWeight: 800,
                     whiteSpace: 'nowrap',
                     pointerEvents: 'none',
                 }}
             >
-                <Eye size={12} color="#6EE7B7" />
+                <Eye size={13} color="#6EE7B7" />
                 <span>Centra tu rostro en el óvalo</span>
             </div>
 
@@ -102,13 +105,27 @@ export default function BiometriaKioskViewport({
                 <div
                     style={{
                         position: 'absolute',
+                        zIndex: 8,
+                        inset: '46px 16px 46px 16px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '10px',
                         textAlign: 'center',
-                        padding: '1rem',
-                        fontSize: '0.85rem',
-                        color: '#A7F3D0',
+                        padding: '1.25rem',
+                        borderRadius: '12px',
+                        backgroundColor: 'rgba(2, 44, 34, 0.96)',
+                        color: '#FFFFFF',
                     }}
                 >
-                    Cámara frontal no disponible — usa el botón QR / Cédula abajo.
+                    <CameraOff size={32} color="#FDE68A" />
+                    <div style={{ fontSize: '0.88rem', fontWeight: 800, maxWidth: '280px', lineHeight: 1.4 }}>
+                        Cámara frontal no detectada o sin permiso.
+                    </div>
+                    <div style={{ fontSize: '0.78rem', color: '#E2E8F0', maxWidth: '280px', lineHeight: 1.4 }}>
+                        Habilita la cámara o usa el botón QR / Cédula abajo.
+                    </div>
                 </div>
             )}
         </div>

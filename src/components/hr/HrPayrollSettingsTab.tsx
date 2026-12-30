@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Sliders, Save, KeyRound, Building2, FileSpreadsheet, Copy } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { formatEntrySideLabel, formatPucThirdPartyLabel } from '@/lib/hr/hrUiLabels';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -33,15 +34,15 @@ const LETTERHEAD_KEYS = [
     { key: 'hr_payroll_company_nit', label: 'NIT Empresa' },
     { key: 'hr_payroll_company_phone', label: 'Teléfono' },
     { key: 'hr_payroll_company_address', label: 'Dirección' },
-    { key: 'hr_payroll_wo_doc_type', label: 'WO Tipo Doc' },
-    { key: 'hr_payroll_wo_prefix', label: 'WO Prefijo' },
-    { key: 'hr_payroll_wo_next_consecutive', label: 'WO Consecutivo' },
+    { key: 'hr_payroll_wo_doc_type', label: 'Tipo de documento (World Office)' },
+    { key: 'hr_payroll_wo_prefix', label: 'Prefijo de comprobante (World Office)' },
+    { key: 'hr_payroll_wo_next_consecutive', label: 'Próximo consecutivo (World Office)' },
 ];
 
 const PAYER_KEYS = [
-    { key: 'hr_payroll_payer_bank', label: 'Banco Dispersor (bancolombia|davivienda|bogota)' },
-    { key: 'hr_payroll_payer_account', label: 'Cuenta Débito' },
-    { key: 'hr_payroll_payer_account_type', label: 'Tipo Cuenta (ahorros|corriente)' },
+    { key: 'hr_payroll_payer_bank', label: 'Banco dispersor' },
+    { key: 'hr_payroll_payer_account', label: 'Cuenta débito' },
+    { key: 'hr_payroll_payer_account_type', label: 'Tipo de cuenta' },
     { key: 'hr_payroll_payer_bancolombia_agreement', label: 'Convenio Bancolombia PAB' },
     { key: 'hr_payroll_payer_davivienda_agreement', label: 'Convenio Davivienda' },
     { key: 'hr_payroll_payer_bogota_agreement', label: 'Convenio Banco de Bogotá' },
@@ -118,7 +119,7 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
             if (res.ok && data.plainToken) {
                 setNewKioskToken(data.plainToken);
                 setHasKioskToken(true);
-                onNotify('Token de kiosco rotado. Cópialo ahora (se muestra una única vez).', 'success');
+                onNotify('Código de estación renovado. Cópialo ahora (se muestra una única vez).', 'success');
             }
         } finally {
             setSaving(false);
@@ -129,23 +130,23 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
 
     return (
         <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '14px', padding: '1.15rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <button type="button" onClick={() => setSection('params')} style={{ padding: '6px 12px', borderRadius: '8px', border: section === 'params' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: section === 'params' ? '#ECFDF5' : '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+            <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap', backgroundColor: '#F1F5F9', padding: '4px', borderRadius: '10px', alignSelf: 'flex-start' }}>
+                <button type="button" onClick={() => setSection('params')} style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: section === 'params' ? '#FFFFFF' : 'transparent', color: section === 'params' ? '#065F46' : '#475569', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', boxShadow: section === 'params' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
                     <Sliders size={14} /> Parámetros Legales
                 </button>
-                <button type="button" onClick={() => setSection('letterhead')} style={{ padding: '6px 12px', borderRadius: '8px', border: section === 'letterhead' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: section === 'letterhead' ? '#ECFDF5' : '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                    <Building2 size={14} /> Membrete & WO
+                <button type="button" onClick={() => setSection('letterhead')} style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: section === 'letterhead' ? '#FFFFFF' : 'transparent', color: section === 'letterhead' ? '#065F46' : '#475569', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', boxShadow: section === 'letterhead' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
+                    <Building2 size={14} /> Membrete y World Office
                 </button>
                 {showSensitive && (
                     <>
-                        <button type="button" onClick={() => setSection('payer')} style={{ padding: '6px 12px', borderRadius: '8px', border: section === 'payer' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: section === 'payer' ? '#ECFDF5' : '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                        <button type="button" onClick={() => setSection('payer')} style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: section === 'payer' ? '#FFFFFF' : 'transparent', color: section === 'payer' ? '#065F46' : '#475569', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', boxShadow: section === 'payer' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
                             <Building2 size={14} /> Cuenta Dispersora
                         </button>
-                        <button type="button" onClick={() => setSection('puc')} style={{ padding: '6px 12px', borderRadius: '8px', border: section === 'puc' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: section === 'puc' ? '#ECFDF5' : '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                            <FileSpreadsheet size={14} /> Matriz PUC ({woMap.length})
+                        <button type="button" onClick={() => setSection('puc')} style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: section === 'puc' ? '#FFFFFF' : 'transparent', color: section === 'puc' ? '#065F46' : '#475569', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', boxShadow: section === 'puc' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
+                            <FileSpreadsheet size={14} /> Cuentas Contables ({woMap.length})
                         </button>
-                        <button type="button" onClick={() => setSection('kiosk')} style={{ padding: '6px 12px', borderRadius: '8px', border: section === 'kiosk' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: section === 'kiosk' ? '#ECFDF5' : '#FFFFFF', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
-                            <KeyRound size={14} /> Token Kiosco
+                        <button type="button" onClick={() => setSection('kiosk')} style={{ padding: '6px 12px', borderRadius: '8px', border: 'none', backgroundColor: section === 'kiosk' ? '#FFFFFF' : 'transparent', color: section === 'kiosk' ? '#065F46' : '#475569', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '5px', boxShadow: section === 'kiosk' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
+                            <KeyRound size={14} /> Estación Biométrica
                         </button>
                     </>
                 )}
@@ -153,18 +154,41 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
 
             {(section === 'params' || section === 'letterhead' || (section === 'payer' && showSensitive)) && (
                 <>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '10px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
                         {(section === 'params' ? PARAM_KEYS : section === 'letterhead' ? LETTERHEAD_KEYS : PAYER_KEYS).map((f) => (
                             <div key={f.key}>
                                 <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>{f.label}</label>
-                                <input
-                                    type="text"
-                                    inputMode={section === 'params' && !f.key.includes('date') ? 'decimal' : 'text'}
-                                    disabled={!canEdit}
-                                    value={values[f.key] ?? ''}
-                                    onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
-                                    style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 700, boxSizing: 'border-box' }}
-                                />
+                                {f.key === 'hr_payroll_payer_bank' ? (
+                                    <select
+                                        disabled={!canEdit}
+                                        value={String(values[f.key] || 'bancolombia').toLowerCase()}
+                                        onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                                        style={{ width: '100%', minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 700, boxSizing: 'border-box', backgroundColor: '#FFFFFF' }}
+                                    >
+                                        <option value="bancolombia">Bancolombia</option>
+                                        <option value="davivienda">Davivienda</option>
+                                        <option value="bogota">Banco de Bogotá</option>
+                                    </select>
+                                ) : f.key === 'hr_payroll_payer_account_type' ? (
+                                    <select
+                                        disabled={!canEdit}
+                                        value={String(values[f.key] || 'ahorros').toLowerCase()}
+                                        onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                                        style={{ width: '100%', minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 700, boxSizing: 'border-box', backgroundColor: '#FFFFFF' }}
+                                    >
+                                        <option value="ahorros">Ahorros</option>
+                                        <option value="corriente">Corriente</option>
+                                    </select>
+                                ) : (
+                                    <input
+                                        type="text"
+                                        inputMode={section === 'params' && !f.key.includes('date') ? 'decimal' : 'text'}
+                                        disabled={!canEdit}
+                                        value={values[f.key] ?? ''}
+                                        onChange={(e) => setValues((prev) => ({ ...prev, [f.key]: e.target.value }))}
+                                        style={{ width: '100%', minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 700, boxSizing: 'border-box' }}
+                                    />
+                                )}
                             </div>
                         ))}
                     </div>
@@ -187,12 +211,12 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
             )}
 
             {section === 'puc' && showSensitive && (
-                <div style={{ maxHeight: '360px', overflowY: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.76rem' }}>
+                <div style={{ maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto', border: '1px solid #E2E8F0', borderRadius: '10px' }}>
+                    <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.76rem' }}>
                         <thead>
                             <tr>
                                 {['Concepto', 'Centro', 'PUC', 'Tipo', 'Tercero'].map((h) => (
-                                    <th key={h} style={{ backgroundColor: '#F1F5F9', padding: '8px', textAlign: 'left', borderBottom: '1px solid #CBD5E1' }}>{h}</th>
+                                    <th key={h} style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, padding: '8px', textAlign: 'left', borderBottom: '2px solid #CBD5E1' }}>{h}</th>
                                 ))}
                             </tr>
                         </thead>
@@ -215,14 +239,14 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
                                                         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                                                         body: JSON.stringify({ section: 'wo_account_map', payload: [{ id: r.id, puc_account: next }] }),
                                                     });
-                                                    onNotify(`Cuenta PUC ${r.concept_code} actualizada.`, 'success');
+                                                    onNotify(`Cuenta contable ${r.concept_code} actualizada.`, 'success');
                                                 }
                                             }}
-                                            style={{ width: '90px', padding: '3px 6px', borderRadius: '6px', border: '1px solid #CBD5E1', fontWeight: 700 }}
+                                            style={{ width: '90px', padding: '3px 6px', borderRadius: '6px', border: '1px solid #CBD5E1', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
                                         />
                                     </td>
-                                    <td style={{ padding: '6px 8px' }}>{r.entry_type}</td>
-                                    <td style={{ padding: '6px 8px' }}>{r.third_party_mode}</td>
+                                    <td style={{ padding: '6px 8px' }}>{formatEntrySideLabel(r.entry_type)}</td>
+                                    <td style={{ padding: '6px 8px' }}>{formatPucThirdPartyLabel(r.third_party_mode)}</td>
                                 </tr>
                             ))}
                         </tbody>
@@ -233,17 +257,17 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
             {section === 'kiosk' && showSensitive && (
                 <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
-                        Estado Token Kiosco Biométrico: {hasKioskToken ? 'Activo (SHA-256 configurado)' : 'Sin generar'}
+                        Estado de la estación biométrica: {hasKioskToken ? 'Vinculada y activa' : 'Pendiente de vincular'}
                     </div>
                     {canEdit && (
                         <button type="button" disabled={saving} onClick={() => void handleRotateToken()} style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                            <KeyRound size={14} /> Rotar / Generar Nuevo Token
+                            <KeyRound size={14} /> Generar Nuevo Código de Estación
                         </button>
                     )}
                     {newKioskToken && (
                         <div style={{ backgroundColor: '#ECFDF5', border: '1px solid #10B981', borderRadius: '8px', padding: '0.75rem', fontSize: '0.78rem', wordBreak: 'break-all', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
                             <code>{newKioskToken}</code>
-                            <button type="button" onClick={() => { navigator.clipboard.writeText(newKioskToken); onNotify('Token copiado.', 'success'); }} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #0D7A57', backgroundColor: '#FFFFFF', cursor: 'pointer', fontWeight: 700 }}>
+                            <button type="button" onClick={() => { navigator.clipboard.writeText(newKioskToken); onNotify('Código copiado.', 'success'); }} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: '1px solid #0D7A57', backgroundColor: '#FFFFFF', cursor: 'pointer', fontWeight: 700 }}>
                                 <Copy size={12} /> Copiar
                             </button>
                         </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, QrCode, Wifi, WifiOff, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck, UserPlus } from 'lucide-react';
+import { Camera, QrCode, Wifi, WifiOff, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck, UserPlus, Settings } from 'lucide-react';
 import {
     evaluateFaceMatch,
     evaluateLivenessScores,
@@ -39,6 +39,7 @@ export default function BiometriaKioskPage() {
     const [cameraReady, setCameraReady] = useState(false);
     const [showFallback, setShowFallback] = useState(false);
     const [showEnrollModal, setShowEnrollModal] = useState(false);
+    const [showTokenConfig, setShowTokenConfig] = useState(false);
     const [fallbackCode, setFallbackCode] = useState('');
     const [busy, setBusy] = useState(false);
     const [banner, setBanner] = useState<{
@@ -151,7 +152,9 @@ export default function BiometriaKioskPage() {
                 if (!cancelled && videoRef.current) {
                     videoRef.current.srcObject = stream;
                     await videoRef.current.play();
-                    setCameraReady(true);
+                    const track = stream.getVideoTracks()[0];
+                    const hasFrames = Boolean(track && track.readyState === 'live' && videoRef.current.videoWidth > 0);
+                    setCameraReady(hasFrames);
                 }
             } catch {
                 setCameraReady(false);
@@ -184,7 +187,7 @@ export default function BiometriaKioskPage() {
         if (!navigator.onLine) {
             await idbAddPunch(queued);
             await refreshQueueCount();
-            showFeedback('amber', 'Guardado Offline', 'Se sincronizará automáticamente al volver la red.');
+            showFeedback('amber', 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.');
             return;
         }
         try {
@@ -205,7 +208,7 @@ export default function BiometriaKioskPage() {
         } catch {
             await idbAddPunch(queued);
             await refreshQueueCount();
-            showFeedback('amber', 'Guardado Offline', 'Sin conexión al servidor; encolado localmente.');
+            showFeedback('amber', 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.');
         }
     };
 
@@ -324,47 +327,56 @@ export default function BiometriaKioskPage() {
                         Rostros activos: {roster.length} • {modelReady ? 'IA Lista' : 'Cargando IA...'}
                     </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
                     <button
                         type="button"
                         onClick={() => setShowEnrollModal(true)}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#065F46', color: '#D1FAE5', border: '1px solid #34D399', borderRadius: '999px', padding: '4px 9px', fontSize: '0.7rem', fontWeight: 800, cursor: 'pointer' }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '44px', backgroundColor: '#065F46', color: '#FFFFFF', border: '1px solid #34D399', borderRadius: '999px', padding: '6px 12px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
                     >
-                        <UserPlus size={12} /> Enrolar RH
+                        <UserPlus size={14} /> Enrolar RH
+                    </button>
+                    <button
+                        type="button"
+                        onClick={() => setShowTokenConfig((v) => !v)}
+                        aria-label="Configurar estación"
+                        title="Configurar código de estación"
+                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: '44px', minHeight: '44px', backgroundColor: '#065F46', color: '#FFFFFF', border: '1px solid #34D399', borderRadius: '999px', cursor: 'pointer' }}
+                    >
+                        <Settings size={15} />
                     </button>
                     {queueCount > 0 && (
                         <button
                             type="button"
                             onClick={() => void flushOfflineQueue(kioskToken)}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', minHeight: '36px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
                         >
                             <RefreshCw size={12} /> Cola: {queueCount}
                         </button>
                     )}
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', padding: '4px 10px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', color: '#FFFFFF', padding: '5px 10px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
                         {online ? <Wifi size={12} /> : <WifiOff size={12} />}
-                        {online ? 'En línea' : 'Offline'}
+                        {online ? 'En línea' : 'Sin internet'}
                     </span>
                 </div>
             </header>
 
-            {!tokenSaved && (
+            {(!tokenSaved || showTokenConfig) && (
                 <div style={{ backgroundColor: '#065F46', border: '1px solid #34D399', borderRadius: '10px', padding: '0.75rem', marginTop: '0.5rem' }}>
-                    <div style={{ fontSize: '0.75rem', fontWeight: 700, marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <KeyRound size={14} /> Token de Kiosco (Admin TH → Config)
+                    <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#FFFFFF', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <KeyRound size={14} /> Código de estación
                     </div>
                     <div style={{ display: 'flex', gap: '6px' }}>
                         <input
                             type="password"
                             value={kioskToken}
                             onChange={(e) => setKioskToken(e.target.value)}
-                            placeholder="Pega X-Biometrics-Kiosk-Token..."
-                            style={{ flex: 1, padding: '6px 10px', borderRadius: '6px', border: 'none', color: '#0F172A', fontSize: '0.8rem' }}
+                            placeholder="Pega el código de la estación..."
+                            style={{ flex: 1, minHeight: '44px', padding: '6px 10px', borderRadius: '6px', border: 'none', color: '#0F172A', fontSize: '0.82rem' }}
                         />
                         <button
                             type="button"
-                            onClick={saveToken}
-                            style={{ backgroundColor: '#10B981', color: '#064E3B', fontWeight: 800, border: 'none', borderRadius: '6px', padding: '6px 12px', cursor: 'pointer', fontSize: '0.78rem' }}
+                            onClick={() => { saveToken(); setShowTokenConfig(false); }}
+                            style={{ minHeight: '44px', backgroundColor: '#10B981', color: '#022C22', fontWeight: 800, border: 'none', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '0.8rem' }}
                         >
                             Activar
                         </button>
@@ -384,20 +396,21 @@ export default function BiometriaKioskPage() {
                 onEnrolled={handleEnrolledRefresh}
             />
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginBottom: '0.65rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', marginBottom: '0.75rem' }}>
                 {PUNCH_LABELS.map((p) => (
                     <button
                         key={p.id}
                         type="button"
                         onClick={() => setPunchType(p.id)}
                         style={{
-                            padding: '8px 4px',
-                            borderRadius: '8px',
+                            minHeight: '48px',
+                            padding: '8px 6px',
+                            borderRadius: '10px',
                             border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #047857',
                             backgroundColor: punchType === p.id ? '#10B981' : '#065F46',
                             color: punchType === p.id ? '#022C22' : '#FFFFFF',
                             fontWeight: 800,
-                            fontSize: '0.75rem',
+                            fontSize: '0.78rem',
                             cursor: 'pointer',
                         }}
                     >

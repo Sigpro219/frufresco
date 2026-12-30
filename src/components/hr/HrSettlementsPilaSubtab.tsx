@@ -10,6 +10,7 @@ import {
     openGoldenPrintWindow,
     type CompanyLetterhead,
 } from '@/lib/hr/hrGoldenPrint';
+import { formatPeriodStatusLabel, formatSettlementTypeLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -240,12 +241,12 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                 </div>
             )}
 
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                <button type="button" onClick={() => setMode('settlements')} style={{ padding: '7px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', border: mode === 'settlements' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: mode === 'settlements' ? '#ECFDF5' : '#FFFFFF', color: mode === 'settlements' ? '#065F46' : '#475569' }}>
+            <div style={{ display: 'inline-flex', gap: '4px', flexWrap: 'wrap', backgroundColor: '#F1F5F9', padding: '4px', borderRadius: '10px', alignSelf: 'flex-start' }}>
+                <button type="button" onClick={() => setMode('settlements')} style={{ padding: '7px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', border: 'none', backgroundColor: mode === 'settlements' ? '#FFFFFF' : 'transparent', color: mode === 'settlements' ? '#065F46' : '#475569', boxShadow: mode === 'settlements' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
                     Liquidaciones & Prestaciones
                 </button>
-                <button type="button" onClick={() => setMode('pila')} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', border: mode === 'pila' ? '1.5px solid #0D7A57' : '1px solid #CBD5E1', backgroundColor: mode === 'pila' ? '#ECFDF5' : '#FFFFFF', color: mode === 'pila' ? '#065F46' : '#475569' }}>
-                    <FileSpreadsheet size={14} /> Planilla PILA (Res. 2388/2016)
+                <button type="button" onClick={() => setMode('pila')} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 14px', borderRadius: '8px', fontSize: '0.8rem', fontWeight: 800, cursor: 'pointer', border: 'none', backgroundColor: mode === 'pila' ? '#FFFFFF' : 'transparent', color: mode === 'pila' ? '#065F46' : '#475569', boxShadow: mode === 'pila' ? '0 1px 2px rgba(15,23,42,0.08)' : 'none' }}>
+                    <FileSpreadsheet size={14} /> Planilla PILA
                 </button>
             </div>
 
@@ -302,11 +303,11 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                 </div>
                             )}
                             <div style={{ display: 'flex', gap: '6px' }}>
-                                <button type="button" disabled={busy} onClick={() => void handleGenerateDraft(false)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}>
+                                <button type="button" disabled={busy} onClick={() => void handleGenerateDraft(false)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '0.76rem', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                     <Plus size={13} /> Calcular
                                 </button>
                                 {stType !== 'final_termination' && (
-                                    <button type="button" disabled={busy} onClick={() => void handleGenerateDraft(true)} style={{ backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}>
+                                    <button type="button" disabled={busy} onClick={() => void handleGenerateDraft(true)} style={{ backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 12px', fontSize: '0.76rem', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                         Lote Masivo
                                     </button>
                                 )}
@@ -325,7 +326,7 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                     <HrSortableTh label="Deducciones" sortKey="deductions" sort={stSort.sort} onToggle={stSort.toggleSort} align="right" />
                                     <HrSortableTh label="Neto" sortKey="net" sort={stSort.sort} onToggle={stSort.toggleSort} align="right" />
                                     <HrSortableTh label="Estado" sortKey="status" sort={stSort.sort} onToggle={stSort.toggleSort} />
-                                    <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
+                                    <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
                                 </tr>
                             </thead>
                             <tbody>
@@ -339,19 +340,19 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                     return (
                                         <tr key={st.id}>
                                             <td style={{ padding: '7px 12px', fontWeight: 700, color: '#0F172A' }}>{col.contact_name || st.collaborator_id}</td>
-                                            <td style={{ padding: '7px 12px' }}>{st.settlement_type}</td>
-                                            <td style={{ padding: '7px 12px' }}>{st.period_start} → {st.period_end}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(st.gross_total_cop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(st.deductions_total_cop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 900, color: '#065F46' }}>{fmtCop(st.net_payable_cop)}</td>
+                                            <td style={{ padding: '7px 12px' }}>{formatSettlementTypeLabel(st.settlement_type)}</td>
+                                            <td style={{ padding: '7px 12px', fontVariantNumeric: 'tabular-nums' }}>{st.period_start} → {st.period_end}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(st.gross_total_cop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(st.deductions_total_cop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 900, color: '#065F46' }}>{fmtCop(st.net_payable_cop)}</td>
                                             <td style={{ padding: '7px 12px' }}>
-                                                <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: st.status === 'closed' ? '#ECFDF5' : st.status === 'voided' ? '#FEE2E2' : '#FEF3C7', color: st.status === 'closed' ? '#065F46' : st.status === 'voided' ? '#991B1B' : '#92400E' }}>
-                                                    {st.status}
+                                                <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: st.status === 'closed' ? '#ECFDF5' : st.status === 'voided' ? '#FEE2E2' : '#FEF3C7', color: st.status === 'closed' ? '#065F46' : st.status === 'voided' ? '#991B1B' : '#92400E' }}>
+                                                    {formatPeriodStatusLabel(st.status)}
                                                 </span>
                                             </td>
                                             <td style={{ padding: '7px 12px', display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
                                                 {isManager && st.status === 'draft' && (
-                                                    <button type="button" disabled={busy} onClick={() => void handlePatchSettlement({ action: 'close', settlement_id: st.id }, 'Liquidación cerrada y lote WO creado.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                    <button type="button" disabled={busy} onClick={() => void handlePatchSettlement({ action: 'close', settlement_id: st.id }, 'Liquidación cerrada y lote WO creado.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                                         <Lock size={11} /> Cerrar
                                                     </button>
                                                 )}
@@ -360,17 +361,17 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                                 </button>
                                                 {st.status === 'closed' && (
                                                     <>
-                                                        <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/bank-export?settlementId=${st.id}&bank=excel`, `liquidacion_${st.id.slice(0, 6)}.xlsx`)} style={{ backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                        <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/bank-export?settlementId=${st.id}&bank=excel`, `liquidacion_${st.id.slice(0, 6)}.xlsx`)} style={{ backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                                             Banco
                                                         </button>
                                                         {st.settlement_type === 'cesantias_annual' && (
-                                                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/bank-export?settlementId=${st.id}&bank=cesantias_funds`, 'cesantias_fondos.xlsx')} style={{ backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/bank-export?settlementId=${st.id}&bank=cesantias_funds`, 'cesantias_fondos.xlsx')} style={{ backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                                                 Fondos
                                                             </button>
                                                         )}
                                                         {woBatch?.settlement_batch_key && woBatch?.status !== 'superseded' && (
-                                                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/payroll-wo-export?settlementBatchKey=${encodeURIComponent(woBatch.settlement_batch_key)}`, 'WO_liquidacion.xlsx')} style={{ backgroundColor: '#7C3AED', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>
-                                                                WO
+                                                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/payroll-wo-export?settlementBatchKey=${encodeURIComponent(woBatch.settlement_batch_key)}`, 'WO_liquidacion.xlsx')} style={{ backgroundColor: '#7C3AED', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
+                                                                Contabilidad
                                                             </button>
                                                         )}
                                                     </>
@@ -383,7 +384,7 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                                 {voidTarget === st.id && (
                                                     <span style={{ display: 'inline-flex', gap: '3px', alignItems: 'center' }}>
                                                         <input type="text" value={voidReason} onChange={(e) => setVoidReason(e.target.value)} placeholder="Motivo..." style={{ width: '95px', padding: '3px 5px', fontSize: '0.68rem', borderRadius: '5px', border: '1px solid #DC2626' }} />
-                                                        <button type="button" disabled={busy} onClick={() => void handlePatchSettlement({ action: 'void', settlement_id: st.id, void_reason: voidReason }, 'Liquidación anulada y reversiones ejecutadas.')} style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '5px', padding: '4px 6px', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>OK</button>
+                                                        <button type="button" disabled={busy} onClick={() => void handlePatchSettlement({ action: 'void', settlement_id: st.id, void_reason: voidReason }, 'Liquidación anulada y reversiones ejecutadas.')} style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '5px', padding: '4px 6px', fontSize: '0.68rem', fontWeight: 700, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>OK</button>
                                                     </span>
                                                 )}
                                             </td>
@@ -400,26 +401,39 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
                             <label style={{ fontSize: '0.8rem', fontWeight: 800, color: '#0F172A' }}>Mes PILA:</label>
                             <input type="month" value={pilaMonth} onChange={(e) => setPilaMonth(e.target.value)} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 700 }} />
-                            <button type="button" disabled={busy} onClick={() => void handlePreviewPila()} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
+                            <button type="button" disabled={busy} onClick={() => void handlePreviewPila()} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                 <RefreshCw size={13} /> Previsualizar
                             </button>
                         </div>
                         <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/pila-export?month=${encodeURIComponent(pilaMonth)}&format=xlsx`, `PILA_Control_${pilaMonth}.xlsx`)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
+                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/pila-export?month=${encodeURIComponent(pilaMonth)}&format=xlsx`, `PILA_Control_${pilaMonth}.xlsx`)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                                 <FileSpreadsheet size={13} /> Excel Control
                             </button>
-                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/pila-export?month=${encodeURIComponent(pilaMonth)}&format=txt`, `PILA_E_${pilaMonth}.txt`)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
-                                <Download size={13} /> Plano Res. 2388 (.txt)
+                            <button type="button" disabled={busy} onClick={() => void handleDownload(`/api/hr/pila-export?month=${encodeURIComponent(pilaMonth)}&format=txt`, `PILA_E_${pilaMonth}.txt`)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
+                                <Download size={13} /> Archivo plano PILA (.txt)
                             </button>
                         </div>
                     </div>
 
                     {pilaErrors.length > 0 && (
                         <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #DC2626', borderRadius: '10px', padding: '0.75rem 1rem', color: '#991B1B', fontSize: '0.78rem' }}>
-                            <strong>Alertas PILA (422):</strong>
+                            <strong>Validaciones pendientes para PILA:</strong>
                             <ul style={{ margin: '4px 0 0 0', paddingLeft: '1.2rem' }}>
                                 {pilaErrors.slice(0, 12).map((er, i) => <li key={i}>{er}</li>)}
                             </ul>
+                        </div>
+                    )}
+
+                    {!pilaPreview && (
+                        <div style={{ backgroundColor: '#FFFFFF', border: '1px dashed #CBD5E1', borderRadius: '12px', padding: '3rem 1.5rem', textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
+                            <FileSpreadsheet size={32} color="#64748B" />
+                            <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0F172A' }}>Previsualiza y valida la planilla de seguridad social (PILA)</div>
+                            <div style={{ fontSize: '0.82rem', color: '#475569', maxWidth: '460px' }}>
+                                Selecciona el mes arriba y pulsa Previsualizar para revisar cotizantes, aportes y novedades antes de descargar el archivo plano.
+                            </div>
+                            <button type="button" disabled={busy} onClick={() => void handlePreviewPila()} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '42px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 18px', fontSize: '0.82rem', fontWeight: 800, cursor: 'pointer', marginTop: '4px' }}>
+                                <RefreshCw size={14} /> Previsualizar mes seleccionado
+                            </button>
                         </div>
                     )}
 
@@ -451,10 +465,10 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                         <HrSortableTh label="Documento" sortKey="doc" sort={pilaSort.sort} onToggle={pilaSort.toggleSort} />
                                         <HrSortableTh label="Tipo" sortKey="type" sort={pilaSort.sort} onToggle={pilaSort.toggleSort} />
                                         <HrSortableTh label="IBC" sortKey="ibc" sort={pilaSort.sort} onToggle={pilaSort.toggleSort} align="right" />
-                                        <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Pensión</th>
-                                        <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Salud</th>
-                                        <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>ARL</th>
-                                        <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>CCF</th>
+                                        <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Pensión</th>
+                                        <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Salud</th>
+                                        <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>ARL</th>
+                                        <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'right', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>CCF</th>
                                         <HrSortableTh label="Total" sortKey="total" sort={pilaSort.sort} onToggle={pilaSort.toggleSort} align="right" />
                                     </tr>
                                 </thead>
@@ -462,14 +476,14 @@ export default function HrSettlementsPilaSubtab({ hrRole, onNotify }: Props) {
                                     {pilaSort.sortedRows.map((r: any) => (
                                         <tr key={r.collaboratorId}>
                                             <td style={{ padding: '7px 12px', fontWeight: 700, color: '#0F172A' }}>{[r.firstSurname, r.secondSurname, r.firstName, r.secondName].filter(Boolean).join(' ')}</td>
-                                            <td style={{ padding: '7px 12px' }}>{r.documentType} {r.documentId}</td>
-                                            <td style={{ padding: '7px 12px' }}>{r.cotizanteType}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(r.ibcPension || r.ibcHealth)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(r.pensionCop + r.fspCop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(r.saludCop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(r.arlCop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right' }}>{fmtCop(r.ccfCop)}</td>
-                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 900, color: '#065F46' }}>{fmtCop(r.totalCop)}</td>
+                                            <td style={{ padding: '7px 12px', fontVariantNumeric: 'tabular-nums' }}>{r.documentType} {r.documentId}</td>
+                                            <td style={{ padding: '7px 12px', fontVariantNumeric: 'tabular-nums' }}>{r.cotizanteType}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(r.ibcPension || r.ibcHealth)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(r.pensionCop + r.fspCop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(r.saludCop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(r.arlCop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{fmtCop(r.ccfCop)}</td>
+                                            <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 900, color: '#065F46' }}>{fmtCop(r.totalCop)}</td>
                                         </tr>
                                     ))}
                                 </tbody>

@@ -9,6 +9,7 @@ import {
     openGoldenPrintWindow,
     type CompanyLetterhead,
 } from '@/lib/hr/hrGoldenPrint';
+import { formatApprovalStatusLabel, formatContractTypeLabel, formatVacationEntryLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -200,7 +201,7 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                 <form onSubmit={handleSubmit} style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '0.7rem' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
                         <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                            <Palmtree size={16} color="#0D7A57" /> Control de Vacaciones CST (Arts. 186-192)
+                            <Palmtree size={16} color="#0D7A57" /> Control de Vacaciones
                         </div>
                         <button type="button" onClick={() => void loadAll()} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '7px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer' }}>
                             <RefreshCw size={12} /> Actualizar
@@ -247,8 +248,8 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                                     <div>
                                         <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Dirección</label>
                                         <select value={adjDir} onChange={(e) => setAdjDir(e.target.value as 'credit' | 'debit')} style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                                            <option value="credit">Sumar (Crédito)</option>
-                                            <option value="debit">Restar (Débito)</option>
+                                            <option value="credit">Sumar días</option>
+                                            <option value="debit">Descontar días</option>
                                         </select>
                                     </div>
                                 )}
@@ -270,17 +271,18 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                 </form>
             )}
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0F172A', marginTop: '0.25rem' }}>Saldos actuales por colaborador</div>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.79rem' }}>
                     <thead>
                         <tr>
                             <HrSortableTh label="Colaborador" sortKey="name" sort={balSort.sort} onToggle={balSort.toggleSort} />
                             <HrSortableTh label="Contrato" sortKey="contract" sort={balSort.sort} onToggle={balSort.toggleSort} />
-                            <HrSortableTh label="Causado Ancla" sortKey="accrued" sort={balSort.sort} onToggle={balSort.toggleSort} align="right" />
+                            <HrSortableTh label="Días causados" sortKey="accrued" sort={balSort.sort} onToggle={balSort.toggleSort} align="right" />
                             <HrSortableTh label="Consolidado" sortKey="consolidated" sort={balSort.sort} onToggle={balSort.toggleSort} align="right" />
                             <HrSortableTh label="Disponible" sortKey="available" sort={balSort.sort} onToggle={balSort.toggleSort} align="right" />
                             <HrSortableTh label="Máx. Comp." sortKey="maxComp" sort={balSort.sort} onToggle={balSort.toggleSort} align="right" />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Alerta</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Alerta</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -289,18 +291,18 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                         ) : balSort.sortedRows.map((b) => (
                             <tr key={b.collaborator_id}>
                                 <td style={{ padding: '7px 12px', fontWeight: 700, color: '#0F172A' }}>{b.contact_name}</td>
-                                <td style={{ padding: '7px 12px' }}>{b.contract_type}</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right' }}>{b.accruedSinceAnchor} d</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 800 }}>{b.consolidatedBalanceDays} d</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right' }}>{b.availableForRequestDays} d</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right' }}>{b.maxCompensableDays} d</td>
+                                <td style={{ padding: '7px 12px' }}>{formatContractTypeLabel(b.contract_type)}</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{b.accruedSinceAnchor} d</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 800 }}>{b.consolidatedBalanceDays} d</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{b.availableForRequestDays} d</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{b.maxCompensableDays} d</td>
                                 <td style={{ padding: '7px 12px' }}>
                                     {b.overdueAlert ? (
-                                        <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#FEE2E2', color: '#991B1B' }}>
-                                            Acumulación ({b.overduePeriods}p)
+                                        <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#FEE2E2', color: '#991B1B' }}>
+                                            {b.overduePeriods} periodos acumulados
                                         </span>
                                     ) : (
-                                        <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#ECFDF5', color: '#065F46' }}>OK</span>
+                                        <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: '#ECFDF5', color: '#065F46' }}>Al día</span>
                                     )}
                                 </td>
                             </tr>
@@ -309,6 +311,7 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                 </table>
             </div>
 
+            <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0F172A', marginTop: '0.5rem' }}>Historial de solicitudes y movimientos</div>
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.79rem' }}>
                     <thead>
@@ -319,7 +322,7 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Días Háb." sortKey="days" sort={entrySort.sort} onToggle={entrySort.toggleSort} align="right" />
                             <HrSortableTh label="Valor COP" sortKey="amount" sort={entrySort.sort} onToggle={entrySort.toggleSort} align="right" />
                             <HrSortableTh label="Estado" sortKey="status" sort={entrySort.sort} onToggle={entrySort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -328,13 +331,13 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                         ) : entrySort.sortedRows.map((e) => (
                             <tr key={e.id}>
                                 <td style={{ padding: '7px 12px', fontWeight: 700, color: '#0F172A' }}>{e.collaborator_name}</td>
-                                <td style={{ padding: '7px 12px' }}>{e.entry_type} ({e.direction})</td>
-                                <td style={{ padding: '7px 12px' }}>{e.start_date && e.end_date ? `${e.start_date} → ${e.end_date}` : 'N/A'}</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right' }}>{e.business_days}</td>
-                                <td style={{ padding: '7px 12px', textAlign: 'right', fontWeight: 700 }}>{fmtCop(e.amount_cop)}</td>
+                                <td style={{ padding: '7px 12px' }}>{formatVacationEntryLabel(e.entry_type, e.direction)}</td>
+                                <td style={{ padding: '7px 12px', fontVariantNumeric: 'tabular-nums' }}>{e.start_date && e.end_date ? `${e.start_date} → ${e.end_date}` : 'N/A'}</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{e.business_days}</td>
+                                <td style={{ padding: '7px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>{fmtCop(e.amount_cop)}</td>
                                 <td style={{ padding: '7px 12px' }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: e.status === 'approved' || e.status === 'applied' ? '#ECFDF5' : e.status === 'rejected' || e.status === 'voided' ? '#FEE2E2' : '#FEF3C7', color: e.status === 'approved' || e.status === 'applied' ? '#065F46' : e.status === 'rejected' || e.status === 'voided' ? '#991B1B' : '#92400E' }}>
-                                        {e.status}
+                                    <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: e.status === 'approved' || e.status === 'applied' ? '#ECFDF5' : e.status === 'rejected' || e.status === 'voided' ? '#FEE2E2' : '#FEF3C7', color: e.status === 'approved' || e.status === 'applied' ? '#065F46' : e.status === 'rejected' || e.status === 'voided' ? '#991B1B' : '#92400E' }}>
+                                        {formatApprovalStatusLabel(e.status)}
                                     </span>
                                 </td>
                                 <td style={{ padding: '7px 12px', display: 'flex', gap: '5px', flexWrap: 'wrap' }}>

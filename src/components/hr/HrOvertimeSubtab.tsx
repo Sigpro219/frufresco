@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Zap, CheckCircle2, XCircle, Plus } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatApprovalStatusLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -114,31 +115,44 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             {canSuggest && (
-                <form onSubmit={handleCreate} style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <Zap size={16} color="#0D7A57" />
-                    <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ minWidth: '220px', flex: 1, padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                        <option value="">Seleccionar colaborador...</option>
-                        {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
-                    </select>
-                    <input type="date" value={workDate} onChange={(e) => setWorkDate(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
-                    <select value={otType} onChange={(e) => setOtType(e.target.value as any)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', fontWeight: 700 }}>
-                        <option value="HED">HED (Extra Diurna 1.25)</option>
-                        <option value="HEN">HEN (Extra Nocturna 1.75)</option>
-                        <option value="HEDF">HEDF (Extra Diurna Fest. 2.05)</option>
-                        <option value="HENF">HENF (Extra Nocturna Fest. 2.55)</option>
-                        <option value="RN">RN (Recargo Nocturno 0.35)</option>
-                        <option value="RDF">RDF (Recargo Dom/Fest 0.80)</option>
-                        <option value="RNF">RNF (Recargo Noct. Fest 1.15)</option>
-                    </select>
-                    <input
-                        type="text"
-                        inputMode="decimal"
-                        value={hoursStr}
-                        onChange={(e) => setHoursStr(e.target.value.replace(/[^0-9.,]/g, ''))}
-                        placeholder="Horas"
-                        style={{ width: '80px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 800, textAlign: 'right' }}
-                    />
-                    <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                <form onSubmit={handleCreate} style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px', alignItems: 'end' }}>
+                    <div>
+                        <label style={{ display: 'flex', alignItems: 'center', gap: '4px', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                            <Zap size={13} color="#0D7A57" /> Colaborador
+                        </label>
+                        <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                            <option value="">Seleccionar colaborador...</option>
+                            {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
+                        </select>
+                    </div>
+                    <div>
+                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Fecha</label>
+                        <input type="date" value={workDate} onChange={(e) => setWorkDate(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', boxSizing: 'border-box' }} />
+                    </div>
+                    <div>
+                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Tipo de hora / recargo</label>
+                        <select value={otType} onChange={(e) => setOtType(e.target.value as any)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', fontWeight: 700 }}>
+                            <option value="HED">HED (Extra Diurna 1.25)</option>
+                            <option value="HEN">HEN (Extra Nocturna 1.75)</option>
+                            <option value="HEDF">HEDF (Extra Diurna Fest. 2.05)</option>
+                            <option value="HENF">HENF (Extra Nocturna Fest. 2.55)</option>
+                            <option value="RN">RN (Recargo Nocturno 0.35)</option>
+                            <option value="RDF">RDF (Recargo Dom/Fest 0.80)</option>
+                            <option value="RNF">RNF (Recargo Noct. Fest 1.15)</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Cantidad (hrs)</label>
+                        <input
+                            type="text"
+                            inputMode="decimal"
+                            value={hoursStr}
+                            onChange={(e) => setHoursStr(e.target.value.replace(/[^0-9.,]/g, ''))}
+                            placeholder="Ej. 2 hrs"
+                            style={{ width: '100%', minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 800, textAlign: 'right', fontVariantNumeric: 'tabular-nums', boxSizing: 'border-box' }}
+                        />
+                    </div>
+                    <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '40px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
                         <Plus size={14} /> Radicar
                     </button>
                 </form>
@@ -154,7 +168,7 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Horas" sortKey="hours" sort={otSort.sort} onToggle={otSort.toggleSort} align="right" />
                             <HrSortableTh label="Tope 24h" sortKey="cap" sort={otSort.sort} onToggle={otSort.toggleSort} />
                             <HrSortableTh label="Estado" sortKey="status" sort={otSort.sort} onToggle={otSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -170,16 +184,16 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                                     <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{r.collaborators?.contact_name || r.collaborator_id}</td>
                                     <td style={{ padding: '8px 12px' }}>{r.work_date}</td>
                                     <td style={{ padding: '8px 12px', fontWeight: 800 }}>{r.overtime_type}</td>
-                                    <td style={{ padding: '8px 12px', textAlign: 'right' }}>{(Number(r.minutes) / 60).toFixed(2)}h</td>
+                                    <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{(Number(r.minutes) / 60).toFixed(2)} hrs</td>
                                     <td style={{ padding: '8px 12px' }}>
                                         <div style={{ width: '90px', height: '8px', backgroundColor: '#E2E8F0', borderRadius: '999px', overflow: 'hidden' }}>
                                             <div style={{ width: `${pct}%`, height: '100%', backgroundColor: accHours > 24 ? '#D97706' : '#0D7A57' }} />
                                         </div>
-                                        <span style={{ fontSize: '0.68rem', color: accHours > 24 ? '#B45309' : '#64748B', fontWeight: 700 }}>{accHours.toFixed(1)} / 24h</span>
+                                        <span style={{ fontSize: '0.68rem', color: accHours > 24 ? '#B45309' : '#475569', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{accHours.toFixed(1)} / 24 hrs</span>
                                     </td>
                                     <td style={{ padding: '8px 12px' }}>
-                                        <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: r.approval_status === 'approved' ? '#ECFDF5' : r.approval_status === 'rejected' ? '#FEE2E2' : '#FEF3C7', color: r.approval_status === 'approved' ? '#065F46' : r.approval_status === 'rejected' ? '#991B1B' : '#92400E' }}>
-                                            {r.approval_status}{r.is_exceptional_delegation ? ' (Deleg.)' : ''}
+                                        <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: r.approval_status === 'approved' ? '#ECFDF5' : r.approval_status === 'rejected' ? '#FEE2E2' : '#FEF3C7', color: r.approval_status === 'approved' ? '#065F46' : r.approval_status === 'rejected' ? '#991B1B' : '#92400E' }}>
+                                            {formatApprovalStatusLabel(r.approval_status)}{r.is_exceptional_delegation ? ' (Delegada)' : ''}
                                         </span>
                                     </td>
                                     <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>

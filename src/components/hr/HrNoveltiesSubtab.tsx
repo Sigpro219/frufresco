@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { FileWarning, CheckCircle2, XCircle, Plus } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatApprovalStatusLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -22,7 +23,7 @@ const NOVELTY_LABELS: Record<string, string> = {
     unjustified_absence: 'Ausencia Injustificada',
     vacation: 'Vacaciones Disfrutadas',
     salaried_bonus: 'Bono Salarial',
-    non_salaried_bonus: 'Bono No Salarial (UGPP)',
+    non_salaried_bonus: 'Bono no salarial',
     other_deduction: 'Otro Descuento Autorizado',
 };
 
@@ -171,7 +172,7 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Días" sortKey="days" sort={novSort.sort} onToggle={novSort.toggleSort} align="right" />
                             <HrSortableTh label="Monto COP" sortKey="amount" sort={novSort.sort} onToggle={novSort.toggleSort} align="right" />
                             <HrSortableTh label="Estado" sortKey="status" sort={novSort.sort} onToggle={novSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -184,11 +185,11 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{n.collaborators?.contact_name || n.collaborator_id}</td>
                                 <td style={{ padding: '8px 12px' }}>{NOVELTY_LABELS[n.novelty_type] || n.novelty_type}</td>
                                 <td style={{ padding: '8px 12px' }}>{n.start_date} → {n.end_date}</td>
-                                <td style={{ padding: '8px 12px' }}>{n.days}</td>
-                                <td style={{ padding: '8px 12px' }}>${Number(n.amount_cop || 0).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>{n.days}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 700 }}>${Number(n.amount_cop || 0).toLocaleString('es-CO')}</td>
                                 <td style={{ padding: '8px 12px' }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: n.status === 'approved' || n.status === 'applied' ? '#ECFDF5' : n.status === 'rejected' ? '#FEE2E2' : '#FEF3C7', color: n.status === 'approved' || n.status === 'applied' ? '#065F46' : n.status === 'rejected' ? '#991B1B' : '#92400E' }}>
-                                        {n.status}
+                                    <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: n.status === 'approved' || n.status === 'applied' ? '#ECFDF5' : n.status === 'rejected' ? '#FEE2E2' : '#FEF3C7', color: n.status === 'approved' || n.status === 'applied' ? '#065F46' : n.status === 'rejected' ? '#991B1B' : '#92400E' }}>
+                                        {formatApprovalStatusLabel(n.status)}
                                     </span>
                                 </td>
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>

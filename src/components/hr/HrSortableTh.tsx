@@ -62,6 +62,9 @@ export function HrSortableTh({ label, sortKey, sort, onToggle, align = 'left' }:
         <th
             onClick={() => onToggle(sortKey)}
             style={{
+                position: 'sticky',
+                top: 0,
+                zIndex: 10,
                 backgroundColor: '#F1F5F9',
                 color: '#0F172A',
                 fontWeight: 800,

@@ -6,6 +6,13 @@ import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import {
+    formatDocExpirationStatusLabel,
+    formatEmploymentStatusLabel,
+    formatHistoryEventTypeLabel,
+    formatHrRoleLabel,
+    formatOperationalRoleSourceLabel,
+} from '@/lib/hr/hrUiLabels';
+import {
     HR_DOCUMENT_TYPES,
     getDocumentExpiryStatus,
     type HrDocumentType,
@@ -245,8 +252,8 @@ export default function HrCollaboratorDrawerOps({
                                     <div style={{ fontSize: '0.83rem', fontWeight: 700, color: '#0F172A' }}>
                                         {meta?.label || d.doc_type} {d.subtype_label ? `(${d.subtype_label})` : ''} · v{d.version}
                                     </div>
-                                    <div style={{ fontSize: '0.73rem', color: expSt === 'expired' ? '#DC2626' : expSt === 'expiring_soon' ? '#D97706' : '#64748B' }}>
-                                        {d.expires_at ? `Vence: ${d.expires_at} (${expSt})` : 'Sin vencimiento'}
+                                    <div style={{ fontSize: '0.73rem', color: expSt === 'expired' ? '#DC2626' : expSt === 'expiring_soon' ? '#B45309' : '#475569' }}>
+                                        {d.expires_at ? `Vence: ${d.expires_at} (${formatDocExpirationStatusLabel(expSt)})` : 'Sin vencimiento'}
                                     </div>
                                 </div>
                                 <div style={{ display: 'flex', gap: '6px' }}>
@@ -276,10 +283,10 @@ export default function HrCollaboratorDrawerOps({
                     <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#0F172A', marginBottom: '4px' }}>Estado de Acceso al Sistema</div>
                     {linkedProfile ? (
                         <div style={{ fontSize: '0.82rem', color: '#334155' }}>
-                            Perfil vinculado: <b>{linkedProfile.email}</b> · Rol: <b>{linkedProfile.role}</b> · Estado: <b style={{ color: linkedProfile.is_active !== false ? '#059669' : '#DC2626' }}>{linkedProfile.is_active !== false ? 'Activo' : 'Revocado'}</b>
+                            Perfil vinculado: <b>{linkedProfile.email}</b> · Perfil: <b>{formatHrRoleLabel(linkedProfile.role)}</b> · Estado: <b style={{ color: linkedProfile.is_active !== false ? '#059669' : '#DC2626' }}>{linkedProfile.is_active !== false ? 'Activo' : 'Revocado'}</b>
                         </div>
                     ) : (
-                        <div style={{ fontSize: '0.82rem', color: '#64748B' }}>Sin perfil de sistema vinculado (usar Herramientas Día Cero si ya existe cuenta).</div>
+                        <div style={{ fontSize: '0.82rem', color: '#475569' }}>Sin usuario del sistema vinculado (puedes vincularlo desde Carga Inicial y Migración).</div>
                     )}
                 </div>
                 {isManager && linkedProfile && (
@@ -291,7 +298,7 @@ export default function HrCollaboratorDrawerOps({
                         <div>
                             <label style={labelStyle}>Origen</label>
                             <select style={inputStyle} value={newRoleSource} onChange={(e) => setNewRoleSource(e.target.value as any)}>
-                                <option value="ops_backup">Backup OPS</option>
+                                <option value="ops_backup">Respaldo operativo</option>
                                 <option value="hr">Talento Humano</option>
                             </select>
                         </div>
@@ -315,8 +322,8 @@ export default function HrCollaboratorDrawerOps({
                         <div key={r.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
                             <div>
                                 <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>{r.role_key}</div>
-                                <div style={{ fontSize: '0.73rem', color: '#64748B' }}>
-                                    {r.source} {r.expires_at ? `· Expira: ${getBogotaDateString(r.expires_at)}` : '· Sin expiración'}
+                                <div style={{ fontSize: '0.73rem', color: '#475569' }}>
+                                    {formatOperationalRoleSourceLabel(r.source)} {r.expires_at ? `· Expira: ${getBogotaDateString(r.expires_at)}` : '· Sin expiración'}
                                 </div>
                             </div>
                             {isManager && (
@@ -334,7 +341,7 @@ export default function HrCollaboratorDrawerOps({
     return (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={{ padding: '0.85rem', borderRadius: '10px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', fontSize: '0.82rem', color: '#991B1B' }}>
-                Estado laboral actual: <b>{collab?.employment_status || 'active'}</b>. El retiro opera en 2 fases sin eliminar históricos ni UUID.
+                Estado laboral actual: <b>{formatEmploymentStatusLabel(collab?.employment_status)}</b>. El retiro se realiza en 2 pasos conservando todo el historial del colaborador.
             </div>
             {collab?.employment_status !== 'retiro_en_proceso' && collab?.employment_status !== 'retirado' && (
                 <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
@@ -367,7 +374,7 @@ export default function HrCollaboratorDrawerOps({
             )}
             {collab?.employment_status === 'retirado' && (
                 <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
-                    <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Reingreso Auditado (Conserva UUID)</div>
+                    <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Reingreso (conserva historial)</div>
                     <input type="date" style={inputStyle} value={rehireDate} onChange={(e) => setRehireDate(e.target.value)} />
                     <input type="text" inputMode="decimal" style={inputStyle} value={rehireSalary} onChange={(e) => setRehireSalary(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="Nuevo salario base (COP)" />
                     <button type="button" disabled={saving} onClick={() => handleLifecycle({ action: 'rehire', hire_date: rehireDate, contract_type: 'termino_indefinido', base_salary: Number(rehireSalary) || 0, reason: 'Reingreso autorizado' })} style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
@@ -379,7 +386,7 @@ export default function HrCollaboratorDrawerOps({
                 <div style={{ fontSize: '0.78rem', fontWeight: 800, color: '#475569', marginBottom: '6px', textTransform: 'uppercase' }}>Historial Laboral</div>
                 {history.map((h) => (
                     <div key={h.id} style={{ fontSize: '0.78rem', color: '#334155', padding: '5px 0', borderBottom: '1px solid #F1F5F9' }}>
-                        <b>{h.event_date}</b> · {h.event_type} · {h.reason || '-'}
+                        <b>{h.event_date}</b> · {formatHistoryEventTypeLabel(h.event_type)} · {h.reason || '-'}
                     </div>
                 ))}
             </div>

@@ -26315,7 +26315,7 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
 ---
 
 ### Escenario 700 — Rediseño Integral de Ergonomía, Espacios/Vacío, Contraste WCAG AAA y Lenguaje Humano en Todo Talento Humano (`/admin/hr` + `/display/biometria`) (`v1.9.700`, 2026-12-30)
-- **Estado:** `🟢 APROBADO PRE-CÓDIGO POR GOLDFISH PRO (2026-12-30)`
+- **Estado:** `🟢 IMPLEMENTADO & CERTIFICADO POR GOLDFISH PRO + CALIDAD (2026-12-30)`
 - **Alcance:** Auditoría integral `/calidad` + `/frontend-design` + `/disenador` sobre los 5 módulos (13 subvistas) de `/admin/hr` y el kiosco `/display/biometria`.
 - **Cambios de Base de Datos y APIs:** **NINGUNO** (`0` migraciones SQL, `0` cambios de contratos o payloads en `/api/hr/*`). Cambio 100% en capa de presentación, ergonomía, accesibilidad WCAG AAA, diccionario puro de etiquetas humanas y selección segura de backend WebGL/CPU.
 - **Independencia con Escenario 699:** `Escenario 700` es independiente del estado de implementación del `Escenario 699`; en `HrInternalStoreTab.tsx` conserva intactos `addToCart` y el payload `/api/hr/employee-sales`, expresando el copy en lenguaje humano (*"Catálogo de Segundas"*, *"Registrar compra (descuento por nómina)"*, sin mencionar *"Columna N"* ni *"UUID"*).
@@ -26477,3 +26477,57 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-3` *(Compuerta calidad GPS)*: `classifyOrderGps` rechaza centroides genéricos de Bogotá y coordenadas fuera de zona (`422` en API), y acepta coordenadas válidas (ej. Piscilago `4.205, -74.669` o Bogotá `4.667, -74.055`).
 - `GC-4` *(Propagación multi-pedido por `profile_id`)*: `applyClientGpsPatchToOrders` actualiza en un solo paso todos los pedidos pendientes del mismo cliente (ej. `ESP 23` y `ESP 29` de Piscilago) sin alterar otros clientes.
 - `GC-5` *(Compuertas)*: `'use client';` línea 1 en los nuevos componentes, 100% `lucide-react`, `npx.cmd tsx --test tests/transport/transportAndonAndGps701.test.ts tests/transport/gcpCredentials.test.ts tests/transport/transportGuards.test.ts`, `npx.cmd tsc --noEmit` con 0 errores en los archivos tocados y `node scripts/audit-bogota-dates.mjs` con `0 violation(s)`.
+
+---
+
+### Escenario 702: Optimización de Rendimiento en Modelos de Precios — Paralelización, Caché de Catálogo Base, Fast-Path manual_fixed y Paginación Completa de Conversiones (v1.9.702 — 2026-12-30)
+
+- **Estado:** 🟡 EN DISEÑO (PRE-VUELO GOLDFISH)
+- **Alcance:** Optimización pura de latencia y red en `src/app/admin/commercial/settings/page.tsx` (único archivo de código a modificar; cero cambios de esquema SQL ni reglas de negocio/tarificación).
+
+#### A. Diagnóstico de Causa Raíz (Medido en Disco & BD)
+1. **Waterfall secuencial masivo en `fetchMatrixData`:** En cada cambio de modelo, `src/app/admin/commercial/settings/page.tsx` ejecuta en serie ~13–15 viajes HTTP descargando ~9.300 filas (`products`: 1.385, `pricing_rules`: 551, `commercial_cost_matrix`: 575, `purchase_history_normalized`: 3.170, `purchases`: 3.170, `product_conversions`: 1.042), incluso para modelos `manual_fixed` de 7 ítems.
+2. **Truncamiento silencioso de `product_conversions`:** Se consulta hoy sin `fetchAllRows`, truncando silenciosamente por encima de 1.000 filas en PostgREST (1.042 filas reales en BD).
+3. **Doble fetch desperdiciado en `manual_fixed`:** `fetchModels()` consulta `/api/commercial/pricing-model-prices?modelIds=...` secuencialmente tras `pricing_rules` y descarta las filas (solo guarda el conteo), provocando una segunda llamada idéntica en `fetchMatrixData`.
+4. **Sobre-cómputo eager del catálogo completo en `manual_fixed`:** `fetchMatrixData` calcula `resolveProdBaseCost()` para los ~681 productos activos al abrir el modelo aunque el panel `+ Agregar producto` (`isAddManualProductOpen`) esté cerrado.
+
+#### B. Contrato Técnico Exacto (`src/app/admin/commercial/settings/page.tsx`)
+1. **Caché de Catálogo Base Compartido (`sharedCatalogCacheRef`):**
+   - `useRef<{ fetchedAt: number; allProds: any[]; costMap: Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>; purchasesMap: Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>; conversions: any[] } | null>(null)` + `sharedCatalogPromiseRef` (deduplicación *in-flight*).
+   - TTL: `120_000` ms (2 minutos).
+   - Helper `loadSharedCatalogBase(forceRefresh = false)`: cuando no hay caché vigente o `forceRefresh === true`, ejecuta **en paralelo (`Promise.all`)** las 5 consultas independientes mediante `fetchAllRows` (de `@/lib/supabase`):
+     - `products` (`is_active = true`, con las mismas columnas actuales).
+     - `commercial_cost_matrix` (`is_active = true`).
+     - `purchase_history_normalized` (ordenado `created_at DESC`).
+     - `purchases` (ordenado `created_at DESC`).
+     - `product_conversions` (usando `fetchAllRows` para evitar truncamiento > 1.000 filas).
+   - Para modelos B2C (`modelData.name === 'Clientes B2C'`), filtrar en memoria `allProds.filter(p => p.show_on_web === true)` desde el catálogo cacheado sin re-consultar `products`.
+2. **Caché de Tarifas `manual_fixed` (`manualPricesCacheRef`) y Paralelización en `fetchModels()`:**
+   - `useRef<Map<string, Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>>>(new Map())`.
+   - En `fetchModels()`: ejecutar en paralelo (`Promise.all`) la carga de `pricing_rules` (para promedios) y `GET /api/commercial/pricing-model-prices?modelIds=...` (para modelos `manual_fixed`). Poblar `manualPricesCacheRef.current` con las filas recibidas además de `manualPriceCounts`.
+   - Mantener `manualPricesCacheRef.current` sincronizado en cada mutación de `manual_fixed`:
+     - `saveFixedPriceEdit`: actualiza `price` en `manualPricesCacheRef.current.get(selectedModel.id)`.
+     - `handleAddManualProduct`: actualiza la entrada en `manualPricesCacheRef.current` (o llama `fetchMatrixData(selectedModel.id, { forceManualRefresh: true })` sin `forceBaseRefresh`).
+     - `handleToggleManualStrategy`: actualiza `{ price: updatedPrice, strategy: nextStrategy }` en `manualPricesCacheRef.current`.
+     - `handleRemoveManualProduct`: elimina `productId` de `manualPricesCacheRef.current`.
+3. **Fast-Path `manual_fixed`, Paralelización y Guardia Anti-Race (`matrixRequestIdRef`):**
+   - Firma: `fetchMatrixData(modelId: string, options?: { forceBaseRefresh?: boolean; forceManualRefresh?: boolean })`.
+   - `matrixRequestIdRef = useRef(0)`: incrementar al inicio de cada llamada y abortar cualquier actualización de estado (`setMatrixData`, `setRules`, `setLoadingRules`) si `reqId !== matrixRequestIdRef.current`.
+   - Resolver `modelData` primero desde `models.find(m => m.id === modelId)` (o `selectedModel` si coincide el `id`) evitando el roundtrip redundante a `pricing_models`; solo consultar Supabase si no está en memoria.
+   - Si `isManualFixed === true`:
+     - **Omitir completamente** la consulta a `pricing_rules` (`rulesData = []`).
+     - Si `manualPricesCacheRef.current.has(modelId)` y `!options?.forceManualRefresh`, usar el mapa cacheado; de lo contrario, ejecutar `GET /api/commercial/pricing-model-prices?modelId=...` **en paralelo** con `loadSharedCatalogBase(Boolean(options?.forceBaseRefresh))` y guardar el resultado en `manualPricesCacheRef.current`.
+     - Calcular `resolveProdBaseCost(prod)` únicamente para `productsToRender` (los ítems presentes en `fixedPriceMap`).
+     - **Lazy catalog para `+ Agregar producto`:** No poblar ni recalcular `_resolvedBaseCost` para los ~681 productos durante `fetchMatrixData`. Calcular `manualCatalogProducts` bajo demanda (en `useMemo` o `useEffect` disparado solo cuando `isAddManualProductOpen === true` sobre `sharedCatalogCacheRef.current`).
+   - Si `isManualFixed === false`:
+     - Ejecutar `loadSharedCatalogBase(Boolean(options?.forceBaseRefresh))` y `fetchAllRows(pricing_rules)` **en paralelo (`Promise.all`)**.
+4. **Invalidación Explícita de Caché:**
+   - En `handleSyncPrices` (botón Sincronizar Precios) y tras carga masiva de Excel: llamar `fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true })`.
+   - Al guardar edición de regla/margen individual: llamar `fetchMatrixData(selectedModel.id)` (reutiliza catálogo base cacheado y solo refresca `pricing_rules`).
+
+#### C. Criterios de Aceptación (`GC-1` a `GC-5`)
+- `GC-1` *(Sin Waterfall)*: `loadSharedCatalogBase` ejecuta las 5 consultas base en paralelo con `Promise.all` y pagina `product_conversions` con `fetchAllRows` (0 truncamiento > 1.000 filas).
+- `GC-2` *(Caché entre modelos + TTL 120s)*: Cambiar de *General Institucional* a *Lista Colaboradores & Segundas* y volver reutiliza `sharedCatalogCacheRef` (0 re-descargas de `products`/`purchases`/`commercial_cost_matrix`) y `manualPricesCacheRef` (0 re-fetch redundante de `/api/commercial/pricing-model-prices`).
+- `GC-3` *(Fast-Path `manual_fixed` + Lazy Modal)*: En `manual_fixed` no se consulta `pricing_rules` ni `pricing_models` (si ya está en memoria), y `_resolvedBaseCost` de los ~681 candidatos solo se calcula cuando `isAddManualProductOpen === true`.
+- `GC-4` *(Consistencia & Anti-Race)*: Mutaciones (`saveFixedPriceEdit`, `handleAddManualProduct`, `handleToggleManualStrategy`, `handleRemoveManualProduct`) mantienen `manualPricesCacheRef` sincronizado; `handleSyncPrices` y carga Excel invalidan con `forceBaseRefresh: true, forceManualRefresh: true`; `matrixRequestIdRef` descarta respuestas obsoletas ante cambios rápidos de modelo.
+- `GC-5` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0, `tests/hr/employeeStoreAtCost699.test.ts` PASS, `npm.cmd run bdd-guard` EXIT 0, y cero cambios de reglas de negocio/precios.

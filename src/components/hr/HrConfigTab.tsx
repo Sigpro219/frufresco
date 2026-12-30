@@ -31,8 +31,8 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                 : subtab;
 
     return (
-        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', borderBottom: '1px solid #E2E8F0' }}>
                 <button
                     type="button"
                     onClick={() => onChangeSubtab('parametros')}
@@ -40,17 +40,18 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '6px',
-                        padding: '7px 12px',
-                        borderRadius: '8px',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
+                        minHeight: '44px',
+                        padding: '8px 14px',
+                        border: 'none',
+                        borderBottom: effectiveSub === 'parametros' ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                        backgroundColor: 'transparent',
+                        fontSize: '0.82rem',
+                        fontWeight: effectiveSub === 'parametros' ? 800 : 600,
                         cursor: 'pointer',
-                        border: effectiveSub === 'parametros' ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                        backgroundColor: effectiveSub === 'parametros' ? '#ECFDF5' : '#FFFFFF',
                         color: effectiveSub === 'parametros' ? '#065F46' : '#475569',
                     }}
                 >
-                    <Sliders size={14} /> Parámetros Legales
+                    <Sliders size={14} /> Configuración General
                 </button>
                 {canSeeAudit && (
                     <button
@@ -60,13 +61,14 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '6px',
-                            padding: '7px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.8rem',
-                            fontWeight: 700,
+                            minHeight: '44px',
+                            padding: '8px 14px',
+                            border: 'none',
+                            borderBottom: effectiveSub === 'auditoria' ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                            backgroundColor: 'transparent',
+                            fontSize: '0.82rem',
+                            fontWeight: effectiveSub === 'auditoria' ? 800 : 600,
                             cursor: 'pointer',
-                            border: effectiveSub === 'auditoria' ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                            backgroundColor: effectiveSub === 'auditoria' ? '#ECFDF5' : '#FFFFFF',
                             color: effectiveSub === 'auditoria' ? '#065F46' : '#475569',
                         }}
                     >
@@ -81,17 +83,18 @@ export default function HrConfigTab({ hrRole, subtab, onChangeSubtab, onNotify }
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '6px',
-                            padding: '7px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.8rem',
-                            fontWeight: 700,
+                            minHeight: '44px',
+                            padding: '8px 14px',
+                            border: 'none',
+                            borderBottom: effectiveSub === 'dia-cero' ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                            backgroundColor: 'transparent',
+                            fontSize: '0.82rem',
+                            fontWeight: effectiveSub === 'dia-cero' ? 800 : 600,
                             cursor: 'pointer',
-                            border: effectiveSub === 'dia-cero' ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                            backgroundColor: effectiveSub === 'dia-cero' ? '#ECFDF5' : '#FFFFFF',
                             color: effectiveSub === 'dia-cero' ? '#065F46' : '#475569',
                         }}
                     >
-                        <Wrench size={14} /> Herramientas Día Cero
+                        <Wrench size={14} /> Carga Inicial y Migración
                     </button>
                 )}
             </div>

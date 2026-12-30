@@ -6,6 +6,7 @@ import { buildLoanReceiptPrintHtml, openGoldenPrintWindow, type CompanyLetterhea
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildLoanSchedule, type LoanInterestBasis } from '@/lib/hr/loanCalculator';
+import { formatLoanBasisLabel, formatLoanStatusLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -136,26 +137,47 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                     <div style={{ fontSize: '0.88rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <Banknote size={16} color="#0D7A57" /> Radicar Crédito / Adelanto de Nómina (1 a 60 cuotas)
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '8px' }}>
-                        <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                            <option value="">Colaborador...</option>
-                            {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
-                        </select>
-                        <input type="text" inputMode="decimal" value={principalStr} onChange={(e) => setPrincipalStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Capital COP" style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700 }} />
-                        <input type="text" inputMode="decimal" value={rateStr} onChange={(e) => setRateStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Tasa %" style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700 }} />
-                        <select value={basis} onChange={(e) => setBasis(e.target.value as LoanInterestBasis)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                            <option value="monthly_flat">Mensual Flat</option>
-                            <option value="fortnightly_flat">Quincenal Flat</option>
-                            <option value="total_flat">Total Flat</option>
-                            <option value="none">Sin Interés (0%)</option>
-                        </select>
-                        <input type="text" inputMode="decimal" value={countStr} onChange={(e) => setCountStr(e.target.value.replace(/[^0-9]/g, ''))} placeholder="Cuotas (1-60)" style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700 }} />
-                        <input type="date" value={firstPeriod} onChange={(e) => setFirstPeriod(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
-                        <select value={method} onChange={(e) => setMethod(e.target.value as any)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                            <option value="bank_transfer">Transferencia</option>
-                            <option value="cash_box">Caja Menor</option>
-                            <option value="digital_wallet">Billetera</option>
-                        </select>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: '10px', alignItems: 'end' }}>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Colaborador</label>
+                            <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                <option value="">Colaborador...</option>
+                                {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Capital (COP)</label>
+                            <input type="text" inputMode="decimal" value={principalStr} onChange={(e) => setPrincipalStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Ej. 1000000" style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums', boxSizing: 'border-box' }} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Tasa de interés (%)</label>
+                            <input type="text" inputMode="decimal" value={rateStr} onChange={(e) => setRateStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Ej. 0" style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums', boxSizing: 'border-box' }} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Modalidad de interés</label>
+                            <select value={basis} onChange={(e) => setBasis(e.target.value as LoanInterestBasis)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                <option value="monthly_flat">Interés mensual fijo</option>
+                                <option value="fortnightly_flat">Interés quincenal fijo</option>
+                                <option value="total_flat">Interés único fijo</option>
+                                <option value="none">Sin interés (0%)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Cuotas (1 a 60)</label>
+                            <input type="text" inputMode="decimal" value={countStr} onChange={(e) => setCountStr(e.target.value.replace(/[^0-9]/g, ''))} placeholder="Ej. 12" style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums', boxSizing: 'border-box' }} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Inicio primer descuento</label>
+                            <input type="date" value={firstPeriod} onChange={(e) => setFirstPeriod(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', boxSizing: 'border-box' }} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>Medio de entrega</label>
+                            <select value={method} onChange={(e) => setMethod(e.target.value as any)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                <option value="bank_transfer">Transferencia</option>
+                                <option value="cash_box">Caja Menor</option>
+                                <option value="digital_wallet">Billetera</option>
+                            </select>
+                        </div>
                     </div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', backgroundColor: '#F8FAFC', padding: '8px 12px', borderRadius: '8px', fontSize: '0.78rem' }}>
                         <span>
@@ -178,7 +200,7 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Saldo Vivo" sortKey="balance" sort={loanSort.sort} onToggle={loanSort.toggleSort} align="right" />
                             <HrSortableTh label="Cuotas" sortKey="count" sort={loanSort.sort} onToggle={loanSort.toggleSort} />
                             <HrSortableTh label="Estado" sortKey="status" sort={loanSort.sort} onToggle={loanSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acción</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -189,13 +211,13 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                         ) : loanSort.sortedRows.map((l) => (
                             <tr key={l.id}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{l.collaborators?.contact_name || l.collaborator_id}</td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right' }}>${Number(l.principal_cop).toLocaleString('es-CO')}</td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right' }}>${Number(l.total_payable_cop).toLocaleString('es-CO')}</td>
-                                <td style={{ padding: '8px 12px', textAlign: 'right', fontWeight: 800, color: '#0F172A' }}>${Number(l.remaining_balance_cop).toLocaleString('es-CO')}</td>
-                                <td style={{ padding: '8px 12px' }}>{l.installments_count} ({l.interest_rate_pct}% {l.interest_basis})</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${Number(l.principal_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${Number(l.total_payable_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 800, color: '#0F172A' }}>${Number(l.remaining_balance_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px' }}>{l.installments_count} ({l.interest_rate_pct}% {formatLoanBasisLabel(l.interest_basis)})</td>
                                 <td style={{ padding: '8px 12px' }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: l.status === 'active' || l.status === 'paid' ? '#ECFDF5' : '#FEF3C7', color: l.status === 'active' || l.status === 'paid' ? '#065F46' : '#92400E' }}>
-                                        {l.status}
+                                    <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: l.status === 'active' || l.status === 'paid' ? '#ECFDF5' : '#FEF3C7', color: l.status === 'active' || l.status === 'paid' ? '#065F46' : '#92400E' }}>
+                                        {formatLoanStatusLabel(l.status)}
                                     </span>
                                 </td>
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
@@ -215,7 +237,7 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                                         ))}
                                         style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#FFFFFF', color: '#0F172A', border: '1px solid #CBD5E1', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}
                                     >
-                                        <Printer size={12} /> Art. 149
+                                        <Printer size={12} /> Recibo de préstamo
                                     </button>
                                 </td>
                             </tr>

@@ -25,6 +25,31 @@ import {
     findBestFaceMatch,
     resolvePunchWorkDate,
 } from '../../src/lib/hr/biometricsHelpers';
+import {
+    formatApprovalStatusLabel,
+    formatAuditActionLabel,
+    formatAuditDetailsSummary,
+    formatAuditModuleLabel,
+    formatContractTypeLabel,
+    formatDocExpirationStatusLabel,
+    formatEmploymentStatusLabel,
+    formatEntrySideLabel,
+    formatHistoryEventTypeLabel,
+    formatHrRoleLabel,
+    formatLoanBasisLabel,
+    formatLoanStatusLabel,
+    formatOperationalRoleSourceLabel,
+    formatPaymentMethodLabel,
+    formatPaymentStatusLabel,
+    formatPeriodStatusLabel,
+    formatPucThirdPartyLabel,
+    formatPunchMethodLabel,
+    formatPunchStatusLabel,
+    formatPunchTypeLabel,
+    formatRncStatusLabel,
+    formatSettlementTypeLabel,
+    formatVacationEntryLabel,
+} from '../../src/lib/hr/hrUiLabels';
 import { checkUserPermission } from '../../src/lib/auth/permissionUtils';
 import {
     calculateCommercial360Days,
@@ -795,9 +820,118 @@ test('GC-07: Biometría Escenario 698 — calibración 0.72 + margen 0.08, Float
     assert.ok(enrollModal.includes("scope: 'local'"));
 
     const swSrc = fs.readFileSync(path.join(root, 'public/display/biometria/sw.js'), 'utf8');
-    assert.ok(swSrc.includes('frufresco-biometria-v2'));
+    assert.ok(swSrc.includes('frufresco-biometria-v3'));
 
     const punchRoute = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/punch/route.ts'), 'utf8');
     assert.ok(punchRoute.includes('DEFAULT_FACE_MATCH_MIN_SCORE'));
     assert.ok(punchRoute.includes('DEFAULT_FACE_MIN_LIVENESS'));
+});
+
+test('GC-08 (Escenario 700): Diccionario hrUiLabels, cero jerga técnica en JSX, sticky/tabular-nums, WebGL/CPU y presupuestos de líneas', () => {
+    // 1. Cobertura unitaria de hrUiLabels.ts (enums reales BD/TS + fallback seguro)
+    assert.equal(formatHrRoleLabel('manager'), 'Jefe de Talento Humano');
+    assert.equal(formatEmploymentStatusLabel('active'), 'Activo');
+    assert.equal(formatEmploymentStatusLabel('incapacitated'), 'Incapacitado');
+    assert.equal(formatContractTypeLabel('termino_indefinido'), 'Término indefinido');
+    assert.equal(formatContractTypeLabel('aprendizaje', 'practica'), 'Aprendizaje SENA (Práctica)');
+    assert.equal(formatPunchTypeLabel('break_out'), 'Inicio pausa');
+    assert.equal(formatPunchMethodLabel('doc_fallback'), 'Cédula');
+    assert.equal(formatPunchStatusLabel('verified', false), 'Verificada');
+    assert.equal(formatPunchStatusLabel('pending_review', true), 'Salida pendiente');
+    assert.equal(formatApprovalStatusLabel('suggested'), 'Por aprobar');
+    assert.equal(formatLoanStatusLabel('settled_on_termination'), 'Saldado en liquidación');
+    assert.equal(formatLoanBasisLabel('monthly_flat'), 'Interés mensual fijo');
+    assert.equal(formatRncStatusLabel('pending_collaborator_map'), 'Falta asignar');
+    assert.equal(formatPeriodStatusLabel('closed'), 'Cerrada');
+    assert.equal(formatSettlementTypeLabel('final_termination'), 'Liquidación definitiva');
+    assert.equal(formatVacationEntryLabel('opening_balance', 'credit'), 'Saldo inicial (Suma)');
+    assert.equal(formatAuditModuleLabel('PAYROLL'), 'Nómina');
+    assert.ok(formatAuditDetailsSummary({ period_id: 'p1', half_label: '1Q' }).includes('Quincena: 1Q'));
+    assert.equal(formatEntrySideLabel('debit'), 'Débito');
+    assert.equal(formatPucThirdPartyLabel('entity_afp'), 'Fondo de Pensión (AFP)');
+    assert.equal(formatDocExpirationStatusLabel('expiring_soon'), 'Por vencer');
+    assert.equal(formatOperationalRoleSourceLabel('ops_backup'), 'Respaldo operativo');
+    assert.equal(formatHistoryEventTypeLabel('termination_phase1'), 'Inicio de retiro');
+    assert.equal(formatPaymentMethodLabel('payroll_deduction'), 'Descuento por nómina');
+    assert.equal(formatPaymentStatusLabel('paid'), 'Pagado');
+    assert.ok(formatAuditActionLabel(null).length > 0);
+
+    // 2. Auditoría estática de cero jerga técnica visible en TSX de HR y Biometría
+    const root = process.cwd();
+    const walkTsx = (dir: string): string[] => {
+        const out: string[] = [];
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+            const p = path.join(dir, ent.name);
+            if (ent.isDirectory()) out.push(...walkTsx(p));
+            else if (ent.name.endsWith('.tsx')) out.push(p);
+        }
+        return out;
+    };
+    const hrTsxFiles = [
+        ...walkTsx(path.join(root, 'src/app/admin/hr')),
+        ...walkTsx(path.join(root, 'src/components/hr')),
+        ...walkTsx(path.join(root, 'src/app/display/biometria')),
+    ];
+    const forbiddenUiStrings = [
+        'Escenario 695',
+        'Columna N',
+        'por UUID',
+        '/ UUID',
+        'Autenticar RH (Efímero)',
+        'Validar (Dry-Run)',
+        'status = voided',
+        'SALIDA_PENDIENTE',
+        'Herramientas Día Cero',
+        '0 afectación a Inventario',
+        'Abrir Kiosco PWA',
+        'Token de Kiosco (Admin TH → Config)',
+        'SHA-256',
+        '(422)',
+        'IBC+',
+        '+IBC?',
+    ];
+
+    for (const filePath of hrTsxFiles) {
+        const content = fs.readFileSync(filePath, 'utf8');
+        const rel = path.relative(root, filePath).replace(/\\/g, '/');
+        for (const bad of forbiddenUiStrings) {
+            assert.equal(content.includes(bad), false, `${rel} contiene cadena prohibida: ${bad}`);
+        }
+        assert.equal(content.includes('<code>{JSON.stringify'), false, `${rel} expone JSON crudo en UI`);
+
+        const lineCount = content.split(/\r?\n/).length;
+        if (rel === 'src/app/display/biometria/page.tsx') {
+            assert.ok(lineCount <= 540, `${rel} excede 540 L (${lineCount})`);
+        } else if (rel === 'src/components/hr/BiometriaKioskEnrollModal.tsx') {
+            assert.ok(lineCount <= 360, `${rel} excede 360 L (${lineCount})`);
+        } else if (rel === 'src/components/hr/BiometriaKioskViewport.tsx') {
+            assert.ok(lineCount <= 160, `${rel} excede 160 L (${lineCount})`);
+        } else {
+            assert.ok(lineCount <= 600, `${rel} excede 600 L (${lineCount})`);
+        }
+    }
+
+    const loansSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrLoansSubtab.tsx'), 'utf8');
+    assert.equal(/Art\.\s*149/.test(loansSrc), false, 'HrLoansSubtab.tsx todavía contiene Art. 149');
+
+    const uiLabelsLines = fs.readFileSync(path.join(root, 'src/lib/hr/hrUiLabels.ts'), 'utf8').split(/\r?\n/).length;
+    assert.ok(uiLabelsLines <= 220, `hrUiLabels.ts excede 220 L (${uiLabelsLines})`);
+
+    // 3. Verificaciones estructurales (WebGL/CPU, accesibilidad modal, sticky, tabular-nums)
+    const modelSrc = fs.readFileSync(path.join(root, 'src/lib/hr/biometriaClientModel.ts'), 'utf8');
+    assert.ok(modelSrc.includes("typeof document === 'undefined'"));
+    assert.ok(modelSrc.includes("'webgl'"));
+    assert.ok(modelSrc.includes("'cpu'"));
+    assert.equal(modelSrc.toLowerCase().includes('wasm'), false);
+
+    const modalSrc = fs.readFileSync(path.join(root, 'src/components/hr/BiometriaKioskEnrollModal.tsx'), 'utf8');
+    assert.ok(modalSrc.includes('role="dialog"'));
+    assert.ok(modalSrc.includes('aria-modal="true"'));
+
+    const thSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrSortableTh.tsx'), 'utf8');
+    assert.ok(thSrc.includes("position: 'sticky'"));
+
+    const payslipsSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrPayslipsTab.tsx'), 'utf8');
+    assert.ok(payslipsSrc.includes("fontVariantNumeric: 'tabular-nums'"));
+    assert.ok(payslipsSrc.includes("textAlign: 'right'"));
 });

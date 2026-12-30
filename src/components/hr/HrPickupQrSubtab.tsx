@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { QrCode, Search, PackageCheck, RefreshCw, AlertTriangle, CheckCircle2 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
+import { formatPaymentMethodLabel, formatPaymentStatusLabel } from '@/lib/hr/hrUiLabels';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -105,14 +106,14 @@ export default function HrPickupQrSubtab({ hrRole, onNotify }: Props) {
                         value={qrInput}
                         onChange={(e) => setQrInput(e.target.value)}
                         onKeyDown={(e) => { if (e.key === 'Enter') handleInspect(); }}
-                        placeholder="Escanear QR o digitar #PED-XXXX / UUID..."
-                        style={{ flex: '1 1 280px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem' }}
+                        placeholder="Escanear código QR o escribir #PED-XXXX..."
+                        style={{ flex: '1 1 280px', minHeight: '40px', padding: '8px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.85rem' }}
                     />
                     <button
                         type="button"
                         disabled={inspecting || !qrInput.trim()}
                         onClick={() => handleInspect()}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '40px', padding: '8px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.82rem', cursor: inspecting || !qrInput.trim() ? 'not-allowed' : 'pointer', opacity: inspecting || !qrInput.trim() ? 0.45 : 1 }}
                     >
                         <Search size={15} /> {inspecting ? 'Validando...' : 'Paso 1: Inspeccionar'}
                     </button>
@@ -129,14 +130,14 @@ export default function HrPickupQrSubtab({ hrRole, onNotify }: Props) {
                                     {inspection.sequenceId ? `#PED-${inspection.sequenceId}` : inspection.orderId} · {inspection.collaboratorName}
                                 </div>
                                 <div style={{ fontSize: '0.78rem', color: '#047857' }}>
-                                    Entrega: {inspection.deliveryDate} · Pago: {inspection.paymentMethod} ({inspection.paymentStatus}) · Total: ${Number(inspection.total).toLocaleString('es-CO')} COP
+                                    Entrega: {inspection.deliveryDate} · Pago: {formatPaymentMethodLabel(inspection.paymentMethod)} ({formatPaymentStatusLabel(inspection.paymentStatus)}) · Total: ${Number(inspection.total).toLocaleString('es-CO')} COP
                                 </div>
                             </div>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '4px 10px', borderRadius: '999px', fontSize: '0.75rem', fontWeight: 800, backgroundColor: inspection.columnNVerification?.synced ? '#DCFCE7' : '#FEE2E2', color: inspection.columnNVerification?.synced ? '#166534' : '#991B1B' }}>
                                 {inspection.columnNVerification?.synced ? <CheckCircle2 size={14} /> : <AlertTriangle size={14} />}
                                 {inspection.columnNVerification?.synced
-                                    ? `Columna N OK (${inspection.columnNVerification.movementsCount} movs)`
-                                    : 'Falta sincronización Columna N'}
+                                    ? `Pedido verificado en bodega (${inspection.columnNVerification.movementsCount} movs)`
+                                    : 'Pendiente de validación en bodega'}
                             </span>
                         </div>
                         <div style={{ backgroundColor: '#FFFFFF', borderRadius: '8px', border: '1px solid #BBF7D0', padding: '0.65rem', marginBottom: '0.75rem' }}>
@@ -152,7 +153,7 @@ export default function HrPickupQrSubtab({ hrRole, onNotify }: Props) {
                                 type="button"
                                 disabled={delivering || !inspection.columnNVerification?.synced}
                                 onClick={handleConfirmDeliver}
-                                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#047857', color: '#FFFFFF', fontWeight: 800, fontSize: '0.84rem', cursor: 'pointer' }}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '42px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: '#047857', color: '#FFFFFF', fontWeight: 800, fontSize: '0.84rem', cursor: delivering || !inspection.columnNVerification?.synced ? 'not-allowed' : 'pointer', opacity: delivering || !inspection.columnNVerification?.synced ? 0.45 : 1 }}
                             >
                                 <PackageCheck size={16} /> {delivering ? 'Confirmando...' : 'Paso 2: Confirmar Entrega Física'}
                             </button>
@@ -169,7 +170,11 @@ export default function HrPickupQrSubtab({ hrRole, onNotify }: Props) {
                 {loading ? (
                     <div style={{ color: '#64748B', fontSize: '0.82rem' }}>Cargando pendientes...</div>
                 ) : orders.length === 0 ? (
-                    <div style={{ color: '#64748B', fontSize: '0.82rem' }}>No hay pedidos pendientes de recogida en bodega.</div>
+                    <div style={{ padding: '2rem 1rem', textAlign: 'center', color: '#475569', backgroundColor: '#F8FAFC', borderRadius: '10px', border: '1px dashed #CBD5E1', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px' }}>
+                        <PackageCheck size={24} color="#64748B" />
+                        <div style={{ fontSize: '0.84rem', fontWeight: 700, color: '#0F172A' }}>Sin pedidos pendientes por entregar</div>
+                        <div style={{ fontSize: '0.76rem', color: '#475569' }}>Cuando un colaborador realice un pedido para recoger en bodega aparecerá aquí.</div>
+                    </div>
                 ) : (
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(280px, 1fr))', gap: '0.65rem' }}>
                         {orders.map((o) => (

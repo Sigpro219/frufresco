@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Download, Upload, Link2, Wrench, Trash2, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
+import { formatPeriodStatusLabel } from '@/lib/hr/hrUiLabels';
 import SearchableSelect from '@/components/common/SearchableSelect';
 
 interface Props {
@@ -20,7 +21,7 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
     const [busy, setBusy] = useState(false);
     const [selectedMap, setSelectedMap] = useState<Record<string, string>>({});
     const [includePreCutoverMap, setIncludePreCutoverMap] = useState<Record<string, boolean>>({});
-    const [voidReason, setVoidReason] = useState('Periodo de prueba 2Q sin salarios iniciales (Día Cero)');
+    const [voidReason, setVoidReason] = useState('Periodo borrador previo al corte inicial');
 
     const getAuthHeaders = useCallback(async () => {
         const { data } = await supabase.auth.getSession();
@@ -162,7 +163,7 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
             });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error anulando periodo');
-            onNotify('Periodo anulado correctamente (status = voided).', 'success');
+            onNotify('Periodo anulado correctamente.', 'success');
             await loadAll();
         } catch (err: any) {
             onNotify(err?.message || 'Error anulando periodo', 'error');
@@ -176,17 +177,17 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
             {/* 1. Excel 36+4 cols */}
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem' }}>
                 <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0F172A', marginBottom: '0.5rem' }}>
-                    1. Carga Masiva Excel Día Cero (36 cols editables + 4 cols acceso solo lectura)
+                    1. Carga masiva de colaboradores (Excel)
                 </div>
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
-                    <button type="button" onClick={handleDownloadTemplate} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                    <button type="button" onClick={handleDownloadTemplate} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '38px', padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
                         <Download size={15} /> Descargar Plantilla (.xlsx)
                     </button>
                     <input type="file" accept=".xlsx" onChange={(e) => setExcelFile(e.target.files?.[0] || null)} style={{ fontSize: '0.8rem' }} />
-                    <button type="button" disabled={!excelFile || busy} onClick={() => handleExcelImport('dry_run')} style={{ padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
-                        Validar (Dry-Run)
+                    <button type="button" disabled={!excelFile || busy} onClick={() => handleExcelImport('dry_run')} style={{ minHeight: '38px', padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: !excelFile || busy ? 'not-allowed' : 'pointer', opacity: !excelFile || busy ? 0.45 : 1 }}>
+                        Validar archivo
                     </button>
-                    <button type="button" disabled={!excelFile || busy || (dryRunResult?.errors?.length > 0)} onClick={() => handleExcelImport('commit')} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                    <button type="button" disabled={!excelFile || busy || (dryRunResult?.errors?.length > 0)} onClick={() => handleExcelImport('commit')} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '38px', padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: !excelFile || busy || (dryRunResult?.errors?.length > 0) ? 'not-allowed' : 'pointer', opacity: !excelFile || busy || (dryRunResult?.errors?.length > 0) ? 0.45 : 1 }}>
                         <Upload size={14} /> Aplicar Carga
                     </button>
                 </div>
@@ -208,7 +209,7 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
                             Vincula únicamente el colaborador en el perfil existente sin alterar roles, permisos ni accesos activos.
                         </div>
                     </div>
-                    <button type="button" disabled={busy || linkCandidates.length === 0} onClick={handleLinkAll} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                    <button type="button" disabled={busy || linkCandidates.length === 0} onClick={handleLinkAll} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '38px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: busy || linkCandidates.length === 0 ? 'not-allowed' : 'pointer', opacity: busy || linkCandidates.length === 0 ? 0.45 : 1 }}>
                         <Link2 size={14} /> Enlazar Todos ({linkCandidates.length})
                     </button>
                 </div>
@@ -217,7 +218,7 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
             {/* 3. Normalización 87 Movimientos Históricos */}
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem' }}>
                 <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#0F172A', marginBottom: '0.5rem' }}>
-                    3. Normalización de Movimientos Históricos Columna N sin colaborador asignado ({legacyGroups.length} grupos)
+                    3. Compras históricas de empleados sin asignar ({legacyGroups.length} grupos)
                 </div>
                 {legacyGroups.length === 0 ? (
                     <div style={{ fontSize: '0.82rem', color: '#059669', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -238,7 +239,7 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
                             <input type="checkbox" checked={Boolean(includePreCutoverMap[g.rawLabel])} onChange={(e) => setIncludePreCutoverMap((prev) => ({ ...prev, [g.rawLabel]: e.target.checked }))} />
                             Incluir en próx. nómina
                         </label>
-                        <button type="button" disabled={busy || !selectedMap[g.rawLabel]} onClick={() => handleNormalizeGroup(g)} style={{ padding: '6px 12px', borderRadius: '6px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.76rem', cursor: 'pointer' }}>
+                        <button type="button" disabled={busy || !selectedMap[g.rawLabel]} onClick={() => handleNormalizeGroup(g)} style={{ padding: '6px 12px', borderRadius: '6px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.76rem', cursor: busy || !selectedMap[g.rawLabel] ? 'not-allowed' : 'pointer', opacity: busy || !selectedMap[g.rawLabel] ? 0.45 : 1 }}>
                             Asignar
                         </button>
                     </div>
@@ -253,8 +254,8 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
                 <input value={voidReason} onChange={(e) => setVoidReason(e.target.value)} style={{ width: '100%', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', marginBottom: '0.6rem', boxSizing: 'border-box' }} />
                 {periods.filter((p) => p.status === 'draft' || p.status === 'reopened').map((p) => (
                     <div key={p.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '6px 0', borderBottom: '1px solid #F1F5F9', fontSize: '0.82rem' }}>
-                        <span><b>{p.half_label}</b> · {p.period_start} al {p.period_end} ({p.status})</span>
-                        <button type="button" disabled={busy} onClick={() => handleVoidPeriod(p.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontWeight: 700, fontSize: '0.75rem', cursor: 'pointer' }}>
+                        <span><b>{p.half_label}</b> · {p.period_start} al {p.period_end} ({formatPeriodStatusLabel(p.status)})</span>
+                        <button type="button" disabled={busy} onClick={() => handleVoidPeriod(p.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '5px 10px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontWeight: 700, fontSize: '0.75rem', cursor: busy ? 'not-allowed' : 'pointer', opacity: busy ? 0.45 : 1 }}>
                             <Trash2 size={13} /> Anular Periodo
                         </button>
                     </div>

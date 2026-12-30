@@ -23,8 +23,8 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
     const effectiveSub: NominaSubtab = canSeeSettlementsPila ? subtab : 'quincena';
 
     return (
-        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', borderBottom: '1px solid #E2E8F0' }}>
                 <button
                     type="button"
                     onClick={() => onChangeSubtab('quincena')}
@@ -32,13 +32,14 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: '6px',
-                        padding: '7px 12px',
-                        borderRadius: '8px',
-                        fontSize: '0.8rem',
-                        fontWeight: 700,
+                        minHeight: '44px',
+                        padding: '8px 14px',
+                        border: 'none',
+                        borderBottom: effectiveSub === 'quincena' ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                        backgroundColor: 'transparent',
+                        fontSize: '0.82rem',
+                        fontWeight: effectiveSub === 'quincena' ? 800 : 600,
                         cursor: 'pointer',
-                        border: effectiveSub === 'quincena' ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                        backgroundColor: effectiveSub === 'quincena' ? '#ECFDF5' : '#FFFFFF',
                         color: effectiveSub === 'quincena' ? '#065F46' : '#475569',
                     }}
                 >
@@ -52,13 +53,14 @@ export default function HrNominaTab({ hrRole, subtab, onChangeSubtab, onNotify }
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '6px',
-                            padding: '7px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.8rem',
-                            fontWeight: 700,
+                            minHeight: '44px',
+                            padding: '8px 14px',
+                            border: 'none',
+                            borderBottom: effectiveSub === 'prestaciones-pila' ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                            backgroundColor: 'transparent',
+                            fontSize: '0.82rem',
+                            fontWeight: effectiveSub === 'prestaciones-pila' ? 800 : 600,
                             cursor: 'pointer',
-                            border: effectiveSub === 'prestaciones-pila' ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                            backgroundColor: effectiveSub === 'prestaciones-pila' ? '#ECFDF5' : '#FFFFFF',
                             color: effectiveSub === 'prestaciones-pila' ? '#065F46' : '#475569',
                         }}
                     >

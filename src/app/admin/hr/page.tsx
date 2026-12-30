@@ -8,6 +8,7 @@ import { useAuth } from '@/lib/authContext';
 import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
+import { formatHrRoleLabel } from '@/lib/hr/hrUiLabels';
 import type { HrEffectiveRole } from '@/components/hr/HrCollaboratorDrawer';
 import type { OperacionSubtab } from '@/components/hr/HrOperacionTab';
 import type { BeneficiosSubtab } from '@/components/hr/HrBeneficiosTab';
@@ -83,20 +84,21 @@ function HrShellContent() {
     ];
 
     return (
-        <main style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: '1rem 1.25rem 3rem 1.25rem' }}>
+        <main className="hr-shell-main" style={{ minHeight: '100vh', backgroundColor: '#F8FAFC', padding: '1.5rem 3.5rem 3rem 1.75rem' }}>
+            <style>{`@media (max-width: 767px) { .hr-shell-main { padding: 1rem 1rem 2.5rem 1rem !important; } }`}</style>
             <div style={{ maxWidth: '1600px', margin: '0 auto' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '0.9rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '1.25rem' }}>
                     <div>
-                        <h1 style={{ margin: 0, fontSize: '1.35rem', fontWeight: 900, color: '#0F172A' }}>
+                        <h1 style={{ margin: 0, fontSize: '1.4rem', fontWeight: 900, color: '#0F172A', letterSpacing: '-0.01em' }}>
                             Talento Humano, Nómina & Cumplimiento
                         </h1>
-                        <div style={{ fontSize: '0.78rem', color: '#64748B', display: 'flex', alignItems: 'center', gap: '6px', marginTop: '2px' }}>
+                        <div style={{ fontSize: '0.8rem', color: '#475569', display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
                             <ShieldCheck size={14} color={THEME.colors.primary} />
-                            Rol activo: <b>{hrRole.toUpperCase()}</b> · Escenario 695
+                            <span>Perfil: <b>{formatHrRoleLabel(hrRole)}</b> · Gestión integral de equipo, turnos, novedades y nómina</span>
                         </div>
                     </div>
 
-                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                         {masterTabs.map((t) => (
                             <button
                                 key={t.id}
@@ -106,14 +108,15 @@ function HrShellContent() {
                                     display: 'inline-flex',
                                     alignItems: 'center',
                                     gap: '6px',
-                                    padding: '8px 14px',
+                                    minHeight: '44px',
+                                    padding: '8px 15px',
                                     borderRadius: '10px',
                                     fontSize: '0.82rem',
                                     fontWeight: 800,
                                     cursor: 'pointer',
                                     border: activeTab === t.id ? 'none' : '1px solid #CBD5E1',
                                     backgroundColor: activeTab === t.id ? THEME.colors.primary : '#FFFFFF',
-                                    color: activeTab === t.id ? '#FFFFFF' : '#334155',
+                                    color: activeTab === t.id ? '#FFFFFF' : '#1E293B',
                                 }}
                             >
                                 {t.icon} {t.label}

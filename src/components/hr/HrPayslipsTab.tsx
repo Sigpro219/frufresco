@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { buildPayslipPrintHtml, openGoldenPrintWindow, type CompanyLetterhead } from '@/lib/hr/hrGoldenPrint';
 import { getMonthLastDay } from '@/lib/hr/settlementEngine';
+import { formatPeriodStatusLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import HrBankWoPanel from './HrBankWoPanel';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
@@ -109,7 +110,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                 onNotify(data.error || 'Error generando nómina.', 'error');
                 return;
             }
-            onNotify('Borrador quincenal liquidado con motor CST/SENA/UGPP.', 'success');
+            onNotify('Borrador quincenal calculado correctamente.', 'success');
             if (data.period?.id) {
                 setActivePeriodId(data.period.id);
                 setPayslips(data.payslips || []);
@@ -132,14 +133,14 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
         const data = await res.json();
         if (res.status === 422 && Array.isArray(data?.blockers)) {
             setBlockers(data.blockers);
-            onNotify('Cierre bloqueado (422): revisa las alertas antes de cerrar.', 'warning');
+            onNotify('No se pudo cerrar la nómina: revisa los requisitos pendientes.', 'warning');
             return;
         }
         if (!res.ok) {
             onNotify(data.error || 'Error cerrando quincena.', 'error');
             return;
         }
-        onNotify('Quincena cerrada y lote World Office generado.', 'success');
+        onNotify('Quincena cerrada y archivo contable listo para World Office.', 'success');
         void loadData(activePeriodId);
     };
 
@@ -172,7 +173,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                         style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 800 }}
                     >
                         {periods.map((p) => (
-                            <option key={p.id} value={p.id}>{p.half_label} ({p.period_start} a {p.period_end}) [{p.status}]</option>
+                            <option key={p.id} value={p.id}>{p.half_label} ({p.period_start} a {p.period_end}) · {formatPeriodStatusLabel(p.status)}</option>
                         ))}
                     </select>
                     <button type="button" onClick={() => void loadData(activePeriodId)} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '0.76rem', fontWeight: 700 }}>
@@ -218,7 +219,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
             {blockers.length > 0 && (
                 <div style={{ backgroundColor: '#FEF2F2', border: '1.5px solid #DC2626', borderRadius: '12px', padding: '0.85rem 1rem', color: '#991B1B', fontSize: '0.8rem' }}>
                     <div style={{ fontWeight: 900, display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px', justifyContent: 'space-between' }}>
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><AlertTriangle size={16} /> Bloqueo de Cierre (422)</span>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}><AlertTriangle size={16} /> Requisitos pendientes para cerrar la nómina</span>
                         {canClose && blockers.some((b) => b.collaborator === 'Asistencia') && blockers.every((b) => b.collaborator === 'Asistencia') && (
                             <button type="button" onClick={() => void handleClosePeriod(true)} style={{ backgroundColor: '#D97706', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '5px 10px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer' }}>
                                 Confirmar Cierre Solo-Ordinario
@@ -240,7 +241,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                 onNotify={onNotify}
             />
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.78rem' }}>
                     <thead>
                         <tr>
@@ -248,12 +249,12 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                             <HrSortableTh label="Días" sortKey="days" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
                             <HrSortableTh label="Base Quinc." sortKey="base" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
                             <HrSortableTh label="Extras / Rec." sortKey="extras" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Movil. / No Sal.</th>
-                            <HrSortableTh label="UGPP 40%" sortKey="ugpp" sort={slipSort.sort} onToggle={slipSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Salud/Pens/FSP</th>
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Web + Seg + RNC + Prést.</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Movil. / No Sal.</th>
+                            <HrSortableTh label="UGPP 40%" sortKey="ugpp" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Salud/Pens/FSP</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Otros descuentos</th>
                             <HrSortableTh label="Neto Pagar" sortKey="net" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>Imprimir</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Imprimir</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -265,13 +266,15 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                             const ssEmp = Number(s.health_deduction || 0) + Number(s.pension_deduction || 0) + Number(s.fsp_deduction || 0);
                             const otherDed = Number(s.web_store_deduction_amount || 0) + Number(s.segundas_deduction_amount || 0) + Number(s.rnc_deduction_amount || 0) + Number(s.loan_deductions_amount || 0);
                             const ugppPct = Number(s.ugpp_non_salaried_pct || 0);
+                            const isNegativeNet = Number(s.net_pay || 0) < 0;
                             return (
-                                <tr key={s.id} style={{ backgroundColor: s.net_pay_violation ? '#FEF2F2' : '#FFFFFF' }}>
+                                <tr key={s.id} style={{ backgroundColor: s.net_pay_violation || isNegativeNet ? '#FEF2F2' : '#FFFFFF' }}>
                                     <td style={{ padding: '7px 10px', fontWeight: 700, color: '#0F172A' }}>
                                         {s.collaborator_name}
-                                        {s.net_pay_violation && <span style={{ display: 'block', fontSize: '0.66rem', color: '#DC2626', fontWeight: 800 }}>Mín. protegido: ${fmt(s.min_net_pay_protected_cop)}</span>}
+                                        {isNegativeNet && <span style={{ display: 'block', fontSize: '0.66rem', color: '#991B1B', fontWeight: 800 }}>Descuentos superan el devengo</span>}
+                                        {s.net_pay_violation && <span style={{ display: 'block', fontSize: '0.66rem', color: '#DC2626', fontWeight: 800 }}>Mínimo protegido: ${fmt(s.min_net_pay_protected_cop)}</span>}
                                     </td>
-                                    <td style={{ padding: '7px 10px' }}>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                                         {isEditable ? (
                                             <input
                                                 type="text"
@@ -283,14 +286,14 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                                                         void handleInlineUpdate(s.id, 'days_worked', Math.max(0, Math.min(15, n)));
                                                     }
                                                 }}
-                                                style={{ width: '48px', padding: '4px', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'right', fontWeight: 700 }}
+                                                style={{ width: '48px', padding: '4px', borderRadius: '6px', border: '1px solid #CBD5E1', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}
                                             />
                                         ) : s.days_worked}
                                     </td>
-                                    <td style={{ padding: '7px 10px' }}>${fmt(s.salary_period)}</td>
-                                    <td style={{ padding: '7px 10px' }}>${fmt(Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0))}</td>
-                                    <td style={{ padding: '7px 10px' }}>${fmt(Number(s.mobility_allowance_amount || 0) + Number(s.overtime_excess_bonus_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td>
-                                    <td style={{ padding: '7px 10px' }}>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(s.salary_period)}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0))}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.mobility_allowance_amount || 0) + Number(s.overtime_excess_bonus_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                                         <span style={{ padding: '2px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: ugppPct > 40 ? '#FEF3C7' : '#ECFDF5', color: ugppPct > 40 ? '#92400E' : '#065F46' }}>
                                             {ugppPct.toFixed(1)}%
                                         </span>
@@ -300,13 +303,13 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                                                 onClick={() => void handleInlineUpdate(s.id, 'ugpp_include_excess_in_ibc', !s.ugpp_include_excess_in_ibc)}
                                                 style={{ marginLeft: '4px', fontSize: '0.64rem', padding: '1px 5px', borderRadius: '4px', border: '1px solid #D97706', backgroundColor: s.ugpp_include_excess_in_ibc ? '#D97706' : '#FFFFFF', color: s.ugpp_include_excess_in_ibc ? '#FFFFFF' : '#92400E', cursor: 'pointer', fontWeight: 700 }}
                                             >
-                                                {s.ugpp_include_excess_in_ibc ? 'IBC+' : '+IBC?'}
+                                                {s.ugpp_include_excess_in_ibc ? 'Incluido en base' : '¿Incluir en base?'}
                                             </button>
                                         )}
                                     </td>
-                                    <td style={{ padding: '7px 10px' }}>${fmt(ssEmp)}</td>
-                                    <td style={{ padding: '7px 10px' }}>${fmt(otherDed)}</td>
-                                    <td style={{ padding: '7px 10px', fontWeight: 900, color: s.net_pay_violation ? '#DC2626' : '#065F46' }}>${fmt(s.net_pay)}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(ssEmp)}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(otherDed)}</td>
+                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 900, color: s.net_pay_violation || isNegativeNet ? '#DC2626' : '#065F46' }}>${fmt(s.net_pay)}</td>
                                     <td style={{ padding: '7px 10px' }}>
                                         <button
                                             type="button"

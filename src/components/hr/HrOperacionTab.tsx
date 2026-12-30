@@ -25,12 +25,12 @@ export default function HrOperacionTab({ hrRole, subtab, onChangeSubtab, onNotif
         { id: 'asistencia', label: 'Asistencia & Turnos', icon: <Clock size={14} /> },
         { id: 'extras', label: 'Horas Extras (24h)', icon: <Zap size={14} /> },
         { id: 'novedades', label: 'Novedades & Incapacidades', icon: <FileWarning size={14} /> },
-        { id: 'vacaciones', label: 'Vacaciones CST', icon: <Palmtree size={14} /> },
+        { id: 'vacaciones', label: 'Vacaciones', icon: <Palmtree size={14} /> },
     ];
 
     return (
-        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+            <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', borderBottom: '1px solid #E2E8F0' }}>
                 {subs.map((s) => (
                     <button
                         key={s.id}
@@ -40,13 +40,14 @@ export default function HrOperacionTab({ hrRole, subtab, onChangeSubtab, onNotif
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: '6px',
-                            padding: '7px 12px',
-                            borderRadius: '8px',
-                            fontSize: '0.8rem',
-                            fontWeight: 700,
+                            minHeight: '44px',
+                            padding: '8px 14px',
+                            border: 'none',
+                            borderBottom: subtab === s.id ? `2.5px solid ${THEME.colors.primary}` : '2.5px solid transparent',
+                            backgroundColor: 'transparent',
+                            fontSize: '0.82rem',
+                            fontWeight: subtab === s.id ? 800 : 600,
                             cursor: 'pointer',
-                            border: subtab === s.id ? `1.5px solid ${THEME.colors.primary}` : '1px solid #E2E8F0',
-                            backgroundColor: subtab === s.id ? '#ECFDF5' : '#FFFFFF',
                             color: subtab === s.id ? '#065F46' : '#475569',
                         }}
                     >

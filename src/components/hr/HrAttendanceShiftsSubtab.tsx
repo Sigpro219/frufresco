@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Clock, Calendar, AlertTriangle, CheckCircle2, Plus, Eye } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatPunchMethodLabel, formatPunchStatusLabel, formatPunchTypeLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -59,10 +60,10 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
 
     const punchSort = useTriStateSort(punches, {
         name: (p) => p.collaborators?.contact_name || p.collaborator_id,
-        type: (p) => p.punch_type,
-        method: (p) => p.method,
+        type: (p) => formatPunchTypeLabel(p.punch_type),
+        method: (p) => formatPunchMethodLabel(p.method),
         time: (p) => p.effective_at,
-        status: (p) => (p.is_odd_unresolved ? 'SALIDA_PENDIENTE' : p.verification_status),
+        status: (p) => formatPunchStatusLabel(p.verification_status, p.is_odd_unresolved),
     });
 
     const handleAssignShift = async (e: React.FormEvent) => {
@@ -153,9 +154,9 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                         href="/display/biometria"
                         target="_blank"
                         rel="noopener noreferrer"
-                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#0D7A57', backgroundColor: '#ECFDF5', padding: '4px 10px', borderRadius: '999px', textDecoration: 'none', border: '1px solid #A7F3D0' }}
+                        style={{ fontSize: '0.75rem', fontWeight: 700, color: '#065F46', backgroundColor: '#ECFDF5', padding: '6px 12px', borderRadius: '999px', textDecoration: 'none', border: '1px solid #A7F3D0' }}
                     >
-                        Abrir Kiosco PWA
+                        Abrir Estación Biométrica
                     </a>
                 </div>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -190,16 +191,19 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                         <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <Calendar size={15} color="#0D7A57" /> Asignar Turno
                         </div>
-                        <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                        <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Colaborador</label>
+                        <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
                             <option value="">Seleccionar colaborador...</option>
                             {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
                         </select>
-                        <select value={selShift} onChange={(e) => setSelShift(e.target.value)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                        <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Turno</label>
+                        <select value={selShift} onChange={(e) => setSelShift(e.target.value)} style={{ minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
                             {shifts.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
                         </select>
+                        <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Vigente desde</label>
                         <div style={{ display: 'flex', gap: '8px' }}>
-                            <input type="date" value={effFrom} onChange={(e) => setEffFrom(e.target.value)} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
-                            <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                            <input type="date" value={effFrom} onChange={(e) => setEffFrom(e.target.value)} style={{ flex: 1, minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
+                            <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '40px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
                                 <Plus size={14} /> Asignar
                             </button>
                         </div>
@@ -209,27 +213,34 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                         <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
                             <AlertTriangle size={15} color="#D97706" /> Regularización Manual / Salida Pendiente
                         </div>
-                        <div style={{ display: 'flex', gap: '8px' }}>
-                            <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ flex: 1, padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                                <option value="">Colaborador...</option>
-                                {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
-                            </select>
-                            <select value={manualPunchType} onChange={(e) => setManualPunchType(e.target.value as any)} style={{ padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
-                                <option value="clock_in">Entrada</option>
-                                <option value="lunch_out">Sal. Almuerzo</option>
-                                <option value="lunch_in">Ent. Almuerzo</option>
-                                <option value="clock_out">Salida</option>
-                            </select>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 160px', gap: '8px' }}>
+                            <div>
+                                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>Colaborador</label>
+                                <select value={selCollab} onChange={(e) => setSelCollab(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                    <option value="">Colaborador...</option>
+                                    {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
+                                </select>
+                            </div>
+                            <div>
+                                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>Tipo de marca</label>
+                                <select value={manualPunchType} onChange={(e) => setManualPunchType(e.target.value as any)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                                    <option value="clock_in">Entrada</option>
+                                    <option value="lunch_out">Salida almuerzo</option>
+                                    <option value="lunch_in">Regreso almuerzo</option>
+                                    <option value="clock_out">Salida</option>
+                                </select>
+                            </div>
                         </div>
+                        <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Motivo de regularización</label>
                         <div style={{ display: 'flex', gap: '8px' }}>
                             <input
                                 type="text"
                                 value={manualReason}
                                 onChange={(e) => setManualReason(e.target.value)}
                                 placeholder="Motivo obligatorio en auditoría..."
-                                style={{ flex: 1, padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                                style={{ flex: 1, minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
                             />
-                            <button type="button" onClick={() => void handleManualPunch()} style={{ backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                            <button type="button" onClick={() => void handleManualPunch()} style={{ minHeight: '40px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
                                 Registrar
                             </button>
                         </div>
@@ -246,7 +257,7 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Método" sortKey="method" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
                             <HrSortableTh label="Hora Efectiva" sortKey="time" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
                             <HrSortableTh label="Estado" sortKey="status" sort={punchSort.sort} onToggle={punchSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -257,12 +268,12 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                         ) : punchSort.sortedRows.map((p) => (
                             <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>{p.collaborators?.contact_name || p.collaborator_id}</td>
-                                <td style={{ padding: '8px 12px' }}>{p.punch_type}</td>
-                                <td style={{ padding: '8px 12px' }}>{p.method}</td>
-                                <td style={{ padding: '8px 12px' }}>{new Date(p.effective_at).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}</td>
+                                <td style={{ padding: '8px 12px' }}>{formatPunchTypeLabel(p.punch_type)}</td>
+                                <td style={{ padding: '8px 12px' }}>{formatPunchMethodLabel(p.method)}</td>
+                                <td style={{ padding: '8px 12px', fontVariantNumeric: 'tabular-nums' }}>{new Date(p.effective_at).toLocaleTimeString('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit' })}</td>
                                 <td style={{ padding: '8px 12px' }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontWeight: 800, fontSize: '0.7rem', backgroundColor: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#FEF3C7' : '#ECFDF5', color: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#92400E' : '#065F46' }}>
-                                        {p.is_odd_unresolved ? 'SALIDA_PENDIENTE' : p.verification_status}
+                                    <span style={{ padding: '3px 9px', borderRadius: '999px', fontWeight: 800, fontSize: '0.7rem', backgroundColor: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#FEF3C7' : '#ECFDF5', color: p.is_odd_unresolved || p.verification_status === 'pending_review' ? '#92400E' : '#065F46' }}>
+                                        {formatPunchStatusLabel(p.verification_status, p.is_odd_unresolved)}
                                     </span>
                                 </td>
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
@@ -284,9 +295,16 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
             </div>
 
             {assignments.length > 0 && (
-                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '0.85rem 1rem', fontSize: '0.78rem', color: '#475569' }}>
-                    <strong>Turnos vigentes ({assignments.length}):</strong>{' '}
-                    {assignments.slice(0, 8).map((a) => `${a.collaborators?.contact_name}: ${a.hr_shifts?.code}`).join(' • ')}
+                <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', fontSize: '0.78rem', color: '#334155' }}>
+                    <div style={{ fontWeight: 800, marginBottom: '0.6rem', color: '#0F172A' }}>Turnos vigentes ({assignments.length})</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.5rem' }}>
+                        {assignments.slice(0, 12).map((a, idx) => (
+                            <div key={a.id || idx} style={{ padding: '6px 10px', borderRadius: '8px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
+                                <span style={{ fontWeight: 700, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.collaborators?.contact_name || 'Colaborador'}</span>
+                                <span style={{ fontWeight: 800, color: '#065F46', whiteSpace: 'nowrap' }}>{a.hr_shifts?.name || a.hr_shifts?.code}</span>
+                            </div>
+                        ))}
+                    </div>
                 </div>
             )}
         </div>

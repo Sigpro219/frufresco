@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { ShieldCheck, RefreshCw } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { formatAuditActionLabel, formatAuditDetailsSummary, formatAuditModuleLabel } from '@/lib/hr/hrUiLabels';
 
 export default function HrAuditLogsSubtab() {
     const [logs, setLogs] = useState<any[]>([]);
@@ -35,12 +36,12 @@ export default function HrAuditLogsSubtab() {
                 </div>
                 <div style={{ display: 'flex', gap: '6px' }}>
                     <select value={modFilter} onChange={(e) => setModFilter(e.target.value)} style={{ padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.78rem', fontWeight: 700 }}>
-                        <option value="ALL">Todos (HR / Nómina / Biometría / Seg.)</option>
-                        <option value="HR">HR</option>
-                        <option value="PAYROLL">PAYROLL</option>
-                        <option value="BIOMETRICS">BIOMETRICS</option>
-                        <option value="SECURITY">SECURITY</option>
-                        <option value="SETTINGS">SETTINGS</option>
+                        <option value="ALL">Todos los módulos</option>
+                        <option value="HR">Talento Humano</option>
+                        <option value="PAYROLL">Nómina</option>
+                        <option value="BIOMETRICS">Biometría</option>
+                        <option value="SECURITY">Seguridad</option>
+                        <option value="SETTINGS">Configuración</option>
                     </select>
                     <button type="button" onClick={() => void loadLogs()} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '6px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', cursor: 'pointer', fontSize: '0.78rem', fontWeight: 700 }}>
                         <RefreshCw size={13} /> Refrescar
@@ -53,7 +54,7 @@ export default function HrAuditLogsSubtab() {
                     <thead>
                         <tr>
                             {['Fecha (Bogotá)', 'Módulo', 'Acción', 'Actor', 'Detalle'].map((h) => (
-                                <th key={h} style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>
+                                <th key={h} style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1' }}>
                                     {h}
                                 </th>
                             ))}
@@ -66,12 +67,12 @@ export default function HrAuditLogsSubtab() {
                             <tr><td colSpan={5} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin eventos registrados.</td></tr>
                         ) : logs.map((l) => (
                             <tr key={l.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>{new Date(l.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}</td>
-                                <td style={{ padding: '7px 10px', fontWeight: 800 }}>{l.module}</td>
-                                <td style={{ padding: '7px 10px', fontWeight: 700 }}>{l.action}</td>
+                                <td style={{ padding: '7px 10px', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' }}>{new Date(l.created_at).toLocaleString('es-CO', { timeZone: 'America/Bogota' })}</td>
+                                <td style={{ padding: '7px 10px', fontWeight: 800 }}>{formatAuditModuleLabel(l.module)}</td>
+                                <td style={{ padding: '7px 10px', fontWeight: 700 }}>{formatAuditActionLabel(l.action)}</td>
                                 <td style={{ padding: '7px 10px' }}>{l.collaborator_name || 'Sistema'}</td>
-                                <td style={{ padding: '7px 10px', maxWidth: '420px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    <code>{JSON.stringify(l.details)}</code>
+                                <td style={{ padding: '7px 10px', maxWidth: '420px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#334155' }} title={formatAuditDetailsSummary(l.details)}>
+                                    {formatAuditDetailsSummary(l.details)}
                                 </td>
                             </tr>
                         ))}

@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { RefreshCw, CheckCircle2, Clock, XCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatRncStatusLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -104,7 +105,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                             <HrSortableTh label="Fecha Incidente" sortKey="date" sort={rncSort.sort} onToggle={rncSort.toggleSort} />
                             <HrSortableTh label="Original COP" sortKey="amount" sort={rncSort.sort} onToggle={rncSort.toggleSort} align="right" />
                             <HrSortableTh label="Estado" sortKey="status" sort={rncSort.sort} onToggle={rncSort.toggleSort} />
-                            <th style={{ backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones Jefe TH</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textAlign: 'left', padding: '10px 12px', borderBottom: '2px solid #CBD5E1' }}>Acciones Jefe TH</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -116,14 +117,14 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                             <tr key={it.id}>
                                 <td style={{ padding: '8px 12px', fontWeight: 700, color: '#0F172A' }}>
                                     {it.collaborators?.contact_name || (
-                                        <span style={{ color: '#B45309' }}>Sin mapear: {it.raw_entity_label}</span>
+                                        <span style={{ color: '#B45309' }}>Sin asignar: {it.raw_entity_label}</span>
                                     )}
                                 </td>
-                                <td style={{ padding: '8px 12px' }}>{it.incident_date}</td>
-                                <td style={{ padding: '8px 12px', fontWeight: 800 }}>${Number(it.original_amount_cop).toLocaleString('es-CO')}</td>
+                                <td style={{ padding: '8px 12px', fontVariantNumeric: 'tabular-nums' }}>{it.incident_date}</td>
+                                <td style={{ padding: '8px 12px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 800 }}>${Number(it.original_amount_cop).toLocaleString('es-CO')}</td>
                                 <td style={{ padding: '8px 12px' }}>
-                                    <span style={{ padding: '2px 8px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: it.status === 'approved_for_payroll' || it.status === 'applied' ? '#ECFDF5' : '#FEF3C7', color: it.status === 'approved_for_payroll' || it.status === 'applied' ? '#065F46' : '#92400E' }}>
-                                        {it.status}
+                                    <span style={{ padding: '3px 9px', borderRadius: '999px', fontSize: '0.7rem', fontWeight: 800, backgroundColor: it.status === 'approved_for_payroll' || it.status === 'applied' ? '#ECFDF5' : '#FEF3C7', color: it.status === 'approved_for_payroll' || it.status === 'applied' ? '#065F46' : '#92400E' }}>
+                                        {formatRncStatusLabel(it.status)}
                                     </span>
                                 </td>
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -137,7 +138,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                                             }}
                                             style={{ padding: '4px 6px', borderRadius: '6px', border: '1px solid #CBD5E1', fontSize: '0.74rem' }}
                                         >
-                                            <option value="">Mapear a colaborador...</option>
+                                            <option value="">Asignar colaborador...</option>
                                             {collabs.map((c) => <option key={c.id} value={c.id}>{c.contact_name}</option>)}
                                         </select>
                                     )}
@@ -150,7 +151,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                                                 <Clock size={12} /> Posponer
                                             </button>
                                             <button type="button" onClick={() => void handlePatch({ action: 'defer_to_loan', rnc_id: it.id, installments_count: 4, first_period_start: `${getBogotaDateString().slice(0, 7)}-01` }, 'Diferido a 4 cuotas.')} style={{ backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
-                                                Diferir 4c
+                                                Diferir 4 cuotas
                                             </button>
                                             <button type="button" onClick={() => void handlePatch({ action: 'waive', rnc_id: it.id, review_notes: 'Condonado por Jefe TH' }, 'Cobro condonado.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#64748B', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
                                                 <XCircle size={12} /> Condonar
