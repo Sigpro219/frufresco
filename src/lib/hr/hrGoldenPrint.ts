@@ -329,57 +329,70 @@ function buildCr80CardMarkup(
     const cardBreak = isBatch ? '' : 'page-break-after:always;';
 
     const frontFace = `
-        <div style="width:54mm;height:85.6mm;${cardBorder}${cardBreak}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;padding:3mm;border-radius:2mm;">
-            <div style="position:absolute;top:0;left:0;right:0;height:2.4mm;background:#065F46;"></div>
-            <div style="display:flex;flex-direction:column;align-items:center;padding-top:1mm;">
-                <img src="/logo.png" alt="FruFresco" style="height:14.5mm;width:auto;object-fit:contain;" />
+        <div style="width:54mm;height:85.6mm;${cardBorder}${cardBreak}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;border-radius:2.5mm;">
+            <div style="height:27.5mm;background:#FFFFFF;border-top:0.8mm solid #022C22;display:flex;align-items:flex-start;justify-content:center;padding-top:2mm;">
+                <img src="/logo.png" alt="FruFresco" style="height:12.5mm;width:auto;object-fit:contain;" />
             </div>
-            <div style="display:flex;flex-direction:column;align-items:center;margin:1mm 0;">
-                <div style="width:23mm;height:26.5mm;border-radius:3mm;overflow:hidden;border:0.6mm solid #0D7A57;background:#ECFDF5;">
-                    ${portraitBoxHtml}
+            <div style="flex:1;background:#022C22;border-top:0.45mm solid #C9A962;padding:0 3mm 2.8mm;display:flex;flex-direction:column;justify-content:space-between;">
+                <div style="display:flex;flex-direction:column;align-items:center;">
+                    <div style="margin-top:-11.5mm;width:22mm;height:25.5mm;border-radius:2.8mm;padding:0.7mm;background:#FFFFFF;border:0.35mm solid #C9A962;box-shadow:0 2mm 4mm rgba(2,44,34,0.35);">
+                        <div style="width:100%;height:100%;border-radius:2mm;overflow:hidden;background:#F8FAFC;">${portraitBoxHtml}</div>
+                    </div>
+                    <div style="font-size:8.8pt;font-weight:800;color:#FFFFFF;text-align:center;line-height:1.15;margin-top:2mm;max-height:7.5mm;overflow:hidden;">${escapeHtml(collaborator.contact_name)}</div>
+                    <div style="margin-top:1mm;color:#E2C882;font-size:5.8pt;font-weight:700;letter-spacing:0.14em;text-transform:uppercase;text-align:center;">${escapeHtml(collaborator.role || 'COLABORADOR')}</div>
+                    <div style="width:6mm;height:0.25mm;background:#C9A962;opacity:0.6;margin-top:1.2mm;"></div>
                 </div>
-                <div style="font-size:9.2pt;font-weight:900;color:#0F172A;text-align:center;line-height:1.15;margin-top:1.8mm;max-height:8mm;overflow:hidden;">${escapeHtml(collaborator.contact_name)}</div>
-                <div style="margin-top:1mm;background:#ECFDF5;color:#065F46;border:0.25mm solid #A7F3D0;border-radius:999px;padding:0.6mm 2.5mm;font-size:6.4pt;font-weight:800;text-transform:uppercase;text-align:center;">${escapeHtml(collaborator.role || 'COLABORADOR')}</div>
-            </div>
-            <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:2mm;border-top:0.3mm solid #E2E8F0;padding-top:1.8mm;">
-                <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1mm;">
-                    <div style="font-size:6.6pt;font-weight:800;color:#0F172A;">${escapeHtml(docLabel)}</div>
-                    <div style="display:inline-flex;align-items:center;gap:1mm;align-self:flex-start;background:#DC2626;color:#FFFFFF;border-radius:1.2mm;padding:0.5mm 1.6mm;font-size:6.6pt;font-weight:900;">RH ${escapeHtml(rhLabel)}</div>
-                    <div style="font-size:5.8pt;font-weight:700;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(siteLabel)}</div>
-                </div>
-                <div style="width:22mm;height:22mm;padding:2mm;background:#FFFFFF;border:0.25mm solid #CBD5E1;border-radius:1.5mm;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
-                    <div class="cr80-qr-box" style="width:18mm;height:18mm;display:flex;align-items:center;justify-content:center;">${frontQr}</div>
+                <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:2mm;border-top:0.25mm solid rgba(201,169,98,0.3);padding-top:1.8mm;">
+                    <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:0.9mm;">
+                        <div style="font-size:4.6pt;font-weight:700;letter-spacing:0.1em;color:#86EFAC;">DOCUMENTO</div>
+                        <div style="font-size:6.6pt;font-weight:800;color:#FFFFFF;font-variant-numeric:tabular-nums;">${escapeHtml(docLabel)}</div>
+                        <div style="display:inline-flex;align-items:center;gap:1mm;font-size:6.4pt;font-weight:800;color:#FFFFFF;">
+                            <span style="width:1.4mm;height:1.4mm;border-radius:999px;background:#F87171;display:inline-block;"></span>
+                            <span>RH ${escapeHtml(rhLabel)}</span>
+                        </div>
+                        <div style="font-size:5.5pt;font-weight:600;color:#CBD5E1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(siteLabel)}</div>
+                    </div>
+                    <div style="width:21.5mm;height:21.5mm;padding:1.75mm;background:#FFFFFF;border:0.25mm solid rgba(201,169,98,0.55);border-radius:1.6mm;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                        <div class="cr80-qr-box" style="width:18mm;height:18mm;display:flex;align-items:center;justify-content:center;">${frontQr}</div>
+                    </div>
                 </div>
             </div>
         </div>
     `;
 
     const backFace = `
-        <div style="width:54mm;height:85.6mm;${cardBorder}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;padding:3.2mm;border-radius:2mm;">
-            <div>
-                <div style="background:#065F46;color:#FFFFFF;border-radius:1.5mm;padding:1.5mm 2mm;text-align:center;font-size:6.4pt;font-weight:900;letter-spacing:0.06em;">EMERGENCIAS Y SEGURIDAD INDUSTRIAL</div>
-                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:2.2mm;padding:1.6mm 2.2mm;border-radius:1.5mm;background:#FEF2F2;border:0.3mm solid #FECACA;">
-                    <span style="font-size:6.5pt;font-weight:800;color:#991B1B;">GRUPO SANGUÍNEO</span>
-                    <span style="font-size:11pt;font-weight:900;color:#DC2626;">${escapeHtml(rhLabel)}</span>
+        <div style="width:54mm;height:85.6mm;${cardBorder}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;border-radius:2.5mm;">
+            <div style="background:#022C22;border-bottom:0.45mm solid #C9A962;padding:2.4mm 3mm;text-align:center;font-size:6pt;font-weight:800;letter-spacing:0.14em;color:#FFFFFF;">SEGURIDAD INDUSTRIAL</div>
+            <div style="flex:1;padding:2.2mm 3mm;display:flex;flex-direction:column;justify-content:space-between;">
+                <div style="display:flex;justify-content:space-between;align-items:flex-end;border-bottom:0.25mm solid #E2E8F0;padding-bottom:1.5mm;">
+                    <div>
+                        <div style="font-size:4.8pt;font-weight:700;letter-spacing:0.08em;color:#64748B;">GRUPO SANGUÍNEO</div>
+                        <div style="font-size:11.5pt;font-weight:900;color:#B91C1C;line-height:1.05;">${escapeHtml(rhLabel)}</div>
+                    </div>
+                    <div style="text-align:right;">
+                        <div style="font-size:4.8pt;font-weight:700;letter-spacing:0.08em;color:#64748B;">DOCUMENTO</div>
+                        <div style="font-size:6.4pt;font-weight:800;color:#0F172A;">${escapeHtml(docLabel)}</div>
+                    </div>
                 </div>
-                <div style="margin-top:2mm;display:flex;flex-direction:column;gap:1.2mm;font-size:6.3pt;color:#0F172A;">
-                    <div><strong style="color:#475569;">EPS:</strong> ${escapeHtml(epsLabel)}</div>
-                    <div><strong style="color:#475569;">ARL:</strong> ${escapeHtml(arlLabel)}</div>
-                    <div style="border-top:0.25mm solid #E2E8F0;padding-top:1.2mm;">
-                        <div style="font-weight:800;color:#475569;">CONTACTO DE EMERGENCIA</div>
-                        <div style="font-weight:900;color:${hasEmerg ? '#0F172A' : '#64748B'};">${escapeHtml(emergName)}</div>
+                <div style="display:flex;flex-direction:column;gap:1mm;font-size:6pt;color:#0F172A;">
+                    <div><span style="font-size:5pt;font-weight:700;color:#64748B;">EPS · </span><strong>${escapeHtml(epsLabel)}</strong></div>
+                    <div><span style="font-size:5pt;font-weight:700;color:#64748B;">ARL · </span><strong>${escapeHtml(arlLabel)}</strong></div>
+                    <div style="border-top:0.25mm solid #E2E8F0;padding-top:1mm;">
+                        <div style="font-size:4.8pt;font-weight:800;letter-spacing:0.08em;color:#64748B;">CONTACTO DE EMERGENCIA</div>
+                        <div style="font-weight:800;color:${hasEmerg ? '#0F172A' : '#64748B'};">${escapeHtml(emergName)}</div>
                         ${emergPhone ? `<div style="font-weight:800;color:#065F46;">${escapeHtml(emergPhone)}</div>` : ''}
                     </div>
                 </div>
+                <div style="display:flex;flex-direction:column;align-items:center;gap:1mm;">
+                    <div style="width:27mm;height:27mm;padding:1.5mm;background:#FFFFFF;border:0.25mm solid #CBD5E1;border-radius:1.6mm;display:flex;align-items:center;justify-content:center;">
+                        <div class="cr80-qr-box" style="width:24mm;height:24mm;display:flex;align-items:center;justify-content:center;">${backQr}</div>
+                    </div>
+                    <div style="font-size:4.6pt;font-weight:700;letter-spacing:0.12em;color:#64748B;">ESCANEAR PARA VALIDACIÓN</div>
+                </div>
             </div>
-            <div style="display:flex;flex-direction:column;align-items:center;gap:1.5mm;">
-                <div style="width:28mm;height:28mm;padding:2mm;background:#FFFFFF;border:0.25mm solid #CBD5E1;border-radius:1.5mm;display:flex;align-items:center;justify-content:center;">
-                    <div class="cr80-qr-box" style="width:24mm;height:24mm;display:flex;align-items:center;justify-content:center;">${backQr}</div>
-                </div>
-                <div style="font-size:5.3pt;color:#475569;text-align:center;line-height:1.25;">
-                    Documento personal e intransferible · ${escapeHtml(company.name)}<br/>
-                    En caso de pérdida devolver a Talento Humano (${escapeHtml(company.phone)})
-                </div>
+            <div style="background:#022C22;border-top:0.35mm solid #C9A962;padding:1.8mm 2.5mm;text-align:center;line-height:1.25;">
+                <div style="font-size:4.8pt;color:#E2E8F0;">Documento personal e intransferible · ${escapeHtml(company.name)}</div>
+                <div style="font-size:5pt;font-weight:700;color:#E2C882;">Devolver a Talento Humano (${escapeHtml(company.phone)})</div>
             </div>
         </div>
     `;

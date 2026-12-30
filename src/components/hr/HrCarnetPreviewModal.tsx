@@ -166,75 +166,90 @@ export default function HrCarnetPreviewModal({
                     </div>
                 )}
 
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '28px', flexWrap: 'wrap', padding: '1rem', backgroundColor: '#F1F5F9', borderRadius: '14px' }}>
-                    {/* Frente CR80 ampliado (290x460px = escala ~1.35x de 54x85.6mm) */}
-                    <div style={{ width: '290px', height: '460px', backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #CBD5E1', boxShadow: '0 10px 26px rgba(15,23,42,0.12)', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', position: 'relative', overflow: 'hidden' }}>
-                        <div style={{ position: 'absolute', top: 0, left: 0, right: 0, height: '12px', backgroundColor: '#065F46' }} />
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: '4px' }}>
-                            <img src="/logo.png" alt="FruFresco" style={{ height: '74px', width: 'auto', objectFit: 'contain' }} />
+                <div style={{ display: 'flex', justifyContent: 'center', gap: '28px', flexWrap: 'wrap', padding: '1.15rem', backgroundColor: '#E2E8F0', borderRadius: '14px' }}>
+                    {/* Frente CR80 Bicolor Ejecutivo onFRU (290x460px = escala ~1.35x de 54x85.6mm) */}
+                    <div style={{ width: '290px', height: '460px', backgroundColor: '#FFFFFF', borderRadius: '14px', border: '1px solid #CBD5E1', boxShadow: '0 14px 34px rgba(2, 44, 34, 0.18)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+                        <div style={{ height: '148px', backgroundColor: '#FFFFFF', borderTop: '4px solid #022C22', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: '10px', flexShrink: 0 }}>
+                            <img src="/logo.png" alt="FruFresco" style={{ height: '66px', width: 'auto', objectFit: 'contain' }} />
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                            <div style={{ width: '120px', height: '140px', borderRadius: '12px', overflow: 'hidden', border: '2.5px solid #0D7A57', backgroundColor: '#ECFDF5', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                                {previewPortraitSrc ? (
-                                    <img src={previewPortraitSrc} alt={current.contact_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                                ) : (
-                                    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', color: '#64748B', textAlign: 'center', padding: '10px' }}>
-                                        <Camera size={26} />
-                                        <span style={{ fontSize: '10px', fontWeight: 800, lineHeight: 1.2 }}>FOTO PENDIENTE DE ENROLAR</span>
+                        <div style={{ flex: 1, backgroundColor: '#022C22', borderTop: '2px solid #C9A962', padding: '0 16px 14px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                                <div style={{ marginTop: '-62px', width: '116px', height: '134px', borderRadius: '14px', padding: '3px', backgroundColor: '#FFFFFF', border: '1.5px solid #C9A962', boxShadow: '0 10px 24px rgba(2, 44, 34, 0.38)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                    <div style={{ width: '100%', height: '100%', borderRadius: '10px', overflow: 'hidden', backgroundColor: '#F8FAFC', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                                        {previewPortraitSrc ? (
+                                            <img src={previewPortraitSrc} alt={current.contact_name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                                        ) : (
+                                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', color: '#64748B', textAlign: 'center', padding: '10px' }}>
+                                                <Camera size={24} />
+                                                <span style={{ fontSize: '9.5px', fontWeight: 800, lineHeight: 1.2 }}>FOTO PENDIENTE DE ENROLAR</span>
+                                            </div>
+                                        )}
                                     </div>
-                                )}
+                                </div>
+                                <div style={{ fontSize: '15px', fontWeight: 800, color: '#FFFFFF', textAlign: 'center', lineHeight: 1.15, marginTop: '10px' }}>{current.contact_name}</div>
+                                <div style={{ marginTop: '5px', color: '#E2C882', fontSize: '9.5px', fontWeight: 700, letterSpacing: '0.16em', textTransform: 'uppercase', textAlign: 'center' }}>{current.role || 'COLABORADOR'}</div>
+                                <div style={{ width: '28px', height: '1px', backgroundColor: '#C9A962', opacity: 0.55, marginTop: '6px' }} />
                             </div>
-                            <div style={{ fontSize: '16px', fontWeight: 900, color: '#0F172A', textAlign: 'center', lineHeight: 1.15, marginTop: '10px' }}>{current.contact_name}</div>
-                            <div style={{ marginTop: '6px', backgroundColor: '#ECFDF5', color: '#065F46', border: '1px solid #A7F3D0', borderRadius: '999px', padding: '3px 12px', fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>{current.role || 'COLABORADOR'}</div>
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', borderTop: '1px solid #E2E8F0', paddingTop: '10px' }}>
-                            <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                <div style={{ fontSize: '12px', fontWeight: 800, color: '#0F172A' }}>{current.document_type || 'CC'} {current.document_id || 'N/A'}</div>
-                                <div style={{ display: 'inline-flex', alignSelf: 'flex-start', backgroundColor: '#DC2626', color: '#FFFFFF', borderRadius: '5px', padding: '3px 8px', fontSize: '11.5px', fontWeight: 900 }}>RH {current.blood_type || 'N/D'}</div>
-                                <div style={{ fontSize: '10.5px', fontWeight: 700, color: '#475569', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{current.site || 'Planta Principal'}</div>
-                            </div>
-                            <div style={{ padding: '6px', backgroundColor: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '8px', flexShrink: 0 }}>
-                                <QRCodeSVG value={qrPayload} size={84} level="M" />
+                            <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: '10px', borderTop: '1px solid rgba(201, 169, 98, 0.28)', paddingTop: '10px' }}>
+                                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                    <div style={{ fontSize: '7.5px', fontWeight: 700, letterSpacing: '0.1em', color: '#86EFAC' }}>DOCUMENTO</div>
+                                    <div style={{ fontSize: '11.5px', fontWeight: 800, color: '#FFFFFF', fontVariantNumeric: 'tabular-nums' }}>{current.document_type || 'CC'} {current.document_id || 'N/A'}</div>
+                                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '11px', fontWeight: 800, color: '#FFFFFF', marginTop: '1px' }}>
+                                        <span style={{ width: '6px', height: '6px', borderRadius: '999px', backgroundColor: '#F87171', display: 'inline-block' }} />
+                                        <span>RH {current.blood_type || 'N/D'}</span>
+                                    </div>
+                                    <div style={{ fontSize: '9.5px', fontWeight: 600, color: '#CBD5E1', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{current.site || 'Planta Principal'}</div>
+                                </div>
+                                <div style={{ padding: '5px', backgroundColor: '#FFFFFF', border: '1px solid rgba(201, 169, 98, 0.5)', borderRadius: '8px', flexShrink: 0 }}>
+                                    <QRCodeSVG value={qrPayload} size={80} level="M" />
+                                </div>
                             </div>
                         </div>
                     </div>
 
-                    {/* Reverso CR80 ampliado (290x460px) */}
-                    <div style={{ width: '290px', height: '460px', backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #CBD5E1', boxShadow: '0 10px 26px rgba(15,23,42,0.12)', padding: '16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-                        <div>
-                            <div style={{ backgroundColor: '#065F46', color: '#FFFFFF', borderRadius: '8px', padding: '7px 10px', textAlign: 'center', fontSize: '11px', fontWeight: 900, letterSpacing: '0.06em', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                                <ShieldAlert size={14} /> EMERGENCIAS Y SEGURIDAD INDUSTRIAL
+                    {/* Reverso CR80 Suizo Coordinado (290x460px) */}
+                    <div style={{ width: '290px', height: '460px', backgroundColor: '#FFFFFF', borderRadius: '14px', border: '1px solid #CBD5E1', boxShadow: '0 14px 34px rgba(2, 44, 34, 0.14)', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', overflow: 'hidden' }}>
+                        <div style={{ backgroundColor: '#022C22', borderBottom: '2px solid #C9A962', padding: '11px 14px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px', color: '#FFFFFF', fontSize: '10px', fontWeight: 800, letterSpacing: '0.14em' }}>
+                            <ShieldAlert size={13} color="#E2C882" /> SEGURIDAD INDUSTRIAL
+                        </div>
+                        <div style={{ flex: 1, padding: '12px 16px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+                            <div style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', borderBottom: '1px solid #E2E8F0', paddingBottom: '8px' }}>
+                                <div>
+                                    <div style={{ fontSize: '8px', fontWeight: 700, letterSpacing: '0.08em', color: '#64748B' }}>GRUPO SANGUÍNEO</div>
+                                    <div style={{ fontSize: '19px', fontWeight: 900, color: '#B91C1C', lineHeight: 1.05 }}>{current.blood_type || 'N/D'}</div>
+                                </div>
+                                <div style={{ textAlign: 'right' }}>
+                                    <div style={{ fontSize: '8px', fontWeight: 700, letterSpacing: '0.08em', color: '#64748B' }}>DOCUMENTO</div>
+                                    <div style={{ fontSize: '11px', fontWeight: 800, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>{current.document_type || 'CC'} {current.document_id || 'N/A'}</div>
+                                </div>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '11px', padding: '8px 11px', borderRadius: '8px', backgroundColor: '#FEF2F2', border: '1px solid #FECACA' }}>
-                                <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#991B1B' }}>GRUPO SANGUÍNEO</span>
-                                <span style={{ fontSize: '20px', fontWeight: 900, color: '#DC2626' }}>{current.blood_type || 'N/D'}</span>
-                            </div>
-                            <div style={{ marginTop: '12px', display: 'flex', flexDirection: 'column', gap: '7px', fontSize: '12px', color: '#0F172A' }}>
-                                <div><strong style={{ color: '#475569' }}>EPS:</strong> {current.eps_name || 'No registrada'}</div>
-                                <div><strong style={{ color: '#475569' }}>ARL:</strong> {current.arl_name || 'No registrada'}</div>
-                                <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '8px' }}>
-                                    <div style={{ fontWeight: 800, color: '#475569', fontSize: '10.5px' }}>CONTACTO DE EMERGENCIA</div>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '11px', color: '#0F172A' }}>
+                                <div><span style={{ fontSize: '9px', fontWeight: 700, color: '#64748B' }}>EPS · </span><strong>{current.eps_name || 'No registrada'}</strong></div>
+                                <div><span style={{ fontSize: '9px', fontWeight: 700, color: '#64748B' }}>ARL · </span><strong>{current.arl_name || 'No registrada'}</strong></div>
+                                <div style={{ borderTop: '1px solid #E2E8F0', paddingTop: '7px' }}>
+                                    <div style={{ fontWeight: 800, color: '#64748B', fontSize: '8.5px', letterSpacing: '0.08em' }}>CONTACTO DE EMERGENCIA</div>
                                     {current.emergency_contact_name || current.emergency_contact_phone ? (
                                         <>
-                                            <div style={{ fontWeight: 900, fontSize: '13px', marginTop: '2px', color: '#0F172A' }}>{current.emergency_contact_name || 'Familiar registrado'}</div>
+                                            <div style={{ fontWeight: 800, fontSize: '12px', marginTop: '2px', color: '#0F172A' }}>{current.emergency_contact_name || 'Familiar registrado'}</div>
                                             {current.emergency_contact_phone && (
-                                                <div style={{ fontWeight: 800, color: '#065F46', fontSize: '12.5px' }}>{current.emergency_contact_phone}</div>
+                                                <div style={{ fontWeight: 800, color: '#065F46', fontSize: '11.5px' }}>{current.emergency_contact_phone}</div>
                                             )}
                                         </>
                                     ) : (
-                                        <div style={{ fontWeight: 700, fontSize: '12px', marginTop: '2px', color: '#64748B' }}>No registrado</div>
+                                        <div style={{ fontWeight: 600, fontSize: '11px', marginTop: '2px', color: '#64748B' }}>No registrado</div>
                                     )}
                                 </div>
                             </div>
+                            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px' }}>
+                                <div style={{ padding: '5px', backgroundColor: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '8px' }}>
+                                    <QRCodeSVG value={qrPayload} size={108} level="M" />
+                                </div>
+                                <div style={{ fontSize: '7.5px', fontWeight: 700, letterSpacing: '0.12em', color: '#64748B' }}>ESCANEAR PARA VALIDACIÓN</div>
+                            </div>
                         </div>
-                        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '8px' }}>
-                            <div style={{ padding: '6px', backgroundColor: '#FFFFFF', border: '1px solid #CBD5E1', borderRadius: '8px' }}>
-                                <QRCodeSVG value={qrPayload} size={114} level="M" />
-                            </div>
-                            <div style={{ fontSize: '9.5px', color: '#475569', textAlign: 'center', lineHeight: 1.3 }}>
-                                Documento personal e intransferible · {company.name}<br />
-                                Devolver a Talento Humano ({company.phone})
-                            </div>
+                        <div style={{ backgroundColor: '#022C22', borderTop: '1.5px solid #C9A962', padding: '8px 12px', textAlign: 'center', lineHeight: 1.3 }}>
+                            <div style={{ fontSize: '8px', color: '#E2E8F0' }}>Documento personal e intransferible · {company.name}</div>
+                            <div style={{ fontSize: '8.5px', fontWeight: 700, color: '#E2C882' }}>Devolver a Talento Humano ({company.phone})</div>
                         </div>
                     </div>
                 </div>
