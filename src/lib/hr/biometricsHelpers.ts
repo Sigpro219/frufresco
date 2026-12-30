@@ -250,3 +250,163 @@ export function computeLateArrivalMinutes(
     }
     return delta > toleranceMinutes ? delta : 0;
 }
+
+export type BiometricPunchType = 'clock_in' | 'lunch_out' | 'lunch_in' | 'clock_out' | 'break_out' | 'break_in';
+
+export interface DayPunchSnapshot {
+    id?: string;
+    punch_type: BiometricPunchType;
+    effective_at: string;
+    received_at_server?: string | null;
+    verification_status?: string | null;
+}
+
+export interface PunchTransitionResult {
+    ok: boolean;
+    code?: 'INVALID_PUNCH_SEQUENCE';
+    allowedNext: BiometricPunchType[];
+    error?: string;
+}
+
+/**
+ * Preserva `capturedAtClientIso` para sincronización offline hasta 48h atrás
+ * (marcando `requiresReview = true` si |skew| > 300s) para no romper orden ni antirrebote.
+ */
+export function resolveEffectivePunchAt(
+    capturedAtClientIso: string,
+    receivedAtServerIso: string
+): { effectiveAtIso: string; clockSkewSeconds: number; requiresReview: boolean } {
+    const { clockSkewSeconds, requiresReview } = evaluatePunchClockSkew(capturedAtClientIso, receivedAtServerIso);
+    const clientMs = Date.parse(capturedAtClientIso);
+    const withinOfflineTolerance = !Number.isNaN(clientMs) && clockSkewSeconds >= -172800 && clockSkewSeconds <= 300;
+    return {
+        effectiveAtIso: withinOfflineTolerance ? capturedAtClientIso : receivedAtServerIso,
+        clockSkewSeconds,
+        requiresReview: withinOfflineTolerance ? requiresReview : true,
+    };
+}
+
+function formatBogotaClockLabel(iso: string): string {
+    const ms = Date.parse(iso);
+    if (Number.isNaN(ms)) return 'hora no disponible';
+    return new Intl.DateTimeFormat('es-CO', {
+        timeZone: 'America/Bogota',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true,
+    }).format(new Date(ms));
+}
+
+function safeTimestampForSort(iso: string | null | undefined, fallback: number): number {
+    if (!iso) return fallback;
+    const ms = Date.parse(iso);
+    return Number.isNaN(ms) ? fallback : ms;
+}
+
+/**
+ * Máquina de estados Poka-Yoke para secuencia de marcaciones por `work_date`.
+ * Ignora `rejected`; `pending_review` sí mantiene el estado operativo en planta.
+ */
+export function evaluatePunchSequenceTransition(
+    dayPunches: DayPunchSnapshot[],
+    nextPunchType: BiometricPunchType
+): PunchTransitionResult {
+    const valid = (dayPunches || [])
+        .filter((p) => p && p.verification_status !== 'rejected')
+        .slice()
+        .sort((a, b) => {
+            const diffEff = safeTimestampForSort(a.effective_at, Number.MAX_SAFE_INTEGER)
+                - safeTimestampForSort(b.effective_at, Number.MAX_SAFE_INTEGER);
+            if (diffEff !== 0) return diffEff;
+            const diffSrv = safeTimestampForSort(a.received_at_server, 0)
+                - safeTimestampForSort(b.received_at_server, 0);
+            if (diffSrv !== 0) return diffSrv;
+            return (a.id || '').localeCompare(b.id || '');
+        });
+
+    if (valid.length === 0) {
+        if (nextPunchType === 'clock_in') return { ok: true, allowedNext: ['clock_in'] };
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext: ['clock_in'],
+            error: 'Primero debes registrar tu Entrada del turno.',
+        };
+    }
+
+    let lunchOpen = false;
+    let completedLunches = 0;
+    for (const p of valid) {
+        if (p.punch_type === 'lunch_out') lunchOpen = true;
+        else if (p.punch_type === 'lunch_in' && lunchOpen) {
+            lunchOpen = false;
+            completedLunches += 1;
+        }
+    }
+    const hasCompletedLunch = completedLunches >= 1;
+    const lastPunch = valid[valid.length - 1];
+    const lastTime = formatBogotaClockLabel(lastPunch.effective_at);
+
+    if (lastPunch.punch_type === 'clock_out') {
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext: [],
+            error: `Este turno ya se cerró con Salida a las ${lastTime}. Si requieres un reingreso excepcional, solicítalo a Talento Humano.`,
+        };
+    }
+
+    if (lastPunch.punch_type === 'lunch_out') {
+        if (nextPunchType === 'lunch_in') return { ok: true, allowedNext: ['lunch_in'] };
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext: ['lunch_in'],
+            error: `Tienes una Salida a Almuerzo abierta desde las ${lastTime}. Marca Ent. Almuerzo.`,
+        };
+    }
+
+    if (lastPunch.punch_type === 'break_out') {
+        if (nextPunchType === 'break_in') return { ok: true, allowedNext: ['break_in'] };
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext: ['break_in'],
+            error: `Tienes una Salida a Break abierta desde las ${lastTime}. Marca Ent. Break.`,
+        };
+    }
+
+    const allowedNext: BiometricPunchType[] = hasCompletedLunch
+        ? ['break_out', 'clock_out']
+        : ['lunch_out', 'break_out', 'clock_out'];
+
+    if (allowedNext.includes(nextPunchType)) {
+        return { ok: true, allowedNext };
+    }
+
+    if (nextPunchType === 'clock_in') {
+        const optionsLabel = hasCompletedLunch ? 'Sal. Break o Salida' : 'Sal. Almuerzo, Sal. Break o Salida';
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext,
+            error: `Ya registraste Entrada en este turno (${lastTime}). Selecciona ${optionsLabel}.`,
+        };
+    }
+
+    if (nextPunchType === 'lunch_out' && hasCompletedLunch) {
+        return {
+            ok: false,
+            code: 'INVALID_PUNCH_SEQUENCE',
+            allowedNext,
+            error: 'Ya registraste tu almuerzo en este turno. Selecciona Sal. Break o Salida.',
+        };
+    }
+
+    return {
+        ok: false,
+        code: 'INVALID_PUNCH_SEQUENCE',
+        allowedNext,
+        error: `No tienes una salida a ${nextPunchType === 'lunch_in' ? 'almuerzo' : 'break'} abierta.`,
+    };
+}

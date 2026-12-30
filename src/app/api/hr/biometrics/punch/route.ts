@@ -7,8 +7,9 @@ import { getBogotaDateString } from '@/lib/dateUtils';
 import {
     DEFAULT_FACE_MATCH_MIN_SCORE,
     DEFAULT_FACE_MIN_LIVENESS,
-    evaluatePunchClockSkew,
+    evaluatePunchSequenceTransition,
     isWithinDebounceWindow,
+    resolveEffectivePunchAt,
     resolvePunchWorkDate,
 } from '@/lib/hr/biometricsHelpers';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
@@ -159,8 +160,8 @@ export async function POST(req: Request) {
         }
 
         const receivedAtIso = new Date().toISOString();
-        const { clockSkewSeconds, requiresReview } = evaluatePunchClockSkew(body.captured_at_client, receivedAtIso);
-        const effectiveAtIso = requiresReview ? receivedAtIso : body.captured_at_client;
+        const { effectiveAtIso, clockSkewSeconds, requiresReview } = resolveEffectivePunchAt(body.captured_at_client, receivedAtIso);
+        const punchBogotaDate = getBogotaDateString(effectiveAtIso);
 
         // Leer configuración de antirrebote y turno asignado
         const [{ data: debounceRow }, { data: assignments }, { data: lastPunch }] = await Promise.all([
@@ -174,11 +175,12 @@ export async function POST(req: Request) {
                 .select('effective_from, effective_to, hr_shifts(start_time, end_time, crosses_midnight)')
                 .eq('collaborator_id', collab.id)
                 .order('effective_from', { ascending: false })
-                .limit(3),
+                .limit(10),
             supabaseAdmin
                 .from('hr_attendance_punches')
                 .select('effective_at')
                 .eq('collaborator_id', collab.id)
+                .neq('verification_status', 'rejected')
                 .order('effective_at', { ascending: false })
                 .limit(1)
                 .maybeSingle(),
@@ -192,9 +194,43 @@ export async function POST(req: Request) {
             );
         }
 
-        const activeAssign = (assignments || []).find((a: any) => !a.effective_to || a.effective_to >= getBogotaDateString(effectiveAtIso));
+        const activeAssign = (assignments || []).find(
+            (a: any) =>
+                (!a.effective_from || a.effective_from <= punchBogotaDate) &&
+                (!a.effective_to || a.effective_to >= punchBogotaDate)
+        );
         const shift = activeAssign ? (Array.isArray(activeAssign.hr_shifts) ? activeAssign.hr_shifts[0] : activeAssign.hr_shifts) : null;
         const workDate = resolvePunchWorkDate(effectiveAtIso, shift);
+
+        if (body.method !== 'manual_hr') {
+            const { data: dayPunches, error: seqErr } = await supabaseAdmin
+                .from('hr_attendance_punches')
+                .select('id, punch_type, effective_at, received_at_server, verification_status')
+                .eq('collaborator_id', collab.id)
+                .eq('work_date', workDate)
+                .neq('verification_status', 'rejected')
+                .order('effective_at', { ascending: true })
+                .order('received_at_server', { ascending: true })
+                .order('id', { ascending: true });
+
+            if (seqErr) {
+                return NextResponse.json({ success: false, error: seqErr.message }, { status: 500 });
+            }
+
+            const seq = evaluatePunchSequenceTransition((dayPunches || []) as any, body.punch_type);
+            if (!seq.ok) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        code: seq.code || 'INVALID_PUNCH_SEQUENCE',
+                        error: seq.error,
+                        allowed_next: seq.allowedNext,
+                        work_date: workDate,
+                    },
+                    { status: 409 }
+                );
+            }
+        }
 
         // Subir evidencia WebP <= 80KB si viene adjunta
         let evidencePhotoPath: string | null = null;

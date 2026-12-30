@@ -183,12 +183,12 @@ export default function BiometriaKioskPage() {
 
     const captureWebpEvidence = (): string | undefined => captureVideoWebpBase64(videoRef.current, canvasRef.current);
 
-    const submitPunch = async (queued: QueuedPunch) => {
+    const submitPunch = async (queued: QueuedPunch): Promise<boolean> => {
         if (!navigator.onLine) {
             await idbAddPunch(queued);
             await refreshQueueCount();
             showFeedback('amber', 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.');
-            return;
+            return true;
         }
         try {
             const res = await sendPunchToServer(queued, kioskToken);
@@ -200,15 +200,27 @@ export default function BiometriaKioskPage() {
                 } else {
                     showFeedback('green', `${colName} — Registrado`, `${PUNCH_LABELS.find((p) => p.id === queued.punch_type)?.label || queued.punch_type} (${getBogotaDateString()})`);
                 }
-            } else if (res.status === 409) {
-                showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espera 2 minutos antes de volver a marcar.');
-            } else {
-                showFeedback('red', 'No Registrado', res.data?.error || 'Error validando marcación.');
+                return true;
             }
+            if (res.status === 409) {
+                if (res.data?.code === 'INVALID_PUNCH_SEQUENCE') {
+                    showFeedback('amber', 'Secuencia no permitida', res.data?.error || 'Selecciona el tipo de marcación correcto.');
+                    const nextAllowed = Array.isArray(res.data?.allowed_next) ? res.data.allowed_next : [];
+                    if (nextAllowed.length === 1 && PUNCH_LABELS.some((p) => p.id === nextAllowed[0])) {
+                        setPunchType(nextAllowed[0]);
+                    }
+                } else {
+                    showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espera 2 minutos antes de volver a marcar.');
+                }
+                return false;
+            }
+            showFeedback('red', 'No Registrado', res.data?.error || 'Error validando marcación.');
+            return false;
         } catch {
             await idbAddPunch(queued);
             await refreshQueueCount();
             showFeedback('amber', 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.');
+            return true;
         }
     };
 
@@ -276,7 +288,7 @@ export default function BiometriaKioskPage() {
         try {
             const code = fallbackCode.trim();
             const method = /^\d{5,15}$/.test(code) ? 'doc_fallback' : 'qr_fallback';
-            await submitPunch({
+            const ok = await submitPunch({
                 client_event_id: crypto.randomUUID(),
                 fallback_code: code,
                 punch_type: punchType,
@@ -284,8 +296,10 @@ export default function BiometriaKioskPage() {
                 method,
                 evidence_webp_base64: captureWebpEvidence(),
             });
-            setFallbackCode('');
-            setShowFallback(false);
+            if (ok) {
+                setFallbackCode('');
+                setShowFallback(false);
+            }
         } finally {
             setBusy(false);
         }

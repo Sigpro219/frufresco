@@ -6,6 +6,7 @@ import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { formatPunchMethodLabel, formatPunchStatusLabel, formatPunchTypeLabel } from '@/lib/hr/hrUiLabels';
 import { HrSortableTh, useTriStateSort } from './HrSortableTh';
+import type { BiometricPunchType } from '@/lib/hr/biometricsHelpers';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -26,7 +27,7 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
     const [selCollab, setSelCollab] = useState('');
     const [selShift, setSelShift] = useState('');
     const [effFrom, setEffFrom] = useState(getBogotaDateString());
-    const [manualPunchType, setManualPunchType] = useState<'clock_in' | 'lunch_out' | 'lunch_in' | 'clock_out'>('clock_out');
+    const [manualPunchType, setManualPunchType] = useState<BiometricPunchType>('clock_out');
     const [manualReason, setManualReason] = useState('');
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
@@ -227,6 +228,8 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                                     <option value="clock_in">Entrada</option>
                                     <option value="lunch_out">Salida almuerzo</option>
                                     <option value="lunch_in">Regreso almuerzo</option>
+                                    <option value="break_out">Salida break</option>
+                                    <option value="break_in">Regreso break</option>
                                     <option value="clock_out">Salida</option>
                                 </select>
                             </div>

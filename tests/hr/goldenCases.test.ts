@@ -21,10 +21,13 @@ import path from 'node:path';
 import {
     evaluateFaceMatch,
     evaluateLivenessScores,
+    evaluatePunchSequenceTransition,
     extractValidEmbedding,
     findBestFaceMatch,
+    resolveEffectivePunchAt,
     resolvePunchWorkDate,
 } from '../../src/lib/hr/biometricsHelpers';
+import { sortQueuedPunchesChronologically } from '../../src/lib/hr/biometriaOfflineQueue';
 import {
     formatApprovalStatusLabel,
     formatAuditActionLabel,
@@ -934,4 +937,139 @@ test('GC-08 (Escenario 700): Diccionario hrUiLabels, cero jerga técnica en JSX,
     const payslipsSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrPayslipsTab.tsx'), 'utf8');
     assert.ok(payslipsSrc.includes("fontVariantNumeric: 'tabular-nums'"));
     assert.ok(payslipsSrc.includes("textAlign: 'right'"));
+});
+
+test('GC-09: Escenario 705 — Máquina de estados Poka-Yoke, sincronización offline cronológica y blindaje server/UI', () => {
+    // GC-09.1: Sin marcas en work_date solo acepta clock_in
+    const emptyIn = evaluatePunchSequenceTransition([], 'clock_in');
+    assert.equal(emptyIn.ok, true);
+    assert.deepEqual(emptyIn.allowedNext, ['clock_in']);
+
+    for (const badType of ['lunch_out', 'lunch_in', 'break_out', 'break_in', 'clock_out'] as const) {
+        const res = evaluatePunchSequenceTransition([], badType);
+        assert.equal(res.ok, false);
+        assert.equal(res.code, 'INVALID_PUNCH_SEQUENCE');
+        assert.deepEqual(res.allowedNext, ['clock_in']);
+    }
+
+    // GC-09.2: Tras clock_in bloquea clock_in duplicado, lunch_in y break_in; acepta lunch_out, break_out, clock_out
+    const afterIn = [{ id: '1', punch_type: 'clock_in' as const, effective_at: '2026-12-30T11:00:00.000Z' }];
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'clock_in').ok, false);
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'lunch_in').ok, false);
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'break_in').ok, false);
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'lunch_out').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'break_out').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(afterIn, 'clock_out').ok, true);
+
+    // GC-09.3: Almuerzo máximo 1 ciclo; lunch_in huérfano no bloquea almuerzo real; breaks múltiples en pares
+    const duringLunch = [
+        ...afterIn,
+        { id: '2', punch_type: 'lunch_out' as const, effective_at: '2026-12-30T17:00:00.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(duringLunch, 'lunch_in').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(duringLunch, 'clock_out').ok, false);
+    assert.deepEqual(evaluatePunchSequenceTransition(duringLunch, 'clock_in').allowedNext, ['lunch_in']);
+
+    const afterLunchDone = [
+        ...duringLunch,
+        { id: '3', punch_type: 'lunch_in' as const, effective_at: '2026-12-30T18:00:00.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(afterLunchDone, 'lunch_out').ok, false);
+    assert.equal(evaluatePunchSequenceTransition(afterLunchDone, 'break_out').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(afterLunchDone, 'clock_out').ok, true);
+
+    const orphanLunchIn = [
+        ...afterIn,
+        { id: '2b', punch_type: 'lunch_in' as const, effective_at: '2026-12-30T13:00:00.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(orphanLunchIn, 'lunch_out').ok, true);
+
+    const duringBreak = [
+        ...afterLunchDone,
+        { id: '4', punch_type: 'break_out' as const, effective_at: '2026-12-30T20:00:00.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(duringBreak, 'break_in').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(duringBreak, 'clock_out').ok, false);
+    const afterTwoBreaks = [
+        ...duringBreak,
+        { id: '5', punch_type: 'break_in' as const, effective_at: '2026-12-30T20:15:00.000Z' },
+        { id: '6', punch_type: 'break_out' as const, effective_at: '2026-12-30T22:00:00.000Z' },
+        { id: '7', punch_type: 'break_in' as const, effective_at: '2026-12-30T22:15:00.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(afterTwoBreaks, 'break_out').ok, true);
+    assert.equal(evaluatePunchSequenceTransition(afterTwoBreaks, 'clock_out').ok, true);
+
+    // GC-09.4: Tras clock_out cierra turno; rejected se ignora; pending_review mantiene estado; desempate e inválidos
+    const closedDay = [
+        ...afterTwoBreaks,
+        { id: '8', punch_type: 'clock_out' as const, effective_at: '2026-12-30T23:00:00.000Z' },
+    ];
+    const afterClose = evaluatePunchSequenceTransition(closedDay, 'clock_in');
+    assert.equal(afterClose.ok, false);
+    assert.deepEqual(afterClose.allowedNext, []);
+
+    const withRejected = [
+        { id: 'r1', punch_type: 'clock_in' as const, effective_at: '2026-12-30T11:00:00.000Z', verification_status: 'rejected' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(withRejected, 'clock_in').ok, true);
+
+    const withPendingReview = [
+        { id: 'p1', punch_type: 'clock_in' as const, effective_at: '2026-12-30T11:00:00.000Z', verification_status: 'pending_review' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(withPendingReview, 'clock_in').ok, false);
+
+    // Desempate determinista con mismo effective_at
+    const tied = [
+        { id: 'b', punch_type: 'clock_out' as const, effective_at: '2026-12-30T11:00:00.000Z', received_at_server: '2026-12-30T11:00:05.000Z' },
+        { id: 'a', punch_type: 'clock_in' as const, effective_at: '2026-12-30T11:00:00.000Z', received_at_server: '2026-12-30T11:00:01.000Z' },
+    ];
+    assert.equal(evaluatePunchSequenceTransition(tied, 'clock_in').ok, false);
+    assert.deepEqual(evaluatePunchSequenceTransition(tied, 'clock_in').allowedNext, []);
+
+    // Timestamp inválido no lanza RangeError
+    const badDateRes = evaluatePunchSequenceTransition(
+        [{ id: 'bad', punch_type: 'clock_in', effective_at: 'not-a-date' }],
+        'clock_in'
+    );
+    assert.equal(badDateRes.ok, false);
+    assert.ok(badDateRes.error?.includes('hora no disponible'));
+
+    // GC-09.5: resolveEffectivePunchAt y sortQueuedPunchesChronologically
+    const serverNow = '2026-12-30T18:00:00.000Z';
+    const offline4h = resolveEffectivePunchAt('2026-12-30T14:00:00.000Z', serverNow);
+    assert.equal(offline4h.effectiveAtIso, '2026-12-30T14:00:00.000Z');
+    assert.equal(offline4h.requiresReview, true);
+
+    const futureSkew = resolveEffectivePunchAt('2026-12-30T18:10:00.000Z', serverNow);
+    assert.equal(futureSkew.effectiveAtIso, serverNow);
+    assert.equal(futureSkew.requiresReview, true);
+
+    const invalidSkew = resolveEffectivePunchAt('invalid-date', serverNow);
+    assert.equal(invalidSkew.effectiveAtIso, serverNow);
+    assert.equal(invalidSkew.requiresReview, true);
+
+    const sortedQueue = sortQueuedPunchesChronologically([
+        { client_event_id: '0000-last-uuid-first', punch_type: 'clock_out', captured_at_client: '2026-12-30T23:00:00.000Z', method: 'face_liveness' },
+        { client_event_id: 'ffff-first-uuid-last', punch_type: 'clock_in', captured_at_client: '2026-12-30T11:00:00.000Z', method: 'face_liveness' },
+        { client_event_id: 'aaaa-mid', punch_type: 'lunch_out', captured_at_client: '2026-12-30T17:00:00.000Z', method: 'face_liveness' },
+    ]);
+    assert.deepEqual(sortedQueue.map((q) => q.punch_type), ['clock_in', 'lunch_out', 'clock_out']);
+
+    // GC-09.6: Verificaciones estáticas en punch/route.ts, display/biometria/page.tsx y HrAttendanceShiftsSubtab.tsx
+    const root = process.cwd();
+    const punchRouteSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/punch/route.ts'), 'utf8');
+    assert.ok(punchRouteSrc.includes('evaluatePunchSequenceTransition'));
+    assert.ok(punchRouteSrc.includes('resolveEffectivePunchAt'));
+    assert.ok(punchRouteSrc.includes(".neq('verification_status', 'rejected')"));
+    assert.ok(punchRouteSrc.includes('effective_from'));
+    assert.ok(punchRouteSrc.includes('INVALID_PUNCH_SEQUENCE'));
+
+    const kioskSrc = fs.readFileSync(path.join(root, 'src/app/display/biometria/page.tsx'), 'utf8');
+    assert.ok(kioskSrc.includes('INVALID_PUNCH_SEQUENCE'));
+    assert.ok(kioskSrc.includes('PUNCH_LABELS.some'));
+    assert.ok(kioskSrc.split(/\r?\n/).length <= 540, 'display/biometria/page.tsx excede 540 L');
+
+    const shiftsSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrAttendanceShiftsSubtab.tsx'), 'utf8');
+    assert.ok(shiftsSrc.includes('value="break_out"'));
+    assert.ok(shiftsSrc.includes('value="break_in"'));
 });

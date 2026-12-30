@@ -40,6 +40,17 @@ export async function idbAddPunch(item: QueuedPunch): Promise<void> {
     db.close();
 }
 
+export function sortQueuedPunchesChronologically(items: QueuedPunch[]): QueuedPunch[] {
+    return (items || []).slice().sort((a, b) => {
+        const msA = Date.parse(a.captured_at_client);
+        const msB = Date.parse(b.captured_at_client);
+        const safeA = Number.isNaN(msA) ? Number.MAX_SAFE_INTEGER : msA;
+        const safeB = Number.isNaN(msB) ? Number.MAX_SAFE_INTEGER : msB;
+        if (safeA !== safeB) return safeA - safeB;
+        return (a.client_event_id || '').localeCompare(b.client_event_id || '');
+    });
+}
+
 export async function idbListPunches(): Promise<QueuedPunch[]> {
     const db = await openQueueDb();
     const items = await new Promise<QueuedPunch[]>((resolve, reject) => {
@@ -49,7 +60,7 @@ export async function idbListPunches(): Promise<QueuedPunch[]> {
         req.onerror = () => reject(req.error);
     });
     db.close();
-    return items;
+    return sortQueuedPunchesChronologically(items);
 }
 
 export async function idbRemovePunch(id: string): Promise<void> {
