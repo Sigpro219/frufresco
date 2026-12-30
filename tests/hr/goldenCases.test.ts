@@ -16,7 +16,15 @@ import {
     buildFinalSettlementPrintHtml,
     escapeHtml,
 } from '../../src/lib/hr/hrGoldenPrint';
-import { resolvePunchWorkDate } from '../../src/lib/hr/biometricsHelpers';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+    evaluateFaceMatch,
+    evaluateLivenessScores,
+    extractValidEmbedding,
+    findBestFaceMatch,
+    resolvePunchWorkDate,
+} from '../../src/lib/hr/biometricsHelpers';
 import { checkUserPermission } from '../../src/lib/auth/permissionUtils';
 import {
     calculateCommercial360Days,
@@ -704,4 +712,92 @@ test('Goldfish Round 1 Hardening Regressions: PILA email/rates/integral/names/FS
     });
     assert.equal(String(davCc.data).split('\r\n')[0].slice(44, 46), 'CC');
     assert.equal(String(davCa.data).split('\r\n')[0].slice(44, 46), 'CA');
+});
+
+test('GC-07: Biometría Escenario 698 — calibración 0.72 + margen 0.08, Float32Array, fail-closed y guardias contractuales', () => {
+    const unitWithCos = (c: number): number[] => {
+        const vec = new Array(128).fill(0);
+        vec[0] = c;
+        vec[1] = Math.sqrt(Math.max(0, 1 - c * c));
+        return vec;
+    };
+    const probe = unitWithCos(1);
+    const makeItem = (id: string, c: number) => ({
+        collaborator_id: id,
+        contact_name: id,
+        embedding: unitWithCos(c),
+    });
+
+    // 1. score 0.68 (< 0.72) -> no_match
+    const r1 = evaluateFaceMatch(probe, [makeItem('juan', 0.68)]);
+    assert.equal(r1.status, 'no_match');
+
+    // 2. Frontera exacta 0.72 (sin competidor y con margen exacto 0.08) -> matched
+    const r2a = evaluateFaceMatch(probe, [makeItem('juan', 0.72)]);
+    assert.equal(r2a.status, 'matched');
+    const r2b = evaluateFaceMatch(probe, [makeItem('juan', 0.72), makeItem('pedro', 0.64)]);
+    assert.equal(r2b.status, 'matched');
+
+    // 3. Ambiguo #1=0.76 vs #2=0.71 (margin 0.05 < 0.08) -> ambiguous + findBestFaceMatch null
+    const rosterAmbig = [makeItem('juan', 0.76), makeItem('pedro', 0.71)];
+    const r3 = evaluateFaceMatch(probe, rosterAmbig);
+    assert.equal(r3.status, 'ambiguous');
+    assert.equal(findBestFaceMatch(probe, rosterAmbig), null);
+
+    // 4. Empate exacto #1=0.80 vs #2=0.80 -> ambiguous
+    const r4 = evaluateFaceMatch(probe, [makeItem('juan', 0.80), makeItem('pedro', 0.80)]);
+    assert.equal(r4.status, 'ambiguous');
+
+    // 5. Match claro #1=0.84 vs #2=0.62 -> matched
+    const r5 = evaluateFaceMatch(probe, [makeItem('pedro', 0.62), makeItem('juan', 0.84)]);
+    assert.equal(r5.status, 'matched');
+    if (r5.status === 'matched') {
+        assert.equal(r5.collaborator.collaborator_id, 'juan');
+    }
+
+    // 6. Roster de 1 solo item (0.78) -> matched, secondBestScore null, margin null
+    const r6 = evaluateFaceMatch(probe, [makeItem('juan', 0.78)]);
+    assert.equal(r6.status, 'matched');
+    if (r6.status === 'matched') {
+        assert.equal(r6.secondBestScore, null);
+        assert.equal(r6.margin, null);
+    }
+
+    // 7. Roster vacío y vector norma cero -> no_match
+    assert.equal(evaluateFaceMatch(probe, []).status, 'no_match');
+    assert.equal(evaluateFaceMatch(new Array(128).fill(0), [makeItem('juan', 0.9)]).status, 'no_match');
+
+    // 8. Segundo candidato con similitud negativa (-0.25) -> secondBestScore = -0.25 (jamás null)
+    const r8 = evaluateFaceMatch(probe, [makeItem('juan', 0.85), makeItem('pedro', -0.25)]);
+    assert.equal(r8.status, 'matched');
+    if (r8.status === 'matched') {
+        assert.equal(r8.secondBestScore, -0.25);
+        assert.equal(r8.margin, 1.1);
+    }
+
+    // 9. Float32Array válido, vector todo-ceros rechazado y liveness fail-closed
+    const f32 = new Float32Array(128);
+    f32[0] = 1;
+    assert.ok(extractValidEmbedding(f32));
+    assert.equal(extractValidEmbedding(new Float32Array(128)), null);
+    assert.deepEqual(evaluateLivenessScores(undefined, undefined), { ok: false, score: 0 });
+    assert.equal(evaluateLivenessScores(0.6, 0.44).ok, false);
+    assert.equal(evaluateLivenessScores(0.6, 0.45).ok, true);
+
+    // 10. Guardias contractuales estáticas en disco
+    const root = process.cwd();
+    const enrollRoute = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/enroll/route.ts'), 'utf8');
+    assert.equal(enrollRoute.includes('verifyBiometricsKioskOrHr'), false);
+    assert.equal(enrollRoute.includes('X-Biometrics-Kiosk-Token'), false);
+
+    const enrollModal = fs.readFileSync(path.join(root, 'src/components/hr/BiometriaKioskEnrollModal.tsx'), 'utf8');
+    assert.ok(enrollModal.includes('persistSession: false'));
+    assert.ok(enrollModal.includes("scope: 'local'"));
+
+    const swSrc = fs.readFileSync(path.join(root, 'public/display/biometria/sw.js'), 'utf8');
+    assert.ok(swSrc.includes('frufresco-biometria-v2'));
+
+    const punchRoute = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/punch/route.ts'), 'utf8');
+    assert.ok(punchRoute.includes('DEFAULT_FACE_MATCH_MIN_SCORE'));
+    assert.ok(punchRoute.includes('DEFAULT_FACE_MIN_LIVENESS'));
 });

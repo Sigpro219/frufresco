@@ -1,4 +1,4 @@
-const CACHE_NAME = 'frufresco-biometria-v1';
+const CACHE_NAME = 'frufresco-biometria-v2';
 const PRECACHE_URLS = ['/display/biometria', '/manifest-biometria.json'];
 
 self.addEventListener('install', (event) => {

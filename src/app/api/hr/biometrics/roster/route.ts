@@ -21,7 +21,7 @@ export async function GET(req: Request) {
 
         const { data: templates, error } = await supabaseAdmin
             .from('hr_biometric_templates')
-            .select('collaborator_id, embedding, consent_document_id, collaborators!inner(id, contact_name, biometric_enabled, employment_status)')
+            .select('collaborator_id, embedding, model_version, consent_document_id, collaborators!inner(id, contact_name, biometric_enabled, is_active, employment_status)')
             .eq('is_active', true);
 
         if (error) {
@@ -33,6 +33,7 @@ export async function GET(req: Request) {
                 const col = Array.isArray(t.collaborators) ? t.collaborators[0] : t.collaborators;
                 return (
                     col &&
+                    col.is_active === true &&
                     col.biometric_enabled === true &&
                     col.employment_status !== 'retiro_en_proceso' &&
                     col.employment_status !== 'retirado' &&
@@ -46,6 +47,7 @@ export async function GET(req: Request) {
                     collaborator_id: t.collaborator_id,
                     contact_name: String(col.contact_name || ''),
                     embedding: t.embedding,
+                    model_version: String(t.model_version || 'human-v3'),
                 };
             });
 

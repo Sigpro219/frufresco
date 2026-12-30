@@ -13,8 +13,79 @@ const EnrollSchema = z.object({
         .array(z.number().finite())
         .refine((arr) => arr.length === 128 || arr.length === 512 || arr.length === 1024, {
             message: 'El vector facial debe tener 128, 512 o 1024 dimensiones.',
+        })
+        .refine((arr) => arr.some((v) => Math.abs(v) > 0), {
+            message: 'El vector facial debe tener norma mayor a cero.',
         }),
 });
+
+export async function GET(req: Request) {
+    try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
+        }
+
+        const { data: collabs, error: colErr } = await supabaseAdmin
+            .from('collaborators')
+            .select('id, contact_name, biometric_enabled, is_active, employment_status')
+            .eq('is_active', true)
+            .not('employment_status', 'in', '("retiro_en_proceso","retirado")')
+            .order('contact_name', { ascending: true });
+
+        if (colErr) {
+            return NextResponse.json({ success: false, error: colErr.message }, { status: 500 });
+        }
+
+        const { data: consents, error: docErr } = await supabaseAdmin
+            .from('hr_documents')
+            .select('collaborator_id')
+            .eq('doc_type', 'biometric_consent_1581')
+            .eq('is_current', true);
+
+        if (docErr) {
+            return NextResponse.json({ success: false, error: docErr.message }, { status: 500 });
+        }
+
+        const { data: templates, error: tplErr } = await supabaseAdmin
+            .from('hr_biometric_templates')
+            .select('collaborator_id, enrolled_at')
+            .eq('is_active', true);
+
+        if (tplErr) {
+            return NextResponse.json({ success: false, error: tplErr.message }, { status: 500 });
+        }
+
+        const consentSet = new Set((consents || []).map((d: any) => d.collaborator_id));
+        const tplMap = new Map<string, string | null>(
+            (templates || []).map((t: any) => [t.collaborator_id, t.enrolled_at || null])
+        );
+
+        const candidates = (collabs || [])
+            .map((c: any) => {
+                const hasActiveTemplate = tplMap.has(c.id);
+                return {
+                    collaborator_id: c.id,
+                    contact_name: String(c.contact_name || ''),
+                    has_consent_1581: consentSet.has(c.id),
+                    biometric_enabled: Boolean(c.biometric_enabled && hasActiveTemplate),
+                    has_active_template: hasActiveTemplate,
+                    enrolled_at: hasActiveTemplate ? tplMap.get(c.id) ?? null : null,
+                };
+            })
+            .sort((a, b) => {
+                const aReadyPending = a.has_consent_1581 && !a.has_active_template ? 0 : a.has_consent_1581 ? 1 : 2;
+                const bReadyPending = b.has_consent_1581 && !b.has_active_template ? 0 : b.has_consent_1581 ? 1 : 2;
+                if (aReadyPending !== bReadyPending) return aReadyPending - bReadyPending;
+                return a.contact_name.localeCompare(b.contact_name, 'es');
+            });
+
+        return NextResponse.json({ success: true, candidates });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/biometrics/enroll', { module: 'hr/biometrics/enroll' });
+    }
+}
 
 export async function POST(req: Request) {
     try {
@@ -33,14 +104,41 @@ export async function POST(req: Request) {
         }
         const { collaborator_id, model_version, embedding } = parsed.data;
 
+        const { data: targetCollab, error: colCheckErr } = await supabaseAdmin
+            .from('collaborators')
+            .select('id, is_active, employment_status')
+            .eq('id', collaborator_id)
+            .maybeSingle();
+
+        if (colCheckErr) {
+            return NextResponse.json({ success: false, error: colCheckErr.message }, { status: 500 });
+        }
+        if (!targetCollab) {
+            return NextResponse.json({ success: false, error: 'Colaborador no encontrado.' }, { status: 404 });
+        }
+        if (
+            targetCollab.is_active !== true ||
+            targetCollab.employment_status === 'retiro_en_proceso' ||
+            targetCollab.employment_status === 'retirado'
+        ) {
+            return NextResponse.json(
+                { success: false, error: 'Colaborador inactivo o en retiro; no puede enrolarse.' },
+                { status: 422 }
+            );
+        }
+
         // Compuerta Ley 1581: exige documento biometric_consent_1581 vigente
-        const { data: consentDoc } = await supabaseAdmin
+        const { data: consentDoc, error: consentErr } = await supabaseAdmin
             .from('hr_documents')
             .select('id')
             .eq('collaborator_id', collaborator_id)
             .eq('doc_type', 'biometric_consent_1581')
             .eq('is_current', true)
             .maybeSingle();
+
+        if (consentErr) {
+            return NextResponse.json({ success: false, error: consentErr.message }, { status: 500 });
+        }
 
         if (!consentDoc) {
             return NextResponse.json(
@@ -75,10 +173,14 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: false, error: upErr.message }, { status: 500 });
         }
 
-        await supabaseAdmin
+        const { error: colUpErr } = await supabaseAdmin
             .from('collaborators')
             .update({ biometric_enabled: true })
             .eq('id', collaborator_id);
+
+        if (colUpErr) {
+            return NextResponse.json({ success: false, error: colUpErr.message }, { status: 500 });
+        }
 
         await insertAuditLogSafe(supabaseAdmin, {
             collaboratorId: auth.actorCollaboratorId,
@@ -112,15 +214,23 @@ export async function DELETE(req: Request) {
             return NextResponse.json({ success: false, error: 'collaboratorId UUID válido requerido.' }, { status: 400 });
         }
 
-        await supabaseAdmin
+        const { error: tplRevErr } = await supabaseAdmin
             .from('hr_biometric_templates')
             .update({ is_active: false, revoked_at: new Date().toISOString() })
             .eq('collaborator_id', collaboratorId);
 
-        await supabaseAdmin
+        if (tplRevErr) {
+            return NextResponse.json({ success: false, error: tplRevErr.message }, { status: 500 });
+        }
+
+        const { error: colRevErr } = await supabaseAdmin
             .from('collaborators')
             .update({ biometric_enabled: false })
             .eq('id', collaboratorId);
+
+        if (colRevErr) {
+            return NextResponse.json({ success: false, error: colRevErr.message }, { status: 500 });
+        }
 
         await insertAuditLogSafe(supabaseAdmin, {
             collaboratorId: auth.actorCollaboratorId,

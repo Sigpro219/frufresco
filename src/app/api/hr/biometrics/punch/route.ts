@@ -5,6 +5,8 @@ import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBe
 import { verifyBiometricsKioskOrHr } from '@/lib/hr/biometricsAuth';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import {
+    DEFAULT_FACE_MATCH_MIN_SCORE,
+    DEFAULT_FACE_MIN_LIVENESS,
     evaluatePunchClockSkew,
     isWithinDebounceWindow,
     resolvePunchWorkDate,
@@ -82,6 +84,23 @@ export async function POST(req: Request) {
             );
         }
         const body = parsed.data;
+
+        if (body.method === 'face_liveness') {
+            if (
+                typeof body.match_score !== 'number' ||
+                body.match_score < DEFAULT_FACE_MATCH_MIN_SCORE ||
+                typeof body.liveness_score !== 'number' ||
+                body.liveness_score < DEFAULT_FACE_MIN_LIVENESS
+            ) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: 'Puntaje biométrico o antisuplantación insuficiente; actualiza el kiosco o usa respaldo QR/Cédula.',
+                    },
+                    { status: 422 }
+                );
+            }
+        }
 
         if (body.method === 'manual_hr' && (auth.source !== 'hr' || !body.manual_reason)) {
             return NextResponse.json(

@@ -30,7 +30,7 @@ export async function loadBiometriaHumanModel(): Promise<any> {
         backend: 'webgl',
         face: {
             enabled: true,
-            detector: { enabled: true, maxDetected: 1 },
+            detector: { enabled: true, maxDetected: 2 },
             mesh: { enabled: false },
             iris: { enabled: false },
             description: { enabled: true },

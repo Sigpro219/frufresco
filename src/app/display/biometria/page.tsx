@@ -1,11 +1,18 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, QrCode, Wifi, WifiOff, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck } from 'lucide-react';
-import { findBestFaceMatch, type BiometricRosterItem } from '@/lib/hr/biometricsHelpers';
+import { Camera, QrCode, Wifi, WifiOff, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck, UserPlus } from 'lucide-react';
+import {
+    evaluateFaceMatch,
+    evaluateLivenessScores,
+    extractValidEmbedding,
+    type BiometricRosterItem,
+} from '@/lib/hr/biometricsHelpers';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { idbAddPunch, idbListPunches, idbRemovePunch, type PunchType, type QueuedPunch } from '@/lib/hr/biometriaOfflineQueue';
 import { captureVideoWebpBase64, loadBiometriaHumanModel } from '@/lib/hr/biometriaClientModel';
+import BiometriaKioskViewport from '@/components/hr/BiometriaKioskViewport';
+import BiometriaKioskEnrollModal from '@/components/hr/BiometriaKioskEnrollModal';
 
 const PUNCH_LABELS: Array<{ id: PunchType; label: string }> = [
     { id: 'clock_in', label: 'Entrada' },
@@ -31,6 +38,7 @@ export default function BiometriaKioskPage() {
     const [modelReady, setModelReady] = useState(false);
     const [cameraReady, setCameraReady] = useState(false);
     const [showFallback, setShowFallback] = useState(false);
+    const [showEnrollModal, setShowEnrollModal] = useState(false);
     const [fallbackCode, setFallbackCode] = useState('');
     const [busy, setBusy] = useState(false);
     const [banner, setBanner] = useState<{
@@ -214,30 +222,43 @@ export default function BiometriaKioskPage() {
         setBusy(true);
         try {
             const result = await humanRef.current.detect(videoRef.current);
-            const face = result?.face?.[0];
-            if (!face || !Array.isArray(face.embedding)) {
+            const faces = Array.isArray(result?.face) ? result.face : [];
+            if (faces.length === 0) {
+                showFeedback('red', 'Rostro No Detectado', 'Retira gorra, cofia y tapabocas, y ubícate dentro del óvalo.');
+                return;
+            }
+            if (faces.length > 1) {
+                showFeedback('amber', 'Múltiples Rostros', 'Solo debe haber una persona frente a la cámara.');
+                return;
+            }
+            const face = faces[0];
+            const embedding = extractValidEmbedding(face?.embedding);
+            if (!embedding) {
                 showFeedback('red', 'Rostro No Detectado', 'Ubica tu rostro dentro del óvalo con buena luz.');
                 return;
             }
-            const realScore = Number(face.real ?? 1);
-            const liveScore = Number(face.live ?? 1);
-            if (realScore < 0.45 || liveScore < 0.45) {
+            const liveness = evaluateLivenessScores(face?.real, face?.live);
+            if (!liveness.ok) {
                 showFeedback('red', 'Alerta Antisuplantación', 'No se permite foto o pantalla. Usa rostro en vivo.');
                 return;
             }
-            const match = findBestFaceMatch(Array.from(face.embedding), roster, 0.62);
-            if (!match) {
-                showFeedback('red', 'Rostro No Reconocido', 'Intenta nuevamente o usa respaldo QR / Cédula.');
+            const outcome = evaluateFaceMatch(embedding, roster);
+            if (outcome.status === 'ambiguous') {
+                showFeedback('amber', 'Lectura Ambigua', 'Retira gorra/cofia, acércate a la luz o usa respaldo QR / Cédula.');
+                return;
+            }
+            if (outcome.status === 'no_match') {
+                showFeedback('red', 'Rostro No Reconocido', 'Retira gorra, cofia y tapabocas, mira de frente o usa QR / Cédula.');
                 return;
             }
             await submitPunch({
                 client_event_id: crypto.randomUUID(),
-                collaborator_id: match.collaborator.collaborator_id,
+                collaborator_id: outcome.collaborator.collaborator_id,
                 punch_type: punchType,
                 captured_at_client: new Date().toISOString(),
                 method: 'face_liveness',
-                match_score: match.score,
-                liveness_score: Number(Math.min(realScore, liveScore).toFixed(4)),
+                match_score: outcome.score,
+                liveness_score: liveness.score,
                 evidence_webp_base64: captureWebpEvidence(),
             });
         } finally {
@@ -266,6 +287,11 @@ export default function BiometriaKioskPage() {
             setBusy(false);
         }
     };
+
+    const handleCloseEnrollModal = useCallback(() => setShowEnrollModal(false), []);
+    const handleEnrolledRefresh = useCallback(async () => {
+        await loadRoster(kioskToken);
+    }, [kioskToken, loadRoster]);
 
     const saveToken = () => {
         const clean = kioskToken.trim();
@@ -298,40 +324,24 @@ export default function BiometriaKioskPage() {
                         Rostros activos: {roster.length} • {modelReady ? 'IA Lista' : 'Cargando IA...'}
                     </div>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <button
+                        type="button"
+                        onClick={() => setShowEnrollModal(true)}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#065F46', color: '#D1FAE5', border: '1px solid #34D399', borderRadius: '999px', padding: '4px 9px', fontSize: '0.7rem', fontWeight: 800, cursor: 'pointer' }}
+                    >
+                        <UserPlus size={12} /> Enrolar RH
+                    </button>
                     {queueCount > 0 && (
                         <button
                             type="button"
                             onClick={() => void flushOfflineQueue(kioskToken)}
-                            style={{
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: '4px',
-                                backgroundColor: '#F59E0B',
-                                color: '#0F172A',
-                                border: 'none',
-                                borderRadius: '999px',
-                                padding: '4px 10px',
-                                fontSize: '0.72rem',
-                                fontWeight: 800,
-                                cursor: 'pointer',
-                            }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
                         >
                             <RefreshCw size={12} /> Cola: {queueCount}
                         </button>
                     )}
-                    <span
-                        style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: '4px',
-                            backgroundColor: online ? '#047857' : '#B45309',
-                            padding: '4px 10px',
-                            borderRadius: '999px',
-                            fontSize: '0.72rem',
-                            fontWeight: 800,
-                        }}
-                    >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', padding: '4px 10px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
                         {online ? <Wifi size={12} /> : <WifiOff size={12} />}
                         {online ? 'En línea' : 'Offline'}
                     </span>
@@ -362,25 +372,17 @@ export default function BiometriaKioskPage() {
                 </div>
             )}
 
-            <div style={{ position: 'relative', flex: 1, margin: '0.75rem 0', borderRadius: '16px', overflow: 'hidden', backgroundColor: '#022C22', border: '2px solid #10B981', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-                <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'cover', transform: 'scaleX(-1)' }} />
-                <canvas ref={canvasRef} style={{ display: 'none' }} />
-                <div
-                    style={{
-                        position: 'absolute',
-                        width: '64%',
-                        aspectRatio: '3 / 4',
-                        borderRadius: '50%',
-                        border: '3px dashed rgba(167, 243, 208, 0.85)',
-                        pointerEvents: 'none',
-                    }}
-                />
-                {!cameraReady && (
-                    <div style={{ position: 'absolute', textAlign: 'center', padding: '1rem', fontSize: '0.85rem', color: '#A7F3D0' }}>
-                        Cámara frontal no disponible — usa el botón QR / Cédula abajo.
-                    </div>
-                )}
-            </div>
+            <BiometriaKioskViewport videoRef={videoRef} canvasRef={canvasRef} cameraReady={cameraReady} />
+
+            <BiometriaKioskEnrollModal
+                open={showEnrollModal}
+                onClose={handleCloseEnrollModal}
+                videoRef={videoRef}
+                humanRef={humanRef}
+                cameraReady={cameraReady}
+                modelReady={modelReady}
+                onEnrolled={handleEnrolledRefresh}
+            />
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '6px', marginBottom: '0.65rem' }}>
                 {PUNCH_LABELS.map((p) => (

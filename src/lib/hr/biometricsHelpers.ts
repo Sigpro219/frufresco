@@ -1,15 +1,65 @@
 import { addBogotaDays, getBogotaDateString } from '@/lib/dateUtils';
 
+export const DEFAULT_FACE_MATCH_MIN_SCORE = 0.72;
+export const DEFAULT_FACE_MATCH_MIN_MARGIN = 0.08;
+export const DEFAULT_FACE_MIN_LIVENESS = 0.45;
+
 export interface BiometricRosterItem {
     collaborator_id: string;
     contact_name: string;
     embedding: number[];
+    model_version?: string;
 }
+
+export type FaceMatchOutcome =
+    | { status: 'matched'; collaborator: BiometricRosterItem; score: number; secondBestScore: number | null; margin: number | null }
+    | { status: 'ambiguous'; topCollaborator: BiometricRosterItem; score: number; secondBestScore: number; margin: number }
+    | { status: 'no_match'; bestScore: number };
 
 export interface ShiftScheduleInfo {
     start_time: string;
     end_time: string;
     crosses_midnight: boolean;
+}
+
+/**
+ * Extrae y valida un vector facial (Array o Float32Array) de 128/512/1024 dims con norma > 0.
+ */
+export function extractValidEmbedding(raw: unknown): number[] | null {
+    if (!raw) return null;
+    let arr: number[] | null = null;
+    if (Array.isArray(raw)) {
+        if (!raw.every((v) => typeof v === 'number' && Number.isFinite(v))) return null;
+        arr = raw;
+    } else if (ArrayBuffer.isView(raw)) {
+        arr = Array.from(raw as unknown as ArrayLike<number>, (v) => Number(v));
+    }
+    if (!arr || ![128, 512, 1024].includes(arr.length)) return null;
+    let normSq = 0;
+    for (let i = 0; i < arr.length; i++) {
+        const v = arr[i];
+        if (!Number.isFinite(v)) return null;
+        normSq += v * v;
+    }
+    return normSq > 0 ? arr : null;
+}
+
+/**
+ * Evalúa puntajes anti-suplantación (real/live) en modo fail-closed.
+ */
+export function evaluateLivenessScores(
+    real: unknown,
+    live: unknown,
+    minScore = DEFAULT_FACE_MIN_LIVENESS
+): { ok: boolean; score: number } {
+    if (typeof real !== 'number' || !Number.isFinite(real) || typeof live !== 'number' || !Number.isFinite(live)) {
+        return { ok: false, score: 0 };
+    }
+    const minVal = Math.min(real, live);
+    return {
+        ok: real >= minScore && live >= minScore,
+        score: Number(minVal.toFixed(4)),
+    };
 }
 
 /**
@@ -31,22 +81,76 @@ export function cosineSimilarity(a: number[], b: number[]): number {
     return denom > 0 ? dot / denom : 0;
 }
 
-export function findBestFaceMatch(
+/**
+ * Evalúa similitud coseno contra el roster aplicando umbral mínimo y margen anti-confusión (#1 vs #2).
+ */
+export function evaluateFaceMatch(
     probe: number[],
     roster: BiometricRosterItem[],
-    minScore = 0.62
-): { collaborator: BiometricRosterItem; score: number } | null {
+    minScore = DEFAULT_FACE_MATCH_MIN_SCORE,
+    minMargin = DEFAULT_FACE_MATCH_MIN_MARGIN
+): FaceMatchOutcome {
+    if (
+        !Array.isArray(roster) ||
+        roster.length === 0 ||
+        !Array.isArray(probe) ||
+        !probe.some((v) => Number.isFinite(v) && Math.abs(v) > 0)
+    ) {
+        return { status: 'no_match', bestScore: 0 };
+    }
     let best: BiometricRosterItem | null = null;
-    let bestScore = -1;
+    let bestScore = -Infinity;
+    let secondBestScore = -Infinity;
+    let hasSecond = false;
+
     for (const item of roster) {
         const score = cosineSimilarity(probe, item.embedding);
         if (score > bestScore) {
+            if (best) {
+                secondBestScore = bestScore;
+                hasSecond = true;
+            }
             bestScore = score;
             best = item;
+        } else if (score > secondBestScore) {
+            secondBestScore = score;
+            hasSecond = true;
         }
     }
-    if (!best || bestScore < minScore) return null;
-    return { collaborator: best, score: Number(bestScore.toFixed(4)) };
+
+    const bestRounded = best ? Number(bestScore.toFixed(4)) : 0;
+    if (!best || bestRounded < minScore) {
+        return { status: 'no_match', bestScore: bestRounded };
+    }
+    const secondRounded = hasSecond ? Number(secondBestScore.toFixed(4)) : null;
+    const marginRounded = hasSecond ? Number((bestScore - secondBestScore).toFixed(4)) : null;
+
+    if (hasSecond && marginRounded !== null && marginRounded < minMargin) {
+        return {
+            status: 'ambiguous',
+            topCollaborator: best,
+            score: bestRounded,
+            secondBestScore: secondRounded!,
+            margin: marginRounded,
+        };
+    }
+    return {
+        status: 'matched',
+        collaborator: best,
+        score: bestRounded,
+        secondBestScore: secondRounded,
+        margin: marginRounded,
+    };
+}
+
+export function findBestFaceMatch(
+    probe: number[],
+    roster: BiometricRosterItem[],
+    minScore = DEFAULT_FACE_MATCH_MIN_SCORE,
+    minMargin = DEFAULT_FACE_MATCH_MIN_MARGIN
+): { collaborator: BiometricRosterItem; score: number } | null {
+    const out = evaluateFaceMatch(probe, roster, minScore, minMargin);
+    return out.status === 'matched' ? { collaborator: out.collaborator, score: out.score } : null;
 }
 
 /**
