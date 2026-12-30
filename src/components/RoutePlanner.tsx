@@ -35,6 +35,8 @@ import {
 import { RouteSpaghettiMapModal } from '@/components/RouteSpaghettiMapModal';
 import { 
     Calendar, 
+    ChevronLeft,
+    ChevronRight,
     Scale, 
     MapPin, 
     Building2, 
@@ -249,6 +251,7 @@ export default function RoutePlanner({
     };
     const [routeViewMode, setRouteViewMode] = useState<'delivery' | 'lifo'>('delivery');
     const [loading, setLoading] = useState(true);
+    const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
     const [optimizing, setOptimizing] = useState(false);
     const [optimizationError, setOptimizationError] = useState<string | null>(null);
     const [confirmationError, setConfirmationError] = useState<string | null>(null);
@@ -268,6 +271,28 @@ export default function RoutePlanner({
         return getOperationalTargetDate(20);
     });
     const [showAllDates, setShowAllDates] = useState<boolean>(false);
+    const primaryDateInputRef = useRef<HTMLInputElement | null>(null);
+    const sealedDateInputRef = useRef<HTMLInputElement | null>(null);
+
+    const openDatePicker = (ref: React.RefObject<HTMLInputElement | null>) => {
+        const el = ref.current;
+        if (!el || el.disabled) return;
+        try {
+            if (typeof (el as any).showPicker === 'function') {
+                (el as any).showPicker();
+                return;
+            }
+        } catch {
+            // Fallback to focus below
+        }
+        el.focus();
+    };
+
+    const handleDateSelection = (raw: string, forceSingleDate = false) => {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return;
+        setSelectedDeliveryDate(raw);
+        if (forceSingleDate) setShowAllDates(false);
+    };
 
     const [showSettings, setShowSettings] = useState(false);
     const [expandPlannerWhenSealed, setExpandPlannerWhenSealed] = useState(false);
@@ -794,7 +819,10 @@ export default function RoutePlanner({
         } catch (err: any) {
             console.error('Error fetching planner data:', err.message || err.details || err);
         } finally {
-            if (isMounted.current && fetchSeqRef.current === mySeq) setLoading(false);
+            if (isMounted.current && fetchSeqRef.current === mySeq) {
+                setLoading(false);
+                setHasLoadedOnce(true);
+            }
         }
     };
 
@@ -1713,7 +1741,7 @@ export default function RoutePlanner({
         printWindow.document.close();
     };
 
-    if (loading) return <div style={{ color: '#64748B', textAlign: 'center', padding: '2rem' }}>Iniciando motores...</div>;
+    if (loading && !hasLoadedOnce) return <div style={{ color: '#64748B', textAlign: 'center', padding: '2rem' }}>Iniciando motores...</div>;
 
     return (
         <>
@@ -1759,19 +1787,57 @@ export default function RoutePlanner({
                     <div style={{
                         display: 'inline-flex',
                         alignItems: 'center',
-                        gap: '4px',
+                        gap: '2px',
                         backgroundColor: '#F8FAFC',
                         border: '1px solid #CBD5E1',
                         borderRadius: '7px',
-                        padding: '3px 7px',
+                        padding: '2px 4px',
                         flexShrink: 0
                     }}>
-                        <Calendar size={12} color="#64748B" />
+                        <button
+                            type="button"
+                            disabled={showAllDates}
+                            onClick={() => handleDateSelection(addBogotaDays(selectedDeliveryDate, -1))}
+                            aria-label="Día anterior"
+                            title="Día anterior"
+                            style={{
+                                border: 'none',
+                                background: 'transparent',
+                                padding: '2px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                color: showAllDates ? '#CBD5E1' : '#64748B',
+                                cursor: showAllDates ? 'not-allowed' : 'pointer',
+                                borderRadius: '4px',
+                            }}
+                        >
+                            <ChevronLeft size={13} />
+                        </button>
+                        <button
+                            type="button"
+                            disabled={showAllDates}
+                            onClick={() => openDatePicker(primaryDateInputRef)}
+                            aria-label="Abrir calendario"
+                            title="Seleccionar fecha"
+                            style={{
+                                border: 'none',
+                                background: 'transparent',
+                                padding: '2px 3px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                color: showAllDates ? '#94A3B8' : '#64748B',
+                                cursor: showAllDates ? 'not-allowed' : 'pointer',
+                            }}
+                        >
+                            <Calendar size={12} />
+                        </button>
                         <input
+                            ref={primaryDateInputRef}
                             type="date"
                             value={selectedDeliveryDate}
                             disabled={showAllDates}
-                            onChange={(e) => setSelectedDeliveryDate(e.target.value)}
+                            onClick={() => openDatePicker(primaryDateInputRef)}
+                            onChange={(e) => handleDateSelection(e.target.value)}
                             style={{
                                 border: 'none',
                                 background: 'transparent',
@@ -1782,6 +1848,25 @@ export default function RoutePlanner({
                                 cursor: showAllDates ? 'not-allowed' : 'pointer'
                             }}
                         />
+                        <button
+                            type="button"
+                            disabled={showAllDates}
+                            onClick={() => handleDateSelection(addBogotaDays(selectedDeliveryDate, 1))}
+                            aria-label="Día siguiente"
+                            title="Día siguiente"
+                            style={{
+                                border: 'none',
+                                background: 'transparent',
+                                padding: '2px',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                color: showAllDates ? '#CBD5E1' : '#64748B',
+                                cursor: showAllDates ? 'not-allowed' : 'pointer',
+                                borderRadius: '4px',
+                            }}
+                        >
+                            <ChevronRight size={13} />
+                        </button>
                     </div>
 
                     <button
@@ -1803,6 +1888,11 @@ export default function RoutePlanner({
                     >
                         {showAllDates ? 'Solo Fecha' : 'Ver Todos'}
                     </button>
+                    {loading && hasLoadedOnce && (
+                        <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#0D7A57', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                            Actualizando...
+                        </span>
+                    )}
 
                     {!showAllDates && releaseStatus && (() => {
                         const cutoffNote = releaseStatus.launchCutoff?.launchedAt
@@ -2747,23 +2837,48 @@ export default function RoutePlanner({
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.74rem', fontWeight: '900', color: '#166534' }}>
                                 <CheckCircle2 size={14} /> Operación 100% sellada · 0 pedidos pendientes
                             </span>
-                            <input
-                                type="date"
-                                value={selectedDeliveryDate}
-                                onChange={(e) => {
-                                    setSelectedDeliveryDate(e.target.value);
-                                    setShowAllDates(false);
-                                }}
-                                style={{
-                                    padding: '0.25rem 0.5rem',
-                                    borderRadius: '8px',
-                                    border: '1px solid #86EFAC',
-                                    backgroundColor: '#FFFFFF',
-                                    fontSize: '0.72rem',
-                                    fontWeight: '700',
-                                    color: '#0F172A'
-                                }}
-                            />
+                            <div style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px',
+                                padding: '0.2rem 0.5rem',
+                                borderRadius: '8px',
+                                border: '1px solid #86EFAC',
+                                backgroundColor: '#FFFFFF',
+                            }}>
+                                <button
+                                    type="button"
+                                    onClick={() => openDatePicker(sealedDateInputRef)}
+                                    aria-label="Abrir calendario"
+                                    style={{
+                                        border: 'none',
+                                        background: 'transparent',
+                                        padding: 0,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        color: '#166534',
+                                        cursor: 'pointer',
+                                    }}
+                                >
+                                    <Calendar size={12} />
+                                </button>
+                                <input
+                                    ref={sealedDateInputRef}
+                                    type="date"
+                                    value={selectedDeliveryDate}
+                                    onClick={() => openDatePicker(sealedDateInputRef)}
+                                    onChange={(e) => handleDateSelection(e.target.value, true)}
+                                    style={{
+                                        border: 'none',
+                                        background: 'transparent',
+                                        fontSize: '0.72rem',
+                                        fontWeight: '700',
+                                        color: '#0F172A',
+                                        outline: 'none',
+                                        cursor: 'pointer',
+                                    }}
+                                />
+                            </div>
                             <button
                                 type="button"
                                 onClick={() => setShowAllDates(true)}

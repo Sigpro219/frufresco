@@ -1043,7 +1043,11 @@ export default function DeliveryConfirmationPage() {
                                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: item.returned_qty > 0 ? '1rem' : 0 }}>
                                                     <div style={{ flex: 1 }}>
                                                         <div style={{ fontSize: '0.85rem', fontWeight: '700' }}>{item.product_name}</div>
-                                                        <div style={{ fontSize: '0.65rem', color: '#9CA3AF', marginTop: '2px' }}>Pedido: {item.picked_quantity} {item.unit}</div>
+                                                        <div style={{ fontSize: '0.65rem', color: item.picked_quantity <= 0 ? '#F59E0B' : '#9CA3AF', marginTop: '2px' }}>
+                                                            Alistado: {item.picked_quantity} {item.unit}
+                                                            {Number(item.quantity) !== Number(item.picked_quantity) ? ` (Pedido: ${Number(item.quantity)} ${item.unit})` : ''}
+                                                            {item.picked_quantity <= 0 ? ' · Sin alistamiento' : ''}
+                                                        </div>
                                                         {item.physical_instruction && (
                                                             <div style={{ fontSize: '0.65rem', color: '#10B981', fontWeight: '700', marginTop: '1px' }}>
                                                                 ↳ {item.physical_instruction}
@@ -1051,11 +1055,12 @@ export default function DeliveryConfirmationPage() {
                                                         )}
                                                     </div>
                                                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                                                        <span style={{ fontSize: '0.7rem', color: '#EF4444', fontWeight: '800' }}>DV:</span>
+                                                        <span style={{ fontSize: '0.7rem', color: item.picked_quantity <= 0 ? '#64748B' : '#EF4444', fontWeight: '800' }}>DV:</span>
                                                         <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
                                                             <input 
                                                                 type="text"
                                                                 inputMode="decimal"
+                                                                disabled={item.picked_quantity <= 0}
                                                                 value={item.returned_qty}
                                                                 onChange={(e) => {
                                                                     const clean = e.target.value.replace(/[^0-9.,]/g, '').replace(',', '.');
@@ -1069,12 +1074,16 @@ export default function DeliveryConfirmationPage() {
                                                                     borderRadius: '8px', 
                                                                     border: '1px solid rgba(255, 255, 255, 0.08)', 
                                                                     backgroundColor: 'rgba(0,0,0,0.3)', 
-                                                                    color: 'white', 
+                                                                    color: item.picked_quantity <= 0 ? '#64748B' : 'white', 
                                                                     textAlign: 'center',
-                                                                    outline: 'none'
+                                                                    outline: 'none',
+                                                                    cursor: item.picked_quantity <= 0 ? 'not-allowed' : 'text',
+                                                                    opacity: item.picked_quantity <= 0 ? 0.5 : 1,
                                                                 }}
                                                             />
                                                             <button 
+                                                                type="button"
+                                                                disabled={item.picked_quantity <= 0}
                                                                 onClick={() => handleReturnQtyChange(item.id, item.picked_quantity)}
                                                                 style={{ 
                                                                     position: 'absolute', right: '4px', top: '50%', transform: 'translateY(-50%)',
@@ -1085,7 +1094,8 @@ export default function DeliveryConfirmationPage() {
                                                                     fontSize: '0.55rem', 
                                                                     fontWeight: '800', 
                                                                     padding: '3px 5px', 
-                                                                    cursor: 'pointer'
+                                                                    cursor: item.picked_quantity <= 0 ? 'not-allowed' : 'pointer',
+                                                                    opacity: item.picked_quantity <= 0 ? 0.4 : 1,
                                                                 }}
                                                             >
                                                                 TODO

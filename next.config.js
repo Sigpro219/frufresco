@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  distDir: process.env.SANDBOX_MODE === 'true' ? '.next-sandbox' : '.next',
   typescript: {
     // !! URGENTE: Ignorar errores de tipos para desbloquear despliegue inicial !!
     ignoreBuildErrors: true,

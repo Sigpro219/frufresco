@@ -70,3 +70,6 @@ node_modules/
 
 public/exports/
 src/generated/
+
+# Isolated Sandbox Next.js build cache
+.next-sandbox/
