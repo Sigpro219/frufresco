@@ -7,10 +7,16 @@ import {
     Loader2,
     MapPin,
     Save,
+    Sparkles,
     X,
 } from 'lucide-react';
 import GooglePlacesAddressInput from '@/components/checkout/GooglePlacesAddressInput';
 import { BODEGA_CENTRAL, classifyOrderGps } from '@/lib/transport/gpsHygiene';
+import {
+    buildClientGpsSuggestionQueries,
+    isHighPrecisionGeocodeType,
+    resolveGpsSuggestStrategy,
+} from '@/lib/transport/gpsSuggest';
 import type { ClientGpsPatchResult } from '@/lib/transport/gpsOrderPatch';
 
 export interface ClientGpsPickerModalProps {
@@ -49,12 +55,18 @@ export default function ClientGpsPickerModal({
     );
     const [updateAddress, setUpdateAddress] = useState(false);
     const [saving, setSaving] = useState(false);
+    const [suggesting, setSuggesting] = useState(false);
+    const [suggestionNote, setSuggestionNote] = useState<{
+        tone: 'found' | 'not_found';
+        text: string;
+    } | null>(null);
     const [errorMsg, setErrorMsg] = useState<string | null>(null);
     const [mapsReady, setMapsReady] = useState(false);
 
     const mapContainerRef = useRef<HTMLDivElement | null>(null);
     const mapInstanceRef = useRef<any>(null);
     const markerInstanceRef = useRef<any>(null);
+    const suggestAbortRef = useRef<AbortController | null>(null);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -73,10 +85,238 @@ export default function ClientGpsPickerModal({
         );
         setUpdateAddress(false);
         setErrorMsg(null);
+        setSuggestionNote(null);
+        setSuggesting(false);
     }, [isOpen, initialAddress, initialLat, initialLng]);
+
+    const syncMarker = (newLat: number, newLng: number) => {
+        if (markerInstanceRef.current && mapInstanceRef.current) {
+            const pos = { lat: newLat, lng: newLng };
+            markerInstanceRef.current.setPosition(pos);
+            mapInstanceRef.current.panTo(pos);
+            mapInstanceRef.current.setZoom(15);
+        }
+    };
+
+    const runAutoSuggest = async (targetAddress?: string) => {
+        if (readOnly) return;
+        suggestAbortRef.current?.abort();
+        const controller = new AbortController();
+        suggestAbortRef.current = controller;
+        const { signal } = controller;
+
+        const effectiveAddress = targetAddress !== undefined ? targetAddress : address;
+        const { geocodeQueries, placesQueries } = buildClientGpsSuggestionQueries(
+            clientName,
+            effectiveAddress
+        );
+
+        if (geocodeQueries.length === 0 && placesQueries.length === 0) {
+            setSuggestionNote({
+                tone: 'not_found',
+                text: 'Sin dirección ni nombre de cliente para sugerir ubicación.',
+            });
+            return;
+        }
+
+        setSuggesting(true);
+        setSuggestionNote(null);
+
+        type GpsSuggestCandidate = { lat: number; lng: number; label: string };
+
+        const applyCandidate = (cand: GpsSuggestCandidate): boolean => {
+            if (signal.aborted) return false;
+            const check = classifyOrderGps(cand.lat, cand.lng);
+            if (check.status !== 'valid') return false;
+            const rLat = Number(cand.lat.toFixed(6));
+            const rLng = Number(cand.lng.toFixed(6));
+            setLat(rLat);
+            setLng(rLng);
+            setLatInput(String(rLat));
+            setLngInput(String(rLng));
+            setErrorMsg(null);
+            syncMarker(rLat, rLng);
+            setSuggestionNote({ tone: 'found', text: cand.label });
+            return true;
+        };
+
+        const searchViaPlaces = async (): Promise<GpsSuggestCandidate | null> => {
+            const gMaps = typeof window !== 'undefined' ? (window as any).google?.maps : null;
+            if (!gMaps?.places) return null;
+
+            const placesService = gMaps.places.PlacesService
+                ? new gMaps.places.PlacesService(
+                      mapInstanceRef.current || document.createElement('div')
+                  )
+                : null;
+            const autocompleteService = gMaps.places.AutocompleteService
+                ? new gMaps.places.AutocompleteService()
+                : null;
+            const geocoder = gMaps.Geocoder ? new gMaps.Geocoder() : null;
+
+            for (const pq of placesQueries) {
+                if (signal.aborted) return null;
+
+                if (placesService?.findPlaceFromQuery) {
+                    const placeResult = await new Promise<any | null>((resolve) => {
+                        placesService.findPlaceFromQuery(
+                            {
+                                query: pq,
+                                fields: ['geometry', 'name', 'formatted_address'],
+                            },
+                            (results: any[], status: string) => {
+                                if (status === 'OK' && Array.isArray(results) && results[0]?.geometry?.location) {
+                                    resolve(results[0]);
+                                } else {
+                                    resolve(null);
+                                }
+                            }
+                        );
+                    });
+                    if (signal.aborted) return null;
+                    if (placeResult?.geometry?.location) {
+                        const loc = placeResult.geometry.location;
+                        const latVal = Number(loc.lat());
+                        const lngVal = Number(loc.lng());
+                        if (classifyOrderGps(latVal, lngVal).status === 'valid') {
+                            const placeName = placeResult.name || pq;
+                            const placeAddr = placeResult.formatted_address
+                                ? ` (${placeResult.formatted_address})`
+                                : '';
+                            return {
+                                lat: latVal,
+                                lng: lngVal,
+                                label: `Sugerencia vía Google Places: ${placeName}${placeAddr} — verifica el pin antes de guardar`,
+                            };
+                        }
+                    }
+                }
+
+                if (autocompleteService?.getPlacePredictions && geocoder?.geocode) {
+                    const firstPred = await new Promise<any | null>((resolve) => {
+                        autocompleteService.getPlacePredictions(
+                            { input: pq, componentRestrictions: { country: 'co' } },
+                            (preds: any[], status: string) => {
+                                if (status === 'OK' && Array.isArray(preds) && preds[0]?.place_id) {
+                                    resolve(preds[0]);
+                                } else {
+                                    resolve(null);
+                                }
+                            }
+                        );
+                    });
+                    if (signal.aborted) return null;
+                    if (firstPred?.place_id) {
+                        const geoRes = await new Promise<{ lat: number; lng: number; formatted?: string } | null>(
+                            (resolve) => {
+                                geocoder.geocode({ placeId: firstPred.place_id }, (results: any[], status: string) => {
+                                    if (status === 'OK' && results?.[0]?.geometry?.location) {
+                                        const l = results[0].geometry.location;
+                                        resolve({
+                                            lat: l.lat(),
+                                            lng: l.lng(),
+                                            formatted: results[0].formatted_address,
+                                        });
+                                    } else {
+                                        resolve(null);
+                                    }
+                                });
+                            }
+                        );
+                        if (signal.aborted) return null;
+                        if (geoRes && classifyOrderGps(geoRes.lat, geoRes.lng).status === 'valid') {
+                            const placeName = firstPred.structured_formatting?.main_text || firstPred.description || pq;
+                            const placeAddr = geoRes.formatted ? ` (${geoRes.formatted})` : '';
+                            return {
+                                lat: geoRes.lat,
+                                lng: geoRes.lng,
+                                label: `Sugerencia vía Google Places: ${placeName}${placeAddr} — verifica el pin antes de guardar`,
+                            };
+                        }
+                    }
+                }
+            }
+            return null;
+        };
+
+        const searchViaGeocode = async (): Promise<{
+            exact: GpsSuggestCandidate | null;
+            fallback: GpsSuggestCandidate | null;
+        }> => {
+            let fallback: GpsSuggestCandidate | null = null;
+            for (const q of geocodeQueries) {
+                if (signal.aborted) return { exact: null, fallback: null };
+                try {
+                    const res = await fetch(`/api/geocode?address=${encodeURIComponent(q)}`, { signal });
+                    if (signal.aborted) return { exact: null, fallback: null };
+                    if (!res.ok) continue;
+                    const data = await res.json();
+                    if (signal.aborted) return { exact: null, fallback: null };
+                    const first = data?.status === 'OK' && Array.isArray(data?.results) ? data.results[0] : null;
+                    const loc = first?.geometry?.location;
+                    if (!loc || data.is_generic_centroid) continue;
+                    const latVal = Number(loc.lat);
+                    const lngVal = Number(loc.lng);
+                    if (classifyOrderGps(latVal, lngVal).status !== 'valid') continue;
+                    const addrSuffix = first?.formatted_address ? `: ${first.formatted_address}` : '';
+                    if (isHighPrecisionGeocodeType(data.location_type)) {
+                        return {
+                            exact: {
+                                lat: latVal,
+                                lng: lngVal,
+                                label: `Sugerencia por dirección${addrSuffix} — verifica el pin antes de guardar`,
+                            },
+                            fallback: null,
+                        };
+                    }
+                    if (!fallback) {
+                        fallback = {
+                            lat: latVal,
+                            lng: lngVal,
+                            label: `Sugerencia aproximada por dirección${addrSuffix} — verifica el pin antes de guardar`,
+                        };
+                    }
+                } catch (err: any) {
+                    if (err?.name === 'AbortError' || signal.aborted) {
+                        return { exact: null, fallback: null };
+                    }
+                }
+            }
+            return { exact: null, fallback };
+        };
+
+        try {
+            const strategy = resolveGpsSuggestStrategy(clientName, effectiveAddress);
+
+            if (strategy === 'places_first') {
+                const placeCand = await searchViaPlaces();
+                if (placeCand && applyCandidate(placeCand)) return;
+                const { exact, fallback } = await searchViaGeocode();
+                if ((exact && applyCandidate(exact)) || (fallback && applyCandidate(fallback))) return;
+            } else {
+                const { exact, fallback } = await searchViaGeocode();
+                if (exact && applyCandidate(exact)) return;
+                const placeCand = await searchViaPlaces();
+                if (placeCand && applyCandidate(placeCand)) return;
+                if (fallback && applyCandidate(fallback)) return;
+            }
+
+            if (!signal.aborted) {
+                setSuggestionNote({
+                    tone: 'not_found',
+                    text: 'Sin sugerencia automática exacta; busca en Google Places o mueve el pin manualmente.',
+                });
+            }
+        } finally {
+            if (!signal.aborted) {
+                setSuggesting(false);
+            }
+        }
+    };
 
     useEffect(() => {
         if (!isOpen) {
+            suggestAbortRef.current?.abort();
             mapInstanceRef.current = null;
             markerInstanceRef.current = null;
             return;
@@ -97,6 +337,7 @@ export default function ClientGpsPickerModal({
         const map = new gMaps.Map(mapContainerRef.current, {
             center: startPos,
             zoom: initialCheck.status === 'valid' ? 15 : 12,
+            mapTypeId: 'hybrid',
             streetViewControl: false,
             mapTypeControl: true,
         });
@@ -116,6 +357,7 @@ export default function ClientGpsPickerModal({
             setLatInput(String(rLat));
             setLngInput(String(rLng));
             setErrorMsg(null);
+            setSuggestionNote(null);
         };
 
         if (!readOnly) {
@@ -134,16 +376,15 @@ export default function ClientGpsPickerModal({
 
         mapInstanceRef.current = map;
         markerInstanceRef.current = marker;
-    }, [isOpen, initialLat, initialLng, clientName, readOnly]);
 
-    const syncMarker = (newLat: number, newLng: number) => {
-        if (markerInstanceRef.current && mapInstanceRef.current) {
-            const pos = { lat: newLat, lng: newLng };
-            markerInstanceRef.current.setPosition(pos);
-            mapInstanceRef.current.panTo(pos);
-            mapInstanceRef.current.setZoom(15);
+        if (!readOnly && initialCheck.status !== 'valid' && ((initialAddress || '').trim() || clientName.trim())) {
+            void runAutoSuggest(initialAddress || '');
         }
-    };
+
+        return () => {
+            suggestAbortRef.current?.abort();
+        };
+    }, [isOpen, initialLat, initialLng, initialAddress, clientName, readOnly]);
 
     if (!isOpen) return null;
 
@@ -232,22 +473,48 @@ export default function ClientGpsPickerModal({
                             {clientName}
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        onClick={onClose}
-                        disabled={saving}
-                        aria-label="Cerrar modal GPS"
-                        style={{
-                            border: '1px solid #E2E8F0',
-                            backgroundColor: '#F8FAFC',
-                            borderRadius: '8px',
-                            padding: '6px',
-                            cursor: 'pointer',
-                            color: '#475569',
-                        }}
-                    >
-                        <X size={16} />
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        {!readOnly && (
+                            <button
+                                type="button"
+                                onClick={() => void runAutoSuggest(address)}
+                                disabled={suggesting || saving}
+                                style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: '6px',
+                                    border: '1px solid #BFDBFE',
+                                    backgroundColor: '#EFF6FF',
+                                    color: '#1D4ED8',
+                                    borderRadius: '8px',
+                                    padding: '6px 10px',
+                                    fontSize: '0.75rem',
+                                    fontWeight: 700,
+                                    cursor: suggesting || saving ? 'not-allowed' : 'pointer',
+                                    opacity: suggesting || saving ? 0.7 : 1,
+                                }}
+                            >
+                                {suggesting ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+                                <span>{suggesting ? 'Buscando...' : 'Sugerir ubicación'}</span>
+                            </button>
+                        )}
+                        <button
+                            type="button"
+                            onClick={onClose}
+                            disabled={saving}
+                            aria-label="Cerrar modal GPS"
+                            style={{
+                                border: '1px solid #E2E8F0',
+                                backgroundColor: '#F8FAFC',
+                                borderRadius: '8px',
+                                padding: '6px',
+                                cursor: 'pointer',
+                                color: '#475569',
+                            }}
+                        >
+                            <X size={16} />
+                        </button>
+                    </div>
                 </div>
 
                 <GooglePlacesAddressInput
@@ -267,9 +534,39 @@ export default function ClientGpsPickerModal({
                         setLngInput(String(newLng));
                         if (formattedAddress) setAddress(formattedAddress);
                         setErrorMsg(null);
+                        setSuggestionNote(null);
                         syncMarker(newLat, newLng);
                     }}
                 />
+
+                {(suggesting || suggestionNote) && (
+                    <div
+                        style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '8px',
+                            padding: '0.5rem 0.75rem',
+                            borderRadius: '8px',
+                            fontSize: '0.75rem',
+                            fontWeight: 700,
+                            backgroundColor: suggesting || suggestionNote?.tone === 'found' ? '#EFF6FF' : '#FFFBEB',
+                            border: `1px solid ${suggesting || suggestionNote?.tone === 'found' ? '#BFDBFE' : '#FDE68A'}`,
+                            color: suggesting || suggestionNote?.tone === 'found' ? '#1E40AF' : '#92400E',
+                        }}
+                    >
+                        {suggesting ? (
+                            <>
+                                <Loader2 size={14} className="animate-spin" />
+                                <span>Buscando sugerencia de ubicación...</span>
+                            </>
+                        ) : (
+                            <>
+                                <Sparkles size={14} />
+                                <span>{suggestionNote?.text}</span>
+                            </>
+                        )}
+                    </div>
+                )}
 
                 <div
                     ref={mapContainerRef}
@@ -299,6 +596,7 @@ export default function ClientGpsPickerModal({
                             onChange={(e) => {
                                 const v = e.target.value;
                                 setLatInput(v);
+                                setSuggestionNote(null);
                                 const n = parseFloat(v);
                                 if (Number.isFinite(n)) {
                                     setLat(n);
@@ -321,6 +619,7 @@ export default function ClientGpsPickerModal({
                             onChange={(e) => {
                                 const v = e.target.value;
                                 setLngInput(v);
+                                setSuggestionNote(null);
                                 const n = parseFloat(v);
                                 if (Number.isFinite(n)) {
                                     setLng(n);
