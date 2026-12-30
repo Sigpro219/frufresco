@@ -26558,4 +26558,139 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-4` *(Consistencia & Anti-Race)*: Las 4 mutaciones manuales capturan `targetModelId` y sincronizan `manualPricesCacheRef`; `importFromExcel` y `syncPricesToCatalog` invalidan ambas cachés; `matrixRequestIdRef` protege todos los `setState` y `finally`.
 - `GC-5` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0, `tests/hr/employeeStoreAtCost699.test.ts` PASS, `npm.cmd run bdd-guard` EXIT 0, y cero cambios de reglas de negocio/precios.
 
+### Escenario 703 — Fix Directorio de Colaboradores Vacío en PQRs y Operadores de Recogida tras Migración RLS `collaborators_directory_public` (`v1.9.703`, 2026-12-30)
 
+#### A. Problema Real del Gemba y Causa Raíz
+- **Síntoma en Producción:** En `/admin/customer-service` (`PqrAuditModal.tsx` — selector `+ Asignar responsable o causa externa...`) y en `PQRFloatingWidget.tsx`, el listado de funcionarios llega vacío (`[]`), dejando visibles únicamente las 3 entidades institucionales estáticas (`ESCASEZ EN PLAZA`, `DECISIÓN COMERCIAL`, `PROVEEDOR / ORIGEN`).
+- **Causa Raíz:** Las migraciones del Escenario 695 (`20261229160000_escenario_695_ola1_security_checkout_segundas.sql` y `20261229161000_escenario_695_ola2_expediente_docs_dia_cero.sql`) definieron la vista `public.collaborators_directory_public` con filtro `WHERE public.is_staff(auth.uid())`. Cuando los endpoints server-side consultan dicha vista usando `createAdminClient()` (`service_role`), `auth.uid()` es `NULL`, `public.is_staff(NULL)` evalúa a `FALSE`, y PostgREST devuelve `200 OK` con `[]` (evitando además que el cliente dispare su fallback directo).
+- **Endpoints Afectados (auditoría completa de `src/app/api/`):**
+  1. `GET /api/pqrs/collaborators` (`src/app/api/pqrs/collaborators/route.ts:42-46`)
+  2. `GET /api/ops/recogida/operators` (`src/app/api/ops/recogida/operators/route.ts:16-20`)
+
+#### B. Contrato Técnico de Incisión (Zero-PII + Sin Migración SQL Bloqueante)
+1. **`src/app/api/pqrs/collaborators/route.ts`:**
+   - Mantener intacta la compuerta previa de autenticación y autorización de staff (`verifyStaffBearer(request, admin)` para header `Bearer`, o `createServerSideClient()` + validación en `public.profiles` con `is_active !== false` y `role` fuera de `['', 'b2b_client', 'b2c_client', 'client']`).
+   - Reemplazar `.from('collaborators_directory_public')` por `.from('collaborators')` usando proyección estricta no-PII:
+     `.select('id, contact_name, role, phone, is_active').eq('is_active', true).order('contact_name', { ascending: true })`.
+   - Contrato de respuesta intacto: `{ collaborators: Array<{ id: string; contact_name: string; role: string | null; phone: string | null; is_active: boolean }> }`.
+2. **`src/app/api/ops/recogida/operators/route.ts`:**
+   - Mantener intacta la compuerta previa `verifyRecogidaDispatcher(request)`.
+   - Reemplazar `.from('collaborators_directory_public')` por `.from('collaborators')` preservando exactamente la proyección no-PII y filtros existentes:
+     `.select('id, contact_name, role, email, specialty, is_active').eq('is_active', true).ilike('specialty', 'BODEGA')`.
+   - Contrato de respuesta intacto: `{ operators: WarehouseOperator[] }` (vía `mergeWarehouseOperators`).
+3. **Invariante de Privacidad (RED-HR-03):**
+   - Ninguno de los dos endpoints puede usar `select('*')` ni proyectar columnas PII/sensibles de `public.collaborators` (`document_id`, `salary`, `bank_account`, `eps`, `afp`, `arl`, `biometric_descriptor`, etc.).
+   - No se modifica la vista `public.collaborators_directory_public` ni sus políticas RLS para clientes autenticados (`authenticated`), evitando bloqueos por migración SQL en caliente.
+
+#### C. Criterios de Aceptación (`GC-1` a `GC-4`)
+- `GC-1` *(PQRs)*: `GET /api/pqrs/collaborators` autenticado como staff activo retorna HTTP `200` con `collaborators.length > 0` conteniendo únicamente `{ id, contact_name, role, phone, is_active }` de colaboradores activos, y rechaza (`401`/`403`) requests sin sesión o de roles `b2b_client`/`b2c_client`/`client`.
+- `GC-2` *(Recogida)*: `GET /api/ops/recogida/operators` autenticado como dispatcher retorna HTTP `200` incluyendo los colaboradores activos con `specialty ILIKE 'BODEGA'` fusionados con `profiles`.
+- `GC-3` *(Zero-PII)*: Ninguna respuesta de ambos endpoints incluye campos sensibles de nómina/documento/biometría.
+- `GC-4` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0 y smoke test en vivo verificando `collaborators.length > 0` contra `localhost:3001` (o BD real) antes de cualquier push.
+
+---
+
+### Escenario 704 — Priorización Inteligente Google Places (POI) vs. Geocoding Impreciso + Vista Híbrida (`Satélite + Etiquetas`) en `ClientGpsPickerModal` (`v1.9.704`, 2026-12-30)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO (2026-12-30)`
+- **Alcance:** Evolución del Pilar 2 del `Escenario 701` sobre 3 archivos: `src/lib/transport/gpsSuggest.ts`, `src/components/shared/ClientGpsPickerModal.tsx` y `tests/transport/gpsSuggest.test.ts`. Cero cambios en BD, endpoints `/api/*`, `RoutePlanner.tsx` ni `GooglePlacesAddressInput.tsx`.
+
+#### A. Problema Real del Gemba (Observado en `localhost:3001`, 2026-12-30)
+1. Para clientes en carreteras/kilómetros rurales o complejos con POI propio (ej. `CAJA DE COMPENSACION FAMILIAR COLSUBSIDIO - PISCILAGO` · `KM 105 VIA MELGAR - GIRARDOT`), `GET /api/geocode` devolvía `status: 'OK'` con `location_type: 'GEOMETRIC_CENTER'` en el punto medio de la vía (Flandes, `4.249852, -74.726353`), cortando la cascada antes de consultar Google Places (donde sí existe el POI exacto *Piscilago Colsubsidio*).
+2. El mapa del modal abría en `mapTypeId: 'roadmap'` (vectorial verde vacío en zonas rurales), dificultando confirmar edificios, porterías o parqueaderos.
+3. El banner de sugerencia no mostraba el nombre real del lugar/dirección devuelto por Google para validar visualmente el acierto en 1 segundo.
+
+#### B. Contrato Técnico Exacto
+1. **Motor Puro (`src/lib/transport/gpsSuggest.ts`):**
+   - Exportar `export type GpsSuggestStrategy = 'places_first' | 'geocode_first';`
+   - Exportar `export function isHighwayOrRuralAddress(rawAddress: string): boolean`: retorna `true` si `(rawAddress || '').trim()` está vacío o coincide con `/\b(KM|KILOMETRO|KILÓMETRO|VIA|VÍA|VEREDA|FINCA|PARQUE|AUTOPISTA|CARRETERA|VARIANTE|PEAJES?)\b/i`.
+   - Exportar `export function isHighPrecisionGeocodeType(locationType: string | null | undefined): boolean`: retorna `true` únicamente si `locationType === 'ROOFTOP' || locationType === 'RANGE_INTERPOLATED'`; `false` para `'GEOMETRIC_CENTER'`, `'APPROXIMATE'`, `null` o `undefined`.
+   - Exportar `export function resolveGpsSuggestStrategy(clientName: string, address: string): GpsSuggestStrategy`: retorna `'places_first'` cuando `clientName.trim().length > 0 && isHighwayOrRuralAddress(address)`; en caso contrario `'geocode_first'`.
+   - Mantener intactas y retrocompatibles las firmas de `normalizeColombianGeocodeQuery(rawAddress: string): string` y `buildClientGpsSuggestionQueries(clientName: string, address: string): { geocodeQueries: string[]; placesQueries: string[] }`.
+2. **Modal `src/components/shared/ClientGpsPickerModal.tsx`:**
+   - **Vista Híbrida por defecto:** Configurar `mapTypeId: 'hybrid'` (Satélite + Etiquetas) en `new gMaps.Map(...)`, manteniendo `mapTypeControl: true`.
+   - **Cascada Inteligente en `runAutoSuggest(targetAddress?: string)`:**
+     - Tipo interno: `type GpsSuggestCandidate = { lat: number; lng: number; label: string }`.
+     - `searchViaPlaces(placesQueries, signal): Promise<GpsSuggestCandidate | null>`: consulta `PlacesService.findPlaceFromQuery` (campos `['geometry', 'name', 'formatted_address']`) con fallback a `AutocompleteService.getPlacePredictions({ input: pq, componentRestrictions: { country: 'co' } })` + `Geocoder.geocode({ placeId })`. Retorna el primer candidato con `classifyOrderGps(lat, lng).status === 'valid'` y `label` incluyendo el nombre real devuelto por Google (`Sugerencia vía Google Places: ${placeName}${placeAddr ? \` (${placeAddr})\` : ''} — verifica el pin antes de guardar`).
+     - `searchViaGeocode(geocodeQueries, signal): Promise<{ exact: GpsSuggestCandidate | null; fallback: GpsSuggestCandidate | null }>`: consulta `/api/geocode?address=...`, descartando `data.is_generic_centroid === true` y `classifyOrderGps !== 'valid'`. Si `isHighPrecisionGeocodeType(data.location_type)` es `true`, retorna `{ exact, fallback: null }` inmediatamente; si es `false` (`GEOMETRIC_CENTER` / `APPROXIMATE`), guarda el primer candidato válido en `fallback` sin cortar la búsqueda de un resultado `exact`. En ambos casos `label` incluye `first.formatted_address` cuando exista.
+     - **Precedencia por estrategia (`resolveGpsSuggestStrategy(clientName, effectiveAddress)`):**
+       - `'places_first'`: intenta `searchViaPlaces` primero; si no encuentra candidato válido, ejecuta `searchViaGeocode` y acepta `exact ?? fallback`.
+       - `'geocode_first'`: ejecuta `searchViaGeocode`; si hay `exact`, lo acepta; si no, intenta `searchViaPlaces`; si Places tampoco encuentra candidato válido, acepta `fallback` de `searchViaGeocode` si existía.
+       - Si ningún paso devuelve candidato válido y `!signal.aborted`, mantiene `BODEGA_CENTRAL` y muestra `suggestionNote = { tone: 'not_found', text: 'Sin sugerencia automática exacta; busca en Google Places o mueve el pin manualmente.' }`.
+3. **Pruebas Unitarias (`tests/transport/gpsSuggest.test.ts`, `node:test`):**
+   - Mantener los 4 tests existentes y añadir pruebas para `isHighwayOrRuralAddress`, `isHighPrecisionGeocodeType` y `resolveGpsSuggestStrategy`.
+
+#### C. Criterios de Aceptación (`GC-1` a `GC-4`)
+- `GC-1` *(Estrategia Places-first en vías/rurales)*: `resolveGpsSuggestStrategy('CAJA DE COMPENSACION FAMILIAR COLSUBSIDIO - PISCILAGO', 'KM 105 VIA MELGAR - GIRARDOT') === 'places_first'` y `resolveGpsSuggestStrategy('CREPES Y WAFFLES', 'CR 20 164 A 05') === 'geocode_first'`.
+- `GC-2` *(Compuerta de precisión Geocoding)*: `isHighPrecisionGeocodeType` retorna `true` solo para `'ROOFTOP'` y `'RANGE_INTERPOLATED'`, y `false` para `'GEOMETRIC_CENTER'`, `'APPROXIMATE'`, `null` y `undefined`.
+- `GC-3` *(Vista Híbrida + Transparencia de fuente)*: `ClientGpsPickerModal` inicializa Google Maps con `mapTypeId: 'hybrid'` y `mapTypeControl: true`, y muestra en `suggestionNote.text` el nombre/dirección devuelto por Google.
+- `GC-4` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0, `npx.cmd tsx --test tests/transport/gpsSuggest.test.ts tests/transport/transportAndonAndGps701.test.ts` 100% PASS, y verificación en vivo en `localhost:3001` sobre `COLSUBSIDIO - PISCILAGO` validando que el pin aterriza en Piscilago (vía Places) en vista Híbrida y no en Flandes (`GEOMETRIC_CENTER`).
+
+---
+
+### Escenario 705 — Máquina de Estados Poka-Yoke para Secuencia de Marcaciones Biométricas (`work_date`) (`v1.9.705`, 2026-12-30)
+
+- **Estado:** `🟢 IMPLEMENTADO & CERTIFICADO POR GOLDFISH PRO (2026-12-30)`
+- **Alcance:** Blindaje de secuencia de marcaciones y sincronización offline en 6 archivos (`src/lib/hr/biometricsHelpers.ts`, `src/lib/hr/biometriaOfflineQueue.ts`, `src/app/api/hr/biometrics/punch/route.ts`, `src/app/display/biometria/page.tsx`, `src/components/hr/HrAttendanceShiftsSubtab.tsx`, `tests/hr/goldenCases.test.ts`). **0** migraciones SQL, **0** tablas/columnas nuevas, **0** dependencias npm nuevas.
+
+#### A. Problema Real del Gemba (Verificado en Disco)
+- Actualmente `POST /api/hr/biometrics/punch` (`src/app/api/hr/biometrics/punch/route.ts:162-193`) valida únicamente la ventana antirrebote (`hr_biometrics_debounce_min`, default 2 min) sin inspeccionar el tipo de marcación previa en el `work_date`.
+- Pasados 2 minutos, el kiosco permite registrar secuencias imposibles (`Entrada → Entrada`, `Salida` sin `Entrada`, `Ent. Almuerzo` sin `Sal. Almuerzo`, o múltiples `Sal. Almuerzo`). Como el botón por defecto en `/display/biometria` es `Entrada`, un colaborador que olvide cambiar a `Salida` al terminar su turno registra una segunda `Entrada`.
+- Adicionalmente, `idbListPunches()` en `biometriaOfflineQueue.ts` devolvía eventos en orden aleatorio de UUID (`client_event_id`) y `punch/route.ts` reemplazaba `effective_at` por `receivedAtIso` ante `clock_skew > 300s`, lo que al reconectar offline provocaría rechazos `409` en cascada y pérdida de marcas en IndexedDB.
+
+#### B. Contrato Técnico Exacto
+1. **Motor Puro de Transiciones y Resolución Temporal (`src/lib/hr/biometricsHelpers.ts`):**
+   - Exportar tipo `export type BiometricPunchType = 'clock_in' | 'lunch_out' | 'lunch_in' | 'clock_out' | 'break_out' | 'break_in';` (alineado 1:1 con `PostPunchSchema` en `punch/route.ts` y `PunchType` en `src/lib/hr/biometriaOfflineQueue.ts`).
+   - Exportar interfaz `export interface DayPunchSnapshot { id?: string; punch_type: BiometricPunchType; effective_at: string; received_at_server?: string | null; verification_status?: string | null; }`.
+   - Exportar interfaz `export interface PunchTransitionResult { ok: boolean; code?: 'INVALID_PUNCH_SEQUENCE'; allowedNext: BiometricPunchType[]; error?: string; }`.
+   - Exportar función pura `export function resolveEffectivePunchAt(capturedAtClientIso: string, receivedAtServerIso: string): { effectiveAtIso: string; clockSkewSeconds: number; requiresReview: boolean }`:
+     - Evalúa `evaluatePunchClockSkew(capturedAtClientIso, receivedAtServerIso)`.
+     - Si `capturedAtClientIso` es parseable (`!Number.isNaN(Date.parse(capturedAtClientIso))`) y `-172800 <= clockSkewSeconds <= 300` (hasta 48 horas en el pasado, nunca >5 min al futuro): preserva `effectiveAtIso = capturedAtClientIso` (mantiene el orden cronológico real y evita colisiones de antirrebote al sincronizar cola offline), conservando `requiresReview = true` cuando `Math.abs(clockSkewSeconds) > 300` para auditoría RH.
+     - Si el timestamp es inválido, >5 min en el futuro o >48h en el pasado: usa `effectiveAtIso = receivedAtServerIso` y `requiresReview = true`.
+   - Exportar función pura `export function evaluatePunchSequenceTransition(dayPunches: DayPunchSnapshot[], nextPunchType: BiometricPunchType): PunchTransitionResult`:
+     - Ignora marcaciones con `verification_status === 'rejected'`. **Regla explícita para `pending_review`:** las marcas en `pending_review` (p. ej. `qr_fallback` o sincronización offline tardía) sí avanzan/mantienen el estado operativo en planta para evitar duplicados o bloqueos al colaborador; si una marca fallback fue errónea, RH la rechaza en `/admin/hr` y el estado se libera automáticamente.
+     - Ordena cronológicamente ascendente de forma determinista: (1) `Date.parse(p.effective_at)` (`NaN` al final), (2) `Date.parse(p.received_at_server || '')` (`NaN`/ausente como `0`), (3) `(a.id || '').localeCompare(b.id || '')`.
+     - Formatea la hora de `lastPunch.effective_at` de forma segura en `America/Bogota` (`Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit', hour12: true })`); si `effective_at` no es fecha válida (`NaN`), usa `'hora no disponible'` (jamás lanza `RangeError`).
+     - Invariante cronológico pareado de almuerzo: recorre `valid` ordenado (`let lunchOpen = false; let completedLunches = 0;` donde `lunch_out` abre `lunchOpen = true` y `lunch_in` cuando `lunchOpen === true` cierra `lunchOpen = false` e incrementa `completedLunches += 1`), definiendo `hasCompletedLunch = completedLunches >= 1` (máximo **1** ciclo de almuerzo completo por `work_date`; ciclos de break ilimitados siempre en pares).
+     - **Matriz de estados estricta por `work_date`:**
+       1. **Sin marcas válidas en `work_date`:** `allowedNext = ['clock_in']`. Cualquier otro `nextPunchType` retorna `ok: false`, `code: 'INVALID_PUNCH_SEQUENCE'`, `error: 'Primero debes registrar tu Entrada del turno.'`.
+       2. **En turno (`lastPunch.punch_type` en `'clock_in' | 'lunch_in' | 'break_in'`):**
+          - `allowedNext = hasCompletedLunch ? ['break_out', 'clock_out'] : ['lunch_out', 'break_out', 'clock_out']`.
+          - Si `nextPunchType === 'clock_in'` → `ok: false`, `error: 'Ya registraste Entrada en este turno (${lastTime}). Selecciona ${hasCompletedLunch ? "Sal. Break o Salida" : "Sal. Almuerzo, Sal. Break o Salida"}.'`.
+          - Si `nextPunchType === 'lunch_out' && hasCompletedLunch` → `ok: false`, `error: 'Ya registraste tu almuerzo en este turno. Selecciona Sal. Break o Salida.'`.
+          - Si `nextPunchType === 'lunch_in' || nextPunchType === 'break_in'` → `ok: false`, `error: 'No tienes una salida a ${nextPunchType === "lunch_in" ? "almuerzo" : "break"} abierta.'`.
+       3. **En almuerzo (`lastPunch.punch_type === 'lunch_out'`):** `allowedNext = ['lunch_in']`. Cualquier otro `nextPunchType` retorna `ok: false`, `error: 'Tienes una Salida a Almuerzo abierta desde las ${lastTime}. Marca Ent. Almuerzo.'`.
+       4. **En break (`lastPunch.punch_type === 'break_out'`):** `allowedNext = ['break_in']`. Cualquier otro `nextPunchType` retorna `ok: false`, `error: 'Tienes una Salida a Break abierta desde las ${lastTime}. Marca Ent. Break.'`.
+       5. **Turno cerrado (`lastPunch.punch_type === 'clock_out'`):** `allowedNext = []`. Cualquier otro `nextPunchType` retorna `ok: false`, `error: 'Este turno ya se cerró con Salida a las ${lastTime}. Si requieres un reingreso excepcional, solicítalo a Talento Humano.'`.
+2. **Orden Cronológico en Cola Offline (`src/lib/hr/biometriaOfflineQueue.ts`):**
+   - Exportar `export function sortQueuedPunchesChronologically(items: QueuedPunch[]): QueuedPunch[]`: ordena ascendentemente por `Date.parse(item.captured_at_client)` (`NaN` al final) con desempate `a.client_event_id.localeCompare(b.client_event_id)`.
+   - Invocar `sortQueuedPunchesChronologically` dentro de `idbListPunches()` antes de retornar el arreglo, garantizando que `flushOfflineQueue` reenvíe las marcaciones offline en orden cronológico real.
+3. **Compuerta Server-Side (`src/app/api/hr/biometrics/punch/route.ts`):**
+   - Calcular `const { effectiveAtIso, clockSkewSeconds, requiresReview } = resolveEffectivePunchAt(body.captured_at_client, receivedAtIso);`.
+   - En la consulta `hr_attendance_punches` para `lastPunch` (ventana antirrebote), excluir marcaciones rechazadas con `.neq('verification_status', 'rejected')`.
+   - En `hr_shift_assignments`, consultar `.limit(10)` y filtrar `activeAssign` validando ambos extremos: `const punchBogotaDate = getBogotaDateString(effectiveAtIso); (!a.effective_from || a.effective_from <= punchBogotaDate) && (!a.effective_to || a.effective_to >= punchBogotaDate)`.
+   - Después de resolver `workDate = resolvePunchWorkDate(effectiveAtIso, shift)` y cuando `body.method !== 'manual_hr'` (`face_liveness`, `qr_fallback`, `doc_fallback`):
+     - Consultar `hr_attendance_punches` para `collaborator_id = collab.id`, `work_date = workDate`, `.neq('verification_status', 'rejected')`, `.select('id, punch_type, effective_at, received_at_server, verification_status')`, `.order('effective_at', { ascending: true }).order('received_at_server', { ascending: true }).order('id', { ascending: true })`.
+     - Si la consulta devuelve error de BD, responder HTTP `500` (fail-closed, nunca dejar pasar en silencio).
+     - Evaluar `evaluatePunchSequenceTransition(dayPunches || [], body.punch_type)`.
+     - Si `!seq.ok`, responder HTTP **`409`** con `{ success: false, code: 'INVALID_PUNCH_SEQUENCE', error: seq.error, allowed_next: seq.allowedNext, work_date: workDate }` antes de subir evidencia o insertar fila.
+   - **Asunción de concurrencia y excepciones operativas:**
+     - Se asume operación en estación física única secuencial con ventana antirrebote de 2 min + idempotencia `client_event_id` (sin requerir lock SQL ni migración adicional).
+     - `body.method === 'manual_hr'` (corrección retrospectiva por RH con `manual_reason`) omite la compuerta de secuencia.
+     - Olvidos de salida del turno anterior no bloquean el día siguiente porque la evaluación está acotada al `work_date` vigente.
+4. **Guía Poka-Yoke en Kiosco (`src/app/display/biometria/page.tsx`, presupuesto `<= 540` líneas):**
+   - `submitPunch` retorna `Promise<boolean>` (`true` si `res.ok` o encolado offline; `false` ante rechazo `409`/error HTTP).
+   - Ante `res.status === 409`:
+     - Si `res.data?.code === 'INVALID_PUNCH_SEQUENCE'`: mostrar banner ámbar `'Secuencia no permitida'` con `res.data?.error`; si `Array.isArray(res.data?.allowed_next) && res.data.allowed_next.length === 1` y `PUNCH_LABELS.some((p) => p.id === res.data.allowed_next[0])`, auto-seleccionar `setPunchType(res.data.allowed_next[0])`.
+     - En cualquier otro `409`, conservar el banner `'Antirrebote Activo'`.
+   - En `handleFallbackPunch`, limpiar `fallbackCode` y cerrar `showFallback` únicamente si `submitPunch(...)` retorna `true`.
+   - En `flushOfflineQueue`, `res.status === 409` continúa removiendo el evento rechazado de IndexedDB para evitar bucles infinitos (protegido ahora por el orden cronológico de `idbListPunches()` y `resolveEffectivePunchAt()`).
+5. **Regularización Manual de Breaks en Admin TH (`src/components/hr/HrAttendanceShiftsSubtab.tsx`):**
+   - Ampliar el estado `manualPunchType` a `BiometricPunchType` e incluir `<option value="break_out">Salida break</option>` y `<option value="break_in">Regreso break</option>` junto a las 4 opciones existentes.
+
+#### C. Criterios de Aceptación (`GC-09` en `tests/hr/goldenCases.test.ts`)
+- `GC-09.1`: Sin marcas en `work_date` acepta `clock_in` y bloquea los otros 5 tipos con `INVALID_PUNCH_SEQUENCE` y `allowedNext: ['clock_in']`.
+- `GC-09.2`: Tras `clock_in` bloquea `clock_in` duplicado, `lunch_in` y `break_in`; acepta `lunch_out`, `break_out` y `clock_out`.
+- `GC-09.3`: Tras `lunch_out` solo acepta `lunch_in`; tras completar 1 ciclo de almuerzo bloquea un segundo `lunch_out` pero acepta `break_out` y `clock_out`; un `lunch_in` huérfano no bloquea el almuerzo real; tras `break_out` solo acepta `break_in` y permite múltiples ciclos de break en pares.
+- `GC-09.4`: Tras `clock_out` bloquea cualquier marca (`allowedNext: []`); `rejected` se ignora; `pending_review` mantiene el estado; desempate determinista por `received_at_server` e `id`; timestamps inválidos no lanzan `RangeError`.
+- `GC-09.5`: `resolveEffectivePunchAt` preserva `captured_at_client` + `requiresReview: true` ante sincronización offline de 4h y usa `receivedAtServerIso` si es futuro >5m o inválido; `sortQueuedPunchesChronologically` ordena por `captured_at_client` independientemente del UUID.
+- `GC-09.6`: Verificación estática de `punch/route.ts` (`evaluatePunchSequenceTransition`, `resolveEffectivePunchAt`, `.neq('verification_status', 'rejected')`, `effective_from`, HTTP `409` `INVALID_PUNCH_SEQUENCE`), `display/biometria/page.tsx` (`INVALID_PUNCH_SEQUENCE`, `PUNCH_LABELS.some`, presupuesto `<= 540` L) y `HrAttendanceShiftsSubtab.tsx` (`break_out` y `break_in`).
