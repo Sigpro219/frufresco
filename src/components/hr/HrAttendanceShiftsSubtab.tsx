@@ -28,7 +28,13 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
     const [selShift, setSelShift] = useState('');
     const [effFrom, setEffFrom] = useState(getBogotaDateString());
     const [manualPunchType, setManualPunchType] = useState<BiometricPunchType>('clock_out');
+    const [manualDate, setManualDate] = useState(getBogotaDateString());
+    const [manualTime, setManualTime] = useState('17:00');
     const [manualReason, setManualReason] = useState('');
+    const [assigning, setAssigning] = useState(false);
+    const [manualSaving, setManualSaving] = useState(false);
+    const [approvingId, setApprovingId] = useState<string | null>(null);
+    const [showAllAssignments, setShowAllAssignments] = useState(false);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -47,13 +53,19 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
             if (sJson.success) {
                 setShifts(sJson.shifts || []);
                 setAssignments(sJson.assignments || []);
-                if (!selShift && sJson.shifts?.[0]?.id) setSelShift(sJson.shifts[0].id);
+                if (sJson.shifts?.[0]?.id) {
+                    setSelShift((prev) => prev || sJson.shifts[0].id);
+                }
             }
             if (cJson.success) setCollabs(cJson.collaborators || []);
         } finally {
             setLoading(false);
         }
-    }, [workDate, onlyOdd, selShift]);
+    }, [workDate, onlyOdd]);
+
+    useEffect(() => {
+        setManualDate(workDate);
+    }, [workDate]);
 
     useEffect(() => {
         void loadAll();
@@ -69,70 +81,95 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
 
     const handleAssignShift = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!selCollab || !selShift) return;
-        const token = await getToken();
-        const res = await fetch('/api/hr/shifts', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                action: 'assign_shift',
-                collaborator_id: selCollab,
-                shift_id: selShift,
-                effective_from: effFrom,
-                rest_days: [0],
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error asignando turno.', 'error');
-            return;
+        if (assigning || !selCollab || !selShift) return;
+        setAssigning(true);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/shifts', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    action: 'assign_shift',
+                    collaborator_id: selCollab,
+                    shift_id: selShift,
+                    effective_from: effFrom,
+                    rest_days: [0],
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error asignando turno.', 'error');
+                return;
+            }
+            onNotify?.('Turno asignado correctamente.', 'success');
+            void loadAll();
+        } finally {
+            setAssigning(false);
         }
-        onNotify?.('Turno asignado correctamente.', 'success');
-        void loadAll();
     };
 
     const handleManualPunch = async () => {
+        if (manualSaving) return;
         if (!selCollab || manualReason.trim().length < 3) {
             onNotify?.('Selecciona colaborador e ingresa motivo de regularización.', 'warning');
             return;
         }
-        const token = await getToken();
-        const res = await fetch('/api/hr/biometrics/punch', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                client_event_id: crypto.randomUUID(),
-                collaborator_id: selCollab,
-                punch_type: manualPunchType,
-                captured_at_client: new Date().toISOString(),
-                method: 'manual_hr',
-                manual_reason: manualReason.trim(),
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error registrando marcación manual.', 'error');
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(manualDate) || !/^\d{2}:\d{2}$/.test(manualTime)) {
+            onNotify?.('Indica una fecha y hora válidas para la regularización.', 'warning');
             return;
         }
-        onNotify?.('Marcación manual registrada y auditada.', 'success');
-        setManualReason('');
-        void loadAll();
+        setManualSaving(true);
+        try {
+            const capturedIso = new Date(`${manualDate}T${manualTime}:00-05:00`).toISOString();
+            const token = await getToken();
+            const res = await fetch('/api/hr/biometrics/punch', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    client_event_id: crypto.randomUUID(),
+                    collaborator_id: selCollab,
+                    punch_type: manualPunchType,
+                    captured_at_client: capturedIso,
+                    method: 'manual_hr',
+                    manual_reason: manualReason.trim(),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error registrando marcación manual.', 'error');
+                return;
+            }
+            onNotify?.('Marcación manual registrada y auditada.', 'success');
+            setManualReason('');
+            void loadAll();
+        } finally {
+            setManualSaving(false);
+        }
     };
 
     const handleApprovePunch = async (punchId: string, status: 'approved' | 'rejected') => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/biometrics/punch', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                punch_id: punchId,
-                verification_status: status,
-                manual_reason: status === 'approved' ? 'Validado por RH' : 'Rechazado por RH',
-            }),
-        });
-        if (res.ok) {
+        if (approvingId) return;
+        setApprovingId(punchId);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/biometrics/punch', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    punch_id: punchId,
+                    verification_status: status,
+                    manual_reason: status === 'approved' ? 'Validado por RH' : 'Rechazado por RH',
+                }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error actualizando marcación.', 'error');
+                return;
+            }
             onNotify?.(`Marcación ${status === 'approved' ? 'aprobada' : 'rechazada'}.`, 'success');
             void loadAll();
+        } finally {
+            setApprovingId(null);
         }
     };
 
@@ -141,8 +178,12 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
         const res = await fetch(`/api/hr/biometrics/evidence?path=${encodeURIComponent(path)}`, {
             headers: { Authorization: `Bearer ${token}` },
         });
-        const data = await res.json();
-        if (data?.signedUrl) window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.signedUrl) {
+            onNotify?.(data?.error || 'No se pudo cargar la evidencia fotográfica.', 'error');
+            return;
+        }
+        window.open(data.signedUrl, '_blank', 'noopener,noreferrer');
     };
 
     return (
@@ -204,7 +245,7 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                         <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Vigente desde</label>
                         <div style={{ display: 'flex', gap: '8px' }}>
                             <input type="date" value={effFrom} onChange={(e) => setEffFrom(e.target.value)} style={{ flex: 1, minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
-                            <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '40px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
+                            <button type="submit" disabled={assigning} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '40px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: assigning ? 'not-allowed' : 'pointer', opacity: assigning ? 0.6 : 1 }}>
                                 <Plus size={14} /> Asignar
                             </button>
                         </div>
@@ -228,10 +269,20 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                                     <option value="clock_in">Entrada</option>
                                     <option value="lunch_out">Salida almuerzo</option>
                                     <option value="lunch_in">Regreso almuerzo</option>
-                                    <option value="break_out">Salida break</option>
-                                    <option value="break_in">Regreso break</option>
+                                    <option value="break_out">Salida descanso</option>
+                                    <option value="break_in">Regreso descanso</option>
                                     <option value="clock_out">Salida</option>
                                 </select>
+                            </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                            <div>
+                                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>Fecha</label>
+                                <input type="date" value={manualDate} onChange={(e) => setManualDate(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', boxSizing: 'border-box' }} />
+                            </div>
+                            <div>
+                                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '3px' }}>Hora (Bogotá)</label>
+                                <input type="time" value={manualTime} onChange={(e) => setManualTime(e.target.value)} style={{ width: '100%', minHeight: '40px', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', boxSizing: 'border-box' }} />
                             </div>
                         </div>
                         <label style={{ fontSize: '0.72rem', fontWeight: 700, color: '#334155' }}>Motivo de regularización</label>
@@ -243,15 +294,15 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                                 placeholder="Motivo obligatorio en auditoría..."
                                 style={{ flex: 1, minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
                             />
-                            <button type="button" onClick={() => void handleManualPunch()} style={{ minHeight: '40px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                                Registrar
+                            <button type="button" disabled={manualSaving} onClick={() => void handleManualPunch()} style={{ minHeight: '40px', backgroundColor: manualSaving ? '#94A3B8' : '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: manualSaving ? 'not-allowed' : 'pointer' }}>
+                                {manualSaving ? 'Registrando...' : 'Registrar'}
                             </button>
                         </div>
                     </div>
                 </div>
             )}
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
@@ -286,8 +337,8 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
                                         </button>
                                     )}
                                     {canOperate && p.verification_status === 'pending_review' && (
-                                        <button type="button" onClick={() => void handleApprovePunch(p.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: 'none', backgroundColor: '#0D7A57', color: '#FFFFFF', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>
-                                            <CheckCircle2 size={12} /> Aprobar
+                                        <button type="button" disabled={approvingId === p.id} onClick={() => void handleApprovePunch(p.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', padding: '4px 8px', borderRadius: '6px', border: 'none', backgroundColor: approvingId === p.id ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', cursor: approvingId === p.id ? 'not-allowed' : 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>
+                                            <CheckCircle2 size={12} /> {approvingId === p.id ? 'Aprobando...' : 'Aprobar'}
                                         </button>
                                     )}
                                 </td>
@@ -299,9 +350,16 @@ export default function HrAttendanceShiftsSubtab({ hrRole, onNotify }: Props) {
 
             {assignments.length > 0 && (
                 <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', fontSize: '0.78rem', color: '#334155' }}>
-                    <div style={{ fontWeight: 800, marginBottom: '0.6rem', color: '#0F172A' }}>Turnos vigentes ({assignments.length})</div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.6rem' }}>
+                        <div style={{ fontWeight: 800, color: '#0F172A' }}>Turnos vigentes ({assignments.length})</div>
+                        {assignments.length > 12 && (
+                            <button type="button" onClick={() => setShowAllAssignments((v) => !v)} style={{ border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', borderRadius: '6px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                {showAllAssignments ? 'Ver menos (12)' : `Ver todos (${assignments.length})`}
+                            </button>
+                        )}
+                    </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.5rem' }}>
-                        {assignments.slice(0, 12).map((a, idx) => (
+                        {(showAllAssignments ? assignments : assignments.slice(0, 12)).map((a, idx) => (
                             <div key={a.id || idx} style={{ padding: '6px 10px', borderRadius: '8px', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', display: 'flex', justifyContent: 'space-between', gap: '6px' }}>
                                 <span style={{ fontWeight: 700, color: '#0F172A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.collaborators?.contact_name || 'Colaborador'}</span>
                                 <span style={{ fontWeight: 800, color: '#065F46', whiteSpace: 'nowrap' }}>{a.hr_shifts?.name || a.hr_shifts?.code}</span>

@@ -183,7 +183,11 @@ export default function HrDayZeroSubtab({ onNotify }: Props) {
                     <button type="button" onClick={handleDownloadTemplate} style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '38px', padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#F8FAFC', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
                         <Download size={15} /> Descargar Plantilla (.xlsx)
                     </button>
-                    <input type="file" accept=".xlsx" onChange={(e) => setExcelFile(e.target.files?.[0] || null)} style={{ fontSize: '0.8rem' }} />
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', minHeight: '38px', padding: '7px 14px', borderRadius: '8px', border: '1px dashed #94A3B8', backgroundColor: '#FFFFFF', color: '#0F172A', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
+                        <Upload size={14} color="#0D7A57" />
+                        <span>{excelFile ? excelFile.name : 'Seleccionar archivo (.xlsx)'}</span>
+                        <input type="file" accept=".xlsx" onChange={(e) => setExcelFile(e.target.files?.[0] || null)} style={{ display: 'none' }} />
+                    </label>
                     <button type="button" disabled={!excelFile || busy} onClick={() => handleExcelImport('dry_run')} style={{ minHeight: '38px', padding: '7px 12px', borderRadius: '8px', border: 'none', backgroundColor: '#0F172A', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: !excelFile || busy ? 'not-allowed' : 'pointer', opacity: !excelFile || busy ? 0.45 : 1 }}>
                         Validar archivo
                     </button>

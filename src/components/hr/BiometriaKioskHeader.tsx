@@ -70,7 +70,7 @@ export default function BiometriaKioskHeader({
                     <button
                         type="button"
                         onClick={onOpenEnroll}
-                        style={{ minHeight: '40px', display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#064E3B', color: '#ECFDF5', border: '1px solid #34D399', borderRadius: '999px', padding: '6px 12px', fontSize: '0.73rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
+                        style={{ minHeight: '44px', display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#064E3B', color: '#ECFDF5', border: '1px solid #34D399', borderRadius: '999px', padding: '6px 12px', fontSize: '0.73rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
                     >
                         <UserPlus size={14} /> Enrolar RH
                     </button>
@@ -79,27 +79,27 @@ export default function BiometriaKioskHeader({
                         onClick={onToggleTokenConfig}
                         title="Configurar código de estación"
                         aria-label="Configurar código de estación"
-                        style={{ minWidth: '40px', minHeight: '40px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#064E3B', color: '#ECFDF5', border: '1px solid #34D399', borderRadius: '999px', cursor: 'pointer' }}
+                        style={{ minWidth: '44px', minHeight: '44px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', backgroundColor: '#064E3B', color: '#ECFDF5', border: '1px solid #34D399', borderRadius: '999px', cursor: 'pointer' }}
                     >
                         <Settings size={15} />
                     </button>
                 </div>
             </div>
 
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', backgroundColor: '#064E3B', border: '1px solid #10B981', borderRadius: '12px', padding: '7px 12px' }}>
-                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
-                    <span style={{ fontSize: '1.15rem', fontWeight: 900, fontVariantNumeric: 'tabular-nums', letterSpacing: '0.03em', color: '#FFFFFF' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px', rowGap: '4px', backgroundColor: '#064E3B', border: '1px solid #10B981', borderRadius: '12px', padding: '7px 10px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '6px', whiteSpace: 'nowrap', minWidth: 0 }}>
+                    <span style={{ fontSize: '1.05rem', fontWeight: 900, fontVariantNumeric: 'tabular-nums', letterSpacing: '0.02em', color: '#FFFFFF' }}>
                         {clock.time}
                     </span>
-                    <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#A7F3D0', textTransform: 'capitalize' }}>
+                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#A7F3D0', whiteSpace: 'nowrap' }}>
                         {clock.date}
                     </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#ECFDF5' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    <span style={{ fontSize: '0.66rem', fontWeight: 700, color: '#ECFDF5', whiteSpace: 'nowrap' }}>
                         {rosterCount} rostros · {modelReady ? 'IA Lista' : 'Cargando IA'}
                     </span>
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', color: '#FFFFFF', padding: '3px 8px', borderRadius: '999px', fontSize: '0.67rem', fontWeight: 800 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', color: '#FFFFFF', padding: '3px 8px', borderRadius: '999px', fontSize: '0.66rem', fontWeight: 800, whiteSpace: 'nowrap' }}>
                         {online ? <Wifi size={11} /> : <WifiOff size={11} />}
                         {online ? 'En línea' : `Sin red (${queueCount})`}
                     </span>

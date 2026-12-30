@@ -28,7 +28,8 @@ const fmt = (n: number) => Math.round(Number(n) || 0).toLocaleString('es-CO');
 
 export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
     const canClose = hrRole === 'admin' || hrRole === 'manager';
-    const canGenerate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
+    const canReadSensitivePayroll = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'auditor';
+    const canGenerate = hrRole === 'admin' || hrRole === 'manager';
 
     const today = getBogotaDateString();
     const ym = today.slice(0, 7);
@@ -39,6 +40,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
     const [payslips, setPayslips] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [generating, setGenerating] = useState(false);
+    const [closing, setClosing] = useState(false);
     const [blockers, setBlockers] = useState<Array<{ collaborator: string; reason: string }>>([]);
     const [company, setCompany] = useState<CompanyLetterhead>({
         name: 'INVESTMENTS CORTES SAS',
@@ -62,6 +64,10 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
     const loadData = useCallback(async (pid?: string) => {
+        if (!canReadSensitivePayroll) {
+            setLoading(false);
+            return;
+        }
         setLoading(true);
         try {
             const token = await getToken();
@@ -71,12 +77,12 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                 fetch('/api/hr/settings', { headers }),
             ]);
             const [data, sData] = await Promise.all([res.json(), setRes.json()]);
-            if (data?.success) {
+            if (res.ok && data?.success) {
                 setPeriods(data.periods || []);
                 setPayslips(data.payslips || []);
                 if (data.activePeriodId) setActivePeriodId(data.activePeriodId);
             }
-            if (sData?.success && Array.isArray(sData.settings)) {
+            if (setRes.ok && sData?.success && Array.isArray(sData.settings)) {
                 const m = new Map<string, string>(sData.settings.map((r: any) => [r.key, r.value]));
                 setCompany({
                     name: m.get('hr_payroll_company_name') || 'INVESTMENTS CORTES SAS',
@@ -89,7 +95,7 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [canReadSensitivePayroll]);
 
     useEffect(() => {
         void loadData();
@@ -122,26 +128,31 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
     };
 
     const handleClosePeriod = async (confirmOddOnlyOrdinary = false) => {
-        if (!activePeriodId) return;
+        if (!activePeriodId || closing) return;
+        setClosing(true);
         setBlockers([]);
-        const token = await getToken();
-        const res = await fetch('/api/hr/payslips', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ action: 'close_period', periodId: activePeriodId, confirmOddOnlyOrdinary }),
-        });
-        const data = await res.json();
-        if (res.status === 422 && Array.isArray(data?.blockers)) {
-            setBlockers(data.blockers);
-            onNotify('No se pudo cerrar la nómina: revisa los requisitos pendientes.', 'warning');
-            return;
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/payslips', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ action: 'close_period', periodId: activePeriodId, confirmOddOnlyOrdinary }),
+            });
+            const data = await res.json();
+            if (res.status === 422 && Array.isArray(data?.blockers)) {
+                setBlockers(data.blockers);
+                onNotify('No se pudo cerrar la nómina: revisa los requisitos pendientes.', 'warning');
+                return;
+            }
+            if (!res.ok) {
+                onNotify(data.error || 'Error cerrando quincena.', 'error');
+                return;
+            }
+            onNotify('Quincena cerrada y archivo contable listo para World Office.', 'success');
+            void loadData(activePeriodId);
+        } finally {
+            setClosing(false);
         }
-        if (!res.ok) {
-            onNotify(data.error || 'Error cerrando quincena.', 'error');
-            return;
-        }
-        onNotify('Quincena cerrada y archivo contable listo para World Office.', 'success');
-        void loadData(activePeriodId);
     };
 
     const handleInlineUpdate = async (payslipId: string, field: string, value: number | boolean) => {
@@ -208,8 +219,8 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                             <Plus size={14} /> {generating ? 'Liquidando...' : 'Calcular Quincena'}
                         </button>
                         {canClose && activePeriod && (activePeriod.status === 'draft' || activePeriod.status === 'reopened') && (
-                            <button type="button" onClick={() => void handleClosePeriod(false)} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: 'pointer' }}>
-                                <Lock size={14} /> Cerrar Nómina
+                            <button type="button" disabled={closing} onClick={() => void handleClosePeriod(false)} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: closing ? '#475569' : '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 12px', fontSize: '0.78rem', fontWeight: 800, cursor: closing ? 'not-allowed' : 'pointer' }}>
+                                <Lock size={14} /> {closing ? 'Cerrando...' : 'Cerrar Nómina'}
                             </button>
                         )}
                     </div>
@@ -242,39 +253,57 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
             />
 
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
-                <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.78rem' }}>
+                <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.74rem' }}>
                     <thead>
                         <tr>
                             <HrSortableTh label="Colaborador" sortKey="name" sort={slipSort.sort} onToggle={slipSort.toggleSort} />
                             <HrSortableTh label="Días" sortKey="days" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
                             <HrSortableTh label="Base Quinc." sortKey="base" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
                             <HrSortableTh label="Extras / Rec." sortKey="extras" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
-                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Movil. / No Sal.</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.68rem', textAlign: 'right', padding: '8px 7px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Movil. / No Sal.</th>
                             <HrSortableTh label="UGPP 40%" sortKey="ugpp" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
-                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Salud/Pens/FSP</th>
-                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'right', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Otros descuentos</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.68rem', textAlign: 'right', padding: '8px 7px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Salud/Pens/FSP</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.68rem', textAlign: 'right', padding: '8px 7px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Otros descuentos</th>
                             <HrSortableTh label="Neto Pagar" sortKey="net" sort={slipSort.sort} onToggle={slipSort.toggleSort} align="right" />
-                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.7rem', textAlign: 'left', padding: '9px 10px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Imprimir</th>
+                            <th style={{ position: 'sticky', top: 0, zIndex: 10, backgroundColor: '#F1F5F9', color: '#0F172A', fontWeight: 800, fontSize: '0.68rem', textAlign: 'left', padding: '8px 7px', borderBottom: '2px solid #CBD5E1', whiteSpace: 'nowrap' }}>Imprimir</th>
                         </tr>
                     </thead>
                     <tbody>
                         {loading ? (
                             <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Cargando desprendibles...</td></tr>
+                        ) : !canReadSensitivePayroll ? (
+                            <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Acceso restringido: la lectura de desprendibles y montos de nómina requiere permiso de Jefe TH o Revisor.</td></tr>
                         ) : slipSort.sortedRows.length === 0 ? (
                             <tr><td colSpan={10} style={{ padding: '1.5rem', textAlign: 'center', color: '#64748B' }}>Sin desprendibles para este periodo.</td></tr>
                         ) : slipSort.sortedRows.map((s) => {
                             const ssEmp = Number(s.health_deduction || 0) + Number(s.pension_deduction || 0) + Number(s.fsp_deduction || 0);
-                            const otherDed = Number(s.web_store_deduction_amount || 0) + Number(s.segundas_deduction_amount || 0) + Number(s.rnc_deduction_amount || 0) + Number(s.loan_deductions_amount || 0);
+                            const webStoreDed = Number(s.web_store_deduction_amount || 0);
+                            const segDed = Number(s.segundas_deduction_amount || 0);
+                            const rncDed = Number(s.rnc_deduction_amount || 0);
+                            const loanDed = Number(s.loan_deductions_amount || 0);
+                            const ordDed = Number(s.ordinary_deductions_amount || 0);
+                            const crateDed = Number(s.crates_deduction_amount || 0);
+                            const advDed = Number(s.payroll_advances_amount || 0);
+                            const otherDed = webStoreDed + segDed + rncDed + loanDed + ordDed + crateDed + advDed;
+                            const dedParts = [
+                                webStoreDed > 0 ? `Tienda: $${fmt(webStoreDed)}` : '',
+                                segDed > 0 ? `Segundas: $${fmt(segDed)}` : '',
+                                rncDed > 0 ? `RNC: $${fmt(rncDed)}` : '',
+                                loanDed > 0 ? `Préstamos: $${fmt(loanDed)}` : '',
+                                ordDed > 0 ? `Ordinarios: $${fmt(ordDed)}` : '',
+                                crateDed > 0 ? `Canastillas: $${fmt(crateDed)}` : '',
+                                advDed > 0 ? `Anticipos: $${fmt(advDed)}` : '',
+                            ].filter(Boolean);
                             const ugppPct = Number(s.ugpp_non_salaried_pct || 0);
                             const isNegativeNet = Number(s.net_pay || 0) < 0;
                             return (
                                 <tr key={s.id} style={{ backgroundColor: s.net_pay_violation || isNegativeNet ? '#FEF2F2' : '#FFFFFF' }}>
-                                    <td style={{ padding: '7px 10px', fontWeight: 700, color: '#0F172A' }}>
+                                    <td style={{ padding: '7px 8px', fontWeight: 700, color: '#0F172A' }}>
                                         {s.collaborator_name}
                                         {isNegativeNet && <span style={{ display: 'block', fontSize: '0.66rem', color: '#991B1B', fontWeight: 800 }}>Descuentos superan el devengo</span>}
                                         {s.net_pay_violation && <span style={{ display: 'block', fontSize: '0.66rem', color: '#DC2626', fontWeight: 800 }}>Mínimo protegido: ${fmt(s.min_net_pay_protected_cop)}</span>}
                                     </td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                                         {isEditable ? (
                                             <input
                                                 type="text"
@@ -290,10 +319,10 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                                             />
                                         ) : s.days_worked}
                                     </td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(s.salary_period)}</td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0))}</td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.mobility_allowance_amount || 0) + Number(s.overtime_excess_bonus_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(s.salary_period)}</td>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.overtime_ordinary_amount || 0) + Number(s.surcharges_amount || 0))}</td>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(Number(s.mobility_allowance_amount || 0) + Number(s.overtime_excess_bonus_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
                                         <span style={{ padding: '2px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 800, backgroundColor: ugppPct > 40 ? '#FEF3C7' : '#ECFDF5', color: ugppPct > 40 ? '#92400E' : '#065F46' }}>
                                             {ugppPct.toFixed(1)}%
                                         </span>
@@ -307,10 +336,17 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                                             </button>
                                         )}
                                     </td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(ssEmp)}</td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(otherDed)}</td>
-                                    <td style={{ padding: '7px 10px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 900, color: s.net_pay_violation || isNegativeNet ? '#DC2626' : '#065F46' }}>${fmt(s.net_pay)}</td>
-                                    <td style={{ padding: '7px 10px' }}>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(ssEmp)}</td>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={dedParts.join(' · ')}>
+                                        ${fmt(otherDed)}
+                                        {dedParts.length > 0 && isNegativeNet && (
+                                            <span style={{ display: 'block', fontSize: '0.62rem', color: '#7F1D1D', fontWeight: 600 }}>
+                                                {dedParts.join(' · ')}
+                                            </span>
+                                        )}
+                                    </td>
+                                    <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums', fontWeight: 900, color: s.net_pay_violation || isNegativeNet ? '#DC2626' : '#065F46' }}>${fmt(s.net_pay)}</td>
+                                    <td style={{ padding: '7px 7px' }}>
                                         <button
                                             type="button"
                                             onClick={() => openGoldenPrintWindow(buildPayslipPrintHtml(company, `${activePeriod?.half_label || ''} (${activePeriod?.period_start || ''})`, [s], window.location.origin))}

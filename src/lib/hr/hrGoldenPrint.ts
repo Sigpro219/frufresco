@@ -7,12 +7,33 @@
  * - escapeHtml() estricto anti-XSS
  */
 
+import {
+    formatContractTypeLabel,
+    formatHrStatusLabel,
+    formatTerminationCauseLabel,
+} from '@/lib/hr/hrUiLabels';
+
 export interface CompanyLetterhead {
     name: string;
     nit: string;
     phone: string;
     address?: string;
     logoUrl?: string;
+}
+
+export function isSafePrintUrl(raw: unknown): boolean {
+    const val = String(raw || '').trim();
+    if (!val) return false;
+    if (val.startsWith('/') && !val.startsWith('//')) return true;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(val)) return true;
+    try {
+        const u = new URL(val);
+        if (u.protocol === 'https:') return true;
+        if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) return true;
+        return false;
+    } catch {
+        return false;
+    }
 }
 
 export function escapeHtml(raw: unknown): string {
@@ -30,9 +51,8 @@ function fmtCop(v: unknown): string {
 }
 
 function buildLetterheadHtml(company: CompanyLetterhead, docTitle: string, subtitle: string): string {
-    const logoTag = company.logoUrl
-        ? `<img src="${escapeHtml(company.logoUrl)}" alt="Logo" style="height:44px;object-fit:contain;margin-right:12px;" />`
-        : '';
+    const safeLogo = isSafePrintUrl(company.logoUrl) ? company.logoUrl : '/logo.png';
+    const logoTag = `<img src="${escapeHtml(safeLogo)}" alt="Logo" style="height:44px;object-fit:contain;margin-right:12px;" />`;
     return `
         <div style="display:flex;justify-content:space-between;align-items:flex-start;border-bottom:2px solid #0D7A57;padding-bottom:10px;margin-bottom:14px;">
             <div style="display:flex;align-items:center;">
@@ -70,6 +90,8 @@ body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-se
 .page-break { page-break-after: always; }
 .cr80-qr-box svg { width: 100%; height: 100%; display: block; }
 table { width: 100%; border-collapse: collapse; margin-top: 8px; }
+thead { display: table-header-group; }
+tr, tfoot { break-inside: avoid; page-break-inside: avoid; }
 th, td { border: 1px solid #CBD5E1; padding: 5px 8px; text-align: left; }
 th { background: #F1F5F9; font-weight: 800; font-size: 10px; text-transform: uppercase; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
@@ -83,8 +105,25 @@ ${bodyHtml}
 (function(){
   var printed = false;
   function doPrint(){ if(!printed){ printed = true; window.focus(); window.print(); } }
-  if (document.readyState === 'complete') { setTimeout(doPrint, 120); }
-  else { window.addEventListener('load', doPrint); setTimeout(doPrint, 400); }
+  function waitImagesAndPrint(){
+    var imgs = Array.prototype.slice.call(document.images || []);
+    if (!imgs.length) { setTimeout(doPrint, 120); return; }
+    var promises = imgs.map(function(img){
+      if (img.complete) {
+        return typeof img.decode === 'function' ? img.decode().catch(function(){}) : Promise.resolve();
+      }
+      return new Promise(function(res){
+        img.addEventListener('load', function(){
+          if (typeof img.decode === 'function') { img.decode().catch(function(){}).then(res); } else { res(); }
+        }, { once: true });
+        img.addEventListener('error', function(){ res(); }, { once: true });
+      });
+    });
+    Promise.all(promises).then(function(){ setTimeout(doPrint, 80); });
+    setTimeout(doPrint, 2500);
+  }
+  if (document.readyState === 'complete') { waitImagesAndPrint(); }
+  else { window.addEventListener('load', waitImagesAndPrint, { once: true }); setTimeout(doPrint, 2500); }
 })();
 </script>
 </body>
@@ -115,7 +154,7 @@ export function buildPayslipPrintHtml(
             ${buildLetterheadHtml(company, 'COMPROBANTE DE NÓMINA', periodLabel)}
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:8px;margin-bottom:10px;">
                 <div><strong>Colaborador:</strong> ${escapeHtml(s.collaborator_name)}</div>
-                <div><strong>Documento:</strong> ${escapeHtml(s.document_id || 'N/A')}</div>
+                <div><strong>Documento:</strong> ${escapeHtml(s.document_id || '—')}</div>
                 <div><strong>Salario Base Mes:</strong> ${fmtCop(s.salary_month)}</div>
                 <div><strong>Días Liquidados:</strong> ${escapeHtml(s.days_worked)} / 15 • <strong>IBC:</strong> ${fmtCop(s.ibc_base)}</div>
             </div>
@@ -125,7 +164,7 @@ export function buildPayslipPrintHtml(
                     <tr><td>Salario Quincena</td><td class="num">${fmtCop(s.salary_period)}</td><td>Salud Empleado</td><td class="num">${fmtCop(s.health_deduction)}</td></tr>
                     <tr><td>Auxilio Transporte</td><td class="num">${fmtCop(s.transport_allowance_amount)}</td><td>Pensión Empleado</td><td class="num">${fmtCop(s.pension_deduction)}</td></tr>
                     <tr><td>Horas Extras</td><td class="num">${fmtCop(s.overtime_ordinary_amount)}</td><td>FSP Solidaridad</td><td class="num">${fmtCop(s.fsp_deduction)}</td></tr>
-                    <tr><td>Recargos Noct/Dom</td><td class="num">${fmtCop(s.surcharges_amount)}</td><td>Tienda Web (Col. N)</td><td class="num">${fmtCop(s.web_store_deduction_amount)}</td></tr>
+                    <tr><td>Recargos Noct/Dom</td><td class="num">${fmtCop(s.surcharges_amount)}</td><td>Tienda Colaboradores</td><td class="num">${fmtCop(s.web_store_deduction_amount)}</td></tr>
                     <tr><td>Incapacidades / Lic.</td><td class="num">${fmtCop(s.incapacity_amount)}</td><td>Tienda Segundas</td><td class="num">${fmtCop(s.segundas_deduction_amount)}</td></tr>
                     <tr><td>Vacaciones Disfrutadas / Comp.</td><td class="num">${fmtCop(Number(s.vacation_enjoyed_amount || 0) + Number(s.vacation_compensated_amount || 0))}</td><td>Cobros RNC / PQRS</td><td class="num">${fmtCop(s.rnc_deduction_amount)}</td></tr>
                     <tr><td>Bono Movilidad</td><td class="num">${fmtCop(s.mobility_allowance_amount)}</td><td>Préstamos Cuotas</td><td class="num">${fmtCop(s.loan_deductions_amount)}</td></tr>
@@ -199,7 +238,7 @@ export function buildLoanReceiptPrintHtml(
     </tr>`).join('');
     const body = `
         ${buildLetterheadHtml(company, 'RECIBO DE PRÉSTAMO Y AUTORIZACIÓN ART. 149 CST', `Fecha: ${escapeHtml(loan.disbursement_date)}`)}
-        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong>, identificado(a) con documento <strong>${escapeHtml(collaborator.document_id || 'N/A')}</strong>, declaro haber recibido de <strong>${escapeHtml(company.name)}</strong> la suma de <strong>${fmtCop(loan.principal_cop)}</strong> por concepto de préstamo de nómina (Total con financiación: <strong>${fmtCop(loan.total_payable_cop)}</strong> en <strong>${escapeHtml(loan.installments_count)}</strong> cuotas) y autorizo expresamente su descuento quincenal conforme al Art. 149 del CST, así como el cruce contra mi liquidación definitiva en caso de retiro.</p>
+        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong>, identificado(a) con documento <strong>${escapeHtml(collaborator.document_id || 'Sin registrar')}</strong>, declaro haber recibido de <strong>${escapeHtml(company.name)}</strong> la suma de <strong>${fmtCop(loan.principal_cop)}</strong> por concepto de préstamo de nómina (Total con financiación: <strong>${fmtCop(loan.total_payable_cop)}</strong> en <strong>${escapeHtml(loan.installments_count)}</strong> cuotas) y autorizo expresamente su descuento quincenal conforme al Art. 149 del CST, así como el cruce contra mi liquidación definitiva en caso de retiro.</p>
         <table>
             <thead><tr><th>Cuota</th><th>Quincena</th><th class="num">Capital</th><th class="num">Interés</th><th class="num">Total Cuota</th></tr></thead>
             <tbody>${rows}</tbody>
@@ -223,7 +262,7 @@ export function buildBiometricConsent1581PrintHtml(
 ): string {
     const body = `
         ${buildLetterheadHtml(company, 'AUTORIZACIÓN BIOMÉTRICA LEY 1581 DE 2012', `Fecha: ${escapeHtml(dateStr)}`)}
-        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong> (${escapeHtml(collaborator.document_type || 'CC')} <strong>${escapeHtml(collaborator.document_id || 'N/A')}</strong>), en calidad de titular de datos personales sensibles (Art. 5 y 6 Ley 1581 de 2012), otorgo autorización previa, expresa e informada a <strong>${escapeHtml(company.name)}</strong> (NIT ${escapeHtml(company.nit)}) conforme a los siguientes dos niveles:</p>
+        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong> (${escapeHtml(collaborator.document_type || 'CC')} <strong>${escapeHtml(collaborator.document_id || 'Sin registrar')}</strong>), en calidad de titular de datos personales sensibles (Art. 5 y 6 Ley 1581 de 2012), otorgo autorización previa, expresa e informada a <strong>${escapeHtml(company.name)}</strong> (NIT ${escapeHtml(company.nit)}) conforme a los siguientes dos niveles:</p>
         <div style="border:1px solid #CBD5E1;border-radius:8px;padding:10px 12px;margin:10px 0;background:#F8FAFC;">
             <div style="font-weight:800;color:#0F172A;margin-bottom:4px;">NIVEL 1 — USO LABORAL INTERNO (Asistencia, Expediente TH y Carnet Corporativo)</div>
             <p style="margin:0;">Autorizo recolectar, almacenar y tratar mi plantilla biométrica facial y fotografía de enrolamiento exclusivamente para control de asistencia, gestión de turnos, expediente privado en Talento Humano y emisión de mi carnet físico de identificación.</p>
@@ -256,7 +295,7 @@ export function buildTerminationClearancePrintHtml(
 ): string {
     const body = `
         ${buildLetterheadHtml(company, 'PAZ Y SALVO / ACTA DE RETIRO', `Fecha Retiro: ${escapeHtml(collaborator.termination_date || '')}`)}
-        <p>Se deja constancia de verificación de paz y salvo para <strong>${escapeHtml(collaborator.contact_name)}</strong> (Doc. <strong>${escapeHtml(collaborator.document_id || 'N/A')}</strong>). Motivo: ${escapeHtml(collaborator.termination_reason || 'Retiro definitivo')}.</p>
+        <p>Se deja constancia de verificación de paz y salvo para <strong>${escapeHtml(collaborator.contact_name)}</strong> (Doc. <strong>${escapeHtml(collaborator.document_id || '—')}</strong>). Motivo: ${escapeHtml(collaborator.termination_reason ? formatTerminationCauseLabel(collaborator.termination_reason) : 'Retiro definitivo')}.</p>
         <table>
             <thead><tr><th>Concepto Verificado</th><th class="num">Saldo Pendiente</th></tr></thead>
             <tbody>
@@ -294,11 +333,36 @@ export interface BadgeQrSvgPair {
     qrSvgBack: string;
 }
 
+const ALLOWED_SVG_TAGS = new Set(['svg', 'g', 'path', 'rect', 'circle', 'polygon']);
+const ALLOWED_SVG_ATTRS = new Set([
+    'xmlns', 'viewbox', 'width', 'height', 'fill', 'stroke', 'stroke-width',
+    'd', 'x', 'y', 'rx', 'ry', 'cx', 'cy', 'r', 'points', 'transform',
+    'opacity', 'shape-rendering', 'role', 'aria-label', 'class',
+]);
+
 export function sanitizeBadgeSvgMarkup(svg: string): string {
     const trimmed = String(svg || '').trim();
     if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) return '';
-    if (/<script/i.test(trimmed) || /\son[a-z]+\s*=/i.test(trimmed) || /javascript:/i.test(trimmed)) {
+    if (/<(script|foreignObject|iframe|object|embed|use|animate|set)\b/i.test(trimmed) || /\son[a-z]+\s*=/i.test(trimmed) || /javascript:|data:text\/html/i.test(trimmed)) {
         return '';
+    }
+    const openTags = trimmed.match(/<([a-zA-Z0-9:-]+)([^>]*)>/g) || [];
+    for (const tag of openTags) {
+        const m = tag.match(/^<([a-zA-Z0-9:-]+)([^>]*)>$/);
+        if (!m) return '';
+        const name = m[1].toLowerCase();
+        if (!ALLOWED_SVG_TAGS.has(name)) return '';
+        const attrText = m[2].replace(/\/$/, '').trim();
+        if (!attrText) continue;
+        const cleaned = attrText.replace(/([a-zA-Z_:][a-zA-Z0-9:._-]*)\s*=\s*(?:"[^"]*"|'[^']*')/g, (_full, attrName: string) => {
+            return ALLOWED_SVG_ATTRS.has(attrName.toLowerCase()) ? '' : '__INVALID__';
+        }).trim();
+        if (cleaned.length > 0) return '';
+    }
+    const closeTags = trimmed.match(/<\/([a-zA-Z0-9:-]+)\s*>/g) || [];
+    for (const ctag of closeTags) {
+        const name = ctag.replace(/^<\/|>$/g, '').trim().toLowerCase();
+        if (!ALLOWED_SVG_TAGS.has(name)) return '';
     }
     return trimmed;
 }
@@ -311,14 +375,16 @@ function buildCr80CardMarkup(
 ): string {
     const frontQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgFront);
     const backQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgBack);
+    const safePortraitUrl = isSafePrintUrl(collaborator.portrait_url) ? collaborator.portrait_url : null;
+    const safeLogoUrl = isSafePrintUrl(company.logoUrl) ? company.logoUrl : '/logo.png';
     const hasRealPhoto = collaborator.has_real_photo !== undefined
-        ? collaborator.has_real_photo && Boolean(collaborator.portrait_url)
-        : Boolean(collaborator.portrait_url && !collaborator.portrait_url.startsWith('/avatars/'));
-    const portraitBoxHtml = hasRealPhoto && collaborator.portrait_url
-        ? `<img src="${escapeHtml(collaborator.portrait_url)}" alt="${escapeHtml(collaborator.contact_name)}" style="width:100%;height:100%;object-fit:cover;" />`
+        ? collaborator.has_real_photo && Boolean(safePortraitUrl)
+        : Boolean(safePortraitUrl && !safePortraitUrl.startsWith('/avatars/'));
+    const portraitBoxHtml = hasRealPhoto && safePortraitUrl
+        ? `<img src="${escapeHtml(safePortraitUrl)}" alt="${escapeHtml(collaborator.contact_name)}" style="width:100%;height:100%;object-fit:cover;" />`
         : `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:2mm;background:#F8FAFC;color:#64748B;font-size:6pt;font-weight:800;line-height:1.25;">FOTO<br/>PENDIENTE</div>`;
-    const docLabel = `${collaborator.document_type || 'CC'} ${collaborator.document_id || 'N/A'}`;
-    const rhLabel = collaborator.blood_type || 'N/D';
+    const docLabel = `${collaborator.document_type || 'CC'} ${collaborator.document_id || '—'}`;
+    const rhLabel = collaborator.blood_type || 'Sin registrar';
     const siteLabel = collaborator.site || 'Planta Principal';
     const epsLabel = collaborator.eps_name || 'No registrada';
     const arlLabel = collaborator.arl_name || 'No registrada';
@@ -331,7 +397,7 @@ function buildCr80CardMarkup(
     const frontFace = `
         <div style="width:54mm;height:85.6mm;${cardBorder}${cardBreak}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;border-radius:2.5mm;">
             <div style="height:27.5mm;background:#FFFFFF;border-top:0.8mm solid #022C22;display:flex;align-items:flex-start;justify-content:center;padding-top:2mm;">
-                <img src="/logo.png" alt="FruFresco" style="height:12.5mm;width:auto;object-fit:contain;" />
+                <img src="${escapeHtml(safeLogoUrl)}" alt="FruFresco" style="height:12.5mm;width:auto;object-fit:contain;" />
             </div>
             <div style="flex:1;background:#022C22;border-top:0.45mm solid #C9A962;padding:0 3mm 2.8mm;display:flex;flex-direction:column;justify-content:space-between;">
                 <div style="display:flex;flex-direction:column;align-items:center;">
@@ -473,9 +539,9 @@ export function buildVacationNoticePrintHtml(
         ${buildLetterheadHtml(company, 'CONSTANCIA / RESOLUCIÓN DE VACACIONES', typeLabel)}
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:10px;margin-bottom:12px;">
             <div><strong>Colaborador:</strong> ${escapeHtml(collaborator.contact_name)}</div>
-            <div><strong>Documento:</strong> ${escapeHtml(collaborator.document_type || 'CC')} ${escapeHtml(collaborator.document_id || 'N/A')}</div>
+            <div><strong>Documento:</strong> ${escapeHtml(collaborator.document_type || 'CC')} ${escapeHtml(collaborator.document_id || '—')}</div>
             <div><strong>Salario Base Mensual:</strong> ${fmtCop(collaborator.base_salary || 0)}</div>
-            <div><strong>Estado:</strong> ${escapeHtml(String(entry.status || '').toUpperCase())}</div>
+            <div><strong>Estado:</strong> ${escapeHtml(formatHrStatusLabel(entry.status))}</div>
         </div>
         <table>
             <thead>
@@ -492,7 +558,7 @@ export function buildVacationNoticePrintHtml(
                     <td>${escapeHtml(typeLabel)}</td>
                     <td>${entry.start_date && entry.end_date ? `${escapeHtml(entry.start_date)} al ${escapeHtml(entry.end_date)}` : 'Compensación / Ajuste'}</td>
                     <td class="num">${escapeHtml(entry.business_days)}</td>
-                    <td class="num">${entry.calendar_days !== null && entry.calendar_days !== undefined ? escapeHtml(entry.calendar_days) : 'N/A'}</td>
+                    <td class="num">${entry.calendar_days !== null && entry.calendar_days !== undefined ? escapeHtml(entry.calendar_days) : '—'}</td>
                     <td class="num"><strong>${fmtCop(entry.amount_cop)}</strong></td>
                 </tr>
             </tbody>
@@ -566,14 +632,14 @@ export function buildFinalSettlementPrintHtml(
     const docTitle = titleMap[settlement.settlement_type] || 'LIQUIDACIÓN DE PRESTACIONES SOCIALES';
 
     const body = `
-        ${buildLetterheadHtml(company, docTitle, `${settlement.period_start} al ${settlement.period_end} • Estado: ${String(settlement.status || '').toUpperCase()}`)}
+        ${buildLetterheadHtml(company, docTitle, `${settlement.period_start} al ${settlement.period_end} • Estado: ${formatHrStatusLabel(settlement.status)}`)}
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:6px;padding:10px;margin-bottom:10px;">
             <div><strong>Colaborador:</strong> ${escapeHtml(collaborator.contact_name)}</div>
-            <div><strong>Documento:</strong> ${escapeHtml(collaborator.document_type || 'CC')} ${escapeHtml(collaborator.document_id || 'N/A')}</div>
-            <div><strong>Contrato:</strong> ${escapeHtml(collaborator.contract_type || 'termino_indefinido')}</div>
+            <div><strong>Documento:</strong> ${escapeHtml(collaborator.document_type || 'CC')} ${escapeHtml(collaborator.document_id || '—')}</div>
+            <div><strong>Contrato:</strong> ${escapeHtml(formatContractTypeLabel(collaborator.contract_type))}</div>
             <div><strong>Centro de Costo:</strong> ${escapeHtml(collaborator.cost_center || 'OPERACIONES')}</div>
             <div><strong>Días Base Liquidados:</strong> ${escapeHtml(settlement.worked_days)}</div>
-            <div><strong>Causa Terminación:</strong> ${escapeHtml(settlement.termination_cause || 'N/A')}</div>
+            <div><strong>Causa Terminación:</strong> ${escapeHtml(formatTerminationCauseLabel(settlement.termination_cause))}</div>
             <div><strong>Salario Base:</strong> ${fmtCop(settlement.base_salary_cop)} • <strong>Var. Prom.:</strong> ${fmtCop(settlement.variable_avg_cop)}</div>
             <div><strong>Aux. Transp.:</strong> ${fmtCop(settlement.transport_allowance_cop)} • <strong>Base Prestacional:</strong> ${fmtCop(settlement.prestacional_base_cop)}</div>
         </div>
@@ -597,7 +663,7 @@ export function buildFinalSettlementPrintHtml(
             </thead>
             <tbody>
                 <tr><td>Préstamos y Adelantos de Nómina</td><td class="num">${fmtCop(settlement.deductions_loans_cop)}</td></tr>
-                <tr><td>Tienda Web Colaboradores (Col. N)</td><td class="num">${fmtCop(settlement.deductions_store_web_cop)}</td></tr>
+                <tr><td>Tienda Colaboradores</td><td class="num">${fmtCop(settlement.deductions_store_web_cop)}</td></tr>
                 <tr><td>Tienda Interna Segundas</td><td class="num">${fmtCop(settlement.deductions_segundas_cop)}</td></tr>
                 <tr><td>Cobros RNC / PQRS</td><td class="num">${fmtCop(settlement.deductions_rnc_cop)}</td></tr>
                 <tr><td>Canastillas / Otros Activos</td><td class="num">${fmtCop(settlement.deductions_crates_cop)}</td></tr>

@@ -45,9 +45,16 @@ export async function GET(req: Request) {
         if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
 
         const approveAuth = await verifyHrPermission(req, supabaseAdmin, 'overtime_approve');
+        const rows =
+            auth.hrRole === 'assistant'
+                ? (data || []).map((r: any) => ({
+                      ...r,
+                      collaborators: r.collaborators ? { ...r.collaborators, base_salary: null } : r.collaborators,
+                  }))
+                : data || [];
         return NextResponse.json({
             success: true,
-            records: data || [],
+            records: rows,
             canApproveOvertime: Boolean(approveAuth.ok),
         });
     } catch (err) {

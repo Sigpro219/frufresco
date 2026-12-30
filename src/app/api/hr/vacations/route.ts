@@ -147,6 +147,7 @@ export async function GET(req: Request) {
         const collabById = new Map<string, any>();
         ctx.collabs.forEach((c: any) => collabById.set(c.id, c));
 
+        const hideSalary = auth.hrRole === 'assistant';
         const balances = ctx.collabs
             .filter((c: any) => collaboratorId || c.employment_status !== 'retirado')
             .map((c: any) => ({
@@ -155,7 +156,7 @@ export async function GET(req: Request) {
                 document_id: c.document_id,
                 document_type: c.document_type,
                 contract_type: c.contract_type,
-                base_salary: Number(c.base_salary) || 0,
+                base_salary: hideSalary ? null : (Number(c.base_salary) || 0),
                 hire_date: c.hire_date,
                 employment_status: c.employment_status,
                 ...computeBalanceForCollab(c, ctx.entries, ctx.unpaidNovelties, ctx.cutoverDate, asOfDate),
@@ -168,7 +169,7 @@ export async function GET(req: Request) {
                 collaborator_name: c?.contact_name || e.collaborator_id,
                 document_id: c?.document_id || null,
                 document_type: c?.document_type || 'CC',
-                base_salary: Number(c?.base_salary) || 0,
+                base_salary: hideSalary ? null : (Number(c?.base_salary) || 0),
             };
         });
 

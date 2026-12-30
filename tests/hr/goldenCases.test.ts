@@ -1074,7 +1074,7 @@ test('GC-09: Escenario 705 — Máquina de estados Poka-Yoke, sincronización of
 
     const kioskSrc = fs.readFileSync(path.join(root, 'src/app/display/biometria/page.tsx'), 'utf8');
     assert.ok(kioskSrc.includes('INVALID_PUNCH_SEQUENCE'));
-    assert.ok(kioskSrc.includes('PUNCH_LABELS.some'));
+    assert.ok(kioskSrc.includes('VALID_PUNCH_TYPES.has') || kioskSrc.includes('PUNCH_LABELS.some'));
     assert.ok(kioskSrc.split(/\r?\n/).length <= 540, 'display/biometria/page.tsx excede 540 L');
 
     const shiftsSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrAttendanceShiftsSubtab.tsx'), 'utf8');
@@ -1203,4 +1203,61 @@ test('GC-10 Escenario 706: Privacidad 2 Niveles, 9 Avatares FruFresco, Retrato e
     assert.ok(carnetPdfSrc.includes('CR80_WIDTH_MM = 54'));
     assert.ok(carnetPdfSrc.includes('CR80_HEIGHT_MM = 85.6'));
     assert.ok(carnetPdfSrc.includes('FOTO PENDIENTE'));
+});
+
+test('GC-11 (Escenario 709): Seguridad pre-RedTeam, rendimiento lazy, Golden Print y Kiosco Camera Hero', () => {
+    const root = process.cwd();
+
+    // GC-11.1: Migración RLS preserva billing_% y bloquea system_roles a non-superadmin
+    const migSrc = fs.readFileSync(
+        path.join(root, 'supabase/migrations/20261230140000_escenario_709_hr_security_hardening.sql'),
+        'utf8'
+    );
+    assert.ok(migSrc.includes("key LIKE 'billing_%'"));
+    assert.ok(migSrc.includes("key = 'system_roles'"));
+    assert.ok(migSrc.includes('public.is_super_admin(auth.uid())'));
+
+    // GC-11.2: operational-roles allowlist + anti auto-delegación/revocación + cron timingSafeEqual
+    const opRolesSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/operational-roles/route.ts'), 'utf8');
+    assert.ok(opRolesSrc.includes('isAllowedOperationalRoleKey'));
+    assert.ok(opRolesSrc.includes('profile.id === gate.staff.userId'));
+    assert.ok(opRolesSrc.includes('roleRow.profile_id === gate.staff.userId'));
+
+    const cronSrc = fs.readFileSync(path.join(root, 'src/app/api/cron/hr-biometrics-maintenance/route.ts'), 'utf8');
+    assert.ok(cronSrc.includes('timingSafeEqual'));
+    assert.equal(cronSrc.includes("searchParams.get('token')"), false);
+    assert.equal(cronSrc.includes('SUPABASE_SERVICE_ROLE_KEY'), false);
+
+    // GC-11.3 & GC-11.4: Payslips Zod + Documents Ley 1581 batch/revocation
+    const payslipsSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/payslips/route.ts'), 'utf8');
+    assert.ok(payslipsSrc.includes('PatchPayslipSlipSchema'));
+    assert.ok(payslipsSrc.includes('payroll_read_sensitive'));
+
+    const docsSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/documents/route.ts'), 'utf8');
+    assert.ok(docsSrc.includes('createSignedUrls'));
+    assert.ok(docsSrc.includes("doc.doc_type === 'biometric_consent_1581' && doc.is_current === true"));
+
+    // GC-11.5: Lazy jspdf & HrCarnetPreviewModal
+    const equipoSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrEquipoTab.tsx'), 'utf8');
+    assert.ok(equipoSrc.includes("dynamic(() => import('./HrCarnetPreviewModal')"));
+    const carnetPdfSrc = fs.readFileSync(path.join(root, 'src/lib/hr/hrCarnetPdf.ts'), 'utf8');
+    assert.ok(carnetPdfSrc.includes("await import('jspdf')"));
+    assert.equal(/^import\s+.*from\s+['"]jspdf['"]/m.test(carnetPdfSrc), false);
+
+    // GC-11.6: Golden Print img.decode, table-header-group, sin Col. N / DRAFT crudo
+    const goldenSrc = fs.readFileSync(path.join(root, 'src/lib/hr/hrGoldenPrint.ts'), 'utf8');
+    assert.ok(goldenSrc.includes('table-header-group'));
+    assert.ok(goldenSrc.includes('img.decode'));
+    assert.equal(goldenSrc.includes('(Col. N)'), false);
+
+    // GC-11.7: /display/biometria Hero Split, <= 540 L, sin "Break"
+    const kioskPageSrc = fs.readFileSync(path.join(root, 'src/app/display/biometria/page.tsx'), 'utf8');
+    const kioskLines = kioskPageSrc.split(/\r?\n/).length;
+    assert.ok(kioskLines <= 540, `page.tsx excede 540 líneas: ${kioskLines}`);
+    assert.ok(kioskPageSrc.includes('.bio-kiosk-grid'));
+    assert.equal(kioskPageSrc.includes('Break'), false);
+
+    const dockSrc = fs.readFileSync(path.join(root, 'src/components/hr/BiometriaKioskActionDock.tsx'), 'utf8');
+    assert.ok(dockSrc.includes('Sal. Descanso'));
+    assert.equal(dockSrc.includes('Break'), false);
 });

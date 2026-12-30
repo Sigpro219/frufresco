@@ -1,10 +1,15 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Upload, Trash2, ExternalLink, RotateCcw } from 'lucide-react';
+import { Upload, Trash2, ExternalLink, RotateCcw, Printer } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import {
+    buildTerminationClearancePrintHtml,
+    openGoldenPrintWindow,
+    type CompanyLetterhead,
+} from '@/lib/hr/hrGoldenPrint';
 import {
     formatDocExpirationStatusLabel,
     formatEmploymentStatusLabel,
@@ -19,6 +24,8 @@ import {
 } from '@/lib/hr/hrCatalogs';
 import HrBiometricEnrollPanel from './HrBiometricEnrollPanel';
 
+const DOC_TYPE_LABEL_MAP = new Map(HR_DOCUMENT_TYPES.map((t) => [t.type, t.label]));
+
 interface Props {
     collaboratorId: string;
     collab: any;
@@ -29,6 +36,8 @@ interface Props {
     history: any[];
     opRoles: any[];
     linkedProfile: any;
+    terminationBalances?: { loans: number; store: number; rnc: number };
+    company?: CompanyLetterhead;
     onReload: () => Promise<void>;
     onSaved: () => void;
     onNotify: (msg: string, type?: 'success' | 'error' | 'warning') => void;
@@ -44,6 +53,8 @@ export default function HrCollaboratorDrawerOps({
     history,
     opRoles,
     linkedProfile,
+    terminationBalances = { loans: 0, store: 0, rnc: 0 },
+    company = { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
     onReload,
     onSaved,
     onNotify,
@@ -53,11 +64,15 @@ export default function HrCollaboratorDrawerOps({
     const [docExpiresAt, setDocExpiresAt] = useState('');
     const [docFile, setDocFile] = useState<File | null>(null);
     const [uploadingDoc, setUploadingDoc] = useState(false);
+    const [confirmDeleteDocId, setConfirmDeleteDocId] = useState<string | null>(null);
+    const [deletingDoc, setDeletingDoc] = useState(false);
 
     const [newRoleKey, setNewRoleKey] = useState('ops.compras');
     const [newRoleSource, setNewRoleSource] = useState<'hr' | 'ops_backup'>('ops_backup');
     const [newRoleExpires, setNewRoleExpires] = useState('');
     const [newRoleReason, setNewRoleReason] = useState('');
+    const [grantingRole, setGrantingRole] = useState(false);
+    const [revokingRoleId, setRevokingRoleId] = useState<string | null>(null);
 
     const [saving, setSaving] = useState(false);
     const [phase1Reason, setPhase1Reason] = useState('');
@@ -66,6 +81,7 @@ export default function HrCollaboratorDrawerOps({
     const [loanMode, setLoanMode] = useState<'settled_on_termination' | 'cash_extraordinary'>('settled_on_termination');
     const [rncMode, setRncMode] = useState<'settled_on_termination' | 'waived'>('settled_on_termination');
     const [rehireDate, setRehireDate] = useState(getBogotaDateString());
+    const [rehireContractType, setRehireContractType] = useState<'termino_indefinido' | 'aprendizaje'>('termino_indefinido');
     const [rehireSalary, setRehireSalary] = useState('');
 
     const todayBogota = getBogotaDateString();
@@ -106,22 +122,27 @@ export default function HrCollaboratorDrawerOps({
     };
 
     const handleDeleteDoc = async (docId: string) => {
-        if (!canOperate) return;
+        if (!canOperate || deletingDoc) return;
+        setDeletingDoc(true);
         try {
             const headers = await getAuthHeaders();
             const res = await fetch(`/api/hr/documents?id=${docId}`, { method: 'DELETE', headers });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error eliminando documento');
             onNotify('Documento dado de baja.', 'success');
+            setConfirmDeleteDocId(null);
             await onReload();
         } catch (err: any) {
             onNotify(err?.message || 'Error eliminando', 'error');
+        } finally {
+            setDeletingDoc(false);
         }
     };
 
     const handleGrantRole = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (!isManager) return;
+        if (!isManager || grantingRole) return;
+        setGrantingRole(true);
         try {
             const headers = await getAuthHeaders();
             const res = await fetch('/api/hr/operational-roles', {
@@ -137,16 +158,19 @@ export default function HrCollaboratorDrawerOps({
             });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error asignando rol');
-            onNotify('Rol operacional asignado (Realtime activo).', 'success');
+            onNotify('Rol operacional asignado.', 'success');
             setNewRoleReason('');
             await onReload();
         } catch (err: any) {
             onNotify(err?.message || 'Error asignando rol', 'error');
+        } finally {
+            setGrantingRole(false);
         }
     };
 
     const handleRevokeRole = async (roleId: string) => {
-        if (!isManager) return;
+        if (!isManager || revokingRoleId) return;
+        setRevokingRoleId(roleId);
         try {
             const headers = await getAuthHeaders();
             const res = await fetch(`/api/hr/operational-roles?id=${roleId}`, { method: 'DELETE', headers });
@@ -156,6 +180,8 @@ export default function HrCollaboratorDrawerOps({
             await onReload();
         } catch (err: any) {
             onNotify(err?.message || 'Error revocando rol', 'error');
+        } finally {
+            setRevokingRoleId(null);
         }
     };
 
@@ -176,7 +202,7 @@ export default function HrCollaboratorDrawerOps({
             await onReload();
             onSaved();
         } catch (err: any) {
-            onNotify(err?.message || 'Error en lifecycle', 'error');
+            onNotify(err?.message || 'Error en ciclo de vida laboral', 'error');
         } finally {
             setSaving(false);
         }
@@ -244,13 +270,13 @@ export default function HrCollaboratorDrawerOps({
                     {documents.length === 0 ? (
                         <div style={{ color: '#64748B', fontSize: '0.84rem', padding: '1rem 0' }}>Sin documentos cargados aún.</div>
                     ) : documents.map((d) => {
-                        const meta = HR_DOCUMENT_TYPES.find((t) => t.type === d.doc_type);
+                        const metaLabel = DOC_TYPE_LABEL_MAP.get(d.doc_type) || d.doc_type;
                         const expSt = getDocumentExpiryStatus(d.expires_at, todayBogota);
                         return (
                             <div key={d.id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', borderRadius: '8px', border: '1px solid #E2E8F0' }}>
                                 <div>
                                     <div style={{ fontSize: '0.83rem', fontWeight: 700, color: '#0F172A' }}>
-                                        {meta?.label || d.doc_type} {d.subtype_label ? `(${d.subtype_label})` : ''} · v{d.version}
+                                        {metaLabel} {d.subtype_label ? `(${d.subtype_label})` : ''} · v{d.version}
                                     </div>
                                     <div style={{ fontSize: '0.73rem', color: expSt === 'expired' ? '#DC2626' : expSt === 'expiring_soon' ? '#B45309' : '#475569' }}>
                                         {d.expires_at ? `Vence: ${d.expires_at} (${formatDocExpirationStatusLabel(expSt)})` : 'Sin vencimiento'}
@@ -263,9 +289,20 @@ export default function HrCollaboratorDrawerOps({
                                         </a>
                                     )}
                                     {canOperate && (
-                                        <button type="button" onClick={() => handleDeleteDoc(d.id)} style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', cursor: 'pointer' }}>
-                                            <Trash2 size={13} />
-                                        </button>
+                                        confirmDeleteDocId === d.id ? (
+                                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                                                <button type="button" disabled={deletingDoc} onClick={() => void handleDeleteDoc(d.id)} style={{ padding: '4px 8px', borderRadius: '6px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '0.7rem', fontWeight: 800, cursor: deletingDoc ? 'not-allowed' : 'pointer' }}>
+                                                    {deletingDoc ? '...' : 'Confirmar'}
+                                                </button>
+                                                <button type="button" onClick={() => setConfirmDeleteDocId(null)} style={{ padding: '4px 7px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                    No
+                                                </button>
+                                            </div>
+                                        ) : (
+                                            <button type="button" onClick={() => setConfirmDeleteDocId(d.id)} title="Eliminar documento" style={{ padding: '5px 8px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', cursor: 'pointer' }}>
+                                                <Trash2 size={13} />
+                                            </button>
+                                        )
                                     )}
                                 </div>
                             </div>
@@ -311,8 +348,8 @@ export default function HrCollaboratorDrawerOps({
                             <input style={inputStyle} value={newRoleReason} onChange={(e) => setNewRoleReason(e.target.value)} placeholder="Ej. Cubre vacaciones" />
                         </div>
                         <div style={{ gridColumn: '1 / -1' }}>
-                            <button type="submit" style={{ padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
-                                Otorgar Rol Temporal
+                            <button type="submit" disabled={grantingRole} style={{ padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: grantingRole ? '#94A3B8' : THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: grantingRole ? 'not-allowed' : 'pointer' }}>
+                                {grantingRole ? 'Otorgando...' : 'Otorgar Rol Temporal'}
                             </button>
                         </div>
                     </form>
@@ -327,8 +364,8 @@ export default function HrCollaboratorDrawerOps({
                                 </div>
                             </div>
                             {isManager && (
-                                <button type="button" onClick={() => handleRevokeRole(r.id)} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}>
-                                    Revocar
+                                <button type="button" disabled={revokingRoleId === r.id} onClick={() => void handleRevokeRole(r.id)} style={{ padding: '4px 10px', borderRadius: '6px', border: '1px solid #FECACA', backgroundColor: '#FEF2F2', color: '#DC2626', fontSize: '0.75rem', fontWeight: 700, cursor: revokingRoleId === r.id ? 'not-allowed' : 'pointer' }}>
+                                    {revokingRoleId === r.id ? 'Revocando...' : 'Revocar'}
                                 </button>
                             )}
                         </div>
@@ -367,19 +404,53 @@ export default function HrCollaboratorDrawerOps({
                             <option value="waived">RNC: Condonado</option>
                         </select>
                     </div>
-                    <button type="button" disabled={saving || termReason.trim().length < 3} onClick={() => handleLifecycle({ action: 'phase2', termination_date: termDate, termination_reason: termReason, loanSettlementMode: loanMode, rncSettlementMode: rncMode })} style={{ alignSelf: 'flex-start', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
-                        Cerrar Definitivamente (Fase 2)
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        <button type="button" disabled={saving || termReason.trim().length < 3} onClick={() => handleLifecycle({ action: 'phase2', termination_date: termDate, termination_reason: termReason, loanSettlementMode: loanMode, rncSettlementMode: rncMode })} style={{ padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: saving || termReason.trim().length < 3 ? 'not-allowed' : 'pointer', opacity: saving || termReason.trim().length < 3 ? 0.5 : 1 }}>
+                            {saving ? 'Cerrando...' : 'Cerrar Definitivamente (Fase 2)'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => openGoldenPrintWindow(buildTerminationClearancePrintHtml(company, { ...collab, termination_date: termDate, termination_reason: termReason }, terminationBalances, window.location.origin))}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}
+                        >
+                            <Printer size={14} /> Imprimir Paz y Salvo / Acta de Retiro
+                        </button>
+                    </div>
                 </div>
             )}
             {collab?.employment_status === 'retirado' && (
                 <div style={{ padding: '0.9rem', borderRadius: '10px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
                     <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A' }}>Reingreso (conserva historial)</div>
                     <input type="date" style={inputStyle} value={rehireDate} onChange={(e) => setRehireDate(e.target.value)} />
+                    <select style={inputStyle} value={rehireContractType} onChange={(e) => setRehireContractType(e.target.value as any)}>
+                        <option value="termino_indefinido">Término indefinido</option>
+                        <option value="aprendizaje">Aprendizaje SENA</option>
+                    </select>
                     <input type="text" inputMode="decimal" style={inputStyle} value={rehireSalary} onChange={(e) => setRehireSalary(e.target.value.replace(/[^0-9.]/g, ''))} placeholder="Nuevo salario base (COP)" />
-                    <button type="button" disabled={saving} onClick={() => handleLifecycle({ action: 'rehire', hire_date: rehireDate, contract_type: 'termino_indefinido', base_salary: Number(rehireSalary) || 0, reason: 'Reingreso autorizado' })} style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}>
-                        <RotateCcw size={14} /> Ejecutar Reingreso
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                        <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => {
+                                const sal = Number(rehireSalary) || 0;
+                                if (sal <= 0) {
+                                    onNotify('El salario base de reingreso debe ser mayor a $0.', 'warning');
+                                    return;
+                                }
+                                void handleLifecycle({ action: 'rehire', hire_date: rehireDate, contract_type: rehireContractType, base_salary: sal, reason: 'Reingreso autorizado' });
+                            }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: '#059669', color: '#FFFFFF', fontWeight: 700, fontSize: '0.8rem', cursor: saving ? 'not-allowed' : 'pointer' }}
+                        >
+                            <RotateCcw size={14} /> {saving ? 'Procesando...' : 'Ejecutar Reingreso'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => openGoldenPrintWindow(buildTerminationClearancePrintHtml(company, collab, terminationBalances, window.location.origin))}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 14px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#0F172A', fontWeight: 700, fontSize: '0.8rem', cursor: 'pointer' }}
+                        >
+                            <Printer size={14} /> Imprimir Paz y Salvo / Acta de Retiro
+                        </button>
+                    </div>
                 </div>
             )}
             <div>

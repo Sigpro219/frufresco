@@ -410,33 +410,39 @@ export async function POST(req: Request) {
 
         const created: any[] = [];
         const skippedClosed: string[] = [];
-        for (const collab of collabs || []) {
-            const { data: existing } = await supabaseAdmin
-                .from('hr_settlements')
-                .select('id, status')
-                .eq('collaborator_id', collab.id)
-                .eq('settlement_type', body.settlement_type)
-                .eq('period_start', body.period_start)
-                .eq('period_end', body.period_end)
-                .neq('status', 'voided')
-                .maybeSingle();
-            if (existing?.status === 'closed') {
-                skippedClosed.push(collab.contact_name);
-                continue;
-            }
-            const draft = await computeCollabSettlementDraft({
-                supabaseAdmin,
-                collab,
-                settlementType: body.settlement_type,
-                periodStart: body.period_start,
-                periodEnd: body.period_end,
-                cfg,
-                actorId: auth.userId!,
-            });
-            const res = existing
-                ? await supabaseAdmin.from('hr_settlements').update(draft).eq('id', existing.id).select().single()
-                : await supabaseAdmin.from('hr_settlements').insert(draft).select().single();
-            if (res.data) created.push(res.data);
+        const batchList = collabs || [];
+        for (let i = 0; i < batchList.length; i += 6) {
+            const chunk = batchList.slice(i, i + 6);
+            await Promise.all(
+                chunk.map(async (collab: any) => {
+                    const { data: existing } = await supabaseAdmin
+                        .from('hr_settlements')
+                        .select('id, status')
+                        .eq('collaborator_id', collab.id)
+                        .eq('settlement_type', body.settlement_type)
+                        .eq('period_start', body.period_start)
+                        .eq('period_end', body.period_end)
+                        .neq('status', 'voided')
+                        .maybeSingle();
+                    if (existing?.status === 'closed') {
+                        skippedClosed.push(collab.contact_name);
+                        return;
+                    }
+                    const draft = await computeCollabSettlementDraft({
+                        supabaseAdmin,
+                        collab,
+                        settlementType: body.settlement_type,
+                        periodStart: body.period_start,
+                        periodEnd: body.period_end,
+                        cfg,
+                        actorId: auth.userId!,
+                    });
+                    const res = existing
+                        ? await supabaseAdmin.from('hr_settlements').update(draft).eq('id', existing.id).select().single()
+                        : await supabaseAdmin.from('hr_settlements').insert(draft).select().single();
+                    if (res.data) created.push(res.data);
+                })
+            );
         }
 
         return NextResponse.json({ success: true, count: created.length, skippedClosed, settlements: created });
@@ -721,18 +727,20 @@ export async function PATCH(req: Request) {
                             .select('id, total_installment_cop')
                             .in('loan_id', loanIds)
                             .eq('status', 'pending');
-                        for (const inst of pendingInsts || []) {
-                            await supabaseAdmin
-                                .from('hr_loan_installments')
-                                .update({
-                                    status: 'paid',
-                                    paid_amount_cop: Math.round(Number(inst.total_installment_cop) || 0),
-                                    payment_channel: 'termination_settlement',
-                                    applied_settlement_id: st.id,
-                                    paid_at: nowIso,
-                                })
-                                .eq('id', inst.id);
-                        }
+                        await Promise.all(
+                            (pendingInsts || []).map((inst: any) =>
+                                supabaseAdmin
+                                    .from('hr_loan_installments')
+                                    .update({
+                                        status: 'paid',
+                                        paid_amount_cop: Math.round(Number(inst.total_installment_cop) || 0),
+                                        payment_channel: 'termination_settlement',
+                                        applied_settlement_id: st.id,
+                                        paid_at: nowIso,
+                                    })
+                                    .eq('id', inst.id)
+                            )
+                        );
                         await supabaseAdmin
                             .from('hr_loans')
                             .update({ status: 'settled_on_termination', remaining_balance_cop: 0 })
@@ -873,35 +881,41 @@ export async function PATCH(req: Request) {
         for (const inst of termInsts) {
             const paidVal = Math.round(Number(inst.paid_amount_cop) || Number(inst.total_installment_cop) || 0);
             restoreByLoan.set(inst.loan_id, (restoreByLoan.get(inst.loan_id) || 0) + paidVal);
-            await supabaseAdmin
-                .from('hr_loan_installments')
-                .update({
-                    status: 'pending',
-                    paid_amount_cop: 0,
-                    payment_channel: null,
-                    applied_settlement_id: null,
-                    paid_at: null,
-                })
-                .eq('id', inst.id)
-                .eq('applied_settlement_id', st.id)
-                .eq('payment_channel', 'termination_settlement');
         }
-        for (const [loanId, restoreAmt] of restoreByLoan.entries()) {
-            const { data: ln } = await supabaseAdmin
-                .from('hr_loans')
-                .select('remaining_balance_cop, status')
-                .eq('id', loanId)
-                .maybeSingle();
-            if (ln) {
-                await supabaseAdmin
-                    .from('hr_loans')
+        await Promise.all(
+            termInsts.map((inst: any) =>
+                supabaseAdmin
+                    .from('hr_loan_installments')
                     .update({
-                        remaining_balance_cop: Math.round(Number(ln.remaining_balance_cop || 0) + restoreAmt),
-                        status: ln.status === 'settled_on_termination' ? 'active' : ln.status,
+                        status: 'pending',
+                        paid_amount_cop: 0,
+                        payment_channel: null,
+                        applied_settlement_id: null,
+                        paid_at: null,
                     })
-                    .eq('id', loanId);
-            }
-        }
+                    .eq('id', inst.id)
+                    .eq('applied_settlement_id', st.id)
+                    .eq('payment_channel', 'termination_settlement')
+            )
+        );
+        await Promise.all(
+            Array.from(restoreByLoan.entries()).map(async ([loanId, restoreAmt]) => {
+                const { data: ln } = await supabaseAdmin
+                    .from('hr_loans')
+                    .select('remaining_balance_cop, status')
+                    .eq('id', loanId)
+                    .maybeSingle();
+                if (ln) {
+                    await supabaseAdmin
+                        .from('hr_loans')
+                        .update({
+                            remaining_balance_cop: Math.round(Number(ln.remaining_balance_cop || 0) + restoreAmt),
+                            status: ln.status === 'settled_on_termination' ? 'active' : ln.status,
+                        })
+                        .eq('id', loanId);
+                }
+            })
+        );
 
         await supabaseAdmin
             .from('hr_rnc_deductions')

@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { verifyStaffRequest, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
+import { verifyHrPermission, verifyStaffRequest, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { checkUserPermission, type RoleConfigLike } from '@/lib/auth/permissionUtils';
 import { createAdminClient } from '@/lib/supabase';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
@@ -46,12 +46,47 @@ async function verifyRoleDelegateAccess(req: Request, supabaseAdmin: ReturnType<
     return { ok: true as const, staff };
 }
 
+const ALLOWED_OPS_ROLE_KEY_REGEX = /^ops\.[a-z0-9_.\-:, ÁÉÍÓÚÑáéíóúñ]+$/i;
+
+function isAllowedOperationalRoleKey(roleKey: string): boolean {
+    if (!roleKey || /[*#@\r\n]/.test(roleKey)) return false;
+    if (roleKey === 'admin.hr.overtime.approve') return true;
+    return ALLOWED_OPS_ROLE_KEY_REGEX.test(roleKey);
+}
+
+async function isActorHrManager(
+    staff: { role?: string | null; customPermissions?: string[] },
+    supabaseAdmin: ReturnType<typeof createAdminClient>
+): Promise<boolean> {
+    if (staff.role === 'admin' || staff.role === 'sys_admin') return true;
+    const { data: sysRolesRow } = await supabaseAdmin
+        .from('app_settings')
+        .select('value')
+        .eq('key', 'system_roles')
+        .maybeSingle();
+    let rolesConfig: RoleConfigLike[] = [];
+    if (sysRolesRow?.value) {
+        try {
+            const p = typeof sysRolesRow.value === 'string' ? JSON.parse(sysRolesRow.value) : sysRolesRow.value;
+            if (Array.isArray(p)) rolesConfig = p as RoleConfigLike[];
+        } catch {}
+    }
+    return checkUserPermission(
+        { role: staff.role || null, custom_permissions: staff.customPermissions || [] },
+        'admin.hr.manager',
+        rolesConfig
+    );
+}
+
 export async function GET(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const staff = await verifyStaffRequest(req, supabaseAdmin);
-        if (!staff.ok) {
-            return NextResponse.json({ success: false, error: staff.error }, { status: staff.status || 401 });
+        const hrAuth = await verifyHrPermission(req, supabaseAdmin, 'read');
+        if (!hrAuth.ok) {
+            const gate = await verifyRoleDelegateAccess(req, supabaseAdmin);
+            if (!gate.ok) {
+                return NextResponse.json({ success: false, error: gate.error }, { status: gate.status });
+            }
         }
 
         const { searchParams } = new URL(req.url);
@@ -90,6 +125,16 @@ export async function POST(req: Request) {
 
         const { collaboratorId, roleKey, source, expiresAt, reason } = parsed.data;
 
+        if (!isAllowedOperationalRoleKey(roleKey)) {
+            return NextResponse.json(
+                {
+                    success: false,
+                    error: 'roleKey no permitido. Solo se pueden delegar claves operacionales (ops.*) o admin.hr.overtime.approve.',
+                },
+                { status: 403 }
+            );
+        }
+
         // Validar aislamiento: admin.hr.overtime.approve solo delegable por admin/sys_admin/manager a quien tenga admin.hr.assistant
         const { data: profile, error: pErr } = await supabaseAdmin
             .from('profiles')
@@ -101,6 +146,13 @@ export async function POST(req: Request) {
             return NextResponse.json(
                 { success: false, error: 'El colaborador no tiene un perfil de sistema vinculado para recibir roles.' },
                 { status: 422 }
+            );
+        }
+
+        if (profile.id === gate.staff.userId) {
+            return NextResponse.json(
+                { success: false, error: 'No puedes auto-delegarte roles operacionales.' },
+                { status: 403 }
             );
         }
 
@@ -226,6 +278,23 @@ export async function DELETE(req: Request) {
 
         if (fErr || !roleRow) {
             return NextResponse.json({ success: false, error: 'Rol operacional no encontrado' }, { status: 404 });
+        }
+
+        if (roleRow.profile_id === gate.staff.userId) {
+            return NextResponse.json(
+                { success: false, error: 'No puedes auto-revocarte roles operacionales.' },
+                { status: 403 }
+            );
+        }
+
+        if (roleRow.role_key === 'admin.hr.overtime.approve') {
+            const isMgr = await isActorHrManager(gate.staff, supabaseAdmin);
+            if (!isMgr) {
+                return NextResponse.json(
+                    { success: false, error: 'Solo admin.hr.manager o admin/sys_admin pueden revocar admin.hr.overtime.approve.' },
+                    { status: 403 }
+                );
+            }
         }
 
         await supabaseAdmin

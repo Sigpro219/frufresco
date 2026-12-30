@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase';
 import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { verifyBiometricsKioskOrHr } from '@/lib/hr/biometricsAuth';
+import { checkHrRateLimit, getClientIp } from '@/lib/hr/hrRateLimit';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { getAvatarPresetSrc, resolvePublicAvatarUrl } from '@/lib/hr/hrAvatarCatalog';
 import {
@@ -93,6 +94,13 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
     try {
+        const rl = checkHrRateLimit(`bio_punch:${getClientIp(req)}`, 60, 60_000);
+        if (!rl.allowed) {
+            return NextResponse.json(
+                { success: false, error: 'Demasiadas marcaciones desde esta estación. Espere unos segundos.' },
+                { status: 429, headers: { 'Retry-After': String(rl.retryAfterSeconds) } }
+            );
+        }
         const supabaseAdmin = createAdminClient();
         const auth = await verifyBiometricsKioskOrHr(req, supabaseAdmin, 'kiosk_or_operate');
         if (!auth.ok) {
@@ -268,27 +276,38 @@ export async function POST(req: Request) {
             }
         }
 
-        // Subir evidencia WebP <= 80KB si viene adjunta
+        // Subir evidencia WebP <= 80KB si viene adjunta; en face_liveness sin evidencia -> pending_review
         let evidencePhotoPath: string | null = null;
-        if (body.evidence_webp_base64 && body.evidence_webp_base64.startsWith('data:image/webp;base64,')) {
-            const b64 = body.evidence_webp_base64.replace('data:image/webp;base64,', '');
-            const buf = Buffer.from(b64, 'base64');
-            if (buf.byteLength > 0 && buf.byteLength <= 81920) {
-                const path = `${collab.id}/${workDate}/${body.client_event_id}.webp`;
-                const upRes = await supabaseAdmin.storage
-                    .from('hr-biometrics-evidence')
-                    .upload(path, buf, { contentType: 'image/webp', upsert: true });
-                if (!upRes.error) {
-                    evidencePhotoPath = path;
-                }
+        if (typeof body.evidence_webp_base64 === 'string' && body.evidence_webp_base64.trim() !== '') {
+            const match = /^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/.exec(body.evidence_webp_base64.trim());
+            if (!match) {
+                return NextResponse.json(
+                    { success: false, error: 'Formato de evidencia WebP inválido.' },
+                    { status: 400 }
+                );
+            }
+            const buf = Buffer.from(match[1], 'base64');
+            if (buf.byteLength <= 0 || buf.byteLength > 81920) {
+                return NextResponse.json(
+                    { success: false, error: 'La evidencia fotográfica excede el límite de 80 KB.' },
+                    { status: 400 }
+                );
+            }
+            const path = `${collab.id}/${workDate}/${body.client_event_id}.webp`;
+            const upRes = await supabaseAdmin.storage
+                .from('hr-biometrics-evidence')
+                .upload(path, buf, { contentType: 'image/webp', upsert: true });
+            if (!upRes.error) {
+                evidencePhotoPath = path;
             }
         }
 
         const isFallback = body.method === 'qr_fallback' || body.method === 'doc_fallback';
+        const missingFaceEvidence = body.method === 'face_liveness' && !evidencePhotoPath;
         const verificationStatus =
             body.method === 'manual_hr'
                 ? 'approved'
-                : requiresReview || isFallback
+                : requiresReview || isFallback || missingFaceEvidence
                     ? 'pending_review'
                     : 'verified';
 

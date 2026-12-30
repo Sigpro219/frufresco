@@ -1,13 +1,15 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import dynamic from 'next/dynamic';
 import { X, Save, FileText, UserX, Briefcase, Building2, KeyRound, CreditCard } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { BANK_ACH_CATALOG, isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
 import { HR_AVATAR_PRESETS, normalizeAvatarPreset, resolvePrivatePortraitUrl } from '@/lib/hr/hrAvatarCatalog';
 import HrCollaboratorDrawerOps from './HrCollaboratorDrawerOps';
-import HrCarnetPreviewModal from './HrCarnetPreviewModal';
+
+const HrCarnetPreviewModal = dynamic(() => import('./HrCarnetPreviewModal'), { ssr: false });
 
 export type HrEffectiveRole = 'admin' | 'manager' | 'assistant' | 'auditor';
 
@@ -31,6 +33,7 @@ export default function HrCollaboratorDrawer({
     onNotify,
 }: Props) {
     const canOperate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
+    const canManagePayroll = hrRole === 'admin' || hrRole === 'manager';
     const isManager = hrRole === 'admin' || hrRole === 'manager';
 
     const [section, setSection] = useState<DrawerSection>('datos');
@@ -44,6 +47,8 @@ export default function HrCollaboratorDrawer({
     const [history, setHistory] = useState<any[]>([]);
     const [opRoles, setOpRoles] = useState<any[]>([]);
     const [linkedProfile, setLinkedProfile] = useState<any>(null);
+    const [terminationBalances, setTerminationBalances] = useState<{ loans: number; store: number; rnc: number }>({ loans: 0, store: 0, rnc: 0 });
+    const [serverPayrollReady, setServerPayrollReady] = useState<{ ready: boolean; missingFields: string[] } | null>(null);
 
     const getAuthHeaders = useCallback(async () => {
         const { data } = await supabase.auth.getSession();
@@ -66,10 +71,17 @@ export default function HrCollaboratorDrawer({
             }
             setCollab(detJson.collaborator);
             setPortraitSignedUrl(detJson.portrait_signed_url || null);
-            setForm(detJson.collaborator);
+            setForm(detJson.collaborator || {});
             setHistory(detJson.history || []);
             setOpRoles(detJson.operationalRoles || []);
             setLinkedProfile(detJson.linkedProfile || null);
+            setTerminationBalances(detJson.termination_balances || { loans: 0, store: 0, rnc: 0 });
+            if (typeof detJson.payrollReady === 'boolean') {
+                setServerPayrollReady({
+                    ready: detJson.payrollReady,
+                    missingFields: Array.isArray(detJson.payrollMissingFields) ? detJson.payrollMissingFields : [],
+                });
+            }
             setDocuments(docsJson.documents || detJson.documents || []);
         } catch (err: any) {
             onNotify(err?.message || 'Error cargando expediente', 'error');
@@ -91,6 +103,18 @@ export default function HrCollaboratorDrawer({
         if (!canOperate) return;
         setSaving(true);
         try {
+            const sensitiveFields = new Set([
+                'base_salary',
+                'salary_modality',
+                'mobility_allowance_monthly',
+                'bank_name',
+                'bank_account_type',
+                'bank_account',
+                'custom_store_cap_pct',
+            ]);
+            const effectiveFields = canManagePayroll
+                ? fieldsToSend
+                : fieldsToSend.filter((f) => !sensitiveFields.has(f));
             const payload: Record<string, any> = {};
             const numericFields = new Set([
                 'base_salary',
@@ -100,7 +124,7 @@ export default function HrCollaboratorDrawer({
                 'arl_risk_class',
                 'children_count',
             ]);
-            for (const f of fieldsToSend) {
+            for (const f of effectiveFields) {
                 let val = form[f];
                 if (numericFields.has(f)) {
                     if (val === '' || val === null || val === undefined) {
@@ -131,8 +155,19 @@ export default function HrCollaboratorDrawer({
         }
     };
 
-    const readyCheck = collab ? isCollaboratorPayrollReady(form) : { ready: false, missingFields: [] };
-    const ssByType = (t: string) => socialSecurityEntities.filter((e) => e.entity_type === t);
+    const readyCheck = collab
+        ? (!canManagePayroll && serverPayrollReady ? serverPayrollReady : isCollaboratorPayrollReady(form))
+        : { ready: false, missingFields: [] };
+    const ssGrouped = useMemo(() => {
+        const map = new Map<string, typeof socialSecurityEntities>();
+        for (const e of socialSecurityEntities) {
+            const list = map.get(e.entity_type) || [];
+            list.push(e);
+            map.set(e.entity_type, list);
+        }
+        return map;
+    }, [socialSecurityEntities]);
+    const ssByType = (t: string) => ssGrouped.get(t) || [];
     const privatePortraitUrl = resolvePrivatePortraitUrl({
         portraitSignedUrl,
         avatarPreset: form.avatar_preset || collab?.avatar_preset,
@@ -162,7 +197,7 @@ export default function HrCollaboratorDrawer({
     };
 
     return (
-        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', zIndex: 9000, display: 'flex', justifyContent: 'flex-end' }}>
+        <div role="dialog" aria-modal="true" aria-label="Expediente 360 del colaborador" style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', zIndex: 9000, display: 'flex', justifyContent: 'flex-end' }}>
             <div style={{ width: 'min(760px, 100vw)', height: '100%', backgroundColor: '#FFFFFF', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 32px rgba(15,23,42,0.18)' }}>
                 <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC', gap: '10px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
@@ -192,7 +227,7 @@ export default function HrCollaboratorDrawer({
                                 <CreditCard size={14} /> Imprimir Carnet
                             </button>
                         )}
-                        <button type="button" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '6px' }}>
+                        <button type="button" aria-label="Cerrar expediente" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '6px' }}>
                             <X size={20} />
                         </button>
                     </div>
@@ -263,19 +298,22 @@ export default function HrCollaboratorDrawer({
                                 )}
                                 <div><label style={labelStyle}>Fecha de Ingreso *</label><input type="date" style={inputStyle} disabled={!canOperate} value={form.hire_date || ''} onChange={(e) => setForm({ ...form, hire_date: e.target.value })} /></div>
                                 <div><label style={labelStyle}>Fecha Nacimiento</label><input type="date" style={inputStyle} disabled={!canOperate} value={form.birth_date || ''} onChange={(e) => setForm({ ...form, birth_date: e.target.value })} /></div>
-                                <div><label style={labelStyle}>Salario Base Mensual (COP) *</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.base_salary ?? ''} onChange={(e) => handleDecimalInput('base_salary', e.target.value)} /></div>
+                                <div><label style={labelStyle}>Salario Base Mensual (COP) *</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canManagePayroll} value={canManagePayroll ? (form.base_salary ?? '') : ''} placeholder={canManagePayroll ? '' : 'Reservado'} onChange={(e) => handleDecimalInput('base_salary', e.target.value)} /></div>
                                 <div>
                                     <label style={labelStyle}>Modalidad Salarial</label>
-                                    <select style={inputStyle} disabled={!canOperate} value={form.salary_modality || 'ordinario'} onChange={(e) => setForm({ ...form, salary_modality: e.target.value })}>
+                                    <select style={inputStyle} disabled={!canManagePayroll} value={form.salary_modality || 'ordinario'} onChange={(e) => setForm({ ...form, salary_modality: e.target.value })}>
                                         <option value="ordinario">Ordinario</option><option value="integral">Integral (Art. 132 CST)</option>
                                     </select>
                                 </div>
-                                <div><label style={labelStyle}>Bono Movilidad Mensual (COP)</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.mobility_allowance_monthly ?? ''} onChange={(e) => handleDecimalInput('mobility_allowance_monthly', e.target.value)} /></div>
+                                <div><label style={labelStyle}>Bono Movilidad Mensual (COP)</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canManagePayroll} value={canManagePayroll ? (form.mobility_allowance_monthly ?? '') : ''} placeholder={canManagePayroll ? '' : 'Reservado'} onChange={(e) => handleDecimalInput('mobility_allowance_monthly', e.target.value)} /></div>
                                 <div><label style={labelStyle}>Saldo Inicial Vacaciones (Días)</label><input type="text" inputMode="decimal" style={inputStyle} disabled={!canOperate} value={form.vacation_opening_balance_days ?? ''} onChange={(e) => handleDecimalInput('vacation_opening_balance_days', e.target.value)} /></div>
                                 <div>
                                     <label style={labelStyle}>Centro de Costos</label>
                                     <select style={inputStyle} disabled={!canOperate} value={form.cost_center || 'OPERACIONES'} onChange={(e) => setForm({ ...form, cost_center: e.target.value })}>
-                                        <option value="OPERACIONES">OPERACIONES</option><option value="ADMIN">ADMIN</option><option value="COMERCIAL">COMERCIAL</option>
+                                        <option value="OPERACIONES">OPERACIONES</option>
+                                        <option value="ADMINISTRATIVO">ADMINISTRATIVO</option>
+                                        <option value="ADMIN">ADMIN</option>
+                                        <option value="COMERCIAL">COMERCIAL</option>
                                     </select>
                                 </div>
                                 <div><label style={labelStyle}>Teléfono / WhatsApp</label><input style={inputStyle} disabled={!canOperate} value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
@@ -363,18 +401,18 @@ export default function HrCollaboratorDrawer({
                             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
                                 <div>
                                     <label style={labelStyle}>Banco (Catálogo ACH) *</label>
-                                    <select style={inputStyle} disabled={!canOperate} value={form.bank_name || ''} onChange={(e) => setForm({ ...form, bank_name: e.target.value })}>
-                                        <option value="">-- Seleccionar Banco --</option>
+                                    <select style={inputStyle} disabled={!canManagePayroll} value={form.bank_name || ''} onChange={(e) => setForm({ ...form, bank_name: e.target.value })}>
+                                        <option value="">{canManagePayroll ? '-- Seleccionar Banco --' : 'Reservado'}</option>
                                         {BANK_ACH_CATALOG.map((b) => <option key={b.code} value={b.name}>{b.name} ({b.code})</option>)}
                                     </select>
                                 </div>
                                 <div>
                                     <label style={labelStyle}>Tipo Cuenta</label>
-                                    <select style={inputStyle} disabled={!canOperate} value={form.bank_account_type || 'ahorros'} onChange={(e) => setForm({ ...form, bank_account_type: e.target.value })}>
+                                    <select style={inputStyle} disabled={!canManagePayroll} value={form.bank_account_type || 'ahorros'} onChange={(e) => setForm({ ...form, bank_account_type: e.target.value })}>
                                         <option value="ahorros">Ahorros</option><option value="corriente">Corriente</option><option value="billetera">Billetera Digital</option>
                                     </select>
                                 </div>
-                                <div><label style={labelStyle}>Número de Cuenta *</label><input style={inputStyle} disabled={!canOperate} value={form.bank_account || ''} onChange={(e) => setForm({ ...form, bank_account: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Número de Cuenta *</label><input style={inputStyle} disabled={!canManagePayroll} value={canManagePayroll ? (form.bank_account || '') : ''} placeholder={canManagePayroll ? '' : 'Reservado'} onChange={(e) => setForm({ ...form, bank_account: e.target.value })} /></div>
                                 <div>
                                     <label style={labelStyle}>EPS *</label>
                                     <select style={inputStyle} disabled={!canOperate} value={form.eps_name || ''} onChange={(e) => setForm({ ...form, eps_name: e.target.value })}>
@@ -440,6 +478,8 @@ export default function HrCollaboratorDrawer({
                             history={history}
                             opRoles={opRoles}
                             linkedProfile={linkedProfile}
+                            terminationBalances={terminationBalances}
+                            company={{ name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069', logoUrl: '/logo.png' }}
                             onReload={loadDetail}
                             onSaved={onSaved}
                             onNotify={onNotify}
@@ -447,7 +487,7 @@ export default function HrCollaboratorDrawer({
                     )}
                 </div>
             </div>
-            {collab && (
+            {collab && showCarnetModal && (
                 <HrCarnetPreviewModal
                     open={showCarnetModal}
                     onClose={() => setShowCarnetModal(false)}

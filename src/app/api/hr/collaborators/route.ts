@@ -8,6 +8,7 @@ import {
     isBirthdayWithinDays,
     isCollaboratorPayrollReady,
 } from '@/lib/hr/hrCatalogs';
+import { normalizeColombianPhone } from '@/lib/hr/hrUiLabels';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -143,9 +144,19 @@ export async function GET(req: Request) {
             }
 
             const birthdaySoon = isBirthdayWithinDays(c.birth_date, todayBogota, 7);
+            const hideSensitive = auth.hrRole === 'assistant';
 
             return {
                 ...c,
+                ...(hideSensitive
+                    ? {
+                          base_salary: null,
+                          mobility_allowance_monthly: null,
+                          bank_name: null,
+                          bank_account_type: null,
+                          bank_account: null,
+                      }
+                    : {}),
                 portrait_signed_url: c.photo_path ? (portraitMap.get(c.photo_path) || null) : null,
                 linkedProfile: linkedProfile
                     ? {
@@ -162,6 +173,7 @@ export async function GET(req: Request) {
                 },
                 activeOperationalRolesCount: activeOpRoles.length,
                 payrollReady: readyCheck.ready,
+                is_payroll_ready: readyCheck.ready,
                 payrollMissingFields: readyCheck.missingFields,
                 birthdaySoon,
             };
@@ -190,6 +202,16 @@ export async function POST(req: Request) {
         }
 
         const body = await req.json();
+        if (auth.hrRole === 'assistant' && body && typeof body === 'object') {
+            const forbiddenRawKeys = ['bank_name', 'bank_account_type', 'bank_account', 'custom_store_cap_pct'];
+            const hasForbiddenRaw = forbiddenRawKeys.some((k) => body[k] !== undefined && body[k] !== null && body[k] !== '');
+            if (hasForbiddenRaw) {
+                return NextResponse.json(
+                    { success: false, error: 'El rol Auxiliar de TH no está autorizado para fijar datos bancarios o cupo.' },
+                    { status: 403 }
+                );
+            }
+        }
         const parsed = CreateCollaboratorSchema.safeParse(body);
         if (!parsed.success) {
             return NextResponse.json(
@@ -199,6 +221,24 @@ export async function POST(req: Request) {
         }
 
         const d = parsed.data;
+
+        if (
+            auth.hrRole === 'assistant' &&
+            ((d.base_salary ?? 0) > 0 || (d.mobility_allowance_monthly ?? 0) > 0 || d.salary_modality === 'integral')
+        ) {
+            return NextResponse.json(
+                { success: false, error: 'El rol Auxiliar de TH no está autorizado para fijar salarios o auxilios.' },
+                { status: 403 }
+            );
+        }
+
+        const phoneNorm = normalizeColombianPhone(d.phone);
+        if (!phoneNorm.ok) {
+            return NextResponse.json(
+                { success: false, error: 'error' in phoneNorm ? phoneNorm.error : 'Teléfono inválido.' },
+                { status: 400 }
+            );
+        }
 
         const { data: existingDoc } = await supabaseAdmin
             .from('collaborators')
@@ -231,7 +271,7 @@ export async function POST(req: Request) {
                 salary_modality: d.salary_modality,
                 mobility_allowance_monthly: d.mobility_allowance_monthly,
                 has_transport_allowance: d.has_transport_allowance,
-                phone: d.phone || null,
+                phone: phoneNorm.value,
                 email: d.email || null,
                 cost_center: d.cost_center || null,
                 site: d.site || null,

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { isSandboxMode } from '@/lib/sandboxGuard';
@@ -9,31 +10,28 @@ import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 export const dynamic = 'force-dynamic';
 
 function isAuthorizedCron(req: NextRequest): boolean {
-    const { searchParams } = new URL(req.url);
-    const queryToken = searchParams.get('token');
     const authHeader = req.headers.get('authorization');
     const headerToken = authHeader && authHeader.startsWith('Bearer ')
         ? authHeader.substring(7).trim()
-        : null;
-    const token = queryToken || headerToken;
+        : '';
+    const cronSecret = (process.env.CRON_SECRET || '').trim();
+    if (!cronSecret || !headerToken) return false;
 
-    const cronSecret = process.env.CRON_SECRET;
-    const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim().replace(/^["']|["']$/g, '');
-
-    if (cronSecret && token === cronSecret) return true;
-    if (token && serviceKey && token === serviceKey) return true;
-    return false;
+    const a = Buffer.from(headerToken, 'utf8');
+    const b = Buffer.from(cronSecret, 'utf8');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
 }
 
 async function runMaintenance(req: NextRequest) {
+    if (!isAuthorizedCron(req)) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
     if (isSandboxMode()) {
         return NextResponse.json(
             { success: true, skipped: true, sandbox: true, reason: 'HR biometrics cron disabled in Sandbox mode' },
             { status: 200 }
         );
-    }
-    if (!isAuthorizedCron(req)) {
-        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     try {

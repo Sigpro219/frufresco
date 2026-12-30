@@ -27,6 +27,9 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
     const [onlySegundas, setOnlySegundas] = useState(false);
     const [cart, setCart] = useState<Array<{ productId: string; accountingId: string | number; name: string; unitOfMeasure: string; fixedPriceCop: number; qtyStr: string }>>([]);
     const [submitting, setSubmitting] = useState(false);
+    const [voidTarget, setVoidTarget] = useState<{ id: string; source: 'hr_segundas_sales' | 'inventory_movement' } | null>(null);
+    const [voidReason, setVoidReason] = useState('');
+    const [voiding, setVoiding] = useState(false);
 
     const getAuthHeaders = useCallback(async () => {
         const { data } = await supabase.auth.getSession();
@@ -133,23 +136,31 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
         }
     };
 
-    const handleVoidSale = async (saleId: string, source: 'hr_segundas_sales' | 'inventory_movement' = 'hr_segundas_sales') => {
-        if (!isManager) return;
-        const reason = window.prompt('Motivo de anulación (mínimo 3 caracteres):');
-        if (!reason || reason.trim().length < 3) return;
+    const handleVoidSale = async () => {
+        if (!isManager || !voidTarget || voiding) return;
+        const cleanReason = voidReason.trim();
+        if (cleanReason.length < 3) {
+            onNotify('Indica un motivo de anulación (mínimo 3 caracteres).', 'warning');
+            return;
+        }
+        setVoiding(true);
         try {
             const headers = await getAuthHeaders();
             const res = await fetch('/api/hr/employee-sales', {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json', ...headers },
-                body: JSON.stringify({ saleId, reason: reason.trim(), source }),
+                body: JSON.stringify({ saleId: voidTarget.id, reason: cleanReason, source: voidTarget.source }),
             });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error anulando');
             onNotify('Venta anulada correctamente.', 'success');
+            setVoidTarget(null);
+            setVoidReason('');
             await loadAll();
         } catch (err: any) {
             onNotify(err?.message || 'Error anulando', 'error');
+        } finally {
+            setVoiding(false);
         }
     };
 
@@ -261,6 +272,23 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
                     <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A', marginBottom: '0.5rem' }}>
                         Últimas Ventas Tienda Interna
                     </div>
+                    {voidTarget && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', backgroundColor: '#FEF2F2', border: '1px solid #FECACA', borderRadius: '8px', padding: '8px 10px', marginBottom: '0.6rem' }}>
+                            <input
+                                type="text"
+                                value={voidReason}
+                                onChange={(e) => setVoidReason(e.target.value)}
+                                placeholder="Motivo de anulación (mín. 3 caracteres)..."
+                                style={{ flex: '1 1 180px', padding: '6px 8px', borderRadius: '6px', border: '1px solid #FCA5A5', fontSize: '0.76rem' }}
+                            />
+                            <button type="button" disabled={voiding || voidReason.trim().length < 3} onClick={() => void handleVoidSale()} style={{ padding: '6px 10px', borderRadius: '6px', border: 'none', backgroundColor: '#DC2626', color: '#FFFFFF', fontSize: '0.74rem', fontWeight: 800, cursor: voiding || voidReason.trim().length < 3 ? 'not-allowed' : 'pointer', opacity: voiding || voidReason.trim().length < 3 ? 0.5 : 1 }}>
+                                {voiding ? 'Anulando...' : 'Confirmar Anulación'}
+                            </button>
+                            <button type="button" onClick={() => { setVoidTarget(null); setVoidReason(''); }} style={{ padding: '6px 8px', borderRadius: '6px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', color: '#334155', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer' }}>
+                                Cancelar
+                            </button>
+                        </div>
+                    )}
                     {salesHistory.length === 0 ? (
                         <div style={{ padding: '1.25rem 0.75rem', textAlign: 'center', color: '#475569', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px dashed #CBD5E1', fontSize: '0.78rem' }}>
                             Aún no hay ventas registradas. Selecciona productos y un colaborador para iniciar.
@@ -286,7 +314,7 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
                                     <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#059669' }}>Liquidado</span>
                                 ) : (
                                     isManager && !s.voided_at && (
-                                        <button type="button" onClick={() => handleVoidSale(s.id, s.source || 'hr_segundas_sales')} style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>Anular</button>
+                                        <button type="button" onClick={() => { setVoidTarget({ id: s.id, source: s.source || 'hr_segundas_sales' }); setVoidReason(''); }} style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>Anular</button>
                                     )
                                 )}
                             </div>

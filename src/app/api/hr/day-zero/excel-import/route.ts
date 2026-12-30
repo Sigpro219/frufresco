@@ -4,6 +4,7 @@ import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBe
 import { createAdminClient } from '@/lib/supabase';
 import { parseExcelDateToBogotaIso, resolveBankAchCode } from '@/lib/hr/hrCatalogs';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { normalizeColombianPhone } from '@/lib/hr/hrUiLabels';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -221,6 +222,15 @@ export async function POST(req: Request) {
                 }
 
                 const cleanStr = String(rawVal).trim();
+                if (col === 'phone' || col === 'emergency_contact_phone') {
+                    const pn = normalizeColombianPhone(cleanStr);
+                    if (!pn.ok) {
+                        errors.push({ row: rowNum, field: col, message: 'error' in pn ? pn.error : `Teléfono inválido: '${cleanStr}'` });
+                    } else {
+                        payload[col] = pn.value;
+                    }
+                    continue;
+                }
                 if (col === 'bank_name') {
                     const resolved = resolveBankAchCode(cleanStr);
                     if (!resolved) {

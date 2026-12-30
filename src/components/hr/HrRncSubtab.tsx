@@ -19,6 +19,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
     const [collabs, setCollabs] = useState<Array<{ id: string; contact_name: string }>>([]);
     const [loading, setLoading] = useState(true);
     const [syncing, setSyncing] = useState(false);
+    const [patchingId, setPatchingId] = useState<string | null>(null);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -71,19 +72,25 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
     };
 
     const handlePatch = async (payload: Record<string, any>, okMsg: string) => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/rnc-deductions', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify(data.error || 'Error actualizando RNC.', 'error');
-            return;
+        if (patchingId) return;
+        setPatchingId(String(payload.rnc_id || payload.id || 'patch'));
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/rnc-deductions', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify(data.error || 'Error actualizando RNC.', 'error');
+                return;
+            }
+            onNotify(okMsg, 'success');
+            void loadAll();
+        } finally {
+            setPatchingId(null);
         }
-        onNotify(okMsg, 'success');
-        void loadAll();
     };
 
     return (
@@ -97,7 +104,7 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                 )}
             </div>
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
@@ -144,16 +151,16 @@ export default function HrRncSubtab({ hrRole, onNotify }: Props) {
                                     )}
                                     {canManage && (it.status === 'pending_hr_review' || it.status === 'postponed') && (
                                         <>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'approve_for_payroll', rnc_id: it.id, approved_amount_cop: Number(it.original_amount_cop) }, 'Aprobado para nómina.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'approve_for_payroll', rnc_id: it.id, approved_amount_cop: Number(it.original_amount_cop) }, 'Aprobado para nómina.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 <CheckCircle2 size={12} /> Aprobar
                                             </button>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'postpone', rnc_id: it.id, review_notes: 'Pospuesto a siguiente quincena' }, 'Pospuesto a siguiente quincena.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#D97706', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'postpone', rnc_id: it.id, review_notes: 'Pospuesto a siguiente quincena' }, 'Pospuesto a siguiente quincena.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#D97706', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 <Clock size={12} /> Posponer
                                             </button>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'defer_to_loan', rnc_id: it.id, installments_count: 4, first_period_start: `${getBogotaDateString().slice(0, 7)}-01` }, 'Diferido a 4 cuotas.')} style={{ backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'defer_to_loan', rnc_id: it.id, installments_count: 4, first_period_start: `${getBogotaDateString().slice(0, 7)}-01` }, 'Diferido a 4 cuotas.')} style={{ backgroundColor: '#1D4ED8', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 Diferir 4 cuotas
                                             </button>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'waive', rnc_id: it.id, review_notes: 'Condonado por Jefe TH' }, 'Cobro condonado.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#64748B', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'waive', rnc_id: it.id, review_notes: 'Condonado por Jefe TH' }, 'Cobro condonado.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#64748B', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 <XCircle size={12} /> Condonar
                                             </button>
                                         </>

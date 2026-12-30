@@ -51,7 +51,14 @@ export async function GET(req: Request) {
             .limit(300);
 
         if (error) return NextResponse.json({ success: false, error: error.message }, { status: 500 });
-        return NextResponse.json({ success: true, novelties: data || [] });
+        const rows =
+            auth.hrRole === 'assistant'
+                ? (data || []).map((n: any) => ({
+                      ...n,
+                      collaborators: n.collaborators ? { ...n.collaborators, base_salary: null } : n.collaborators,
+                  }))
+                : data || [];
+        return NextResponse.json({ success: true, novelties: rows });
     } catch (err) {
         return captureApiFailure(err, '/api/hr/novelties', { module: 'hr/novelties' });
     }

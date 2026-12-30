@@ -30,7 +30,7 @@ function createEphemeralSupabaseClient(): SupabaseClient {
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || '';
     if (!url || !anonKey) {
-        throw new Error('Configuración Supabase pública no disponible.');
+        throw new Error('Servicio de autenticación no disponible en esta estación.');
     }
     return createClient(url, anonKey, {
         auth: {

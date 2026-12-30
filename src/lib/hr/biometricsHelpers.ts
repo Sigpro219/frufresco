@@ -352,7 +352,7 @@ export function evaluatePunchSequenceTransition(
             ok: false,
             code: 'INVALID_PUNCH_SEQUENCE',
             allowedNext: [],
-            error: `Este turno ya se cerró con Salida a las ${lastTime}. Si requieres un reingreso excepcional, solicítalo a Talento Humano.`,
+            error: `Este turno ya se cerró con Salida a las ${lastTime}. Si requiere un reingreso excepcional, solicítelo a Talento Humano.`,
         };
     }
 
@@ -362,7 +362,7 @@ export function evaluatePunchSequenceTransition(
             ok: false,
             code: 'INVALID_PUNCH_SEQUENCE',
             allowedNext: ['lunch_in'],
-            error: `Tienes una Salida a Almuerzo abierta desde las ${lastTime}. Marca Ent. Almuerzo.`,
+            error: `Tiene una Salida a Almuerzo abierta desde las ${lastTime}. Marque Ent. Almuerzo.`,
         };
     }
 
@@ -372,7 +372,7 @@ export function evaluatePunchSequenceTransition(
             ok: false,
             code: 'INVALID_PUNCH_SEQUENCE',
             allowedNext: ['break_in'],
-            error: `Tienes una Salida a Break abierta desde las ${lastTime}. Marca Ent. Break.`,
+            error: `Tiene una Salida a Descanso abierta desde las ${lastTime}. Marque Ent. Descanso.`,
         };
     }
 
@@ -385,12 +385,12 @@ export function evaluatePunchSequenceTransition(
     }
 
     if (nextPunchType === 'clock_in') {
-        const optionsLabel = hasCompletedLunch ? 'Sal. Break o Salida' : 'Sal. Almuerzo, Sal. Break o Salida';
+        const optionsLabel = hasCompletedLunch ? 'Sal. Descanso o Salida' : 'Sal. Almuerzo, Sal. Descanso o Salida';
         return {
             ok: false,
             code: 'INVALID_PUNCH_SEQUENCE',
             allowedNext,
-            error: `Ya registraste Entrada en este turno (${lastTime}). Selecciona ${optionsLabel}.`,
+            error: `Ya registró Entrada en este turno (${lastTime}). Seleccione ${optionsLabel}.`,
         };
     }
 
@@ -399,7 +399,7 @@ export function evaluatePunchSequenceTransition(
             ok: false,
             code: 'INVALID_PUNCH_SEQUENCE',
             allowedNext,
-            error: 'Ya registraste tu almuerzo en este turno. Selecciona Sal. Break o Salida.',
+            error: 'Ya registró su almuerzo en este turno. Seleccione Sal. Descanso o Salida.',
         };
     }
 
@@ -407,6 +407,6 @@ export function evaluatePunchSequenceTransition(
         ok: false,
         code: 'INVALID_PUNCH_SEQUENCE',
         allowedNext,
-        error: `No tienes una salida a ${nextPunchType === 'lunch_in' ? 'almuerzo' : 'break'} abierta.`,
+        error: `No tiene una salida a ${nextPunchType === 'lunch_in' ? 'almuerzo' : 'descanso'} abierta.`,
     };
 }

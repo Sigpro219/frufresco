@@ -35,6 +35,8 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
     const [countStr, setCountStr] = useState('12');
     const [firstPeriod, setFirstPeriod] = useState(() => `${getBogotaDateString().slice(0, 7)}-01`);
     const [method, setMethod] = useState<'cash_box' | 'bank_transfer' | 'digital_wallet'>('bank_transfer');
+    const [submitting, setSubmitting] = useState(false);
+    const [approvingId, setApprovingId] = useState<string | null>(null);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -89,44 +91,59 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
 
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         if (!selCollab || preview.principalCop <= 0) {
             onNotify('Selecciona colaborador y monto válido.', 'warning');
             return;
         }
-        const token = await getToken();
-        const res = await fetch('/api/hr/loans', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                collaborator_id: selCollab,
-                principal_cop: preview.principalCop,
-                interest_rate_pct: parseFloat(rateStr.replace(',', '.')) || 0,
-                interest_basis: basis,
-                installments_count: preview.installments.length,
-                disbursement_date: getBogotaDateString(),
-                disbursement_method: method,
-                first_period_start: firstPeriod,
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify(data.error || 'Error creando préstamo.', 'error');
-            return;
+        setSubmitting(true);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/loans', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    collaborator_id: selCollab,
+                    principal_cop: preview.principalCop,
+                    interest_rate_pct: parseFloat(rateStr.replace(',', '.')) || 0,
+                    interest_basis: basis,
+                    installments_count: preview.installments.length,
+                    disbursement_date: getBogotaDateString(),
+                    disbursement_method: method,
+                    first_period_start: firstPeriod,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify(data.error || 'Error creando préstamo.', 'error');
+                return;
+            }
+            onNotify('Préstamo radicado (pendiente aprobación Jefe TH).', 'success');
+            void loadAll();
+        } finally {
+            setSubmitting(false);
         }
-        onNotify('Préstamo radicado (pendiente aprobación Jefe TH).', 'success');
-        void loadAll();
     };
 
     const handleApprove = async (loanId: string) => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/loans', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ action: 'approve_disburse', loan_id: loanId }),
-        });
-        if (res.ok) {
+        if (approvingId) return;
+        setApprovingId(loanId);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/loans', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ action: 'approve_disburse', loan_id: loanId }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                onNotify(data.error || 'Error aprobando préstamo.', 'error');
+                return;
+            }
             onNotify('Préstamo aprobado y activado para descuento en nómina.', 'success');
             void loadAll();
+        } finally {
+            setApprovingId(null);
         }
     };
 
@@ -183,14 +200,14 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                         <span>
                             Total a pagar: <strong>${preview.totalPayableCop.toLocaleString('es-CO')}</strong> • Interés: <strong>${preview.totalInterestCop.toLocaleString('es-CO')}</strong> • Cuota aprox: <strong>${(preview.installments[0]?.totalInstallmentCop || 0).toLocaleString('es-CO')}</strong>
                         </span>
-                        <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                            <Plus size={14} /> Radicar Préstamo
+                        <button type="submit" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', backgroundColor: submitting ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '7px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: submitting ? 'not-allowed' : 'pointer' }}>
+                            <Plus size={14} /> {submitting ? 'Radicando...' : 'Radicar Préstamo'}
                         </button>
                     </div>
                 </form>
             )}
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
@@ -222,8 +239,8 @@ export default function HrLoansSubtab({ hrRole, onNotify }: Props) {
                                 </td>
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
                                     {canManage && l.status === 'pending_approval' && (
-                                        <button type="button" onClick={() => void handleApprove(l.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
-                                            <CheckCircle2 size={12} /> Aprobar
+                                        <button type="button" disabled={approvingId === l.id} onClick={() => void handleApprove(l.id)} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: approvingId === l.id ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 700, cursor: approvingId === l.id ? 'not-allowed' : 'pointer' }}>
+                                            <CheckCircle2 size={12} /> {approvingId === l.id ? 'Aprobando...' : 'Aprobar'}
                                         </button>
                                     )}
                                     <button

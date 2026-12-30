@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { ArrowUpDown, ArrowUp, ArrowDown } from 'lucide-react';
 
 export type SortDirection = 'asc' | 'desc' | null;
@@ -15,6 +15,8 @@ export function useTriStateSort<T>(
     getters: Record<string, (row: T) => string | number | boolean | null | undefined>
 ) {
     const [sort, setSort] = useState<SortState>({ key: null, dir: null });
+    const gettersRef = useRef(getters);
+    gettersRef.current = getters;
 
     const toggleSort = (key: string) => {
         setSort((prev) => {
@@ -26,7 +28,7 @@ export function useTriStateSort<T>(
 
     const sortedRows = useMemo(() => {
         if (!sort.key || !sort.dir) return rows;
-        const getter = getters[sort.key];
+        const getter = gettersRef.current[sort.key];
         if (!getter) return rows;
         const mult = sort.dir === 'asc' ? 1 : -1;
         return [...rows].sort((a, b) => {
@@ -43,7 +45,7 @@ export function useTriStateSort<T>(
             }
             return String(va).localeCompare(String(vb), 'es-CO', { numeric: true, sensitivity: 'base' }) * mult;
         });
-    }, [rows, sort, getters]);
+    }, [rows, sort]);
 
     return { sort, toggleSort, sortedRows };
 }

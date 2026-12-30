@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import dynamic from 'next/dynamic';
 import {
     Search, Plus, Users, AlertTriangle, Cake, CheckCircle2, Clock,
     ArrowUpDown, ArrowUp, ArrowDown, Eye, X, UserCheck, CreditCard
@@ -11,7 +12,8 @@ import { getBogotaDateString } from '@/lib/dateUtils';
 import { formatContractTypeLabel, formatEmploymentStatusLabel } from '@/lib/hr/hrUiLabels';
 import type { CollaboratorBadgePrintData } from '@/lib/hr/hrGoldenPrint';
 import HrCollaboratorDrawer, { type HrEffectiveRole } from './HrCollaboratorDrawer';
-import HrCarnetPreviewModal from './HrCarnetPreviewModal';
+
+const HrCarnetPreviewModal = dynamic(() => import('./HrCarnetPreviewModal'), { ssr: false });
 
 interface Props {
     hrRole: HrEffectiveRole;
@@ -96,16 +98,25 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
         loadData();
     }, [loadData]);
 
-    const counts = useMemo(() => ({
-        all: collaborators.length,
-        activeCount: collaborators.filter((c) => c.employment_status !== 'retirado').length,
-        ready: collaborators.filter((c) => c.payrollReady).length,
-        incomplete: collaborators.filter((c) => !c.payrollReady).length,
-        expiring: collaborators.filter((c) => (c.docsSummary?.expiredCount || 0) + (c.docsSummary?.expiringSoonCount || 0) > 0).length,
-        birthdays: collaborators.filter((c) => c.birthdaySoon).length,
-        no_access: collaborators.filter((c) => !c.linkedProfile).length,
-        retiring: collaborators.filter((c) => c.employment_status === 'retiro_en_proceso').length,
-    }), [collaborators]);
+    const counts = useMemo(() => {
+        let activeCount = 0;
+        let ready = 0;
+        let incomplete = 0;
+        let expiring = 0;
+        let birthdays = 0;
+        let no_access = 0;
+        let retiring = 0;
+        for (const c of collaborators) {
+            if (c.employment_status !== 'retirado') activeCount++;
+            if (c.payrollReady) ready++;
+            else incomplete++;
+            if ((c.docsSummary?.expiredCount || 0) + (c.docsSummary?.expiringSoonCount || 0) > 0) expiring++;
+            if (c.birthdaySoon) birthdays++;
+            if (!c.linkedProfile) no_access++;
+            if (c.employment_status === 'retiro_en_proceso') retiring++;
+        }
+        return { all: collaborators.length, activeCount, ready, incomplete, expiring, birthdays, no_access, retiring };
+    }, [collaborators]);
 
     const filteredRows = useMemo(() => {
         const q = searchQuery.trim().toLowerCase();
@@ -407,7 +418,9 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                                     {formatContractTypeLabel(c.contract_type, c.apprenticeship_stage)}
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', textAlign: 'right', fontWeight: 700, fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', color: '#0F172A' }}>
-                                    ${Math.round(Number(c.base_salary) || 0).toLocaleString('es-CO')}
+                                    {c.base_salary === null || c.base_salary === undefined || hrRole === 'assistant'
+                                        ? 'Reservado'
+                                        : `$${Math.round(Number(c.base_salary) || 0).toLocaleString('es-CO')}`}
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9' }}>
                                     <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
@@ -479,11 +492,13 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     </form>
                 </div>
             )}
-            <HrCarnetPreviewModal
-                open={Boolean(batchCarnets && batchCarnets.length > 0)}
-                onClose={() => setBatchCarnets(null)}
-                items={batchCarnets || []}
-            />
+            {batchCarnets && batchCarnets.length > 0 && (
+                <HrCarnetPreviewModal
+                    open={true}
+                    onClose={() => setBatchCarnets(null)}
+                    items={batchCarnets}
+                />
+            )}
         </div>
     );
 }

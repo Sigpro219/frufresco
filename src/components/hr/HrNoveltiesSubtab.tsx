@@ -42,6 +42,8 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
     const [daysStr, setDaysStr] = useState('1');
     const [amountStr, setAmountStr] = useState('0');
     const [notes, setNotes] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const [decidingId, setDecidingId] = useState<string | null>(null);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -77,48 +79,60 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
 
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         if (!selCollab) {
             onNotify?.('Selecciona un colaborador.', 'warning');
             return;
         }
-        const token = await getToken();
-        const res = await fetch('/api/hr/novelties', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                collaborator_id: selCollab,
-                novelty_type: noveltyType,
-                start_date: startDate,
-                end_date: endDate,
-                days: parseFloat(daysStr.replace(',', '.')) || 0,
-                amount_cop: parseFloat(amountStr.replace(',', '.')) || 0,
-                notes: notes.trim() || undefined,
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error registrando novedad.', 'error');
-            return;
+        setSubmitting(true);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/novelties', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    collaborator_id: selCollab,
+                    novelty_type: noveltyType,
+                    start_date: startDate,
+                    end_date: endDate,
+                    days: parseFloat(daysStr.replace(',', '.')) || 0,
+                    amount_cop: parseFloat(amountStr.replace(',', '.')) || 0,
+                    notes: notes.trim() || undefined,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error registrando novedad.', 'error');
+                return;
+            }
+            onNotify?.('Novedad radicada.', 'success');
+            setNotes('');
+            void loadAll();
+        } finally {
+            setSubmitting(false);
         }
-        onNotify?.('Novedad radicada.', 'success');
-        setNotes('');
-        void loadAll();
     };
 
     const handleDecision = async (id: string, status: 'approved' | 'rejected') => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/novelties', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ id, status }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-            onNotify?.(data.error || 'No autorizado o error actualizando novedad.', 'error');
-            return;
+        if (decidingId) return;
+        setDecidingId(id);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/novelties', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ id, status }),
+            });
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) {
+                onNotify?.(data.error || 'No autorizado o error actualizando novedad.', 'error');
+                return;
+            }
+            onNotify?.(`Novedad ${status === 'approved' ? 'aprobada' : 'rechazada'}.`, 'success');
+            void loadAll();
+        } finally {
+            setDecidingId(null);
         }
-        onNotify?.(`Novedad ${status === 'approved' ? 'aprobada' : 'rechazada'}.`, 'success');
-        void loadAll();
     };
 
     return (
@@ -156,13 +170,13 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                         <label style={{ display: 'block', fontSize: '0.7rem', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Nota</label>
                         <input type="text" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Soporte / detalle..." style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }} />
                     </div>
-                    <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                        <Plus size={14} /> Radicar Novedad
+                    <button type="submit" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', backgroundColor: submitting ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: submitting ? 'not-allowed' : 'pointer' }}>
+                        <Plus size={14} /> {submitting ? 'Radicando...' : 'Radicar Novedad'}
                     </button>
                 </form>
             )}
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
@@ -195,10 +209,10 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                                 <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
                                     {canApprove && n.status === 'pending' && (
                                         <>
-                                            <button type="button" onClick={() => void handleDecision(n.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(decidingId)} onClick={() => void handleDecision(n.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: decidingId ? 'not-allowed' : 'pointer', opacity: decidingId ? 0.6 : 1 }}>
                                                 <CheckCircle2 size={12} /> Aprobar
                                             </button>
-                                            <button type="button" onClick={() => void handleDecision(n.id, 'rejected')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(decidingId)} onClick={() => void handleDecision(n.id, 'rejected')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: decidingId ? 'not-allowed' : 'pointer', opacity: decidingId ? 0.6 : 1 }}>
                                                 <XCircle size={12} /> Rechazar
                                             </button>
                                         </>

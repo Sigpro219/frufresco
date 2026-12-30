@@ -16,15 +16,16 @@ export default function BiometriaKioskViewport({
 }: BiometriaKioskViewportProps) {
     return (
         <div
+            className="bio-kiosk-viewport"
             style={{
                 position: 'relative',
-                flex: '0 0 auto',
-                height: 'clamp(250px, 36dvh, 320px)',
-                margin: '0.25rem 0',
-                borderRadius: '16px',
+                flex: '1 1 auto',
+                width: '100%',
+                borderRadius: '18px',
                 overflow: 'hidden',
                 backgroundColor: '#022C22',
                 border: '2px solid #10B981',
+                boxShadow: '0 16px 36px rgba(0, 0, 0, 0.28)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -67,14 +68,27 @@ export default function BiometriaKioskViewport({
                 <div
                     style={{
                         position: 'absolute',
-                        height: '62%',
-                        width: 'auto',
-                        aspectRatio: '3 / 4',
-                        borderRadius: '50%',
-                        border: '3px dashed rgba(167, 243, 208, 0.92)',
+                        top: '56px',
+                        bottom: '48px',
+                        left: '16px',
+                        right: '16px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
                         pointerEvents: 'none',
                     }}
-                />
+                >
+                    <div
+                        style={{
+                            height: '92%',
+                            maxHeight: '340px',
+                            width: 'auto',
+                            aspectRatio: '3 / 4',
+                            borderRadius: '50%',
+                            border: '3px dashed rgba(167, 243, 208, 0.92)',
+                        }}
+                    />
+                </div>
             )}
 
             <div
@@ -99,7 +113,7 @@ export default function BiometriaKioskViewport({
                 }}
             >
                 <Eye size={13} color="#6EE7B7" />
-                <span>Centra tu rostro en el óvalo</span>
+                <span>Centre su rostro en el óvalo</span>
             </div>
 
             {!cameraReady && (
@@ -107,7 +121,7 @@ export default function BiometriaKioskViewport({
                     style={{
                         position: 'absolute',
                         zIndex: 8,
-                        inset: '46px 16px 46px 16px',
+                        inset: '56px 16px 48px 16px',
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
@@ -120,12 +134,12 @@ export default function BiometriaKioskViewport({
                         color: '#FFFFFF',
                     }}
                 >
-                    <CameraOff size={32} color="#FDE68A" />
-                    <div style={{ fontSize: '0.88rem', fontWeight: 800, maxWidth: '280px', lineHeight: 1.4 }}>
-                        Cámara frontal no detectada o sin permiso.
+                    <CameraOff size={34} color="#FDE68A" />
+                    <div style={{ fontSize: '0.92rem', fontWeight: 800, maxWidth: '300px', lineHeight: 1.4 }}>
+                        Cámara no disponible
                     </div>
-                    <div style={{ fontSize: '0.78rem', color: '#E2E8F0', maxWidth: '280px', lineHeight: 1.4 }}>
-                        Habilita la cámara o usa el botón QR / Cédula abajo.
+                    <div style={{ fontSize: '0.78rem', color: '#E2E8F0', maxWidth: '300px', lineHeight: 1.4 }}>
+                        Verifique el permiso de cámara frontal o use el botón QR / CC para registrar su marca.
                     </div>
                 </div>
             )}

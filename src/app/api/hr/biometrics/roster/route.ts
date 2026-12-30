@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
 import { verifyBiometricsKioskOrHr } from '@/lib/hr/biometricsAuth';
+import { checkHrRateLimit, getClientIp } from '@/lib/hr/hrRateLimit';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -12,6 +13,13 @@ export const dynamic = 'force-dynamic';
  */
 export async function GET(req: Request) {
     try {
+        const rl = checkHrRateLimit(`bio_roster:${getClientIp(req)}`, 30, 60_000);
+        if (!rl.allowed) {
+            return NextResponse.json(
+                { success: false, error: 'Demasiadas solicitudes al padrón biométrico. Intente en unos segundos.' },
+                { status: 429, headers: { 'Retry-After': String(rl.retryAfterSeconds) } }
+            );
+        }
         const supabaseAdmin = createAdminClient();
         const auth = await verifyBiometricsKioskOrHr(req, supabaseAdmin, 'kiosk_or_operate');
         if (!auth.ok) {

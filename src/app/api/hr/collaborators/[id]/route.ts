@@ -3,6 +3,8 @@ import { z } from 'zod';
 import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { createAdminClient } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
+import { normalizeColombianPhone } from '@/lib/hr/hrUiLabels';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -88,13 +90,8 @@ export async function GET(
             return NextResponse.json({ success: false, error: 'ID inválido' }, { status: 400 });
         }
 
-        const [collabRes, docsRes, historyRes, opRolesRes, profileRes] = await Promise.all([
+        const [collabRes, historyRes, opRolesRes, profileRes, loansRes, segundasRes, rncRes] = await Promise.all([
             supabaseAdmin.from('collaborators').select('*').eq('id', id).maybeSingle(),
-            supabaseAdmin
-                .from('hr_documents')
-                .select('*')
-                .eq('collaborator_id', id)
-                .order('uploaded_at', { ascending: false }),
             supabaseAdmin
                 .from('hr_employment_history')
                 .select('*')
@@ -111,6 +108,23 @@ export async function GET(
                 .select('id, email, role, is_active, custom_permissions')
                 .eq('collaborator_id', id)
                 .maybeSingle(),
+            supabaseAdmin
+                .from('hr_loans')
+                .select('id, remaining_balance_cop, status, hr_loan_installments(total_installment_cop, status)')
+                .eq('collaborator_id', id)
+                .eq('status', 'active'),
+            supabaseAdmin
+                .from('hr_segundas_sales')
+                .select('id, total_cop')
+                .eq('collaborator_id', id)
+                .is('voided_at', null)
+                .is('applied_period_id', null)
+                .is('applied_settlement_id', null),
+            supabaseAdmin
+                .from('hr_rnc_deductions')
+                .select('id, approved_amount_cop, original_amount_cop, status')
+                .eq('collaborator_id', id)
+                .in('status', ['pending_collaborator_map', 'pending_hr_review', 'approved_for_payroll', 'postponed']),
         ]);
 
         if (collabRes.error) {
@@ -119,6 +133,25 @@ export async function GET(
         if (!collabRes.data) {
             return NextResponse.json({ success: false, error: 'Colaborador no encontrado' }, { status: 404 });
         }
+        if (loansRes.error || segundasRes.error || rncRes.error) {
+            const msg = loansRes.error?.message || segundasRes.error?.message || rncRes.error?.message || 'Error consultando saldos de retiro';
+            return NextResponse.json({ success: false, error: msg }, { status: 500 });
+        }
+
+        const loansBalance = (loansRes.data || []).reduce((acc: number, loan: any) => {
+            const insts = Array.isArray(loan.hr_loan_installments) ? loan.hr_loan_installments : [];
+            const pendingSum = insts.length > 0
+                ? insts
+                      .filter((i: any) => i.status === 'pending' || i.status === 'deferred')
+                      .reduce((s: number, i: any) => s + (Number(i.total_installment_cop) || 0), 0)
+                : Number(loan.remaining_balance_cop) || 0;
+            return acc + pendingSum;
+        }, 0);
+        const storeBalance = (segundasRes.data || []).reduce((acc: number, s: any) => acc + (Number(s.total_cop) || 0), 0);
+        const rncBalance = (rncRes.data || []).reduce(
+            (acc: number, r: any) => acc + (Number(r.approved_amount_cop ?? r.original_amount_cop) || 0),
+            0
+        );
 
         let portraitSignedUrl: string | null = null;
         if (collabRes.data.photo_path) {
@@ -132,14 +165,35 @@ export async function GET(
             }
         }
 
+        const readyCheck = isCollaboratorPayrollReady(collabRes.data);
+        const collaboratorPayload =
+            auth.hrRole === 'assistant'
+                ? {
+                      ...collabRes.data,
+                      base_salary: null,
+                      mobility_allowance_monthly: null,
+                      bank_name: null,
+                      bank_account_type: null,
+                      bank_account: null,
+                  }
+                : collabRes.data;
+
         return NextResponse.json({
             success: true,
-            collaborator: collabRes.data,
+            collaborator: collaboratorPayload,
             portrait_signed_url: portraitSignedUrl,
-            documents: docsRes.data || [],
+            documents: [],
             history: historyRes.data || [],
             operationalRoles: opRolesRes.data || [],
             linkedProfile: profileRes.data || null,
+            payrollReady: readyCheck.ready,
+            is_payroll_ready: readyCheck.ready,
+            payrollMissingFields: readyCheck.missingFields,
+            termination_balances: {
+                loans: Math.round(loansBalance),
+                store: Math.round(storeBalance),
+                rnc: Math.round(rncBalance),
+            },
         });
     } catch (err) {
         return captureApiFailure(err, '/api/hr/collaborators/[id]', { module: 'hr/collaborators/[id]' });
@@ -192,6 +246,43 @@ export async function PATCH(
         }
 
         const updates: Record<string, unknown> = { ...parsed.data };
+        if (auth.hrRole === 'assistant') {
+            const sensitiveKeys = [
+                'base_salary',
+                'salary_modality',
+                'mobility_allowance_monthly',
+                'bank_name',
+                'bank_account_type',
+                'bank_account',
+                'custom_store_cap_pct',
+            ];
+            if (sensitiveKeys.some((k) => k in updates)) {
+                return NextResponse.json(
+                    { success: false, error: 'El rol Auxiliar de TH no está autorizado para modificar salario, banco o cupo.' },
+                    { status: 403 }
+                );
+            }
+        }
+        if ('phone' in updates) {
+            const pn = normalizeColombianPhone(updates.phone as string | null | undefined);
+            if (!pn.ok) {
+                return NextResponse.json(
+                    { success: false, error: 'error' in pn ? pn.error : 'Teléfono inválido.' },
+                    { status: 400 }
+                );
+            }
+            updates.phone = pn.value;
+        }
+        if ('emergency_contact_phone' in updates) {
+            const epn = normalizeColombianPhone(updates.emergency_contact_phone as string | null | undefined);
+            if (!epn.ok) {
+                return NextResponse.json(
+                    { success: false, error: 'error' in epn ? epn.error : 'Teléfono de emergencia inválido.' },
+                    { status: 400 }
+                );
+            }
+            updates.emergency_contact_phone = epn.value;
+        }
         if (updates.email === '') updates.email = null;
         if (updates.personal_email === '') updates.personal_email = null;
 
@@ -264,7 +355,19 @@ export async function PATCH(
             },
         });
 
-        return NextResponse.json({ success: true, collaborator: updated });
+        const safeUpdated =
+            auth.hrRole === 'assistant'
+                ? {
+                      ...updated,
+                      base_salary: null,
+                      mobility_allowance_monthly: null,
+                      bank_name: null,
+                      bank_account_type: null,
+                      bank_account: null,
+                  }
+                : updated;
+
+        return NextResponse.json({ success: true, collaborator: safeUpdated });
     } catch (err) {
         return captureApiFailure(err, '/api/hr/collaborators/[id]', { module: 'hr/collaborators/[id]' });
     }

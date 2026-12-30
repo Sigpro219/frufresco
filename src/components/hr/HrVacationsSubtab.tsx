@@ -43,6 +43,8 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
     const [notes, setNotes] = useState('');
     const [voidTargetId, setVoidTargetId] = useState<string | null>(null);
     const [voidReason, setVoidReason] = useState('');
+    const [submitting, setSubmitting] = useState(false);
+    const [patchingId, setPatchingId] = useState<string | null>(null);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -109,67 +111,80 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         if (!selCollab) {
             onNotify?.('Selecciona un colaborador.', 'warning');
             return;
         }
-        const token = await getToken();
-        const daysNum = parseFloat(daysStr.replace(',', '.')) || 0;
-        const payload: Record<string, any> =
-            actionType === 'request_taken'
-                ? {
-                    action: 'request_taken',
-                    collaborator_id: selCollab,
-                    start_date: startDate,
-                    end_date: endDate,
-                    notes: notes.trim() || undefined,
-                }
-                : actionType === 'request_compensated'
+        setSubmitting(true);
+        try {
+            const token = await getToken();
+            const daysNum = parseFloat(daysStr.replace(',', '.')) || 0;
+            const payload: Record<string, any> =
+                actionType === 'request_taken'
                     ? {
-                        action: 'request_compensated',
+                        action: 'request_taken',
                         collaborator_id: selCollab,
-                        business_days: daysNum,
+                        start_date: startDate,
+                        end_date: endDate,
                         notes: notes.trim() || undefined,
                     }
-                    : {
-                        action: 'adjust',
-                        collaborator_id: selCollab,
-                        direction: adjDir,
-                        business_days: daysNum,
-                        notes: notes.trim(),
-                    };
+                    : actionType === 'request_compensated'
+                        ? {
+                            action: 'request_compensated',
+                            collaborator_id: selCollab,
+                            business_days: daysNum,
+                            notes: notes.trim() || undefined,
+                        }
+                        : {
+                            action: 'adjust',
+                            collaborator_id: selCollab,
+                            direction: adjDir,
+                            business_days: daysNum,
+                            notes: notes.trim(),
+                        };
 
-        const res = await fetch('/api/hr/vacations', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error radicando movimiento de vacaciones.', 'error');
-            return;
+            const res = await fetch('/api/hr/vacations', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error radicando movimiento de vacaciones.', 'error');
+                return;
+            }
+            onNotify?.('Movimiento de vacaciones registrado correctamente.', 'success');
+            setNotes('');
+            void loadAll();
+        } finally {
+            setSubmitting(false);
         }
-        onNotify?.('Movimiento de vacaciones registrado correctamente.', 'success');
-        setNotes('');
-        void loadAll();
     };
 
     const handlePatch = async (payload: Record<string, any>, okMsg: string) => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/vacations', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify(payload),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error actualizando registro.', 'error');
-            return;
+        if (patchingId) return;
+        const targetId = String(payload.ledger_id || 'patch');
+        setPatchingId(targetId);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/vacations', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify(payload),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error actualizando registro.', 'error');
+                return;
+            }
+            onNotify?.(okMsg, 'success');
+            setVoidTargetId(null);
+            setVoidReason('');
+            void loadAll();
+        } finally {
+            setPatchingId(null);
         }
-        onNotify?.(okMsg, 'success');
-        setVoidTargetId(null);
-        setVoidReason('');
-        void loadAll();
     };
 
     const selectedBalance = selCollab ? balanceMap.get(selCollab) : null;
@@ -259,8 +274,8 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                             <label style={{ display: 'block', fontSize: '0.68rem', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Nota / Soporte</label>
                             <input type="text" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Observación..." style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', boxSizing: 'border-box' }} />
                         </div>
-                        <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                            <Plus size={14} /> Registrar
+                        <button type="submit" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', backgroundColor: submitting ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: submitting ? 'not-allowed' : 'pointer' }}>
+                            <Plus size={14} /> {submitting ? 'Registrando...' : 'Registrar'}
                         </button>
                     </div>
                     {selectedBalance && (
@@ -312,7 +327,7 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
             </div>
 
             <div style={{ fontSize: '0.86rem', fontWeight: 800, color: '#0F172A', marginTop: '0.5rem' }}>Historial de solicitudes y movimientos</div>
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.79rem' }}>
                     <thead>
                         <tr>
@@ -343,10 +358,10 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                                 <td style={{ padding: '7px 12px', display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
                                     {isManager && e.status === 'pending' && (
                                         <>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'approve', ledger_id: e.id }, 'Solicitud aprobada.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'approve', ledger_id: e.id }, 'Solicitud aprobada.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 <CheckCircle2 size={12} /> Aprobar
                                             </button>
-                                            <button type="button" onClick={() => void handlePatch({ action: 'reject', ledger_id: e.id }, 'Solicitud rechazada.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: 'pointer' }}>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'reject', ledger_id: e.id }, 'Solicitud rechazada.')} style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.7rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>
                                                 <XCircle size={12} /> Rechazar
                                             </button>
                                         </>
@@ -359,7 +374,7 @@ export default function HrVacationsSubtab({ hrRole, onNotify }: Props) {
                                     {voidTargetId === e.id && (
                                         <span style={{ display: 'inline-flex', gap: '4px', alignItems: 'center' }}>
                                             <input type="text" value={voidReason} onChange={(ev) => setVoidReason(ev.target.value)} placeholder="Motivo..." style={{ width: '110px', padding: '3px 6px', fontSize: '0.7rem', borderRadius: '5px', border: '1px solid #DC2626' }} />
-                                            <button type="button" onClick={() => void handlePatch({ action: 'void', ledger_id: e.id, reason: voidReason }, 'Movimiento anulado.')} style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '5px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: 'pointer' }}>OK</button>
+                                            <button type="button" disabled={Boolean(patchingId)} onClick={() => void handlePatch({ action: 'void', ledger_id: e.id, reason: voidReason }, 'Movimiento anulado.')} style={{ backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '5px', padding: '4px 7px', fontSize: '0.68rem', fontWeight: 700, cursor: patchingId ? 'not-allowed' : 'pointer', opacity: patchingId ? 0.6 : 1 }}>OK</button>
                                         </span>
                                     )}
                                     <button

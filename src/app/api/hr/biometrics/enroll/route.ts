@@ -28,32 +28,34 @@ export async function GET(req: Request) {
             return NextResponse.json({ success: false, error: auth.error }, { status: auth.status || 401 });
         }
 
-        const { data: collabs, error: colErr } = await supabaseAdmin
-            .from('collaborators')
-            .select('id, contact_name, biometric_enabled, is_active, employment_status')
-            .eq('is_active', true)
-            .not('employment_status', 'in', '("retiro_en_proceso","retirado")')
-            .order('contact_name', { ascending: true });
+        const [
+            { data: collabs, error: colErr },
+            { data: consents, error: docErr },
+            { data: templates, error: tplErr },
+        ] = await Promise.all([
+            supabaseAdmin
+                .from('collaborators')
+                .select('id, contact_name, biometric_enabled, is_active, employment_status')
+                .eq('is_active', true)
+                .not('employment_status', 'in', '("retiro_en_proceso","retirado")')
+                .order('contact_name', { ascending: true }),
+            supabaseAdmin
+                .from('hr_documents')
+                .select('collaborator_id')
+                .eq('doc_type', 'biometric_consent_1581')
+                .eq('is_current', true),
+            supabaseAdmin
+                .from('hr_biometric_templates')
+                .select('collaborator_id, enrolled_at')
+                .eq('is_active', true),
+        ]);
 
         if (colErr) {
             return NextResponse.json({ success: false, error: colErr.message }, { status: 500 });
         }
-
-        const { data: consents, error: docErr } = await supabaseAdmin
-            .from('hr_documents')
-            .select('collaborator_id')
-            .eq('doc_type', 'biometric_consent_1581')
-            .eq('is_current', true);
-
         if (docErr) {
             return NextResponse.json({ success: false, error: docErr.message }, { status: 500 });
         }
-
-        const { data: templates, error: tplErr } = await supabaseAdmin
-            .from('hr_biometric_templates')
-            .select('collaborator_id, enrolled_at')
-            .eq('is_active', true);
-
         if (tplErr) {
             return NextResponse.json({ success: false, error: tplErr.message }, { status: 500 });
         }

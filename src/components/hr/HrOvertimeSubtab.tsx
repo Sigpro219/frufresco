@@ -24,6 +24,8 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
     const [workDate, setWorkDate] = useState(getBogotaDateString());
     const [otType, setOtType] = useState<'HED' | 'HEN' | 'HEDF' | 'HENF' | 'RN' | 'RDF' | 'RNF'>('HED');
     const [hoursStr, setHoursStr] = useState('2');
+    const [submitting, setSubmitting] = useState(false);
+    const [decidingId, setDecidingId] = useState<string | null>(null);
 
     const getToken = async () => (await supabase.auth.getSession()).data.session?.access_token || '';
 
@@ -55,45 +57,57 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
 
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (submitting) return;
         const mins = Math.round((parseFloat(hoursStr.replace(',', '.')) || 0) * 60);
         if (!selCollab || mins <= 0) {
             onNotify?.('Selecciona colaborador y horas válidas.', 'warning');
             return;
         }
-        const token = await getToken();
-        const res = await fetch('/api/hr/overtime', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({
-                collaborator_id: selCollab,
-                work_date: workDate,
-                overtime_type: otType,
-                minutes: mins,
-            }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'Error registrando hora extra.', 'error');
-            return;
+        setSubmitting(true);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/overtime', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({
+                    collaborator_id: selCollab,
+                    work_date: workDate,
+                    overtime_type: otType,
+                    minutes: mins,
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'Error registrando hora extra.', 'error');
+                return;
+            }
+            onNotify?.('Registro de hora extra radicado (pendiente aprobación).', 'success');
+            void loadAll();
+        } finally {
+            setSubmitting(false);
         }
-        onNotify?.('Registro de hora extra radicado (pendiente aprobación).', 'success');
-        void loadAll();
     };
 
     const handleDecision = async (id: string, status: 'approved' | 'rejected') => {
-        const token = await getToken();
-        const res = await fetch('/api/hr/overtime', {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-            body: JSON.stringify({ id, approval_status: status }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-            onNotify?.(data.error || 'No autorizado para aprobar horas extras.', 'error');
-            return;
+        if (decidingId) return;
+        setDecidingId(id);
+        try {
+            const token = await getToken();
+            const res = await fetch('/api/hr/overtime', {
+                method: 'PATCH',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                body: JSON.stringify({ id, approval_status: status }),
+            });
+            const data = await res.json();
+            if (!res.ok) {
+                onNotify?.(data.error || 'No autorizado para aprobar horas extras.', 'error');
+                return;
+            }
+            onNotify?.(status === 'approved' ? 'Hora extra aprobada.' : 'Hora extra rechazada.', 'success');
+            void loadAll();
+        } finally {
+            setDecidingId(null);
         }
-        onNotify?.(status === 'approved' ? 'Hora extra aprobada.' : 'Hora extra rechazada.', 'success');
-        void loadAll();
     };
 
     const totalApprovedHoursByCollab = records.reduce<Record<string, number>>((acc, r) => {
@@ -152,13 +166,13 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                             style={{ width: '100%', minHeight: '40px', padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.82rem', fontWeight: 800, textAlign: 'right', fontVariantNumeric: 'tabular-nums', boxSizing: 'border-box' }}
                         />
                     </div>
-                    <button type="submit" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '40px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
-                        <Plus size={14} /> Radicar
+                    <button type="submit" disabled={submitting} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '5px', minHeight: '40px', backgroundColor: submitting ? '#94A3B8' : '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: submitting ? 'not-allowed' : 'pointer' }}>
+                        <Plus size={14} /> {submitting ? 'Radicando...' : 'Radicar'}
                     </button>
                 </form>
             )}
 
-            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', overflowX: 'auto' }}>
+            <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.8rem' }}>
                     <thead>
                         <tr>
@@ -199,10 +213,10 @@ export default function HrOvertimeSubtab({ hrRole, onNotify }: Props) {
                                     <td style={{ padding: '8px 12px', display: 'flex', gap: '6px' }}>
                                         {r.approval_status === 'suggested' && canApproveOvertime && (
                                             <>
-                                                <button type="button" onClick={() => void handleDecision(r.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                <button type="button" disabled={Boolean(decidingId)} onClick={() => void handleDecision(r.id, 'approved')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#0D7A57', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: decidingId ? 'not-allowed' : 'pointer', opacity: decidingId ? 0.6 : 1 }}>
                                                     <CheckCircle2 size={12} /> Aprobar
                                                 </button>
-                                                <button type="button" onClick={() => void handleDecision(r.id, 'rejected')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: 'pointer' }}>
+                                                <button type="button" disabled={Boolean(decidingId)} onClick={() => void handleDecision(r.id, 'rejected')} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: '#DC2626', color: '#FFFFFF', border: 'none', borderRadius: '6px', padding: '4px 8px', fontSize: '0.72rem', fontWeight: 700, cursor: decidingId ? 'not-allowed' : 'pointer', opacity: decidingId ? 0.6 : 1 }}>
                                                     <XCircle size={12} /> Rechazar
                                                 </button>
                                             </>

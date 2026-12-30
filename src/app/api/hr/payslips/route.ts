@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { z } from 'zod';
 import { createAdminClient } from '@/lib/supabase';
 import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
@@ -86,10 +87,37 @@ async function loadFullPayrollSettings(supabaseAdmin: ReturnType<typeof createAd
     };
 }
 
+const PostPayslipsSchema = z.object({
+    periodStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de inicio inválida.'),
+    periodEnd: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Fecha de fin inválida.'),
+    halfLabel: z.enum(['1Q', '2Q']).optional().default('1Q'),
+});
+
+const PatchPayslipSlipSchema = z.object({
+    payslipId: z.string().uuid('payslipId inválido.'),
+    days_worked: z.number().finite().min(0).max(15).optional(),
+    ugpp_include_excess_in_ibc: z.boolean().optional(),
+    salary_month: z.number().finite().nonnegative().optional(),
+    incapacity_amount: z.number().finite().nonnegative().optional(),
+    overtime_ordinary_amount: z.number().finite().nonnegative().optional(),
+    salary_bonuses_amount: z.number().finite().nonnegative().optional(),
+    other_earnings_amount: z.number().finite().nonnegative().optional(),
+    ordinary_deductions_amount: z.number().finite().nonnegative().optional(),
+    crates_deduction_amount: z.number().finite().nonnegative().optional(),
+    payroll_advances_amount: z.number().finite().nonnegative().optional(),
+    loan_deductions_amount: z.number().finite().nonnegative().optional(),
+});
+
+async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
+    for (let i = 0; i < items.length; i += chunkSize) {
+        await Promise.all(items.slice(i, i + chunkSize).map(fn));
+    }
+}
+
 export async function GET(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const auth = await verifyHrPermission(req, supabaseAdmin, 'read');
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'payroll_read_sensitive');
         if (!auth.ok) {
             return NextResponse.json({ success: false, error: auth.error || 'No autorizado' }, { status: auth.status || 401 });
         }
@@ -134,14 +162,15 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: false, error: auth.error || 'No autorizado' }, { status: auth.status || 401 });
         }
 
-        const body = await req.json();
-        const periodStart = String(body?.periodStart || '');
-        const periodEnd = String(body?.periodEnd || '');
-        const halfLabel = body?.halfLabel === '2Q' ? '2Q' : '1Q';
-
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(periodStart) || !/^\d{4}-\d{2}-\d{2}$/.test(periodEnd)) {
-            return NextResponse.json({ success: false, error: 'Fechas de quincena inválidas.' }, { status: 400 });
+        const rawPost = await req.json().catch(() => null);
+        const parsedPost = PostPayslipsSchema.safeParse(rawPost);
+        if (!parsedPost.success) {
+            return NextResponse.json(
+                { success: false, error: parsedPost.error.issues[0]?.message || 'Fechas de quincena inválidas.' },
+                { status: 400 }
+            );
         }
+        const { periodStart, periodEnd, halfLabel } = parsedPost.data;
 
         const { params, cutoverDate, company } = await loadFullPayrollSettings(supabaseAdmin);
 
@@ -449,14 +478,18 @@ export async function POST(req: Request) {
 export async function PATCH(req: Request) {
     try {
         const supabaseAdmin = createAdminClient();
-        const body = await req.json();
-        const action = body?.action;
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'manage_payroll');
+        if (!auth.ok) {
+            return NextResponse.json({ success: false, error: auth.error || 'No autorizado' }, { status: auth.status || 403 });
+        }
+
+        const body = await req.json().catch(() => null);
+        if (!body || typeof body !== 'object') {
+            return NextResponse.json({ success: false, error: 'JSON inválido.' }, { status: 400 });
+        }
+        const action = (body as Record<string, any>).action;
 
         if (action === 'close_period' || action === 'reopen_period' || action === 'void_period') {
-            const auth = await verifyHrPermission(req, supabaseAdmin, 'manage_payroll');
-            if (!auth.ok) {
-                return NextResponse.json({ success: false, error: auth.error || 'No autorizado' }, { status: auth.status || 403 });
-            }
 
             const periodId = String(body?.periodId || '');
             if (!periodId) return NextResponse.json({ success: false, error: 'Falta periodId.' }, { status: 400 });
@@ -517,7 +550,7 @@ export async function PATCH(req: Request) {
                         .eq('applied_period_id', periodId)
                         .eq('status', 'paid');
                 }
-                for (const [loanId, restoreAmt] of deltaByLoan.entries()) {
+                await runInChunks(Array.from(deltaByLoan.entries()), 8, async ([loanId, restoreAmt]) => {
                     const { data: ln } = await supabaseAdmin.from('hr_loans').select('remaining_balance_cop, status').eq('id', loanId).single();
                     if (ln) {
                         await supabaseAdmin
@@ -528,7 +561,7 @@ export async function PATCH(req: Request) {
                             })
                             .eq('id', loanId);
                     }
-                }
+                });
 
                 await supabaseAdmin.from('hr_rnc_deductions').update({ status: 'approved_for_payroll', applied_period_id: null, applied_payslip_id: null }).eq('applied_period_id', periodId).eq('status', 'applied');
                 await supabaseAdmin.from('hr_payroll_wo_batches').update({ status: 'superseded' }).eq('period_id', periodId).neq('status', 'superseded');
@@ -698,36 +731,43 @@ export async function PATCH(req: Request) {
                 .eq('hr_loans.status', 'active');
 
             const paidByLoan = new Map<string, number>();
+            const instUpdates: Array<{ id: string; amt: number; slipId: string }> = [];
             for (const inst of (dueInsts || []) as any[]) {
                 const ln = Array.isArray(inst.hr_loans) ? inst.hr_loans[0] : inst.hr_loans;
                 const slip = slipByCollab.get(ln?.collaborator_id);
                 if (!slip || Number(slip.loan_deductions_amount || 0) <= 0) continue;
                 const amt = Math.round(Number(inst.total_installment_cop) || 0);
-                await supabaseAdmin.from('hr_loan_installments').update({
-                    status: 'paid',
-                    paid_amount_cop: amt,
-                    applied_period_id: periodId,
-                    applied_payslip_id: slip.id,
-                    paid_at: nowIso,
-                    payment_channel: 'payroll',
-                }).eq('id', inst.id);
+                instUpdates.push({ id: inst.id, amt, slipId: slip.id });
                 paidByLoan.set(inst.loan_id, (paidByLoan.get(inst.loan_id) || 0) + amt);
             }
-            for (const [loanId, paidAmt] of paidByLoan.entries()) {
+            await runInChunks(instUpdates, 6, async (u) => {
+                await supabaseAdmin.from('hr_loan_installments').update({
+                    status: 'paid',
+                    paid_amount_cop: u.amt,
+                    applied_period_id: periodId,
+                    applied_payslip_id: u.slipId,
+                    paid_at: nowIso,
+                    payment_channel: 'payroll',
+                }).eq('id', u.id);
+            });
+            await runInChunks(Array.from(paidByLoan.entries()), 6, async ([loanId, paidAmt]) => {
                 const { data: ln } = await supabaseAdmin.from('hr_loans').select('remaining_balance_cop').eq('id', loanId).single();
                 if (ln) {
                     const nextBal = Math.max(0, Math.round(Number(ln.remaining_balance_cop || 0) - paidAmt));
                     await supabaseAdmin.from('hr_loans').update({ remaining_balance_cop: nextBal, status: nextBal === 0 ? 'paid' : 'active' }).eq('id', loanId);
                 }
-            }
+            });
 
             const { data: approvedRncs } = await supabaseAdmin.from('hr_rnc_deductions').select('id, collaborator_id').eq('status', 'approved_for_payroll');
-            for (const rnc of approvedRncs || []) {
-                const slip = rnc.collaborator_id ? slipByCollab.get(rnc.collaborator_id) : null;
-                if (slip && Number(slip.rnc_deduction_amount || 0) > 0) {
-                    await supabaseAdmin.from('hr_rnc_deductions').update({ status: 'applied', applied_period_id: periodId, applied_payslip_id: slip.id }).eq('id', rnc.id);
-                }
-            }
+            const rncUpdates = (approvedRncs || [])
+                .map((rnc: any) => {
+                    const slip = rnc.collaborator_id ? slipByCollab.get(rnc.collaborator_id) : null;
+                    return slip && Number(slip.rnc_deduction_amount || 0) > 0 ? { id: rnc.id, slipId: slip.id } : null;
+                })
+                .filter(Boolean) as Array<{ id: string; slipId: string }>;
+            await runInChunks(rncUpdates, 6, async (u) => {
+                await supabaseAdmin.from('hr_rnc_deductions').update({ status: 'applied', applied_period_id: periodId, applied_payslip_id: u.slipId }).eq('id', u.id);
+            });
 
             const { data: appliedNovs } = await supabaseAdmin
                 .from('hr_novelties')
@@ -848,12 +888,16 @@ export async function PATCH(req: Request) {
             return NextResponse.json({ success: true, status: 'closed', woBatchId: woBatch.id });
         }
 
-        // update_slip individual
-        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
-        if (!auth.ok) return NextResponse.json({ success: false, error: auth.error || 'No autorizado' }, { status: auth.status || 401 });
-
-        const payslipId = String(body?.payslipId || '');
-        if (!payslipId) return NextResponse.json({ success: false, error: 'Falta payslipId.' }, { status: 400 });
+        // update_slip individual (auth ya validado al inicio de PATCH)
+        const parsedSlip = PatchPayslipSlipSchema.safeParse(body);
+        if (!parsedSlip.success) {
+            return NextResponse.json(
+                { success: false, error: parsedSlip.error.issues[0]?.message || 'Montos o campos de nómina inválidos.' },
+                { status: 400 }
+            );
+        }
+        const slipInput = parsedSlip.data;
+        const payslipId = slipInput.payslipId;
 
         const { data: slip } = await supabaseAdmin
             .from('payroll_payslips')
@@ -871,12 +915,9 @@ export async function PATCH(req: Request) {
         if (body.ugpp_include_excess_in_ibc !== undefined && auth.hrRole !== 'admin' && auth.hrRole !== 'manager') {
             return NextResponse.json({ success: false, error: 'Solo Jefe TH puede decidir inclusión de exceso UGPP en IBC.' }, { status: 403 });
         }
-        const rawDays = body.days_worked !== undefined ? Number(body.days_worked) : Number(slip.days_worked);
-        if (!Number.isFinite(rawDays) || rawDays < 0 || rawDays > 15) {
-            return NextResponse.json({ success: false, error: 'days_worked debe estar entre 0 y 15.' }, { status: 400 });
-        }
-        const ugppIncludeExcessInIbc = body.ugpp_include_excess_in_ibc !== undefined
-            ? Boolean(body.ugpp_include_excess_in_ibc)
+        const rawDays = slipInput.days_worked !== undefined ? slipInput.days_worked : Number(slip.days_worked);
+        const ugppIncludeExcessInIbc = slipInput.ugpp_include_excess_in_ibc !== undefined
+            ? slipInput.ugpp_include_excess_in_ibc
             : Boolean(slip.ugpp_include_excess_in_ibc);
 
         let paidNonPlantLeaveDays = 0;
@@ -893,7 +934,7 @@ export async function PATCH(req: Request) {
         }
 
         const calc = calculatePayslipTotals({
-            salaryMonth: body.salary_month !== undefined ? Number(body.salary_month) : Number(slip.salary_month),
+            salaryMonth: slipInput.salary_month !== undefined ? slipInput.salary_month : Number(slip.salary_month),
             daysWorked: rawDays,
             hasTransportAllowance: col.has_transport_allowance !== false,
             contractType: col.contract_type || slip.contract_type || 'termino_indefinido',
@@ -902,30 +943,30 @@ export async function PATCH(req: Request) {
             arlRiskClass: col.arl_risk_class || 1,
             mobilityAllowanceMonthly: Number(col.mobility_allowance_monthly) || 0,
             paidNonPlantLeaveDays,
-            incapacityAmount: body.incapacity_amount !== undefined ? Number(body.incapacity_amount) : Number(slip.incapacity_amount),
-            overtimeOrdinaryAmount: body.overtime_ordinary_amount !== undefined ? Number(body.overtime_ordinary_amount) : Number(slip.overtime_ordinary_amount),
+            incapacityAmount: slipInput.incapacity_amount !== undefined ? slipInput.incapacity_amount : Number(slip.incapacity_amount),
+            overtimeOrdinaryAmount: slipInput.overtime_ordinary_amount !== undefined ? slipInput.overtime_ordinary_amount : Number(slip.overtime_ordinary_amount),
             surchargesAmount: Number(slip.surcharges_amount || 0),
             overtimeExcessBonusAmount: Number(slip.overtime_excess_bonus_amount || 0),
-            salaryBonusesAmount: body.salary_bonuses_amount !== undefined ? Number(body.salary_bonuses_amount) : Number(slip.salary_bonuses_amount),
+            salaryBonusesAmount: slipInput.salary_bonuses_amount !== undefined ? slipInput.salary_bonuses_amount : Number(slip.salary_bonuses_amount),
             nonSalariedBonusesAmount: Number(slip.non_salaried_bonuses_amount || 0),
             vacationEnjoyedAmount: Number(slip.vacation_enjoyed_amount || 0),
             vacationCompensatedAmount: Number(slip.vacation_compensated_amount || 0),
-            otherEarningsAmount: body.other_earnings_amount !== undefined ? Number(body.other_earnings_amount) : Number(slip.other_earnings_amount),
+            otherEarningsAmount: slipInput.other_earnings_amount !== undefined ? slipInput.other_earnings_amount : Number(slip.other_earnings_amount),
             ugppIncludeExcessInIbc,
-            ordinaryDeductionsAmount: body.ordinary_deductions_amount !== undefined ? Number(body.ordinary_deductions_amount) : Number(slip.ordinary_deductions_amount),
+            ordinaryDeductionsAmount: slipInput.ordinary_deductions_amount !== undefined ? slipInput.ordinary_deductions_amount : Number(slip.ordinary_deductions_amount),
             webStoreDeductionAmount: Number(slip.web_store_deduction_amount || 0),
             segundasDeductionAmount: Number(slip.segundas_deduction_amount || 0),
             rncDeductionAmount: Number(slip.rnc_deduction_amount || 0),
-            cratesDeductionAmount: body.crates_deduction_amount !== undefined ? Number(body.crates_deduction_amount) : Number(slip.crates_deduction_amount),
-            payrollAdvancesAmount: body.payroll_advances_amount !== undefined ? Number(body.payroll_advances_amount) : Number(slip.payroll_advances_amount),
-            loanDeductionsAmount: body.loan_deductions_amount !== undefined ? Number(body.loan_deductions_amount) : Number(slip.loan_deductions_amount),
+            cratesDeductionAmount: slipInput.crates_deduction_amount !== undefined ? slipInput.crates_deduction_amount : Number(slip.crates_deduction_amount),
+            payrollAdvancesAmount: slipInput.payroll_advances_amount !== undefined ? slipInput.payroll_advances_amount : Number(slip.payroll_advances_amount),
+            loanDeductionsAmount: slipInput.loan_deductions_amount !== undefined ? slipInput.loan_deductions_amount : Number(slip.loan_deductions_amount),
             params,
         });
 
         const { data: updated, error: uErr } = await supabaseAdmin
             .from('payroll_payslips')
             .update({
-                salary_month: body.salary_month !== undefined ? Number(body.salary_month) : Number(slip.salary_month),
+                salary_month: slipInput.salary_month !== undefined ? slipInput.salary_month : Number(slip.salary_month),
                 days_worked: rawDays,
                 salary_period: calc.salaryPeriod,
                 incapacity_amount: calc.incapacityAmount,

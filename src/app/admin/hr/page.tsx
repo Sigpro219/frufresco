@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Users, CalendarClock, ShoppingBag, Calculator, Settings, ShieldCheck } from 'lucide-react';
@@ -29,6 +29,7 @@ function HrShellContent() {
     const { user, profile } = useAuth();
     const [rolesConfig, setRolesConfig] = useState<RoleConfigLike[]>([]);
     const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' | 'warning' } | null>(null);
+    const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
     const activeTab = (searchParams.get('tab') as MasterTab) || 'equipo';
     const activeSub = searchParams.get('sub') || '';
@@ -60,9 +61,19 @@ function HrShellContent() {
                     ? 'assistant'
                     : 'auditor';
 
+    useEffect(() => {
+        return () => {
+            if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
+        };
+    }, []);
+
     const onNotify = useCallback((msg: string, type: 'success' | 'error' | 'warning' = 'success') => {
+        if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setToast({ msg, type });
-        setTimeout(() => setToast(null), 5000);
+        toastTimerRef.current = setTimeout(() => {
+            setToast(null);
+            toastTimerRef.current = null;
+        }, 5000);
     }, []);
 
     const navigateTab = useCallback(

@@ -1,11 +1,14 @@
-import { jsPDF } from 'jspdf';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import type { BadgeQrSvgPair, CollaboratorBadgePrintData, CompanyLetterhead } from './hrGoldenPrint';
 
 const CR80_WIDTH_MM = 54;
 const CR80_HEIGHT_MM = 85.6;
 
-async function loadImageAsDataUrl(src: string, format: 'PNG' | 'JPEG'): Promise<{ dataUrl: string; width: number; height: number } | null> {
+async function loadImageAsDataUrl(
+    src: string,
+    format: 'PNG' | 'JPEG',
+    coverSize?: { width: number; height: number }
+): Promise<{ dataUrl: string; width: number; height: number } | null> {
     if (typeof window === 'undefined' || !src) return null;
     try {
         const res = await fetch(src, { mode: 'cors', cache: 'no-store' });
@@ -19,16 +22,35 @@ async function loadImageAsDataUrl(src: string, format: 'PNG' | 'JPEG'): Promise<
                 el.onerror = () => reject(new Error('Image load error'));
                 el.src = bitmapUrl;
             });
+            const srcW = Math.max(1, img.naturalWidth || 320);
+            const srcH = Math.max(1, img.naturalHeight || 320);
             const canvas = document.createElement('canvas');
-            canvas.width = img.naturalWidth || 320;
-            canvas.height = img.naturalHeight || 320;
+            canvas.width = coverSize ? coverSize.width : srcW;
+            canvas.height = coverSize ? coverSize.height : srcH;
             const ctx = canvas.getContext('2d');
             if (!ctx) return null;
             if (format === 'JPEG') {
                 ctx.fillStyle = '#FFFFFF';
                 ctx.fillRect(0, 0, canvas.width, canvas.height);
             }
-            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            if (coverSize) {
+                const targetRatio = coverSize.width / coverSize.height;
+                const srcRatio = srcW / srcH;
+                let sx = 0;
+                let sy = 0;
+                let sw = srcW;
+                let sh = srcH;
+                if (srcRatio > targetRatio) {
+                    sw = srcH * targetRatio;
+                    sx = (srcW - sw) / 2;
+                } else if (srcRatio < targetRatio) {
+                    sh = srcW / targetRatio;
+                    sy = (srcH - sh) / 2;
+                }
+                ctx.drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+            } else {
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            }
             const mime = format === 'PNG' ? 'image/png' : 'image/jpeg';
             return { dataUrl: canvas.toDataURL(mime, 0.92), width: canvas.width, height: canvas.height };
         } finally {
@@ -80,6 +102,7 @@ export async function downloadCr80BadgesPdf(
     batch: Array<{ collaborator: CollaboratorBadgePrintData; qrSvgs: BadgeQrSvgPair }>
 ): Promise<void> {
     if (!batch.length) return;
+    const { jsPDF } = await import('jspdf');
     const doc = new jsPDF({
         orientation: 'portrait',
         unit: 'mm',
@@ -87,7 +110,8 @@ export async function downloadCr80BadgesPdf(
         compress: true,
     });
 
-    const logoAsset = await loadImageAsDataUrl('/logo.png', 'PNG');
+    const logoSrc = company.logoUrl || '/logo.png';
+    const logoAsset = (await loadImageAsDataUrl(logoSrc, 'PNG')) || (logoSrc !== '/logo.png' ? await loadImageAsDataUrl('/logo.png', 'PNG') : null);
 
     for (let i = 0; i < batch.length; i++) {
         const { collaborator, qrSvgs } = batch[i];
@@ -97,7 +121,7 @@ export async function downloadCr80BadgesPdf(
             svgMarkupToPngDataUrl(qrSvgs.qrSvgFront, 320),
             svgMarkupToPngDataUrl(qrSvgs.qrSvgBack, 380),
             hasUsableRealPhoto(collaborator) && collaborator.portrait_url
-                ? loadImageAsDataUrl(collaborator.portrait_url, 'JPEG')
+                ? loadImageAsDataUrl(collaborator.portrait_url, 'JPEG', { width: 320, height: 374 })
                 : Promise.resolve(null),
         ]);
 
@@ -176,13 +200,13 @@ export async function downloadCr80BadgesPdf(
 
         doc.setFontSize(6.6);
         doc.setTextColor(255, 255, 255);
-        doc.text(`${collaborator.document_type || 'CC'} ${collaborator.document_id || 'N/A'}`, 3.2, 66.8);
+        doc.text(`${collaborator.document_type || 'CC'} ${collaborator.document_id || '—'}`, 3.2, 66.8);
 
         doc.setFillColor(248, 113, 113);
         doc.circle(4.0, 69.8, 0.75, 'F');
         doc.setFontSize(6.4);
         doc.setTextColor(255, 255, 255);
-        doc.text(`RH ${collaborator.blood_type || 'N/D'}`, 5.8, 70.6);
+        doc.text(`RH ${collaborator.blood_type || 'Sin registrar'}`, 5.8, 70.6);
 
         doc.setFont('helvetica', 'normal');
         doc.setFontSize(5.5);
@@ -221,10 +245,10 @@ export async function downloadCr80BadgesPdf(
 
         doc.setFontSize(11.5);
         doc.setTextColor(185, 28, 28);
-        doc.text(collaborator.blood_type || 'N/D', 3.2, 18.2);
+        doc.text(collaborator.blood_type || 'Sin registrar', 3.2, 18.2);
         doc.setFontSize(6.4);
         doc.setTextColor(15, 23, 42);
-        doc.text(`${collaborator.document_type || 'CC'} ${collaborator.document_id || 'N/A'}`, CR80_WIDTH_MM - 3.2, 17.6, { align: 'right' });
+        doc.text(`${collaborator.document_type || 'CC'} ${collaborator.document_id || '—'}`, CR80_WIDTH_MM - 3.2, 17.6, { align: 'right' });
 
         doc.setDrawColor(226, 232, 240);
         doc.setLineWidth(0.25);

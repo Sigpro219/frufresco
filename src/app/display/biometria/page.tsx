@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, QrCode, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck } from 'lucide-react';
+import { CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
 import {
     evaluateFaceMatch,
     evaluateLivenessScores,
@@ -9,20 +9,53 @@ import {
     type BiometricRosterItem,
 } from '@/lib/hr/biometricsHelpers';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { formatPunchTypeLabel } from '@/lib/hr/hrUiLabels';
 import { idbAddPunch, idbListPunches, idbRemovePunch, type PunchType, type QueuedPunch } from '@/lib/hr/biometriaOfflineQueue';
+
+const VALID_PUNCH_TYPES = new Set<string>(['clock_in', 'lunch_out', 'lunch_in', 'clock_out', 'break_out', 'break_in']);
 import { captureVideoWebpBase64, loadBiometriaHumanModel } from '@/lib/hr/biometriaClientModel';
 import BiometriaKioskHeader from '@/components/hr/BiometriaKioskHeader';
 import BiometriaKioskViewport from '@/components/hr/BiometriaKioskViewport';
+import BiometriaKioskActionDock from '@/components/hr/BiometriaKioskActionDock';
 import BiometriaKioskEnrollModal from '@/components/hr/BiometriaKioskEnrollModal';
 
-const PUNCH_LABELS: Array<{ id: PunchType; label: string }> = [
-    { id: 'clock_in', label: 'Entrada' },
-    { id: 'lunch_out', label: 'Sal. Almuerzo' },
-    { id: 'lunch_in', label: 'Ent. Almuerzo' },
-    { id: 'clock_out', label: 'Salida' },
-    { id: 'break_out', label: 'Sal. Break' },
-    { id: 'break_in', label: 'Ent. Break' },
-];
+const BIOMETRIA_KIOSK_CSS = `
+.bio-kiosk-shell {
+  width: 100%;
+  max-width: 480px;
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0.75rem 0.9rem;
+  box-sizing: border-box;
+}
+.bio-kiosk-grid {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.bio-kiosk-viewport {
+  min-height: 380px;
+}
+@media (min-width: 860px) {
+  .bio-kiosk-shell {
+    max-width: 1080px;
+    padding: 1.25rem 1.5rem;
+    gap: 14px;
+  }
+  .bio-kiosk-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(300px, 1fr);
+    gap: 18px;
+    align-items: stretch;
+  }
+  .bio-kiosk-viewport {
+    min-height: 520px;
+  }
+}
+`;
 
 export default function BiometriaKioskPage() {
     const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -41,6 +74,7 @@ export default function BiometriaKioskPage() {
     const [showFallback, setShowFallback] = useState(false);
     const [showEnrollModal, setShowEnrollModal] = useState(false);
     const [showTokenConfig, setShowTokenConfig] = useState(false);
+    const [offlineRejectedCount, setOfflineRejectedCount] = useState(0);
     const [fallbackCode, setFallbackCode] = useState('');
     const [busy, setBusy] = useState(false);
     const [banner, setBanner] = useState<{
@@ -83,15 +117,22 @@ export default function BiometriaKioskPage() {
     const flushOfflineQueue = useCallback(async (token: string) => {
         if (!navigator.onLine) return;
         const items = await idbListPunches().catch(() => []);
+        let rejectedCount = 0;
         for (const item of items) {
             try {
                 const res = await sendPunchToServer(item, token);
-                if (res.ok || res.status === 409 || res.status === 422 || res.status === 404) {
+                if (res.ok) {
                     await idbRemovePunch(item.client_event_id);
+                } else if (res.status === 409 || res.status === 422 || res.status === 404) {
+                    await idbRemovePunch(item.client_event_id);
+                    rejectedCount += 1;
                 }
             } catch {
                 break;
             }
+        }
+        if (rejectedCount > 0) {
+            setOfflineRejectedCount((prev) => prev + rejectedCount);
         }
         await refreshQueueCount();
     }, [refreshQueueCount, sendPunchToServer]);
@@ -139,6 +180,10 @@ export default function BiometriaKioskPage() {
         return () => {
             window.removeEventListener('online', onOnline);
             window.removeEventListener('offline', onOffline);
+            if (bannerTimerRef.current) {
+                clearTimeout(bannerTimerRef.current);
+                bannerTimerRef.current = null;
+            }
         };
     }, [flushOfflineQueue, loadRoster, refreshQueueCount]);
 
@@ -147,21 +192,37 @@ export default function BiometriaKioskPage() {
         let cancelled = false;
         (async () => {
             try {
-                stream = await navigator.mediaDevices.getUserMedia({
+                const acquired = await navigator.mediaDevices.getUserMedia({
                     video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 800 } },
                     audio: false,
                 });
-                if (!cancelled && videoRef.current) {
-                    videoRef.current.srcObject = stream;
+                if (cancelled) {
+                    acquired.getTracks().forEach((t) => t.stop());
+                    return;
+                }
+                stream = acquired;
+                if (videoRef.current) {
+                    videoRef.current.srcObject = acquired;
                     await videoRef.current.play();
-                    const track = stream.getVideoTracks()[0];
+                    const track = acquired.getVideoTracks()[0];
                     const hasFrames = Boolean(track && track.readyState === 'live' && videoRef.current.videoWidth > 0);
                     setCameraReady(hasFrames);
                 }
             } catch {
-                setCameraReady(false);
+                if (!cancelled) setCameraReady(false);
             }
         })();
+
+        const onVisibilityChange = () => {
+            const v = videoRef.current;
+            if (!v || !stream) return;
+            if (document.hidden) {
+                v.pause();
+            } else {
+                v.play().catch(() => {});
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
 
         (async () => {
             try {
@@ -177,8 +238,10 @@ export default function BiometriaKioskPage() {
 
         return () => {
             cancelled = true;
+            document.removeEventListener('visibilitychange', onVisibilityChange);
             if (stream) {
                 stream.getTracks().forEach((t) => t.stop());
+                stream = null;
             }
         };
     }, []);
@@ -201,19 +264,19 @@ export default function BiometriaKioskPage() {
                 if (status === 'pending_review') {
                     showFeedback('amber', `${colName} — Pendiente Revisión`, res.data?.message || 'Marcación registrada para validación de TH.', avatarUrl);
                 } else {
-                    showFeedback('green', `${colName} — Registrado`, `${PUNCH_LABELS.find((p) => p.id === queued.punch_type)?.label || queued.punch_type} (${getBogotaDateString()})`, avatarUrl);
+                    showFeedback('green', `${colName} — Registrado`, `${formatPunchTypeLabel(queued.punch_type)} (${getBogotaDateString()})`, avatarUrl);
                 }
                 return true;
             }
             if (res.status === 409) {
                 if (res.data?.code === 'INVALID_PUNCH_SEQUENCE') {
-                    showFeedback('amber', 'Secuencia no permitida', res.data?.error || 'Selecciona el tipo de marcación correcto.');
+                    showFeedback('amber', 'Secuencia no permitida', res.data?.error || 'Seleccione el tipo de marcación correcto.');
                     const nextAllowed = Array.isArray(res.data?.allowed_next) ? res.data.allowed_next : [];
-                    if (nextAllowed.length === 1 && PUNCH_LABELS.some((p) => p.id === nextAllowed[0])) {
-                        setPunchType(nextAllowed[0]);
+                    if (nextAllowed.length === 1 && VALID_PUNCH_TYPES.has(String(nextAllowed[0]))) {
+                        setPunchType(nextAllowed[0] as PunchType);
                     }
                 } else {
-                    showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espera 2 minutos antes de volver a marcar.');
+                    showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espere 2 minutos antes de volver a marcar.');
                 }
                 return false;
             }
@@ -230,11 +293,11 @@ export default function BiometriaKioskPage() {
     const handleFacePunch = async () => {
         if (busy) return;
         if (!humanRef.current || !videoRef.current || !modelReady) {
-            showFeedback('amber', 'Motor Facial Cargando', 'Usa el respaldo QR/Cédula si necesitas marcar de inmediato.');
+            showFeedback('amber', 'Motor Facial Cargando', 'Use el respaldo QR/Cédula si necesita marcar de inmediato.');
             return;
         }
         if (roster.length === 0) {
-            showFeedback('red', 'Sin Rostros Enrolados', 'Sincroniza el directorio biométrico o usa respaldo QR/Cédula.');
+            showFeedback('red', 'Sin Rostros Enrolados', 'Sincronice el directorio biométrico o use respaldo QR/Cédula.');
             return;
         }
         setBusy(true);
@@ -242,7 +305,7 @@ export default function BiometriaKioskPage() {
             const result = await humanRef.current.detect(videoRef.current);
             const faces = Array.isArray(result?.face) ? result.face : [];
             if (faces.length === 0) {
-                showFeedback('red', 'Rostro No Detectado', 'Retira gorra, cofia y tapabocas, y ubícate dentro del óvalo.');
+                showFeedback('red', 'Rostro No Detectado', 'Retire gorra, cofia y tapabocas, y ubíquese dentro del óvalo.');
                 return;
             }
             if (faces.length > 1) {
@@ -252,21 +315,21 @@ export default function BiometriaKioskPage() {
             const face = faces[0];
             const embedding = extractValidEmbedding(face?.embedding);
             if (!embedding) {
-                showFeedback('red', 'Rostro No Detectado', 'Ubica tu rostro dentro del óvalo con buena luz.');
+                showFeedback('red', 'Rostro No Detectado', 'Ubique su rostro dentro del óvalo con buena luz.');
                 return;
             }
             const liveness = evaluateLivenessScores(face?.real, face?.live);
             if (!liveness.ok) {
-                showFeedback('red', 'Alerta Antisuplantación', 'No se permite foto o pantalla. Usa rostro en vivo.');
+                showFeedback('red', 'Alerta Antisuplantación', 'No se permite foto o pantalla. Use rostro en vivo.');
                 return;
             }
             const outcome = evaluateFaceMatch(embedding, roster);
             if (outcome.status === 'ambiguous') {
-                showFeedback('amber', 'Lectura Ambigua', 'Retira gorra/cofia, acércate a la luz o usa respaldo QR / Cédula.');
+                showFeedback('amber', 'Lectura Ambigua', 'Retire gorra/cofia, acérquese a la luz o use respaldo QR / Cédula.');
                 return;
             }
             if (outcome.status === 'no_match') {
-                showFeedback('red', 'Rostro No Reconocido', 'Retira gorra, cofia y tapabocas, mira de frente o usa QR / Cédula.');
+                showFeedback('red', 'Rostro No Reconocido', 'Retire gorra, cofia y tapabocas, mire de frente o use QR / Cédula.');
                 return;
             }
             await submitPunch({
@@ -322,198 +385,72 @@ export default function BiometriaKioskPage() {
 
     return (
         <div style={{ minHeight: '100dvh', width: '100%', backgroundColor: '#022C22', color: '#FFFFFF', display: 'flex', justifyContent: 'center', position: 'relative' }}>
-            <div style={{ width: '100%', maxWidth: '460px', minHeight: '100dvh', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '10px', padding: '0.75rem 0.9rem', boxSizing: 'border-box' }}>
-            {banner && (
-                <div
-                    style={{ position: 'fixed', inset: 0, zIndex: 50, backgroundColor: banner.tone === 'green' ? 'rgba(6, 95, 70, 0.96)' : banner.tone === 'amber' ? 'rgba(180, 83, 9, 0.96)' : 'rgba(153, 27, 27, 0.96)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '2rem', textAlign: 'center' }}
-                    onClick={() => setBanner(null)}
-                >
-                    {banner.avatarUrl ? (
-                        <img src={banner.avatarUrl} alt="Colaborador" style={{ width: '48px', height: '48px', borderRadius: '999px', objectFit: 'cover', border: '2px solid #A7F3D0', marginBottom: '0.6rem' }} />
-                    ) : null}
-                    {banner.tone === 'green' && <CheckCircle2 size={64} />}
-                    {banner.tone === 'amber' && <AlertTriangle size={64} />}
-                    {banner.tone === 'red' && <XCircle size={64} />}
-                    <h2 style={{ fontSize: '1.5rem', fontWeight: 900, margin: '0.9rem 0 0.4rem 0' }}>{banner.title}</h2>
-                    <p style={{ fontSize: '1rem', fontWeight: 600, margin: 0 }}>{banner.detail}</p>
-                </div>
-            )}
-
-            <BiometriaKioskHeader
-                rosterCount={roster.length}
-                modelReady={modelReady}
-                online={online}
-                queueCount={queueCount}
-                onOpenEnroll={() => setShowEnrollModal(true)}
-                onToggleTokenConfig={() => setShowTokenConfig((v) => !v)}
-            />
-
-            {queueCount > 0 && (
-                <button
-                    type="button"
-                    onClick={() => void flushOfflineQueue(kioskToken)}
-                    style={{ alignSelf: 'flex-end', display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '34px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 12px', fontSize: '0.73rem', fontWeight: 800, cursor: 'pointer' }}
-                >
-                    <RefreshCw size={12} /> Sincronizar cola ({queueCount})
-                </button>
-            )}
-
-            {(!tokenSaved || showTokenConfig) && (
-                <div style={{ backgroundColor: '#064E3B', border: '1px solid #34D399', borderRadius: '10px', padding: '0.65rem' }}>
-                    <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#FFFFFF', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <KeyRound size={14} /> Código de estación
+            <style dangerouslySetInnerHTML={{ __html: BIOMETRIA_KIOSK_CSS }} />
+            <div className="bio-kiosk-shell">
+                {banner && (
+                    <div
+                        style={{ position: 'fixed', inset: 0, zIndex: 50, backgroundColor: banner.tone === 'green' ? 'rgba(6, 95, 70, 0.96)' : banner.tone === 'amber' ? 'rgba(180, 83, 9, 0.96)' : 'rgba(153, 27, 27, 0.96)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '2rem', textAlign: 'center' }}
+                        onClick={() => setBanner(null)}
+                    >
+                        {banner.avatarUrl ? (
+                            <img src={banner.avatarUrl} alt="Colaborador" style={{ width: '48px', height: '48px', borderRadius: '999px', objectFit: 'cover', border: '2px solid #A7F3D0', marginBottom: '0.6rem' }} />
+                        ) : null}
+                        {banner.tone === 'green' && <CheckCircle2 size={64} />}
+                        {banner.tone === 'amber' && <AlertTriangle size={64} />}
+                        {banner.tone === 'red' && <XCircle size={64} />}
+                        <h2 style={{ fontSize: '1.5rem', fontWeight: 900, margin: '0.9rem 0 0.4rem 0' }}>{banner.title}</h2>
+                        <p style={{ fontSize: '1rem', fontWeight: 600, margin: 0 }}>{banner.detail}</p>
                     </div>
-                    <div style={{ display: 'flex', gap: '6px' }}>
-                        <input
-                            type="password"
-                            value={kioskToken}
-                            onChange={(e) => setKioskToken(e.target.value)}
-                            placeholder="Pega el código de la estación..."
-                            style={{ flex: 1, minHeight: '42px', padding: '6px 10px', borderRadius: '6px', border: 'none', color: '#0F172A', fontSize: '0.82rem' }}
-                        />
-                        <button
-                            type="button"
-                            onClick={() => { saveToken(); setShowTokenConfig(false); }}
-                            style={{ minHeight: '42px', backgroundColor: '#10B981', color: '#022C22', fontWeight: 800, border: 'none', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '0.8rem' }}
-                        >
-                            Activar
-                        </button>
+                )}
+
+                <BiometriaKioskHeader
+                    rosterCount={roster.length}
+                    modelReady={modelReady}
+                    online={online}
+                    queueCount={queueCount}
+                    onOpenEnroll={() => setShowEnrollModal(true)}
+                    onToggleTokenConfig={() => setShowTokenConfig((v) => !v)}
+                />
+
+                {offlineRejectedCount > 0 && (
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', backgroundColor: '#78350F', border: '1px solid #F59E0B', color: '#FEF3C7', borderRadius: '10px', padding: '6px 12px', fontSize: '0.75rem', fontWeight: 700 }}>
+                        <span>{offlineRejectedCount} marcación(es) en cola sin red fueron rechazadas por secuencia o estado y requieren regularización en RH.</span>
+                        <button type="button" onClick={() => setOfflineRejectedCount(0)} style={{ border: 'none', background: 'transparent', color: '#FDE68A', fontWeight: 900, cursor: 'pointer' }}>Cerrar</button>
                     </div>
-                </div>
-            )}
+                )}
 
-            <BiometriaKioskViewport videoRef={videoRef} canvasRef={canvasRef} cameraReady={cameraReady} />
+                <div className="bio-kiosk-grid">
+                    <BiometriaKioskViewport videoRef={videoRef} canvasRef={canvasRef} cameraReady={cameraReady} />
 
-            <BiometriaKioskEnrollModal
-                open={showEnrollModal}
-                onClose={handleCloseEnrollModal}
-                videoRef={videoRef}
-                canvasRef={canvasRef}
-                humanRef={humanRef}
-                cameraReady={cameraReady}
-                modelReady={modelReady}
-                onEnrolled={handleEnrolledRefresh}
-            />
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
-                    {PUNCH_LABELS.filter((p) => p.id === 'clock_in' || p.id === 'clock_out').map((p) => (
-                        <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setPunchType(p.id)}
-                            style={{
-                                minHeight: '48px',
-                                padding: '8px 10px',
-                                borderRadius: '10px',
-                                border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #10B981',
-                                backgroundColor: punchType === p.id ? '#10B981' : '#064E3B',
-                                color: punchType === p.id ? '#022C22' : '#FFFFFF',
-                                fontWeight: 900,
-                                fontSize: '0.88rem',
-                                cursor: 'pointer',
-                            }}
-                        >
-                            {p.label}
-                        </button>
-                    ))}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
-                    {PUNCH_LABELS.filter((p) => p.id !== 'clock_in' && p.id !== 'clock_out').map((p) => (
-                        <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => setPunchType(p.id)}
-                            style={{
-                                minHeight: '38px',
-                                padding: '6px 4px',
-                                borderRadius: '8px',
-                                border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #047857',
-                                backgroundColor: punchType === p.id ? '#10B981' : '#064E3B',
-                                color: punchType === p.id ? '#022C22' : '#D1FAE5',
-                                fontWeight: 800,
-                                fontSize: '0.68rem',
-                                cursor: 'pointer',
-                            }}
-                        >
-                            {p.label}
-                        </button>
-                    ))}
-                </div>
-            </div>
-
-            {showFallback ? (
-                <form onSubmit={handleFallbackPunch} style={{ display: 'flex', gap: '6px' }}>
-                    <input
-                        type="text"
-                        value={fallbackCode}
-                        onChange={(e) => setFallbackCode(e.target.value)}
-                        placeholder="Escanea QR o digita Cédula..."
-                        autoFocus
-                        style={{ flex: 1, padding: '12px', borderRadius: '10px', border: 'none', fontSize: '0.92rem', color: '#0F172A', fontWeight: 700 }}
+                    <BiometriaKioskActionDock
+                        punchType={punchType}
+                        onSelectPunchType={setPunchType}
+                        showFallback={showFallback}
+                        onToggleFallback={setShowFallback}
+                        fallbackCode={fallbackCode}
+                        onChangeFallbackCode={setFallbackCode}
+                        onSubmitFallback={handleFallbackPunch}
+                        onFacePunch={() => void handleFacePunch()}
+                        busy={busy}
+                        queueCount={queueCount}
+                        onFlushQueue={() => void flushOfflineQueue(kioskToken)}
+                        showTokenCard={!tokenSaved || showTokenConfig}
+                        kioskToken={kioskToken}
+                        onChangeKioskToken={setKioskToken}
+                        onSaveToken={() => { saveToken(); setShowTokenConfig(false); }}
                     />
-                    <button
-                        type="submit"
-                        disabled={busy}
-                        style={{ backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '10px', padding: '0 16px', fontWeight: 900, cursor: 'pointer' }}
-                    >
-                        Marcar
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setShowFallback(false)}
-                        style={{ backgroundColor: '#065F46', color: '#FFFFFF', border: '1px solid #34D399', borderRadius: '10px', padding: '0 12px', fontWeight: 700, cursor: 'pointer' }}
-                    >
-                        Volver
-                    </button>
-                </form>
-            ) : (
-                <div style={{ display: 'flex', gap: '8px' }}>
-                    <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleFacePunch()}
-                        style={{
-                            flex: 1,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '8px',
-                            padding: '14px',
-                            borderRadius: '12px',
-                            border: 'none',
-                            backgroundColor: '#10B981',
-                            color: '#022C22',
-                            fontWeight: 900,
-                            fontSize: '1rem',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        {busy ? <UserCheck size={20} /> : <Camera size={20} />}
-                        {busy ? 'Validando...' : 'Marcar con Rostro'}
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setShowFallback(true)}
-                        style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            gap: '6px',
-                            padding: '14px',
-                            borderRadius: '12px',
-                            border: '1px solid #34D399',
-                            backgroundColor: '#065F46',
-                            color: '#FFFFFF',
-                            fontWeight: 800,
-                            fontSize: '0.82rem',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        <QrCode size={18} /> QR / CC
-                    </button>
                 </div>
-            )}
+
+                <BiometriaKioskEnrollModal
+                    open={showEnrollModal}
+                    onClose={handleCloseEnrollModal}
+                    videoRef={videoRef}
+                    canvasRef={canvasRef}
+                    humanRef={humanRef}
+                    cameraReady={cameraReady}
+                    modelReady={modelReady}
+                    onEnrolled={handleEnrolledRefresh}
+                />
             </div>
         </div>
     );

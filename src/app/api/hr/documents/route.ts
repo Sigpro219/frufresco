@@ -62,18 +62,30 @@ export async function GET(req: Request) {
             return NextResponse.json({ success: false, error: error.message }, { status: 500 });
         }
 
-        const withUrls = await Promise.all(
-            (docs || []).map(async (doc: any) => {
-                let signedUrl: string | null = null;
-                if (doc.file_path) {
-                    const { data: signed } = await supabaseAdmin.storage
-                        .from('hr-documents')
-                        .createSignedUrl(doc.file_path, 300);
-                    signedUrl = signed?.signedUrl || null;
-                }
-                return { ...doc, signedUrl, expiresInSeconds: 300 };
-            })
+        const docList = docs || [];
+        const paths = Array.from(
+            new Set(
+                docList
+                    .map((d: any) => (typeof d.file_path === 'string' ? d.file_path.trim() : ''))
+                    .filter(Boolean)
+            )
         );
+        const signedMap = new Map<string, string>();
+        if (paths.length > 0) {
+            const { data: batchSigned } = await supabaseAdmin.storage
+                .from('hr-documents')
+                .createSignedUrls(paths, 300);
+            for (const row of batchSigned || []) {
+                if (row?.path && row?.signedUrl) {
+                    signedMap.set(row.path, row.signedUrl);
+                }
+            }
+        }
+        const withUrls = docList.map((doc: any) => ({
+            ...doc,
+            signedUrl: doc.file_path ? (signedMap.get(String(doc.file_path).trim()) || null) : null,
+            expiresInSeconds: 300,
+        }));
 
         return NextResponse.json({ success: true, documents: withUrls });
     } catch (err) {
@@ -237,6 +249,33 @@ export async function DELETE(req: Request) {
 
         if (doc.file_path) {
             await supabaseAdmin.storage.from('hr-documents').remove([doc.file_path]);
+        }
+
+        // Ley 1581: si se elimina el consentimiento biométrico vigente, revocar biometría y exhibición de foto
+        if (doc.doc_type === 'biometric_consent_1581' && doc.is_current === true && doc.collaborator_id) {
+            const nowIso = new Date().toISOString();
+            await Promise.all([
+                supabaseAdmin
+                    .from('hr_biometric_templates')
+                    .update({ is_active: false, revoked_at: nowIso })
+                    .eq('collaborator_id', doc.collaborator_id)
+                    .eq('is_active', true),
+                supabaseAdmin
+                    .from('collaborators')
+                    .update({
+                        biometric_enabled: false,
+                        photo_display_consent: false,
+                        photo_path: null,
+                    })
+                    .eq('id', doc.collaborator_id),
+            ]);
+            try {
+                await supabaseAdmin.storage
+                    .from('hr-biometrics-evidence')
+                    .remove([`portraits/${doc.collaborator_id}.webp`]);
+            } catch {
+                // best-effort cleanup
+            }
         }
 
         await insertAuditLogSafe(supabaseAdmin, {

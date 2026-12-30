@@ -57,38 +57,47 @@ function buildHumanConfig(backend: 'webgl' | 'cpu') {
     };
 }
 
+let cachedHumanPromise: Promise<any> | null = null;
+
 export async function loadBiometriaHumanModel(): Promise<any> {
     if (typeof document === 'undefined') {
         throw new Error('loadBiometriaHumanModel solo se ejecuta en el navegador.');
     }
-    const HumanGlobal = await loadHumanBrowserScript();
-    const HumanCtor = HumanGlobal?.default || HumanGlobal?.Human || HumanGlobal;
-    const primaryBackend: 'webgl' | 'cpu' = detectWebglSupport() ? 'webgl' : 'cpu';
-    const human = new HumanCtor(buildHumanConfig(primaryBackend));
-    const allowed = new Set(['webgl', 'cpu']);
-    const registered: string[] = typeof human.tf?.engine === 'function'
-        ? Object.keys(human.tf.engine().registryFactory || {})
-        : [];
-    for (const name of registered) {
-        if (!allowed.has(name)) {
-            human.tf?.removeBackend?.(name);
+    if (cachedHumanPromise) return cachedHumanPromise;
+    cachedHumanPromise = (async () => {
+        const HumanGlobal = await loadHumanBrowserScript();
+        const HumanCtor = HumanGlobal?.default || HumanGlobal?.Human || HumanGlobal;
+        const primaryBackend: 'webgl' | 'cpu' = detectWebglSupport() ? 'webgl' : 'cpu';
+        const human = new HumanCtor(buildHumanConfig(primaryBackend));
+        const allowed = new Set(['webgl', 'cpu']);
+        const registered: string[] = typeof human.tf?.engine === 'function'
+            ? Object.keys(human.tf.engine().registryFactory || {})
+            : [];
+        for (const name of registered) {
+            if (!allowed.has(name)) {
+                human.tf?.removeBackend?.(name);
+            }
         }
-    }
-    try {
-        await human.tf?.setBackend?.(primaryBackend);
-        await human.tf?.ready?.();
-        await human.load();
-        await human.warmup();
-        return human;
-    } catch (err) {
-        if (primaryBackend === 'cpu') throw err;
-        const cpuHuman = new HumanCtor(buildHumanConfig('cpu'));
-        await cpuHuman.tf?.setBackend?.('cpu');
-        await cpuHuman.tf?.ready?.();
-        await cpuHuman.load();
-        await cpuHuman.warmup();
-        return cpuHuman;
-    }
+        try {
+            await human.tf?.setBackend?.(primaryBackend);
+            await human.tf?.ready?.();
+            await human.load();
+            await human.warmup();
+            return human;
+        } catch (err) {
+            if (primaryBackend === 'cpu') throw err;
+            const cpuHuman = new HumanCtor(buildHumanConfig('cpu'));
+            await cpuHuman.tf?.setBackend?.('cpu');
+            await cpuHuman.tf?.ready?.();
+            await cpuHuman.load();
+            await cpuHuman.warmup();
+            return cpuHuman;
+        }
+    })().catch((err) => {
+        cachedHumanPromise = null;
+        throw err;
+    });
+    return cachedHumanPromise;
 }
 
 export function captureVideoWebpBase64(

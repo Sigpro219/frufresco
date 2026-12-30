@@ -32,6 +32,7 @@ export default function HrBiometricEnrollPanel({
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const humanRef = useRef<any>(null);
+    const mountedRef = useRef(true);
 
     const [cameraOn, setCameraOn] = useState(false);
     const [busy, setBusy] = useState(false);
@@ -73,8 +74,17 @@ export default function HrBiometricEnrollPanel({
                 logoUrl: m.get('hr_payroll_company_logo_url') || '',
             });
         }).catch(() => {});
+        const onVisibilityChange = () => {
+            const v = videoRef.current;
+            if (!v || !streamRef.current) return;
+            if (document.hidden) v.pause();
+            else v.play().catch(() => {});
+        };
+        document.addEventListener('visibilitychange', onVisibilityChange);
         return () => {
             alive = false;
+            mountedRef.current = false;
+            document.removeEventListener('visibilitychange', onVisibilityChange);
             stopCamera();
         };
     }, [stopCamera]);
@@ -107,14 +117,27 @@ export default function HrBiometricEnrollPanel({
                 video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
                 audio: false,
             });
+            if (!mountedRef.current) {
+                stream.getTracks().forEach((t) => t.stop());
+                return;
+            }
             streamRef.current = stream;
             if (videoRef.current) {
                 videoRef.current.srcObject = stream;
                 await videoRef.current.play();
             }
+            if (!mountedRef.current) {
+                stopCamera();
+                return;
+            }
             setCameraOn(true);
             if (!humanRef.current) {
-                humanRef.current = await loadBiometriaHumanModel();
+                const loaded = await loadBiometriaHumanModel();
+                if (!mountedRef.current) {
+                    stopCamera();
+                    return;
+                }
+                humanRef.current = loaded;
             }
             onNotify('Cámara y modelo facial listos. Centra el rostro y pulsa Capturar.', 'success');
         } catch (err: any) {

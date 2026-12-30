@@ -11,7 +11,7 @@ const lookup = (map: Record<string, string>, raw: string | null | undefined, emp
 };
 
 export const formatHrRoleLabel = (role: string | null | undefined): string =>
-    lookup({ admin: 'Administrador de Talento Humano', manager: 'Jefe de Talento Humano', assistant: 'Auxiliar de Talento Humano', auditor: 'Revisor (Solo lectura)' }, role, 'Colaborador');
+    lookup({ sys_admin: 'Administrador del Sistema', admin: 'Administrador de Talento Humano', manager: 'Jefe de Talento Humano', assistant: 'Auxiliar de Talento Humano', auditor: 'Revisor (Solo lectura)' }, role, 'Colaborador');
 
 export const formatEmploymentStatusLabel = (status: string | null | undefined): string =>
     lookup({ active: 'Activo', incapacitated: 'Incapacitado', vacation: 'En vacaciones', suspended: 'Suspendido', retiro_en_proceso: 'Retiro en proceso', retirado: 'Retirado' }, status, 'Activo');
@@ -130,3 +130,49 @@ export const formatPaymentMethodLabel = (method: string | null | undefined): str
 
 export const formatPaymentStatusLabel = (status: string | null | undefined): string =>
     lookup({ pending: 'Pendiente', paid: 'Pagado', approved: 'Aprobado', payroll_pending: 'Por descontar en nómina' }, status);
+
+export const formatTerminationCauseLabel = (cause: string | null | undefined): string =>
+    lookup({
+        sin_justa_causa: 'Terminación sin justa causa',
+        con_justa_causa: 'Terminación con justa causa',
+        renuncia: 'Renuncia voluntaria',
+        mutuo_acuerdo: 'Mutuo acuerdo',
+        vencimiento_termino: 'Vencimiento de término fijo / aprendizaje',
+        periodo_prueba: 'Terminación en periodo de prueba',
+        pension: 'Pensión de vejez / invalidez',
+    }, cause, 'Sin registrar');
+
+export const formatHrStatusLabel = (status: string | null | undefined): string =>
+    lookup({
+        draft: 'Borrador',
+        approved: 'Aprobado',
+        paid: 'Pagado',
+        void: 'Anulado',
+        voided: 'Anulado',
+        pending: 'Pendiente',
+        closed: 'Cerrado',
+        reopened: 'Reabierto',
+        active: 'Activo',
+        cancelled: 'Cancelado',
+    }, status, 'Sin definir');
+
+export function normalizeColombianPhone(
+    raw: string | null | undefined
+): { ok: true; value: string | null } | { ok: false; error: string } {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed) return { ok: true, value: null };
+    const cleaned = trimmed.replace(/[\s().-]+/g, '');
+    if (/^\+573\d{9}$/.test(cleaned)) return { ok: true, value: cleaned };
+    if (/^573\d{9}$/.test(cleaned)) return { ok: true, value: `+${cleaned}` };
+    if (/^3\d{9}$/.test(cleaned)) return { ok: true, value: `+57${cleaned}` };
+    if (/^\+5760\d{8}$/.test(cleaned)) return { ok: true, value: cleaned };
+    if (/^5760\d{8}$/.test(cleaned)) return { ok: true, value: `+${cleaned}` };
+    if (/^60\d{8}$/.test(cleaned)) return { ok: true, value: `+57${cleaned}` };
+    if (/^\+?[1-9]\d{6,14}$/.test(cleaned)) {
+        return { ok: true, value: cleaned.startsWith('+') ? cleaned : `+57${cleaned}` };
+    }
+    return {
+        ok: false,
+        error: 'Teléfono inválido. Use formato colombiano (+573XXXXXXXXX, 3XXXXXXXXX o fijo 60XXXXXXXX).',
+    };
+}
