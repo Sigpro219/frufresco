@@ -4,11 +4,13 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { Camera, CheckCircle2, Eye, EyeOff, Lock, Search, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { evaluateLivenessScores, extractValidEmbedding } from '@/lib/hr/biometricsHelpers';
+import { capturePortraitWebpBase64 } from '@/lib/hr/biometriaClientModel';
 
 interface BiometriaKioskEnrollModalProps {
     open: boolean;
     onClose: () => void;
     videoRef: React.RefObject<HTMLVideoElement | null>;
+    canvasRef: React.RefObject<HTMLCanvasElement | null>;
     humanRef: React.MutableRefObject<any>;
     cameraReady: boolean;
     modelReady: boolean;
@@ -44,6 +46,7 @@ export default function BiometriaKioskEnrollModal({
     open,
     onClose,
     videoRef,
+    canvasRef,
     humanRef,
     cameraReady,
     modelReady,
@@ -176,6 +179,7 @@ export default function BiometriaKioskEnrollModal({
             if (!embedding) {
                 throw new Error('No se obtuvo un vector facial válido (128/512/1024 dims). Reintenta.');
             }
+            const portraitWebpBase64 = capturePortraitWebpBase64(videoRef.current, canvasRef.current);
             const res = await fetch('/api/hr/biometrics/enroll', {
                 method: 'POST',
                 headers: {
@@ -186,6 +190,7 @@ export default function BiometriaKioskEnrollModal({
                     collaborator_id: selectedId,
                     model_version: String(humanRef.current?.version || 'human-v3'),
                     embedding,
+                    ...(portraitWebpBase64 ? { portrait_webp_base64: portraitWebpBase64 } : {}),
                 }),
             });
             const json = await res.json().catch(() => ({}));

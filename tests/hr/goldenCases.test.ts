@@ -11,11 +11,19 @@ import { generateBankDispersionFile, validateBankExportReadiness } from '../../s
 import { buildWorldOfficePayrollEntries, buildWorldOfficeSettlementEntries, WorldOfficeMissingNitError } from '../../src/lib/hr/worldOfficePayrollExport';
 import {
     buildBiometricConsent1581PrintHtml,
+    buildCollaboratorBadgePrintHtml,
+    buildCollaboratorBadgesBatchPrintHtml,
     buildPayslipPrintHtml,
     buildVacationNoticePrintHtml,
     buildFinalSettlementPrintHtml,
     escapeHtml,
+    sanitizeBadgeSvgMarkup,
 } from '../../src/lib/hr/hrGoldenPrint';
+import {
+    HR_AVATAR_PRESET_VALUES,
+    resolvePublicAvatarUrl,
+    resolvePrivatePortraitUrl,
+} from '../../src/lib/hr/hrAvatarCatalog';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
@@ -1072,4 +1080,106 @@ test('GC-09: Escenario 705 — Máquina de estados Poka-Yoke, sincronización of
     const shiftsSrc = fs.readFileSync(path.join(root, 'src/components/hr/HrAttendanceShiftsSubtab.tsx'), 'utf8');
     assert.ok(shiftsSrc.includes('value="break_out"'));
     assert.ok(shiftsSrc.includes('value="break_in"'));
+});
+
+test('GC-10 Escenario 706: Privacidad 2 Niveles, 9 Avatares FruFresco, Retrato en Enrolamiento y Carnet CR80 Doble Cara con Doble QR', () => {
+    // GC-10.1: resolvePublicAvatarUrl jamás retorna portraitSignedUrl cuando photoDisplayConsent !== true
+    assert.equal(
+        resolvePublicAvatarUrl({
+            photoDisplayConsent: false,
+            portraitSignedUrl: 'https://signed.example/portrait.webp',
+            avatarPreset: 'f_02',
+        }),
+        '/avatars/f_02.jpg'
+    );
+    assert.equal(
+        resolvePublicAvatarUrl({
+            photoDisplayConsent: true,
+            portraitSignedUrl: 'https://signed.example/portrait.webp',
+            avatarPreset: 'f_02',
+        }),
+        'https://signed.example/portrait.webp'
+    );
+
+    // GC-10.2: resolvePrivatePortraitUrl usa portraitSignedUrl si existe y cae al avatar si falta; todos los 9 avatares existen en disco
+    assert.equal(
+        resolvePrivatePortraitUrl({ portraitSignedUrl: 'https://signed.example/portrait.webp', avatarPreset: 'm_01' }),
+        'https://signed.example/portrait.webp'
+    );
+    assert.equal(
+        resolvePrivatePortraitUrl({ portraitSignedUrl: null, avatarPreset: 'm_01' }),
+        '/avatars/m_01.jpg'
+    );
+    const root = process.cwd();
+    assert.equal(HR_AVATAR_PRESET_VALUES.length, 9);
+    for (const preset of HR_AVATAR_PRESET_VALUES) {
+        assert.ok(fs.existsSync(path.join(root, 'public/avatars', `${preset}.jpg`)), `Falta avatar ${preset}.jpg`);
+    }
+
+    // GC-10.3: Carnet vertical CR80 (54mm × 85.6mm) doble cara con doble QR y sanitización SVG
+    const cleanSvg = sanitizeBadgeSvgMarkup('<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>');
+    assert.ok(cleanSvg.startsWith('<svg'));
+    assert.equal(sanitizeBadgeSvgMarkup('<svg onclick="alert(1)"><script>x()</script></svg>'), '');
+
+    const badgeHtml = buildCollaboratorBadgePrintHtml(
+        { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
+        {
+            contact_name: 'María Fernanda Gómez',
+            document_type: 'CC',
+            document_id: '1012345678',
+            role: 'AUXILIAR BODEGA',
+            site: 'Planta Norte',
+            blood_type: 'O+',
+            eps_name: 'SURA',
+            arl_name: 'POSITIVA',
+            emergency_contact_name: 'Carlos Gómez',
+            emergency_contact_phone: '3001112233',
+            qr_token: 'QR-MFG-01',
+            portrait_url: '/avatars/f_02.jpg',
+        },
+        { qrSvgFront: cleanSvg, qrSvgBack: cleanSvg },
+        'http://localhost:3001'
+    );
+    assert.ok(badgeHtml.includes('54mm 85.6mm'));
+    assert.ok(badgeHtml.includes('/logo.png'));
+    assert.ok(badgeHtml.includes('RH O+'));
+    assert.ok(badgeHtml.includes('18mm'));
+    assert.ok(badgeHtml.includes('24mm'));
+    assert.ok(badgeHtml.includes('Carlos Gómez'));
+    assert.ok(badgeHtml.includes('SURA'));
+    assert.ok(badgeHtml.includes('POSITIVA'));
+
+    const batchHtml = buildCollaboratorBadgesBatchPrintHtml(
+        { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
+        [{ collaborator: { contact_name: 'Juan Pérez' }, qrSvgs: { qrSvgFront: cleanSvg, qrSvgBack: cleanSvg } }],
+        'http://localhost:3001'
+    );
+    assert.ok(batchHtml.includes('size: letter portrait'));
+
+    // GC-10.4: Consentimiento 1581 incluye Nivel 1 y Nivel 2 opcional
+    const consentHtml = buildBiometricConsent1581PrintHtml(
+        { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
+        { contact_name: 'Juan Pérez', document_id: '12345678', document_type: 'CC' },
+        '2026-12-30',
+        'http://localhost:3001'
+    );
+    assert.ok(consentHtml.includes('NIVEL 1'));
+    assert.ok(consentHtml.includes('NIVEL 2'));
+    assert.ok(consentHtml.includes('SÍ autorizo'));
+    assert.ok(consentHtml.includes('NO autorizo'));
+
+    // GC-10.5: Contratos estáticos API
+    const enrollSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/enroll/route.ts'), 'utf8');
+    assert.ok(enrollSrc.includes('81920'));
+    assert.ok(enrollSrc.includes('portraits/'));
+    assert.ok(enrollSrc.includes('photo_display_consent: false'));
+    const punchSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/punch/route.ts'), 'utf8');
+    assert.ok(punchSrc.includes('resolvePunchAvatarUrl'));
+    assert.ok(punchSrc.includes('avatar_url'));
+    const collabIdSrc = fs.readFileSync(path.join(root, 'src/app/api/hr/collaborators/[id]/route.ts'), 'utf8');
+    assert.ok(collabIdSrc.includes('portrait_signed_url'));
+    assert.ok(collabIdSrc.includes('photo_display_consent'));
+    assert.ok(collabIdSrc.includes('avatar_preset'));
+    assert.ok(collabIdSrc.includes('422'));
+    assert.ok(collabIdSrc.includes('.strict()'));
 });

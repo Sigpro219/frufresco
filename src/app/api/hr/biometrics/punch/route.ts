@@ -4,6 +4,7 @@ import { createAdminClient } from '@/lib/supabase';
 import { verifyHrPermission, insertAuditLogSafe } from '@/lib/auth/verifyStaffBearer';
 import { verifyBiometricsKioskOrHr } from '@/lib/hr/biometricsAuth';
 import { getBogotaDateString } from '@/lib/dateUtils';
+import { getAvatarPresetSrc, resolvePublicAvatarUrl } from '@/lib/hr/hrAvatarCatalog';
 import {
     DEFAULT_FACE_MATCH_MIN_SCORE,
     DEFAULT_FACE_MIN_LIVENESS,
@@ -15,6 +16,28 @@ import {
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
+
+async function resolvePunchAvatarUrl(
+    supabaseAdmin: ReturnType<typeof createAdminClient>,
+    collab: { photo_path?: string | null; photo_display_consent?: boolean | null; avatar_preset?: string | null } | null | undefined
+): Promise<string> {
+    const fallback = getAvatarPresetSrc(collab?.avatar_preset);
+    if (collab?.photo_display_consent === true && collab?.photo_path) {
+        try {
+            const signed = await supabaseAdmin.storage
+                .from('hr-biometrics-evidence')
+                .createSignedUrl(collab.photo_path, 60);
+            return resolvePublicAvatarUrl({
+                photoDisplayConsent: true,
+                portraitSignedUrl: signed.data?.signedUrl || null,
+                avatarPreset: collab.avatar_preset,
+            });
+        } catch {
+            return fallback;
+        }
+    }
+    return fallback;
+}
 
 const PostPunchSchema = z.object({
     client_event_id: z.string().uuid(),
@@ -118,15 +141,28 @@ export async function POST(req: Request) {
             .maybeSingle();
 
         if (existingEvent) {
-            return NextResponse.json({ success: true, idempotent: true, punch: existingEvent });
+            const { data: existingCollab } = await supabaseAdmin
+                .from('collaborators')
+                .select('contact_name, photo_path, photo_display_consent, avatar_preset')
+                .eq('id', existingEvent.collaborator_id)
+                .maybeSingle();
+            const idempAvatarUrl = await resolvePunchAvatarUrl(supabaseAdmin, existingCollab);
+            return NextResponse.json({
+                success: true,
+                idempotent: true,
+                collaborator_name: existingCollab?.contact_name || 'Colaborador',
+                avatar_url: idempAvatarUrl,
+                punch: existingEvent,
+            });
         }
 
         // Resolver colaborador por collaborator_id o fallback_code (QR / cédula)
+        const collabSelect = 'id, contact_name, biometric_enabled, employment_status, is_active, photo_path, photo_display_consent, avatar_preset';
         let collab: any = null;
         if (body.collaborator_id) {
             const { data } = await supabaseAdmin
                 .from('collaborators')
-                .select('id, contact_name, employment_status, is_active')
+                .select(collabSelect)
                 .eq('id', body.collaborator_id)
                 .maybeSingle();
             collab = data;
@@ -137,7 +173,7 @@ export async function POST(req: Request) {
             }
             const byQr = await supabaseAdmin
                 .from('collaborators')
-                .select('id, contact_name, employment_status, is_active')
+                .select(collabSelect)
                 .eq('qr_token', code)
                 .maybeSingle();
             if (byQr.data) {
@@ -145,7 +181,7 @@ export async function POST(req: Request) {
             } else {
                 const byDoc = await supabaseAdmin
                     .from('collaborators')
-                    .select('id, contact_name, employment_status, is_active')
+                    .select(collabSelect)
                     .eq('document_id', code)
                     .maybeSingle();
                 collab = byDoc.data;
@@ -308,9 +344,12 @@ export async function POST(req: Request) {
             },
         });
 
+        const avatarUrl = await resolvePunchAvatarUrl(supabaseAdmin, collab);
+
         return NextResponse.json({
             success: true,
             collaborator_name: collab.contact_name,
+            avatar_url: avatarUrl,
             punch: inserted,
             message: verificationStatus === 'pending_review'
                 ? 'Marcación registrada pendiente de validación RH.'

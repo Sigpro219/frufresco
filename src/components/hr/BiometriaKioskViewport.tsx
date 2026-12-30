@@ -19,8 +19,8 @@ export default function BiometriaKioskViewport({
             style={{
                 position: 'relative',
                 flex: '0 0 auto',
-                height: 'clamp(220px, 34dvh, 300px)',
-                margin: '0.5rem 0',
+                height: 'clamp(250px, 36dvh, 320px)',
+                margin: '0.25rem 0',
                 borderRadius: '16px',
                 overflow: 'hidden',
                 backgroundColor: '#022C22',
@@ -67,7 +67,8 @@ export default function BiometriaKioskViewport({
                 <div
                     style={{
                         position: 'absolute',
-                        width: '64%',
+                        height: '62%',
+                        width: 'auto',
                         aspectRatio: '3 / 4',
                         borderRadius: '50%',
                         border: '3px dashed rgba(167, 243, 208, 0.92)',

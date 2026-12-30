@@ -4,7 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, Printer, ShieldCheck, ShieldOff, RefreshCw } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
-import { loadBiometriaHumanModel } from '@/lib/hr/biometriaClientModel';
+import { capturePortraitWebpBase64, loadBiometriaHumanModel } from '@/lib/hr/biometriaClientModel';
 import {
     buildBiometricConsent1581PrintHtml,
     openGoldenPrintWindow,
@@ -29,6 +29,7 @@ export default function HrBiometricEnrollPanel({
     onNotify,
 }: Props) {
     const videoRef = useRef<HTMLVideoElement | null>(null);
+    const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
     const humanRef = useRef<any>(null);
 
@@ -138,6 +139,7 @@ export default function HrBiometricEnrollPanel({
             if (![128, 512, 1024].includes(rawEmbedding.length)) {
                 throw new Error('No se detectó un vector facial válido (128/512/1024 dims). Reintenta con mejor iluminación.');
             }
+            const portraitWebpBase64 = capturePortraitWebpBase64(videoRef.current, canvasRef.current);
             const token = (await supabase.auth.getSession()).data.session?.access_token || '';
             const res = await fetch('/api/hr/biometrics/enroll', {
                 method: 'POST',
@@ -146,6 +148,7 @@ export default function HrBiometricEnrollPanel({
                     collaborator_id: collaboratorId,
                     model_version: String(humanRef.current?.version || 'human-v3'),
                     embedding: rawEmbedding.map((n) => Number(n)),
+                    ...(portraitWebpBase64 ? { portrait_webp_base64: portraitWebpBase64 } : {}),
                 }),
             });
             const json = await res.json();
@@ -184,6 +187,7 @@ export default function HrBiometricEnrollPanel({
 
     return (
         <div style={{ border: '1px solid #CBD5E1', borderRadius: '10px', padding: '0.85rem', backgroundColor: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: '0.6rem' }}>
+            <canvas ref={canvasRef} style={{ display: 'none' }} />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '6px' }}>
                 <div style={{ fontSize: '0.8rem', fontWeight: 800, color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     {collab?.biometric_enabled ? <ShieldCheck size={15} color="#0D7A57" /> : <ShieldOff size={15} color="#64748B" />}

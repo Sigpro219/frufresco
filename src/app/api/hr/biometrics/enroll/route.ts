@@ -9,6 +9,7 @@ export const dynamic = 'force-dynamic';
 const EnrollSchema = z.object({
     collaborator_id: z.string().uuid(),
     model_version: z.string().min(1).max(80),
+    portrait_webp_base64: z.string().max(120000).optional(),
     embedding: z
         .array(z.number().finite())
         .refine((arr) => arr.length === 128 || arr.length === 512 || arr.length === 1024, {
@@ -102,7 +103,7 @@ export async function POST(req: Request) {
                 { status: 400 }
             );
         }
-        const { collaborator_id, model_version, embedding } = parsed.data;
+        const { collaborator_id, model_version, embedding, portrait_webp_base64 } = parsed.data;
 
         const { data: targetCollab, error: colCheckErr } = await supabaseAdmin
             .from('collaborators')
@@ -150,6 +151,35 @@ export async function POST(req: Request) {
             );
         }
 
+        let uploadedPortraitPath: string | null = null;
+        if (typeof portrait_webp_base64 === 'string' && portrait_webp_base64.trim().length > 0) {
+            const match = /^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/.exec(portrait_webp_base64.trim());
+            if (!match) {
+                return NextResponse.json(
+                    { success: false, error: 'Fotografía de enrolamiento inválida (requiere data:image/webp;base64).' },
+                    { status: 400 }
+                );
+            }
+            const buf = Buffer.from(match[1], 'base64');
+            if (buf.byteLength <= 0 || buf.byteLength > 81920) {
+                return NextResponse.json(
+                    { success: false, error: 'La fotografía de enrolamiento debe pesar máximo 80 KB.' },
+                    { status: 400 }
+                );
+            }
+            const portraitPath = `portraits/${collaborator_id}.webp`;
+            const upRes = await supabaseAdmin.storage
+                .from('hr-biometrics-evidence')
+                .upload(portraitPath, buf, { contentType: 'image/webp', upsert: true });
+            if (upRes.error) {
+                return NextResponse.json(
+                    { success: false, error: `Error guardando fotografía de enrolamiento: ${upRes.error.message}` },
+                    { status: 500 }
+                );
+            }
+            uploadedPortraitPath = portraitPath;
+        }
+
         const nowIso = new Date().toISOString();
         const { data: tpl, error: upErr } = await supabaseAdmin
             .from('hr_biometric_templates')
@@ -170,15 +200,25 @@ export async function POST(req: Request) {
             .single();
 
         if (upErr) {
+            if (uploadedPortraitPath) {
+                await supabaseAdmin.storage.from('hr-biometrics-evidence').remove([uploadedPortraitPath]).catch(() => {});
+            }
             return NextResponse.json({ success: false, error: upErr.message }, { status: 500 });
         }
 
+        const collabUpdate: Record<string, unknown> = { biometric_enabled: true };
+        if (uploadedPortraitPath) {
+            collabUpdate.photo_path = uploadedPortraitPath;
+        }
         const { error: colUpErr } = await supabaseAdmin
             .from('collaborators')
-            .update({ biometric_enabled: true })
+            .update(collabUpdate)
             .eq('id', collaborator_id);
 
         if (colUpErr) {
+            if (uploadedPortraitPath) {
+                await supabaseAdmin.storage.from('hr-biometrics-evidence').remove([uploadedPortraitPath]).catch(() => {});
+            }
             return NextResponse.json({ success: false, error: colUpErr.message }, { status: 500 });
         }
 
@@ -225,12 +265,21 @@ export async function DELETE(req: Request) {
 
         const { error: colRevErr } = await supabaseAdmin
             .from('collaborators')
-            .update({ biometric_enabled: false })
+            .update({
+                biometric_enabled: false,
+                photo_path: null,
+                photo_display_consent: false,
+            })
             .eq('id', collaboratorId);
 
         if (colRevErr) {
             return NextResponse.json({ success: false, error: colRevErr.message }, { status: 500 });
         }
+
+        await supabaseAdmin.storage
+            .from('hr-biometrics-evidence')
+            .remove([`portraits/${collaboratorId}.webp`])
+            .catch(() => {});
 
         await insertAuditLogSafe(supabaseAdmin, {
             collaboratorId: auth.actorCollaboratorId,

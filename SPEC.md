@@ -26694,3 +26694,212 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-09.4`: Tras `clock_out` bloquea cualquier marca (`allowedNext: []`); `rejected` se ignora; `pending_review` mantiene el estado; desempate determinista por `received_at_server` e `id`; timestamps inválidos no lanzan `RangeError`.
 - `GC-09.5`: `resolveEffectivePunchAt` preserva `captured_at_client` + `requiresReview: true` ante sincronización offline de 4h y usa `receivedAtServerIso` si es futuro >5m o inválido; `sortQueuedPunchesChronologically` ordena por `captured_at_client` independientemente del UUID.
 - `GC-09.6`: Verificación estática de `punch/route.ts` (`evaluatePunchSequenceTransition`, `resolveEffectivePunchAt`, `.neq('verification_status', 'rejected')`, `effective_from`, HTTP `409` `INVALID_PUNCH_SEQUENCE`), `display/biometria/page.tsx` (`INVALID_PUNCH_SEQUENCE`, `PUNCH_LABELS.some`, presupuesto `<= 540` L) y `HrAttendanceShiftsSubtab.tsx` (`break_out` y `break_in`).
+
+### Escenario 704 — Rediseño Integral, Libro Mayor de Recaudos & Blindaje P0 del Módulo de Cartera (`D13` / `/admin/commercial/billing` ↔ `/ops/devoluciones` ↔ Wompi ↔ Portal B2B) (`v1.9.704-r3`, 2026-12-30)
+
+> **Vínculo Constitucional:** Responde directamente al levantamiento pericial del **Anexo Cartográfico D13 (`RED-CAR-01` a `RED-CAR-12`)** en [`SYSTEM_ATLAS.md`](./SYSTEM_ATLAS.md) y cierra el quiebre del **Pipeline 7** (*Del Despacho al Dinero en el Banco*). Aclara la separación topológica: `/ops/control-caja` pertenece a `D06` (Caja de Compradores Corabastos, egresos), mientras `D13` gobierna exclusivamente **Cartera, Recaudos e Ingresos de Clientes**.
+
+#### A. Arquitectura de Datos & Libro Mayor de Cartera (Expand-Only, 14 Dígitos)
+1. **Tabla `public.billing_payments` (Libro Mayor de Ingresos de Dinero):**
+   - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+   - `profile_id UUID NULL REFERENCES public.profiles(id)` *(cliente o matriz pagadora; nullable para pagos Wompi B2C invitados previo a creación de perfil, sujeto a `CHECK (profile_id IS NOT NULL OR source_order_id IS NOT NULL)`)*
+   - `payment_date DATE NOT NULL` *(fecha bancaria en `America/Bogota`, sin desfase UTC)*
+   - `amount_received NUMERIC(14,2) NOT NULL CHECK (amount_received >= 0)` *(dinero efectivamente recibido)*
+   - `payment_method TEXT NOT NULL CHECK (payment_method IN ('transferencia', 'efectivo_ruta', 'wompi', 'cheque', 'consignacion', 'cruce_nc', 'otro'))`
+   - `origin TEXT NOT NULL CHECK (origin IN ('manual', 'wompi', 'route_stop', 'wo_import', 'credit_note'))`
+   - `bank_name TEXT NULL`, `reference_number TEXT NULL`, `evidence_url TEXT NULL`, `notes TEXT NULL`
+   - `source_order_id UUID NULL REFERENCES public.orders(id)` *(trazabilidad directa Wompi / ruta)*
+   - `source_route_stop_id UUID NULL REFERENCES public.route_stops(id)` *(idempotencia de recaudo en ruta)*
+   - `external_tx_id TEXT NULL` *(idempotencia Wompi `txId` o recibo `RC` World Office)*
+   - `status TEXT NOT NULL DEFAULT 'posted' CHECK (status IN ('posted', 'voided'))`
+   - `created_by UUID NULL REFERENCES public.profiles(id)`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`, `voided_at TIMESTAMPTZ NULL`, `voided_by UUID NULL REFERENCES public.profiles(id)`, `void_reason TEXT NULL`
+   - Índices únicos parciales de idempotencia:
+     - `UNIQUE (origin, external_tx_id) WHERE external_tx_id IS NOT NULL AND status = 'posted'`
+     - `UNIQUE (source_route_stop_id) WHERE source_route_stop_id IS NOT NULL AND status = 'posted'`
+2. **Tabla `public.billing_payment_allocations` (Cruce N:M Pago → Facturas + Retenciones):**
+   - `id UUID PRIMARY KEY DEFAULT gen_random_uuid()`
+   - `payment_id UUID NOT NULL REFERENCES public.billing_payments(id) ON DELETE CASCADE`
+   - `invoice_id UUID NOT NULL REFERENCES public.billing_invoices(id)`
+   - `amount_applied NUMERIC(14,2) NOT NULL CHECK (amount_applied >= 0)`
+   - `retefuente_amount NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (retefuente_amount >= 0)`
+   - `reteica_amount NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (reteica_amount >= 0)`
+   - `reteiva_amount NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (reteiva_amount >= 0)`
+   - `cent_adjustment NUMERIC(14,2) NOT NULL DEFAULT 0` *(tolerancia de ajuste al peso / centavos)*
+   - `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`
+   - **Reglas de conservación:** para cada `payment_id` con `status = 'posted'`, `SUM(amount_applied) <= billing_payments.amount_received`, y `billing_payments.amount_received + SUM(retefuente_amount + reteica_amount + reteiva_amount + cent_adjustment) > 0` (permite cierre 100% por retenciones con `amount_received = 0`, pero impide pagos en cero sin efecto financiero).
+3. **Compatibilidad de Esquema Legado & Dualidad de Estados:**
+   - En la migración de Ola 1/2 asegurar idempotentemente `ALTER TABLE public.billing_returns ADD COLUMN IF NOT EXISTS reviewed_by UUID NULL`, `ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ NULL`, y verificar mediante bloque `DO $$` sobre `pg_constraint` que `billing_invoices.payment_status` acepte `'pending' | 'partial' | 'paid' | 'overdue'` (sin ningún `CHECK` heredado que bloquee `'partial'`).
+   - **Dualidad explícita de idioma heredada:** `billing_invoices.payment_status` persiste en inglés (`'pending' | 'partial' | 'paid'`), mientras `orders.payment_status` persiste en español (`'Pendiente' | 'Pagado' | 'Rechazado'`). Todo puente de sincronización entre ambas tablas debe respetar esta correspondencia explícita.
+4. **Vista Canónica de Saldo Vivo (`public.v_billing_invoice_balances`, `WITH (security_invoker = true)`):**
+   - Exclusivamente sobre facturas padre (`COALESCE(bi.is_credit_note, false) = false`), uniendo `public.orders` (`profile_id`, `sequence_id`, `delivery_date`) y `public.profiles` (`parent_id`, `company_name`, `razon_social`, `nit`, `payment_days`):
+     - `credit_notes_total = COALESCE(SUM(nc.total_final) WHERE nc.is_credit_note = true AND nc.parent_invoice_id = bi.id, 0)`
+     - `payments_applied_total = COALESCE(SUM(a.amount_applied) WHERE p.status = 'posted', 0)`
+     - `withholdings_total = COALESCE(SUM(a.retefuente_amount + a.reteica_amount + a.reteiva_amount + a.cent_adjustment) WHERE p.status = 'posted', 0)`
+     - `net_balance = CASE WHEN bi.payment_status = 'paid' THEN 0::numeric(14,2) ELSE GREATEST(0, ROUND(COALESCE(bi.total_final, 0) - credit_notes_total - payments_applied_total - withholdings_total, 2)) END` *(garantiza que facturas legadas o B2C/Wompi ya marcadas `'paid'` sin fila en `billing_payments` reporten saldo `$0` y nunca inflen el Aging)*
+     - `derived_payment_status`: `'paid'` si `bi.payment_status = 'paid'` o `net_balance <= 0.01`; `'partial'` si `(payments_applied_total + withholdings_total) > 0 AND net_balance > 0.01`; `'pending'` en otro caso.
+   - **RLS y GRANTs explícitos:**
+     - Helper `public.is_billing_profile_in_my_group(target_profile_id UUID)` (`SECURITY DEFINER SET search_path = ''`): retorna `target_profile_id = auth.uid() OR EXISTS (SELECT 1 FROM public.profiles pr WHERE pr.id = target_profile_id AND pr.parent_id IS NOT NULL AND (pr.parent_id = auth.uid() OR pr.parent_id = public.get_my_parent_id(auth.uid())))`, cubriendo tanto matriz como sucursales hermanas sin recursión RLS.
+     - `billing_payments` y `billing_payment_allocations`: `ENABLE ROW LEVEL SECURITY`, `REVOKE ALL FROM anon`.
+       - `SELECT TO authenticated`: `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio') OR public.has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing') OR (profile_id IS NOT NULL AND public.is_billing_profile_in_my_group(profile_id))` *(para `allocations`, vía `EXISTS` sobre su `billing_payments`)*.
+       - `INSERT`/`UPDATE`/`DELETE TO authenticated`: exclusivamente `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio')` (y `service_role`).
+     - `v_billing_invoice_balances`: `REVOKE ALL ON public.v_billing_invoice_balances FROM anon; GRANT SELECT ON public.v_billing_invoice_balances TO authenticated, service_role;`.
+
+#### B. Olas de Ejecución (3 Olas Incrementales)
+
+##### Ola 1 — Blindaje de Seguridad P0 (`RED-CAR-01` a `RED-CAR-04`, Migración `supabase/migrations/20261230123000_escenario_704_ola1_cartera_p0_security.sql` + Webhook)
+1. **Helper de Transición RBAC Billing (`public.has_billing_permission(user_id UUID, perm_key TEXT)`):**
+   - `SECURITY DEFINER SET search_path = ''` (con `REVOKE ALL ON FUNCTION ... FROM PUBLIC; GRANT EXECUTE ON FUNCTION ... TO authenticated, service_role;` tanto para `has_billing_permission` como para `is_billing_profile_in_my_group`) que verifica `COALESCE(is_active, TRUE) = TRUE`, respeta denegaciones explícitas (`'-'`) y expiraciones `#until:`/`#exp:`, evalúa `public.is_super_admin(user_id) OR public.has_hierarchical_permission(user_id, perm_key)` y, como puente transitorio anti-lockout para perfiles con claves legadas en `profiles.custom_permissions`, reconoce:
+     - `'admin.commercial.billing.invoicing'` ↔ `'billing_invoicing_access'` / `'billing'`
+     - `'admin.commercial.billing.portfolio'` ↔ `'billing_portfolio_access'` / `'billing'`
+     - `'admin.commercial.billing.config'` ↔ `'billing_config_access'` / `'billing'`
+2. **`client_credit_dossiers` (`RED-CAR-01`):**
+   - `DROP POLICY` sobre `SELECT TO anon USING (true)` y `FOR ALL TO authenticated USING (true)` + `REVOKE ALL ON public.client_credit_dossiers FROM anon`.
+   - Policies nuevas:
+     - `SELECT TO authenticated`: `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio') OR public.has_billing_permission(auth.uid(), 'admin.commercial.billing.config') OR profile_id = auth.uid()`.
+     - `INSERT`/`UPDATE`/`DELETE TO authenticated`: `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.portfolio') OR public.has_billing_permission(auth.uid(), 'admin.commercial.billing.config')`.
+3. **RPCs `SECURITY DEFINER` de Facturación (`RED-CAR-02`):**
+   - Reescribir `public.emit_billing_invoices_batch(uuid, boolean, text, jsonb)` y `public.rewind_billing_sequence_on_cut_delete(boolean, bigint, bigint)` con `SET search_path = ''`, calificación explícita `public.*` y `pg_catalog.*` solo en funciones reales (`pg_catalog.pg_advisory_xact_lock`, `pg_catalog.hashtext`, `pg_catalog.jsonb_typeof`, `pg_catalog.jsonb_array_length`, `pg_catalog.jsonb_array_elements`, `pg_catalog.jsonb_build_object`, `pg_catalog.upper`, `pg_catalog.btrim`, `pg_catalog.now()`, `pg_catalog.max`) — dejando `COALESCE`, `GREATEST` y `NULLIF` sin prefijo `pg_catalog.` por ser constructos del parser SQL —, y compuerta inicial:
+     `IF COALESCE(auth.role(), '') <> 'service_role' AND NOT public.has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing') THEN RAISE EXCEPTION 'Acceso denegado: requiere permiso admin.commercial.billing.invoicing'; END IF;`
+4. **`billing_returns` (`RED-CAR-03`):**
+   - `ALTER TABLE public.billing_returns ADD COLUMN IF NOT EXISTS reviewed_by UUID NULL, ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ NULL;`
+   - Eliminar `Allow clients to manage own returns` (`FOR ALL TO authenticated`) y reemplazar por:
+     - `SELECT TO authenticated`: solo filas de órdenes del cliente (`orders.profile_id = auth.uid()`).
+     - `INSERT TO authenticated`: solo filas de órdenes del cliente con `status IN ('pending', 'pending_review') AND reviewed_by IS NULL AND resolved_at IS NULL AND credit_note_number IS NULL AND (calculated_amount IS NULL OR calculated_amount = 0)`.
+5. **Webhook Wompi (`src/app/api/payments/wompi/webhook/route.ts`, `RED-CAR-04`):**
+   - En `txStatus === 'APPROVED'`, validar obligatoriamente `String(transaction.currency || '').toUpperCase() === 'COP'` y `Math.abs(Number(transaction.amount_in_cents) - Math.round(Number(order.total || 0) * 100)) <= 100` *(tolerancia máxima de `$1 COP` por redondeo de centavos)*.
+   - Si falla la validación: **NO** marcar `orders.payment_status = 'Pagado'`, registrar alerta con `reportServerErrorToBlackBox` *(NUNCA `captureApiFailure`, que responde HTTP `500`)* + `insertAuditLogSafe`, y devolver **HTTP `200`** con `{ received: true, rejected: 'amount_or_currency_mismatch' }` para evitar bucles de reintento de Wompi.
+
+##### Ola 2 — Libro Mayor, Conciliación de 4 Puertas & RBAC Granular (`RED-CAR-05` a `RED-CAR-09`)
+1. **API de Cartera (`src/app/api/commercial/billing/payments/route.ts`):**
+   - Autenticación: `verifyStaffBearer` + `checkUserPermission` con `'admin.commercial.billing.portfolio'` (aceptando alias legado `'billing_portfolio_access'`/`'billing'`); `insertAuditLogSafe` siempre recibe `auth.collaboratorId` (nunca `auth.userId`).
+   - `GET`: lista paginada de recaudos y saldos agrupados por cliente/grupo corporativo (`parent_id`) leyendo `v_billing_invoice_balances` + `client_credit_dossiers.cupo_aprobado`.
+   - `POST`: valida payload con Zod (`profile_id`, `payment_date`, `amount_received >= 0`, `payment_method`, `allocations[]` cumpliendo conservación `SUM(amount_applied) <= amount_received` y `amount_received + SUM(retenciones + ajuste) > 0`), inserta `billing_payments` + `billing_payment_allocations`, actualiza `billing_invoices` (`payment_status: 'partial' | 'paid'`, `paid_at`, `payment_method`) y `orders.payment_status = 'Pagado'` (cuando todas sus facturas padre queden en `'paid'`), y registra `audit_logs`.
+   - `PATCH` (anulación `void`): payload Zod `{ payment_id: string, void_reason: string (min 5) }`; marca `status = 'voided'`, `voided_at = NOW()`, `voided_by = auth.userId`, `void_reason`; recalcula cada factura afectada (`'paid'` si `net_balance <= 0.01`, `'partial'` si quedan otros abonos/retenciones `posted`, `'pending'` limpiando `paid_at`/`payment_method` si no queda ninguno) y revierte `orders.payment_status` a `'Pendiente'` si alguna factura padre dejó de estar `'paid'`, registrando `audit_logs`.
+2. **Conexión Automática de las 4 Puertas (`RED-CAR-06`):**
+   - **Puerta 1 (Wompi):** `wompi/webhook/route.ts` y `payments/status/route.ts` al confirmar `APPROVED` insertan idempotentemente (`origin = 'wompi'`, `external_tx_id = txId`, `source_order_id = order.id`, `profile_id = profileId ?? null`) en `billing_payments`. Si ya existe factura padre en `billing_invoices` para `order.id`, crean la allocation y actualizan `billing_invoices.payment_status = 'paid'`; si la factura se emite después en `emit_billing_invoices_batch`, nace con `payment_status = 'paid'` (por `orders.payment_status = 'Pagado'`) y queda ligada al pago previo por `source_order_id` sin duplicar fila.
+   - **Puerta 2 (Efectivo en Ruta):** `api/ops/devoluciones/reconcile/route.ts` (`action === 'reconcile_cash'`) amplía el `.select` de `route_stops` a `id, order_id, collected_amount, collected_method, cash_reconciled_at`. Si `Number(collected_amount || 0) > 0`, mapea `collected_method` explícitamente (`'transferencia' -> 'transferencia'`, `'efectivo' | 'none' | null -> 'efectivo_ruta'`), inserta idempotentemente en `billing_payments` (`origin = 'route_stop'`, `source_route_stop_id = stopId`, `source_order_id = stopRow.order_id`), crea allocation si existe factura padre en `billing_invoices`, y sincroniza `orders.payment_status`.
+   - **Puerta 3 (Notas Crédito):** Las NC (`is_credit_note = true`, `parent_invoice_id`) rebajan automáticamente `net_balance` en `v_billing_invoice_balances`.
+   - **Puerta 4 (Importación Histórica Día Cero + Export Recibo de Caja World Office):** `POST /api/commercial/billing/payments/import-wo` (protegido por `verifyStaffBearer` + `admin.commercial.billing.portfolio`) con payload Zod `{ dryRun: boolean, rows: Array<{ invoice_number: string, payment_date: string, amount_received: number, payment_method?: string, reference_number?: string, retefuente_amount?: number, reteica_amount?: number, reteiva_amount?: number, cent_adjustment?: number }> }`, idempotente vía `origin = 'wo_import'` y `external_tx_id = reference_number || ('WO-' + invoice_number)`, retornando `{ dryRun, matchedCount, skippedCount, unmatchedInvoices: string[], createdPaymentIds: string[] }`; más exportación de Recibos de Caja (`RC`) hacia World Office.
+3. **Endurecimiento RBAC, `app_settings` & Bugs de Datos (`RED-CAR-05`, `RED-CAR-08`, `RED-CAR-09`):**
+   - **Políticas `app_settings` (anti-colisión OR):** `DROP POLICY IF EXISTS` y `CREATE POLICY` sobre las 3 policies exactas de la migración `695` (`"App settings staff insert non-HR"`, `"App settings staff update non-HR"`, `"App settings staff delete non-HR"`) añadiendo `OR key LIKE 'billing_%'` dentro del bloque `AND NOT (...)`; crear policies dedicadas `"App settings billing insert/update/delete"` restringidas a `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.config') OR (key IN ('billing_invoice_next_number', 'billing_nc_next_number') AND public.has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing'))`.
+   - **Políticas RLS de `billing_invoices`, `billing_cuts`, `billing_returns`:** restringir escritura staff a `public.has_billing_permission(auth.uid(), 'admin.commercial.billing.invoicing')` o `'admin.commercial.billing.portfolio'` (según operación), manteniendo lectura operativa donde se requiera.
+   - **Endpoints de precios/liquidación:** mantener `verifyStaffRequest` (cookies + Bearer, preservando compatibilidad con `billing/page.tsx:2004,2071,2122,2154`) en `assign-off-agreement-prices/route.ts` (reemplazando `body.assignedBy` por `auth.actorName` y pasando `auth.collaboratorId` a `insertAuditLogSafe`) y `liquidate-open-order/route.ts` (verificando `{ error }` en cada `.select`/`.update`), agregando check de permiso granular (`admin.commercial.billing.invoicing` / `admin.commercial.agreements` / `admin.commercial.cost-matrix` + alias legados), y el mismo check en `resolve-price-audit/route.ts`.
+   - **`CadenaRadianReconciliationSubmodule.tsx:622-679`:** verificar `{ error }` en los 3 writes (`orders`, `billing_invoices`, `app_settings`) y reemplazar `alert()` (`L679`) por toast/banner.
+   - **`billing/page.tsx:1605` (`handleSaveDossier`):** eliminar `profile_type: 'employee'` al crear un cliente `role: 'b2b_client'`.
+
+##### Ola 3 — UI Modular de Cartera (2 Niveles), Semáforo de Riesgo & Portal B2B (`RED-CAR-10` a `RED-CAR-12`)
+1. **Extracción Modular de Cartera (`src/components/admin/billing/PortfolioSubmodule.tsx` vía `next/dynamic`):**
+   - Envía `Authorization: Bearer <token>` a `/api/commercial/billing/payments` y `/api/commercial/billing/payments/import-wo`.
+   - **Nivel 1 (Por Cliente / Grupo Corporativo `parent_id`):** KPIs reales sobre `v_billing_invoice_balances` (`Al Día`, `1–15d`, `16–30d`, `>30d`, Saldo Neto Total), Cupo consolidado (`client_credit_dossiers.cupo_aprobado` de la matriz si tiene `parent_id`, o propio), botón **Registrar Recaudo Multi-Factura** (FIFO + retenciones/ajuste) y **Estado de Cuenta PDF / WhatsApp 1-Clic**.
+   - **Nivel 2 (Drill-down de Facturas):** paginación server-side (50/100 filas) sin `fetchAllRows` en Realtime/focus/60s.
+   - Ampliar `Invoice['payment_status']` en `billing/page.tsx:188` a `'pending' | 'partial' | 'paid' | 'overdue'` y corregir lecturas `dossier.aprobacion_empresa?.cupo_aprobado` (`L2629,9183,9199-9200`) a `dossier.cupo_aprobado`.
+   - **Semáforo de Mora/Cupo (`billing_credit_guard_mode`):** clave en `app_settings` con valor `'alert'` (default) o `'block'`, editable en tab `Configuración` por `admin.commercial.billing.config`. Corregir `src/app/admin/orders/create/page.tsx:4038-4058` para consultar `v_billing_invoice_balances` + `client_credit_dossiers.cupo_aprobado` + `diffBogotaDays` (`@/lib/dateUtils`) en vez de `.neq('payment_status', 'paid')` sobre `orders` y `new Date()`.
+2. **Portal B2B & Hardening Final (`RED-CAR-10`, `RED-CAR-12`):**
+   - Ampliar `B2BInvoiceListRow` (`src/lib/b2b/b2bInvoiceStatus.ts`) y `GET /api/b2b/invoices` con `due_date: string | null`, `net_balance: number`, `derived_payment_status: 'pending' | 'partial' | 'paid' | 'remission_only'` (cuando no hay factura padre: `due_date: null`, `net_balance: 0`, `'remission_only'`), y renderizar vencimientos en `B2BInvoicesTab.tsx`.
+   - Acotar `GET /api/payments/status` sin sesión autenticada exclusivamente a `{ status, payment_status, order_sequence }` (sin `amount_in_cents`, `delivery_date` ni PII).
+   - Sanear `formatCreatedAtCompact` (`L5533-5549`) y `getBogotaDate` (`L905-909`) en `billing/page.tsx` usando `@/lib/dateUtils` (`America/Bogota`), y erradicar el texto `"SKU"` (`L2055`) y fallback `item.products?.sku` (`L3804`).
+
+#### C. Criterios de Aceptación (`GC-1` a `GC-6`)
+- `GC-1` *(Blindaje P0)*: `anon` recibe `0` filas / `401` en `client_credit_dossiers`; cliente `b2b_client` autenticado recibe error al invocar `emit_billing_invoices_batch`, `rewind_billing_sequence_on_cut_delete` o intentar `UPDATE status='approved'` en `billing_returns`; `wompi/webhook` rechaza (HTTP `200` `rejected: 'amount_or_currency_mismatch'`, sin marcar `Pagado` y registrando alerta vía `reportServerErrorToBlackBox`) cuando `|amount_in_cents - expected| > 100` o `currency !== 'COP'`.
+- `GC-2` *(Conservación del Libro Mayor)*: 1 pago B2B distribuido en 3 facturas (2 completas + 1 parcial + ReteFuente/ReteICA) calcula `net_balance` exacto en `v_billing_invoice_balances`, marca `'paid'`/`'partial'` en `billing_invoices`, sincroniza `orders.payment_status = 'Pagado'`, y `PATCH void` revierte correctamente a `'partial'`/`'pending'` y `'Pendiente'`.
+- `GC-3` *(Idempotencia 4 Puertas)*: Re-ejecutar `wompi/webhook` con el mismo `txId`, `reconcile_cash` sobre el mismo `stopId` o `import-wo` con la misma referencia no duplica filas en `billing_payments`.
+- `GC-4` *(Aging Neto Real)*: Una factura de `$1.000.000` con NC de `$200.000` y abono de `$300.000` aporta `$500.000`; una factura legada marcada `payment_status = 'paid'` sin fila en `billing_payments` aporta `$0`.
+- `GC-5` *(RBAC & Cero Errores Silenciosos)*: Un rol operativo (ej. `CONDUCTOR`) recibe `403` en `/api/commercial/billing/payments`, `import-wo`, `assign-off-agreement-prices`, `liquidate-open-order`, `resolve-price-audit` y sobre claves `billing_*` de `app_settings`; `handleSaveDossier` no crea perfiles `employee`.
+- `GC-6` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0, `npm.cmd run bdd-guard` EXIT 0, migraciones 14-dígitos idempotentes Expand-Only y smoke test en vivo antes de push.
+
+---
+
+### Escenario 706 — Rediseño Visual Kiosco Biométrico (`onFRU`), Retrato en Enrolamiento, Privacidad 2 Niveles Ley 1581 + Paleta de 9 Avatares FruFresco y Carnet Vertical CR80 Doble Cara con Doble QR (`v1.9.706`, 2026-12-30)
+- **Estado:** `IMPLEMENTADO Y CERTIFICADO (Goldfish Modo 2 Post-Vuelo)`
+- **Objetivo:** Elevar la ergonomía visual y de marca del kiosco `/display/biometria` (`onFRU OPERATIONAL SYSTEM`), capturar el retrato de enrolamiento WebP (`<= 80 KB`) en bucket privado `hr-biometrics-evidence`, blindar la exhibición en pantallas compartidas bajo un modelo de **Privacidad en 2 Niveles (Ley 1581/2012)** respaldado por una paleta de **9 avatares ilustrados FruFresco** de auto-selección neutra, y habilitar el protocolo completo Golden Print + vista previa de **Carnet Vertical CR80 (`54mm × 85.6mm`) doble cara con doble QR** desde `/admin/hr`.
+
+#### 1. Esquema BD (Migración Expand-Only 14 dígitos — Compuerta 5)
+- **Archivo:** `supabase/migrations/20261230121500_escenario_706_portraits_avatars_consent.sql`
+- Columnas aditivas idempotentes sobre `public.collaborators`:
+  - `ADD COLUMN IF NOT EXISTS photo_path TEXT;`
+  - `ADD COLUMN IF NOT EXISTS photo_display_consent BOOLEAN NOT NULL DEFAULT FALSE;`
+  - `ADD COLUMN IF NOT EXISTS avatar_preset TEXT NOT NULL DEFAULT 'neutral_01';`
+- Restricción idempotente (`DO $$ ... END $$`) `chk_collaborators_avatar_preset`:
+  - `CHECK (avatar_preset IN ('m_01','m_02','m_03','m_04','f_01','f_02','f_03','f_04','neutral_01'))`
+- **Regla Ley 1581 Art. 5 (Cero datos sensibles étnicos/raciales en BD):** Prohibido almacenar columnas de raza o fenotipo. `avatar_preset` es exclusivamente una clave visual neutra elegida por el colaborador.
+
+#### 2. Paleta de 9 Avatares Ilustrados FruFresco (`public/avatars/*.jpg` + `src/lib/hr/hrAvatarCatalog.ts`)
+- **Activos estáticos (entregable previo al smoke test):** 9 ilustraciones editoriales en `public/avatars/` (`m_01.jpg`, `m_02.jpg`, `m_03.jpg`, `m_04.jpg`, `f_01.jpg`, `f_02.jpg`, `f_03.jpg`, `f_04.jpg`, `neutral_01.jpg`), `256×256` px, JPEG calidad 82 (`< 25 KB` cada una), generadas una sola vez con `image-generator` (Nano Banana) con gorra verde esmeralda FruFresco.
+- **Módulo puro `src/lib/hr/hrAvatarCatalog.ts`:**
+  - `export type HrAvatarPreset = 'm_01' | 'm_02' | 'm_03' | 'm_04' | 'f_01' | 'f_02' | 'f_03' | 'f_04' | 'neutral_01';`
+  - `export const HR_AVATAR_PRESET_VALUES: readonly HrAvatarPreset[] = ['m_01','m_02','m_03','m_04','f_01','f_02','f_03','f_04','neutral_01'];`
+  - `export interface HrAvatarPresetOption { id: HrAvatarPreset; label: string; group: 'masculino' | 'femenino' | 'corporativo'; src: string; }`
+  - `export const HR_AVATAR_PRESETS: readonly HrAvatarPresetOption[]` con etiquetas neutras (`Opción A1`..`Opción A4`, `Opción B1`..`Opción B4`, `Corporativo`).
+  - `export function normalizeAvatarPreset(preset?: string | null): HrAvatarPreset`
+  - `export function resolvePublicAvatarUrl(input: { photoDisplayConsent?: boolean | null; portraitSignedUrl?: string | null; avatarPreset?: string | null }): string`: devuelve `portraitSignedUrl` **únicamente** si `photoDisplayConsent === true && Boolean(portraitSignedUrl)`; en cualquier otro caso devuelve `/avatars/${normalizeAvatarPreset(avatarPreset)}.jpg`.
+  - `export function resolvePrivatePortraitUrl(input: { portraitSignedUrl?: string | null; avatarPreset?: string | null }): string`: para **Carnet físico** y **Expediente privado `/admin/hr`**, devuelve `portraitSignedUrl` si existe; en caso contrario `/avatars/${normalizeAvatarPreset(avatarPreset)}.jpg`.
+
+#### 3. Captura de Retrato en Enrolamiento & APIs Biométricas / TH
+1. **Helper cliente de captura (`src/lib/hr/biometriaClientModel.ts`):**
+   - Agregar `export function capturePortraitWebpBase64(video: HTMLVideoElement | null, canvas: HTMLCanvasElement | null): string | undefined` (preservando `captureVideoWebpBase64` intacto para punches):
+     - Renderiza `320×400` en `canvas`, intenta calidad `0.65`, luego `0.50`, luego `0.35`, verificando que los bytes decodificados (`Math.ceil(b64.length * 3 / 4)`) sean `<= 81920` bytes (`80 KB`); si aun así excede `80 KB` o falla, retorna `undefined`.
+   - `BiometriaKioskEnrollModalProps` recibe `canvasRef: React.RefObject<HTMLCanvasElement | null>` desde `src/app/display/biometria/page.tsx`.
+   - `HrBiometricEnrollPanel.tsx` renderiza `<canvas ref={canvasRef} style={{ display: 'none' }} />` y pasa `canvasRef.current` a `capturePortraitWebpBase64`.
+2. **`POST` y `DELETE /api/hr/biometrics/enroll` (`src/app/api/hr/biometrics/enroll/route.ts`):**
+   - Extiende `EnrollSchema` con `portrait_webp_base64: z.string().max(120000).optional()`.
+   - Orden transaccional estricto en `POST`:
+     1. Validar `targetCollab` activo y `consentDoc` (`biometric_consent_1581`, `is_current = true`) **antes** de subir cualquier archivo a Storage.
+     2. Si `portrait_webp_base64` viene definido y no vacío: validar regex estricta `/^data:image\/webp;base64,([A-Za-z0-9+/=]+)$/`, decodificar a `Buffer` y verificar `0 < buf.byteLength && buf.byteLength <= 81920`; si falla, responder `400`.
+     3. Subir a `hr-biometrics-evidence` en `portraits/${collaborator_id}.webp` (`contentType: 'image/webp'`, `upsert: true`). Si Storage retorna error, responder `500`.
+     4. Ejecutar `upsert` de `hr_biometric_templates` y `update` de `collaborators` (`biometric_enabled: true` y, si se subió retrato, `photo_path: 'portraits/' + collaborator_id + '.webp'`). Si falla el upsert/update tras haber subido retrato, ejecutar `storage.from('hr-biometrics-evidence').remove([portraitPath])` como compensación antes de responder `500`.
+   - En `DELETE` (revocación Ley 1581): además de revocar plantilla y `biometric_enabled = false`, limpiar `photo_path: null`, `photo_display_consent: false` en `collaborators` y ejecutar `storage.from('hr-biometrics-evidence').remove(['portraits/' + collaborator_id + '.webp'])` (best-effort).
+3. **`GET` & `PATCH /api/hr/collaborators/[id]` (`src/app/api/hr/collaborators/[id]/route.ts`):**
+   - `GET`: si `collabRes.data.photo_path` existe, invoca `supabaseAdmin.storage.from('hr-biometrics-evidence').createSignedUrl(collabRes.data.photo_path, 300)` dentro de `try/catch` (fail-soft: si falla, `portrait_signed_url = null`, nunca `500`), y retorna `portrait_signed_url: string | null` en la **raíz** del JSON (`{ success: true, collaborator, portrait_signed_url, ... }`).
+   - `PATCH` (`UpdateCollaboratorSchema`): agrega `photo_display_consent: z.boolean().optional()` y `avatar_preset: z.enum(['m_01','m_02','m_03','m_04','f_01','f_02','f_03','f_04','neutral_01']).optional()`, manteniendo `.strict()` sin `photo_path` (rechaza `photo_path` con `400`). Si `parsed.data.photo_display_consent === true`, verifica existencia de `hr_documents` con `doc_type = 'biometric_consent_1581' AND is_current = true` para ese `collaborator_id` (`422` si no existe).
+4. **`POST /api/hr/biometrics/punch` (`src/app/api/hr/biometrics/punch/route.ts`):**
+   - Actualizar las **3 consultas** a `public.collaborators` (`collaborator_id`, `qr_token`, `document_id`) para seleccionar `id, contact_name, biometric_enabled, employment_status, is_active, photo_path, photo_display_consent, avatar_preset`.
+   - En el **retorno idempotente temprano** (`existingEvent`) y en la respuesta `200` normal, incluir `collaborator_name: collabName` y `avatar_url: string`.
+   - Helper interno `resolvePunchAvatarUrl(supabaseAdmin, collab)`: solo llama `createSignedUrl(collab.photo_path, 60)` si `collab.photo_display_consent === true && Boolean(collab.photo_path)` dentro de `try/catch` fail-soft; si falla o `photo_display_consent !== true`, retorna `/avatars/${normalizeAvatarPreset(collab.avatar_preset)}.jpg`.
+5. **`GET /api/hr/collaborators?includePortraits=1` (`src/app/api/hr/collaborators/route.ts`) & `lifecycle/route.ts`:**
+   - `GET /api/hr/collaborators` acepta `?includePortraits=1` (protegido por `verifyHrPermission('read')`) y firma en lote `photo_path` (`createSignedUrls(..., 300)`, fail-soft) para devolver `portrait_signed_url` al imprimir Carnets en Lote.
+   - `POST /api/hr/collaborators/[id]/lifecycle`: resetea `photo_display_consent: false` en `phase1` y `phase2`, y en `rehire` limpia `photo_path: null, photo_display_consent: false` y elimina `portraits/${id}.webp` en Storage (best-effort).
+
+#### 4. Rediseño Visual Kiosco `/display/biometria` (`onFRU OPERATIONAL SYSTEM`) & PWA
+- **Nuevo subcomponente `src/components/hr/BiometriaKioskHeader.tsx` (`'use client';` línea 1, `<= 160 L`):**
+  - Lockup oficial **`onFRU OPERATIONAL SYSTEM`** (`/logosimbolo.png?v=2` + `onFRU` + `OPERATIONAL SYSTEM`) sobre fondo `#022C22` con contraste WCAG AAA.
+  - Reloj digital en vivo `America/Bogota` actualizado cada `1s` usando exclusivamente `Intl.DateTimeFormat('es-CO', { timeZone: 'America/Bogota', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })` y fecha corta en `America/Bogota` (sin `new Date().toISOString().split`, cumpliendo `audit-bogota-dates.mjs`).
+  - Controles compactos: pill estado `En línea / Sin red`, botón `Enrolar RH`, botón configuración estación.
+- **`src/components/hr/BiometriaKioskViewport.tsx` (`<= 160 L`):**
+  - Altura `clamp(250px, 36dvh, 320px)` y óvalo guía `height: '62%', width: 'auto', aspectRatio: '3 / 4'` para evitar recorte o solape con las píldoras superior/inferior.
+- **`src/app/display/biometria/page.tsx` (`<= 540 L` preservando `GC-07`/`GC-09`):**
+  - Fondo full-bleed oscuro `#022C22` en todo el viewport (sin bandas blancas laterales), columna centrada `maxWidth: '460px'` con ritmo compacto.
+  - Selector de marcación en 2 niveles: fila principal prominente (`Entrada`, `Salida`) + fila secundaria compacta (`Sal. Almuerzo`, `Ent. Almuerzo`, `Sal. Break`, `Ent. Break`), preservando `PUNCH_LABELS` y máquina de estados `INVALID_PUNCH_SEQUENCE`.
+  - Banner de confirmación muestra `<img>` (`48×48` circular) con `res.data.avatar_url` en línea, o `/avatars/neutral_01.jpg` cuando se encola en modo offline.
+- **PWA (`public/manifest-biometria.json` + `public/display/biometria/sw.js`):**
+  - `manifest-biometria.json`: actualizar `background_color` a `"#022C22"`.
+  - `sw.js`: preservar `const CACHE_NAME = 'frufresco-biometria-v3'` (requerido por `GC-07`) y agregar a `PRECACHE_URLS` `/logosimbolo.png?v=2` y los 9 `/avatars/*.jpg` con estrategia Cache-First para `/avatars/` y `/logosimbolo.png`.
+
+#### 5. Protocolo Golden Print: Consentimiento 1581 en 2 Niveles & Carnet Vertical CR80 Doble Cara con Doble QR
+- **`src/lib/hr/hrGoldenPrint.ts`:**
+  - `buildGoldenPrintShell(title: string, bodyHtml: string, origin = '', pageCss = 'size: letter portrait; margin: 1.1cm 1.3cm 1.3cm 1.3cm;'): string`.
+  - `buildBiometricConsent1581PrintHtml`: actualiza cláusula a **2 niveles**:
+    - **Nivel 1 (Uso laboral interno):** plantilla biométrica facial + fotografía de enrolamiento para control de asistencia, expediente privado en Talento Humano y carnet corporativo.
+    - **Nivel 2 (Opcional — Pantallas compartidas):** casillas explícitas `[  ] SÍ autorizo` / `[  ] NO autorizo` mostrar mi fotografía en pantallas compartidas de planta/kiosco/cumpleaños (si marca NO, se mostrará únicamente su avatar ilustrado FruFresco).
+  - Contrato tipado de Carnet:
+    - `export interface CollaboratorBadgePrintData { contact_name: string; document_type?: string | null; document_id?: string | null; role?: string | null; site?: string | null; blood_type?: string | null; eps_name?: string | null; arl_name?: string | null; emergency_contact_name?: string | null; emergency_contact_phone?: string | null; qr_token?: string | null; portrait_url?: string | null; }`
+    - `export interface BadgeQrSvgPair { qrSvgFront: string; qrSvgBack: string; }`
+    - Sanitizador interno `sanitizeBadgeSvgMarkup(svg: string): string` (acepta únicamente `<svg ...>...</svg>` removiendo `<script>` y atributos `on*=`, con fallback vacío).
+    - `buildCollaboratorBadgePrintHtml(company: CompanyLetterhead, collaborator: CollaboratorBadgePrintData, qrSvgs: BadgeQrSvgPair, origin = ''): string` con `@page { size: 54mm 85.6mm; margin: 0; }` y **2 caras** (`54mm × 85.6mm` cada una, `page-break-after: always` en cara 1):
+      - **Frente:** Logo **FruFresco** (`/logo.png`), retrato (`portrait_url` o `/avatars/neutral_01.jpg`), Nombre completo, Cargo (`role || 'COLABORADOR'`), pie en 2 columnas (`document_type || 'CC'` + `document_id || 'N/A'`, badge rojo **`RH ${blood_type || 'N/D'}`**, `site || 'Planta Principal'` a la izquierda; **QR `18mm × 18mm`** sobre caja blanca con `2mm` quiet zone a la derecha).
+      - **Reverso:** Cabecera `EMERGENCIAS Y SEGURIDAD INDUSTRIAL`, `RH` grande (`blood_type || 'N/D'`), `EPS` (`eps_name || 'No registrada'`), `ARL` (`arl_name || 'No registrada'`), contacto de emergencia (`emergency_contact_name || 'Talento Humano'` + `emergency_contact_phone || company.phone`), nota legal de devolución a Talento Humano y **QR de respaldo `24mm × 24mm`**.
+    - `buildCollaboratorBadgesBatchPrintHtml(company: CompanyLetterhead, items: Array<{ collaborator: CollaboratorBadgePrintData; qrSvgs: BadgeQrSvgPair }>, origin = ''): string` en hoja Carta (`@page { size: letter portrait; margin: 8mm; }`) agrupando filas de 2 tarjetas (`54mm × 85.6mm` frente + reverso lado a lado con borde punteado guía de corte).
+    - Payload canónico de QR: `collaborator.qr_token || collaborator.document_id || 'SIN-TOKEN'`.
+- **UI en `/admin/hr`:**
+  - `src/components/hr/HrCarnetPreviewModal.tsx` (`'use client';` línea 1, `<= 450 L`): recibe `open`, `company`, `items: CollaboratorBadgePrintData[]`, `onClose`; renderiza vista previa interactiva (Frente / Reverso) usando `<QRCodeSVG>` (`qrcode.react`) con `ref` ocultos para serializar `outerHTML` de ambos SVG (`qrSvgFront`, `qrSvgBack`) y llamar `openGoldenPrintWindow(buildCollaboratorBadgePrintHtml(..., window.location.origin))` (1 item) o `buildCollaboratorBadgesBatchPrintHtml(..., window.location.origin)` (lote).
+  - `src/components/hr/HrCollaboratorDrawer.tsx` (`<= 600 L`):
+    - En cabecera: miniatura retrato/avatar (`resolvePrivatePortraitUrl`) + botón **Imprimir Carnet** (abre `HrCarnetPreviewModal`).
+    - En sección `datos`: agrega inputs para `blood_type` (`select` `A+..O-`), `site`, `emergency_contact_name`, `emergency_contact_phone`, selector visual de 9 avatares (`avatar_preset`) y checkbox Nivel 2 (`photo_display_consent`) deshabilitados cuando `!canOperate` (`auditor`), persistidos con `handleSaveFields`.
+  - `src/components/hr/HrEquipoTab.tsx` (`<= 600 L`): agrega botón **Carnets (Lote)** en cabecera para abrir `HrCarnetPreviewModal` con los colaboradores activos visibles.
+
+#### 6. Criterios de Aceptación (`GC-10.1` a `GC-10.6`)
+- `GC-10.1`: `resolvePublicAvatarUrl` jamás retorna `portraitSignedUrl` cuando `photoDisplayConsent === false`.
+- `GC-10.2`: `resolvePrivatePortraitUrl` retorna `portraitSignedUrl` si existe y cae a `/avatars/${preset}.jpg` si no existe.
+- `GC-10.3`: `buildCollaboratorBadgePrintHtml` genera tarjeta vertical CR80 (`54mm`, `85.6mm`), incluye `/logo.png`, `RH`, `EPS`/`ARL`, contacto de emergencia y ambos bloques QR (`18mm` frente + `24mm` reverso).
+- `GC-10.4`: `buildBiometricConsent1581PrintHtml` incluye Nivel 1 (expediente/carnet) y casillas opcionales Nivel 2 (pantallas compartidas).
+- `GC-10.5`: Contratos estáticos API: `POST /api/hr/biometrics/enroll` valida WebP `<= 81920` bytes y escribe `portraits/`; `PATCH /api/hr/collaborators/[id]` rechaza `photo_path` (`.strict()`).
+- `GC-10.6`: Compuertas `npx.cmd tsc --noEmit` EXIT 0, `npm.cmd run bdd-guard` EXIT 0, `node scripts/run-unit-tests.mjs` 100% PASS, `node scripts/audit-bogota-dates.mjs` EXIT 0 y verificación visual en navegador (solo lectura).

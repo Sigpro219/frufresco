@@ -104,3 +104,25 @@ export function captureVideoWebpBase64(
     const dataUrl = canvas.toDataURL('image/webp', 0.65);
     return dataUrl.startsWith('data:image/webp') ? dataUrl : undefined;
 }
+
+export function capturePortraitWebpBase64(
+    video: HTMLVideoElement | null,
+    canvas: HTMLCanvasElement | null
+): string | undefined {
+    if (!video || !canvas || video.readyState < 2) return undefined;
+    canvas.width = 320;
+    canvas.height = 400;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(video, 0, 0, 320, 400);
+    for (const quality of [0.65, 0.5, 0.35]) {
+        const dataUrl = canvas.toDataURL('image/webp', quality);
+        if (!dataUrl.startsWith('data:image/webp;base64,')) return undefined;
+        const b64 = dataUrl.slice('data:image/webp;base64,'.length);
+        const estimatedBytes = Math.ceil((b64.length * 3) / 4);
+        if (estimatedBytes > 0 && estimatedBytes <= 81920) {
+            return dataUrl;
+        }
+    }
+    return undefined;
+}

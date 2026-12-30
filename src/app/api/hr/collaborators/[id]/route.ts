@@ -58,6 +58,8 @@ const UpdateCollaboratorSchema = z
         custom_store_cap_pct: z.number().min(0).max(100).nullable().optional(),
         store_payroll_enabled: z.boolean().optional(),
         biometric_enabled: z.boolean().optional(),
+        photo_display_consent: z.boolean().optional(),
+        avatar_preset: z.enum(['m_01', 'm_02', 'm_03', 'm_04', 'f_01', 'f_02', 'f_03', 'f_04', 'neutral_01']).optional(),
         eps_name: z.string().trim().max(80).nullable().optional(),
         afp_name: z.string().trim().max(80).nullable().optional(),
         arl_name: z.string().trim().max(80).nullable().optional(),
@@ -118,9 +120,22 @@ export async function GET(
             return NextResponse.json({ success: false, error: 'Colaborador no encontrado' }, { status: 404 });
         }
 
+        let portraitSignedUrl: string | null = null;
+        if (collabRes.data.photo_path) {
+            try {
+                const signed = await supabaseAdmin.storage
+                    .from('hr-biometrics-evidence')
+                    .createSignedUrl(String(collabRes.data.photo_path), 300);
+                portraitSignedUrl = signed.data?.signedUrl || null;
+            } catch {
+                portraitSignedUrl = null;
+            }
+        }
+
         return NextResponse.json({
             success: true,
             collaborator: collabRes.data,
+            portrait_signed_url: portraitSignedUrl,
             documents: docsRes.data || [],
             history: historyRes.data || [],
             operationalRoles: opRolesRes.data || [],
@@ -179,6 +194,25 @@ export async function PATCH(
         const updates: Record<string, unknown> = { ...parsed.data };
         if (updates.email === '') updates.email = null;
         if (updates.personal_email === '') updates.personal_email = null;
+
+        if (updates.photo_display_consent === true) {
+            const { data: consentDoc } = await supabaseAdmin
+                .from('hr_documents')
+                .select('id')
+                .eq('collaborator_id', id)
+                .eq('doc_type', 'biometric_consent_1581')
+                .eq('is_current', true)
+                .maybeSingle();
+            if (!consentDoc) {
+                return NextResponse.json(
+                    {
+                        success: false,
+                        error: 'Ley 1581/2012: debes archivar el Consentimiento Biométrico firmado antes de autorizar exhibición en pantallas.',
+                    },
+                    { status: 422 }
+                );
+            }
+        }
 
         if (updates.document_id && updates.document_id !== current.document_id) {
             const { data: dupDoc } = await supabaseAdmin

@@ -47,6 +47,7 @@ export async function GET(req: Request) {
 
         const { searchParams } = new URL(req.url);
         const includeRetired = searchParams.get('includeRetired') === 'true';
+        const includePortraits = searchParams.get('includePortraits') === '1';
         const todayBogota = getBogotaDateString();
 
         let collabQuery = supabaseAdmin
@@ -102,6 +103,31 @@ export async function GET(req: Request) {
             opRolesByCollab.set(r.collaborator_id, arr);
         }
 
+        let portraitMap = new Map<string, string>();
+        if (includePortraits) {
+            const paths = Array.from(
+                new Set(
+                    (collabRes.data || [])
+                        .map((c: any) => (typeof c.photo_path === 'string' ? c.photo_path.trim() : ''))
+                        .filter(Boolean)
+                )
+            );
+            if (paths.length > 0) {
+                try {
+                    const signedBatch = await supabaseAdmin.storage
+                        .from('hr-biometrics-evidence')
+                        .createSignedUrls(paths, 300);
+                    for (const row of signedBatch.data || []) {
+                        if (row?.path && row?.signedUrl) {
+                            portraitMap.set(row.path, row.signedUrl);
+                        }
+                    }
+                } catch {
+                    portraitMap = new Map();
+                }
+            }
+        }
+
         const enriched = (collabRes.data || []).map((c: any) => {
             const linkedProfile = profileByCollab.get(c.id) || null;
             const docs = docsByCollab.get(c.id) || [];
@@ -120,6 +146,7 @@ export async function GET(req: Request) {
 
             return {
                 ...c,
+                portrait_signed_url: c.photo_path ? (portraitMap.get(c.photo_path) || null) : null,
                 linkedProfile: linkedProfile
                     ? {
                           id: linkedProfile.id,

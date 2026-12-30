@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, QrCode, Wifi, WifiOff, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck, UserPlus, Settings } from 'lucide-react';
+import { Camera, QrCode, CheckCircle2, AlertTriangle, XCircle, KeyRound, RefreshCw, UserCheck } from 'lucide-react';
 import {
     evaluateFaceMatch,
     evaluateLivenessScores,
@@ -11,6 +11,7 @@ import {
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { idbAddPunch, idbListPunches, idbRemovePunch, type PunchType, type QueuedPunch } from '@/lib/hr/biometriaOfflineQueue';
 import { captureVideoWebpBase64, loadBiometriaHumanModel } from '@/lib/hr/biometriaClientModel';
+import BiometriaKioskHeader from '@/components/hr/BiometriaKioskHeader';
 import BiometriaKioskViewport from '@/components/hr/BiometriaKioskViewport';
 import BiometriaKioskEnrollModal from '@/components/hr/BiometriaKioskEnrollModal';
 
@@ -46,11 +47,12 @@ export default function BiometriaKioskPage() {
         tone: 'green' | 'amber' | 'red';
         title: string;
         detail: string;
+        avatarUrl?: string | null;
     } | null>(null);
 
-    const showFeedback = useCallback((tone: 'green' | 'amber' | 'red', title: string, detail: string) => {
+    const showFeedback = useCallback((tone: 'green' | 'amber' | 'red', title: string, detail: string, avatarUrl?: string | null) => {
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-        setBanner({ tone, title, detail });
+        setBanner({ tone, title, detail, avatarUrl: avatarUrl || null });
         bannerTimerRef.current = setTimeout(() => {
             setBanner(null);
         }, 4000);
@@ -187,7 +189,7 @@ export default function BiometriaKioskPage() {
         if (!navigator.onLine) {
             await idbAddPunch(queued);
             await refreshQueueCount();
-            showFeedback('amber', 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.');
+            showFeedback('amber', 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.', '/avatars/neutral_01.jpg');
             return true;
         }
         try {
@@ -195,10 +197,11 @@ export default function BiometriaKioskPage() {
             if (res.ok) {
                 const status = res.data?.punch?.verification_status;
                 const colName = res.data?.collaborator_name || 'Colaborador';
+                const avatarUrl = typeof res.data?.avatar_url === 'string' ? res.data.avatar_url : '/avatars/neutral_01.jpg';
                 if (status === 'pending_review') {
-                    showFeedback('amber', `${colName} — Pendiente Revisión`, res.data?.message || 'Marcación registrada para validación de TH.');
+                    showFeedback('amber', `${colName} — Pendiente Revisión`, res.data?.message || 'Marcación registrada para validación de TH.', avatarUrl);
                 } else {
-                    showFeedback('green', `${colName} — Registrado`, `${PUNCH_LABELS.find((p) => p.id === queued.punch_type)?.label || queued.punch_type} (${getBogotaDateString()})`);
+                    showFeedback('green', `${colName} — Registrado`, `${PUNCH_LABELS.find((p) => p.id === queued.punch_type)?.label || queued.punch_type} (${getBogotaDateString()})`, avatarUrl);
                 }
                 return true;
             }
@@ -219,7 +222,7 @@ export default function BiometriaKioskPage() {
         } catch {
             await idbAddPunch(queued);
             await refreshQueueCount();
-            showFeedback('amber', 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.');
+            showFeedback('amber', 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.', '/avatars/neutral_01.jpg');
             return true;
         }
     };
@@ -318,64 +321,45 @@ export default function BiometriaKioskPage() {
     };
 
     return (
-        <div style={{ minHeight: '100dvh', maxWidth: '480px', margin: '0 auto', backgroundColor: '#064E3B', color: '#FFFFFF', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', padding: '0.85rem', boxSizing: 'border-box', position: 'relative' }}>
+        <div style={{ minHeight: '100dvh', width: '100%', backgroundColor: '#022C22', color: '#FFFFFF', display: 'flex', justifyContent: 'center', position: 'relative' }}>
+            <div style={{ width: '100%', maxWidth: '460px', minHeight: '100dvh', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '10px', padding: '0.75rem 0.9rem', boxSizing: 'border-box' }}>
             {banner && (
                 <div
                     style={{ position: 'fixed', inset: 0, zIndex: 50, backgroundColor: banner.tone === 'green' ? 'rgba(6, 95, 70, 0.96)' : banner.tone === 'amber' ? 'rgba(180, 83, 9, 0.96)' : 'rgba(153, 27, 27, 0.96)', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', padding: '2rem', textAlign: 'center' }}
                     onClick={() => setBanner(null)}
                 >
-                    {banner.tone === 'green' && <CheckCircle2 size={72} />}
-                    {banner.tone === 'amber' && <AlertTriangle size={72} />}
-                    {banner.tone === 'red' && <XCircle size={72} />}
-                    <h2 style={{ fontSize: '1.5rem', fontWeight: 900, margin: '1rem 0 0.5rem 0' }}>{banner.title}</h2>
+                    {banner.avatarUrl ? (
+                        <img src={banner.avatarUrl} alt="Colaborador" style={{ width: '48px', height: '48px', borderRadius: '999px', objectFit: 'cover', border: '2px solid #A7F3D0', marginBottom: '0.6rem' }} />
+                    ) : null}
+                    {banner.tone === 'green' && <CheckCircle2 size={64} />}
+                    {banner.tone === 'amber' && <AlertTriangle size={64} />}
+                    {banner.tone === 'red' && <XCircle size={64} />}
+                    <h2 style={{ fontSize: '1.5rem', fontWeight: 900, margin: '0.9rem 0 0.4rem 0' }}>{banner.title}</h2>
                     <p style={{ fontSize: '1rem', fontWeight: 600, margin: 0 }}>{banner.detail}</p>
                 </div>
             )}
 
-            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                <div>
-                    <div style={{ fontSize: '0.72rem', fontWeight: 800, letterSpacing: '0.06em', color: '#A7F3D0' }}>
-                        FRUFRESCO • KIOSCO BIOMÉTRICO
-                    </div>
-                    <div style={{ fontSize: '0.78rem', fontWeight: 600, color: '#D1FAE5' }}>
-                        Rostros activos: {roster.length} • {modelReady ? 'IA Lista' : 'Cargando IA...'}
-                    </div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                    <button
-                        type="button"
-                        onClick={() => setShowEnrollModal(true)}
-                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '44px', backgroundColor: '#065F46', color: '#FFFFFF', border: '1px solid #34D399', borderRadius: '999px', padding: '6px 12px', fontSize: '0.74rem', fontWeight: 800, cursor: 'pointer', whiteSpace: 'nowrap' }}
-                    >
-                        <UserPlus size={14} /> Enrolar RH
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setShowTokenConfig((v) => !v)}
-                        aria-label="Configurar estación"
-                        title="Configurar código de estación"
-                        style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: '44px', minHeight: '44px', backgroundColor: '#065F46', color: '#FFFFFF', border: '1px solid #34D399', borderRadius: '999px', cursor: 'pointer' }}
-                    >
-                        <Settings size={15} />
-                    </button>
-                    {queueCount > 0 && (
-                        <button
-                            type="button"
-                            onClick={() => void flushOfflineQueue(kioskToken)}
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', minHeight: '36px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 10px', fontSize: '0.72rem', fontWeight: 800, cursor: 'pointer' }}
-                        >
-                            <RefreshCw size={12} /> Cola: {queueCount}
-                        </button>
-                    )}
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', backgroundColor: online ? '#047857' : '#B45309', color: '#FFFFFF', padding: '5px 10px', borderRadius: '999px', fontSize: '0.72rem', fontWeight: 800 }}>
-                        {online ? <Wifi size={12} /> : <WifiOff size={12} />}
-                        {online ? 'En línea' : 'Sin internet'}
-                    </span>
-                </div>
-            </header>
+            <BiometriaKioskHeader
+                rosterCount={roster.length}
+                modelReady={modelReady}
+                online={online}
+                queueCount={queueCount}
+                onOpenEnroll={() => setShowEnrollModal(true)}
+                onToggleTokenConfig={() => setShowTokenConfig((v) => !v)}
+            />
+
+            {queueCount > 0 && (
+                <button
+                    type="button"
+                    onClick={() => void flushOfflineQueue(kioskToken)}
+                    style={{ alignSelf: 'flex-end', display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '34px', backgroundColor: '#F59E0B', color: '#0F172A', border: 'none', borderRadius: '999px', padding: '4px 12px', fontSize: '0.73rem', fontWeight: 800, cursor: 'pointer' }}
+                >
+                    <RefreshCw size={12} /> Sincronizar cola ({queueCount})
+                </button>
+            )}
 
             {(!tokenSaved || showTokenConfig) && (
-                <div style={{ backgroundColor: '#065F46', border: '1px solid #34D399', borderRadius: '10px', padding: '0.75rem', marginTop: '0.5rem' }}>
+                <div style={{ backgroundColor: '#064E3B', border: '1px solid #34D399', borderRadius: '10px', padding: '0.65rem' }}>
                     <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#FFFFFF', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <KeyRound size={14} /> Código de estación
                     </div>
@@ -385,12 +369,12 @@ export default function BiometriaKioskPage() {
                             value={kioskToken}
                             onChange={(e) => setKioskToken(e.target.value)}
                             placeholder="Pega el código de la estación..."
-                            style={{ flex: 1, minHeight: '44px', padding: '6px 10px', borderRadius: '6px', border: 'none', color: '#0F172A', fontSize: '0.82rem' }}
+                            style={{ flex: 1, minHeight: '42px', padding: '6px 10px', borderRadius: '6px', border: 'none', color: '#0F172A', fontSize: '0.82rem' }}
                         />
                         <button
                             type="button"
                             onClick={() => { saveToken(); setShowTokenConfig(false); }}
-                            style={{ minHeight: '44px', backgroundColor: '#10B981', color: '#022C22', fontWeight: 800, border: 'none', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '0.8rem' }}
+                            style={{ minHeight: '42px', backgroundColor: '#10B981', color: '#022C22', fontWeight: 800, border: 'none', borderRadius: '6px', padding: '6px 14px', cursor: 'pointer', fontSize: '0.8rem' }}
                         >
                             Activar
                         </button>
@@ -404,33 +388,58 @@ export default function BiometriaKioskPage() {
                 open={showEnrollModal}
                 onClose={handleCloseEnrollModal}
                 videoRef={videoRef}
+                canvasRef={canvasRef}
                 humanRef={humanRef}
                 cameraReady={cameraReady}
                 modelReady={modelReady}
                 onEnrolled={handleEnrolledRefresh}
             />
 
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px', marginBottom: '0.75rem' }}>
-                {PUNCH_LABELS.map((p) => (
-                    <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setPunchType(p.id)}
-                        style={{
-                            minHeight: '48px',
-                            padding: '8px 6px',
-                            borderRadius: '10px',
-                            border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #047857',
-                            backgroundColor: punchType === p.id ? '#10B981' : '#065F46',
-                            color: punchType === p.id ? '#022C22' : '#FFFFFF',
-                            fontWeight: 800,
-                            fontSize: '0.78rem',
-                            cursor: 'pointer',
-                        }}
-                    >
-                        {p.label}
-                    </button>
-                ))}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                    {PUNCH_LABELS.filter((p) => p.id === 'clock_in' || p.id === 'clock_out').map((p) => (
+                        <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setPunchType(p.id)}
+                            style={{
+                                minHeight: '48px',
+                                padding: '8px 10px',
+                                borderRadius: '10px',
+                                border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #10B981',
+                                backgroundColor: punchType === p.id ? '#10B981' : '#064E3B',
+                                color: punchType === p.id ? '#022C22' : '#FFFFFF',
+                                fontWeight: 900,
+                                fontSize: '0.88rem',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            {p.label}
+                        </button>
+                    ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                    {PUNCH_LABELS.filter((p) => p.id !== 'clock_in' && p.id !== 'clock_out').map((p) => (
+                        <button
+                            key={p.id}
+                            type="button"
+                            onClick={() => setPunchType(p.id)}
+                            style={{
+                                minHeight: '38px',
+                                padding: '6px 4px',
+                                borderRadius: '8px',
+                                border: punchType === p.id ? '2px solid #A7F3D0' : '1px solid #047857',
+                                backgroundColor: punchType === p.id ? '#10B981' : '#064E3B',
+                                color: punchType === p.id ? '#022C22' : '#D1FAE5',
+                                fontWeight: 800,
+                                fontSize: '0.68rem',
+                                cursor: 'pointer',
+                            }}
+                        >
+                            {p.label}
+                        </button>
+                    ))}
+                </div>
             </div>
 
             {showFallback ? (
@@ -505,6 +514,7 @@ export default function BiometriaKioskPage() {
                     </button>
                 </div>
             )}
+            </div>
         </div>
     );
 }

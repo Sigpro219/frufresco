@@ -50,7 +50,12 @@ function buildLetterheadHtml(company: CompanyLetterhead, docTitle: string, subti
     `;
 }
 
-export function buildGoldenPrintShell(title: string, bodyHtml: string, origin = ''): string {
+export function buildGoldenPrintShell(
+    title: string,
+    bodyHtml: string,
+    origin = '',
+    pageCss = 'size: letter portrait; margin: 1.1cm 1.3cm 1.3cm 1.3cm;'
+): string {
     const baseTag = origin ? `<base href="${escapeHtml(origin)}/">` : '';
     return `<!DOCTYPE html>
 <html lang="es">
@@ -59,10 +64,11 @@ export function buildGoldenPrintShell(title: string, bodyHtml: string, origin = 
 ${baseTag}
 <title>${escapeHtml(title)}</title>
 <style>
-@page { size: letter portrait; margin: 1.1cm 1.3cm 1.3cm 1.3cm; }
+@page { ${pageCss} }
 * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
 body { font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif; color: #0F172A; margin: 0; font-size: 11px; line-height: 1.35; }
 .page-break { page-break-after: always; }
+.cr80-qr-box svg { width: 100%; height: 100%; display: block; }
 table { width: 100%; border-collapse: collapse; margin-top: 8px; }
 th, td { border: 1px solid #CBD5E1; padding: 5px 8px; text-align: left; }
 th { background: #F1F5F9; font-weight: 800; font-size: 10px; text-transform: uppercase; }
@@ -207,7 +213,7 @@ export function buildLoanReceiptPrintHtml(
 }
 
 /**
- * 4. Consentimiento Informado Biometría Ley 1581/2012
+ * 4. Consentimiento Informado Biometría Ley 1581/2012 (2 Niveles)
  */
 export function buildBiometricConsent1581PrintHtml(
     company: CompanyLetterhead,
@@ -217,7 +223,19 @@ export function buildBiometricConsent1581PrintHtml(
 ): string {
     const body = `
         ${buildLetterheadHtml(company, 'AUTORIZACIÓN BIOMÉTRICA LEY 1581 DE 2012', `Fecha: ${escapeHtml(dateStr)}`)}
-        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong> (${escapeHtml(collaborator.document_type || 'CC')} <strong>${escapeHtml(collaborator.document_id || 'N/A')}</strong>), en calidad de titular de datos personales sensibles (Art. 5 y 6 Ley 1581 de 2012), autorizo de manera previa, expresa e informada a <strong>${escapeHtml(company.name)}</strong> (NIT ${escapeHtml(company.nit)}) para recolectar, almacenar y tratar mi plantilla biométrica facial y fotografía de respaldo exclusivamente para el control de asistencia y turnos laborales.</p>
+        <p>Yo, <strong>${escapeHtml(collaborator.contact_name)}</strong> (${escapeHtml(collaborator.document_type || 'CC')} <strong>${escapeHtml(collaborator.document_id || 'N/A')}</strong>), en calidad de titular de datos personales sensibles (Art. 5 y 6 Ley 1581 de 2012), otorgo autorización previa, expresa e informada a <strong>${escapeHtml(company.name)}</strong> (NIT ${escapeHtml(company.nit)}) conforme a los siguientes dos niveles:</p>
+        <div style="border:1px solid #CBD5E1;border-radius:8px;padding:10px 12px;margin:10px 0;background:#F8FAFC;">
+            <div style="font-weight:800;color:#0F172A;margin-bottom:4px;">NIVEL 1 — USO LABORAL INTERNO (Asistencia, Expediente TH y Carnet Corporativo)</div>
+            <p style="margin:0;">Autorizo recolectar, almacenar y tratar mi plantilla biométrica facial y fotografía de enrolamiento exclusivamente para control de asistencia, gestión de turnos, expediente privado en Talento Humano y emisión de mi carnet físico de identificación.</p>
+        </div>
+        <div style="border:1px solid #CBD5E1;border-radius:8px;padding:10px 12px;margin:10px 0;background:#FFFFFF;">
+            <div style="font-weight:800;color:#0F172A;margin-bottom:4px;">NIVEL 2 — PANTALLAS COMPARTIDAS (Opcional)</div>
+            <p style="margin:0 0 8px 0;">¿Autoriza mostrar su fotografía en pantallas compartidas de planta, kiosco de marcación o carteleras de cumpleaños? (Si marca NO, se mostrará únicamente su avatar ilustrado FruFresco).</p>
+            <div style="display:flex;gap:24px;font-weight:800;color:#0F172A;">
+                <span>[ &nbsp; ] SÍ autorizo uso en pantallas compartidas</span>
+                <span>[ &nbsp; ] NO autorizo (usar avatar ilustrado)</span>
+            </div>
+        </div>
         <p>Declaro conocer que por tratarse de datos sensibles la autorización es facultativa, y que puedo ejercer mis derechos de acceso, actualización, rectificación y supresión ante Talento Humano.</p>
         <div class="sign-grid">
             <div class="sign-box">Talento Humano • ${escapeHtml(company.name)}</div>
@@ -255,26 +273,153 @@ export function buildTerminationClearancePrintHtml(
     return buildGoldenPrintShell(`Paz y Salvo ${collaborator.contact_name}`, body, origin);
 }
 
+export interface CollaboratorBadgePrintData {
+    contact_name: string;
+    document_type?: string | null;
+    document_id?: string | null;
+    role?: string | null;
+    site?: string | null;
+    blood_type?: string | null;
+    eps_name?: string | null;
+    arl_name?: string | null;
+    emergency_contact_name?: string | null;
+    emergency_contact_phone?: string | null;
+    qr_token?: string | null;
+    portrait_url?: string | null;
+}
+
+export interface BadgeQrSvgPair {
+    qrSvgFront: string;
+    qrSvgBack: string;
+}
+
+export function sanitizeBadgeSvgMarkup(svg: string): string {
+    const trimmed = String(svg || '').trim();
+    if (!trimmed.startsWith('<svg') || !trimmed.endsWith('</svg>')) return '';
+    if (/<script/i.test(trimmed) || /\son[a-z]+\s*=/i.test(trimmed) || /javascript:/i.test(trimmed)) {
+        return '';
+    }
+    return trimmed;
+}
+
+function buildCr80CardMarkup(
+    company: CompanyLetterhead,
+    collaborator: CollaboratorBadgePrintData,
+    qrSvgs: BadgeQrSvgPair,
+    isBatch: boolean
+): string {
+    const frontQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgFront);
+    const backQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgBack);
+    const portraitSrc = collaborator.portrait_url || '/avatars/neutral_01.jpg';
+    const docLabel = `${collaborator.document_type || 'CC'} ${collaborator.document_id || 'N/A'}`;
+    const rhLabel = collaborator.blood_type || 'N/D';
+    const siteLabel = collaborator.site || 'Planta Principal';
+    const epsLabel = collaborator.eps_name || 'No registrada';
+    const arlLabel = collaborator.arl_name || 'No registrada';
+    const emergName = collaborator.emergency_contact_name || 'Talento Humano';
+    const emergPhone = collaborator.emergency_contact_phone || company.phone;
+    const cardBorder = isBatch ? 'border:0.35mm dashed #94A3B8;' : 'border:none;';
+    const cardBreak = isBatch ? '' : 'page-break-after:always;';
+
+    const frontFace = `
+        <div style="width:54mm;height:85.6mm;${cardBorder}${cardBreak}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;padding:3mm;border-radius:2mm;">
+            <div style="position:absolute;top:0;left:0;right:0;height:2.4mm;background:#065F46;"></div>
+            <div style="display:flex;flex-direction:column;align-items:center;padding-top:2.2mm;">
+                <img src="/logo.png" alt="FruFresco" style="height:8.5mm;width:auto;object-fit:contain;" />
+                <div style="font-size:6pt;font-weight:800;letter-spacing:0.1em;color:#065F46;margin-top:0.8mm;">IDENTIFICACIÓN PLANTA</div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center;margin:1.2mm 0;">
+                <div style="width:24mm;height:28mm;border-radius:3mm;overflow:hidden;border:0.6mm solid #0D7A57;background:#ECFDF5;">
+                    <img src="${escapeHtml(portraitSrc)}" alt="${escapeHtml(collaborator.contact_name)}" style="width:100%;height:100%;object-fit:cover;" />
+                </div>
+                <div style="font-size:9.2pt;font-weight:900;color:#0F172A;text-align:center;line-height:1.15;margin-top:1.8mm;max-height:8mm;overflow:hidden;">${escapeHtml(collaborator.contact_name)}</div>
+                <div style="margin-top:1mm;background:#ECFDF5;color:#065F46;border:0.25mm solid #A7F3D0;border-radius:999px;padding:0.6mm 2.5mm;font-size:6.4pt;font-weight:800;text-transform:uppercase;text-align:center;">${escapeHtml(collaborator.role || 'COLABORADOR')}</div>
+            </div>
+            <div style="display:flex;align-items:flex-end;justify-content:space-between;gap:2mm;border-top:0.3mm solid #E2E8F0;padding-top:1.8mm;">
+                <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:1mm;">
+                    <div style="font-size:6.6pt;font-weight:800;color:#0F172A;">${escapeHtml(docLabel)}</div>
+                    <div style="display:inline-flex;align-items:center;gap:1mm;align-self:flex-start;background:#DC2626;color:#FFFFFF;border-radius:1.2mm;padding:0.5mm 1.6mm;font-size:6.6pt;font-weight:900;">RH ${escapeHtml(rhLabel)}</div>
+                    <div style="font-size:5.8pt;font-weight:700;color:#475569;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(siteLabel)}</div>
+                </div>
+                <div style="width:22mm;height:22mm;padding:2mm;background:#FFFFFF;border:0.25mm solid #CBD5E1;border-radius:1.5mm;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                    <div class="cr80-qr-box" style="width:18mm;height:18mm;display:flex;align-items:center;justify-content:center;">${frontQr}</div>
+                </div>
+            </div>
+        </div>
+    `;
+
+    const backFace = `
+        <div style="width:54mm;height:85.6mm;${cardBorder}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;padding:3.2mm;border-radius:2mm;">
+            <div>
+                <div style="background:#065F46;color:#FFFFFF;border-radius:1.5mm;padding:1.5mm 2mm;text-align:center;font-size:6.4pt;font-weight:900;letter-spacing:0.06em;">EMERGENCIAS Y SEGURIDAD INDUSTRIAL</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:2.2mm;padding:1.6mm 2.2mm;border-radius:1.5mm;background:#FEF2F2;border:0.3mm solid #FECACA;">
+                    <span style="font-size:6.5pt;font-weight:800;color:#991B1B;">GRUPO SANGUÍNEO</span>
+                    <span style="font-size:11pt;font-weight:900;color:#DC2626;">${escapeHtml(rhLabel)}</span>
+                </div>
+                <div style="margin-top:2mm;display:flex;flex-direction:column;gap:1.2mm;font-size:6.3pt;color:#0F172A;">
+                    <div><strong style="color:#475569;">EPS:</strong> ${escapeHtml(epsLabel)}</div>
+                    <div><strong style="color:#475569;">ARL:</strong> ${escapeHtml(arlLabel)}</div>
+                    <div style="border-top:0.25mm solid #E2E8F0;padding-top:1.2mm;">
+                        <div style="font-weight:800;color:#475569;">CONTACTO DE EMERGENCIA</div>
+                        <div style="font-weight:900;color:#0F172A;">${escapeHtml(emergName)}</div>
+                        <div style="font-weight:800;color:#065F46;">${escapeHtml(emergPhone)}</div>
+                    </div>
+                </div>
+            </div>
+            <div style="display:flex;flex-direction:column;align-items:center;gap:1.5mm;">
+                <div style="width:28mm;height:28mm;padding:2mm;background:#FFFFFF;border:0.25mm solid #CBD5E1;border-radius:1.5mm;display:flex;align-items:center;justify-content:center;">
+                    <div class="cr80-qr-box" style="width:24mm;height:24mm;display:flex;align-items:center;justify-content:center;">${backQr}</div>
+                </div>
+                <div style="font-size:5.3pt;color:#475569;text-align:center;line-height:1.25;">
+                    Documento personal e intransferible · ${escapeHtml(company.name)}<br/>
+                    En caso de pérdida devolver a Talento Humano (${escapeHtml(company.phone)})
+                </div>
+            </div>
+        </div>
+    `;
+
+    if (isBatch) {
+        return `<div style="display:inline-flex;gap:4mm;align-items:flex-start;margin:2mm;break-inside:avoid;">${frontFace}${backFace}</div>`;
+    }
+    return `${frontFace}${backFace}`;
+}
+
 /**
- * 6. Carnet QR de Colaborador
+ * 6. Carnet Vertical CR80 (54mm × 85.6mm) Doble Cara con Doble QR
  */
 export function buildCollaboratorBadgePrintHtml(
     company: CompanyLetterhead,
-    collaborator: { contact_name: string; document_id?: string | null; role?: string | null; qr_token?: string | null },
-    qrSvgMarkup: string,
+    collaborator: CollaboratorBadgePrintData,
+    qrSvgs: BadgeQrSvgPair,
     origin = ''
 ): string {
-    const body = `
-        <div style="max-width:340px;margin:20px auto;border:2px solid #0D7A57;border-radius:14px;padding:18px;text-align:center;">
-            <div style="font-size:12px;font-weight:900;color:#0D7A57;margin-bottom:4px;">${escapeHtml(company.name)}</div>
-            <div style="font-size:10px;color:#475569;margin-bottom:12px;">CARNET DE IDENTIFICACIÓN PLANTA</div>
-            <div style="display:inline-block;padding:10px;border:1px solid #E2E8F0;border-radius:10px;background:#FFFFFF;">${qrSvgMarkup}</div>
-            <div style="font-size:14px;font-weight:900;color:#0F172A;margin-top:10px;">${escapeHtml(collaborator.contact_name)}</div>
-            <div style="font-size:11px;font-weight:700;color:#0D7A57;">${escapeHtml(collaborator.role || 'COLABORADOR')}</div>
-            <div style="font-size:10px;color:#475569;margin-top:4px;">Doc: ${escapeHtml(collaborator.document_id || 'N/A')} • Token: ${escapeHtml(collaborator.qr_token || '')}</div>
-        </div>
-    `;
-    return buildGoldenPrintShell(`Carnet ${collaborator.contact_name}`, body, origin);
+    const body = buildCr80CardMarkup(company, collaborator, qrSvgs, false);
+    return buildGoldenPrintShell(
+        `Carnet ${collaborator.contact_name}`,
+        body,
+        origin,
+        'size: 54mm 85.6mm; margin: 0;'
+    );
+}
+
+/**
+ * 6b. Impresión por Lote de Carnets Verticales CR80 en Hoja Carta
+ */
+export function buildCollaboratorBadgesBatchPrintHtml(
+    company: CompanyLetterhead,
+    items: Array<{ collaborator: CollaboratorBadgePrintData; qrSvgs: BadgeQrSvgPair }>,
+    origin = ''
+): string {
+    const cards = items
+        .map((item) => buildCr80CardMarkup(company, item.collaborator, item.qrSvgs, true))
+        .join('');
+    const body = `<div style="display:flex;flex-wrap:wrap;justify-content:flex-start;gap:2mm;">${cards}</div>`;
+    return buildGoldenPrintShell(
+        `Carnets Planta (${items.length})`,
+        body,
+        origin,
+        'size: letter portrait; margin: 8mm;'
+    );
 }
 
 /**

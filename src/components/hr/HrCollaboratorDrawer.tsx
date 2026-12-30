@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { X, Save, FileText, UserX, Briefcase, Building2, KeyRound } from 'lucide-react';
+import { X, Save, FileText, UserX, Briefcase, Building2, KeyRound, CreditCard } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { BANK_ACH_CATALOG, isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
+import { HR_AVATAR_PRESETS, normalizeAvatarPreset, resolvePrivatePortraitUrl } from '@/lib/hr/hrAvatarCatalog';
 import HrCollaboratorDrawerOps from './HrCollaboratorDrawerOps';
+import HrCarnetPreviewModal from './HrCarnetPreviewModal';
 
 export type HrEffectiveRole = 'admin' | 'manager' | 'assistant' | 'auditor';
 
@@ -35,6 +37,8 @@ export default function HrCollaboratorDrawer({
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [collab, setCollab] = useState<any>(null);
+    const [portraitSignedUrl, setPortraitSignedUrl] = useState<string | null>(null);
+    const [showCarnetModal, setShowCarnetModal] = useState(false);
     const [form, setForm] = useState<Record<string, any>>({});
     const [documents, setDocuments] = useState<any[]>([]);
     const [history, setHistory] = useState<any[]>([]);
@@ -61,6 +65,7 @@ export default function HrCollaboratorDrawer({
                 throw new Error(detJson.error || 'Error cargando expediente');
             }
             setCollab(detJson.collaborator);
+            setPortraitSignedUrl(detJson.portrait_signed_url || null);
             setForm(detJson.collaborator);
             setHistory(detJson.history || []);
             setOpRoles(detJson.operationalRoles || []);
@@ -128,6 +133,13 @@ export default function HrCollaboratorDrawer({
 
     const readyCheck = collab ? isCollaboratorPayrollReady(form) : { ready: false, missingFields: [] };
     const ssByType = (t: string) => socialSecurityEntities.filter((e) => e.entity_type === t);
+    const privatePortraitUrl = resolvePrivatePortraitUrl({
+        portraitSignedUrl,
+        avatarPreset: form.avatar_preset || collab?.avatar_preset,
+    });
+    const hasConsent1581 = documents.some(
+        (d) => d.doc_type === 'biometric_consent_1581' && d.is_current !== false
+    );
 
     const inputStyle: React.CSSProperties = {
         width: '100%',
@@ -152,20 +164,38 @@ export default function HrCollaboratorDrawer({
     return (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(15, 23, 42, 0.55)', zIndex: 9000, display: 'flex', justifyContent: 'flex-end' }}>
             <div style={{ width: 'min(760px, 100vw)', height: '100%', backgroundColor: '#FFFFFF', display: 'flex', flexDirection: 'column', boxShadow: '-12px 0 32px rgba(15,23,42,0.18)' }}>
-                <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC' }}>
-                    <div>
-                        <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>{collab?.contact_name || 'Expediente 360°'}</div>
-                        <div style={{ fontSize: '0.78rem', color: '#64748B', display: 'flex', gap: '8px', alignItems: 'center', marginTop: '2px' }}>
-                            <span>{collab?.document_type || 'CC'} {collab?.document_id || 'Sin documento'}</span>
-                            <span>•</span>
-                            <span style={{ fontWeight: 700, color: readyCheck.ready ? '#059669' : '#D97706' }}>
-                                {readyCheck.ready ? 'Listo para Nómina' : `Incompleto (${readyCheck.missingFields.length})`}
-                            </span>
+                <div style={{ padding: '1rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#F8FAFC', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+                        <img
+                            src={privatePortraitUrl}
+                            alt={collab?.contact_name || 'Colaborador'}
+                            style={{ width: '48px', height: '48px', borderRadius: '10px', objectFit: 'cover', border: '1.5px solid #0D7A57', backgroundColor: '#ECFDF5', flexShrink: 0 }}
+                        />
+                        <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '1.05rem', fontWeight: 800, color: '#0F172A' }}>{collab?.contact_name || 'Expediente 360°'}</div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748B', display: 'flex', gap: '8px', alignItems: 'center', marginTop: '2px', flexWrap: 'wrap' }}>
+                                <span>{collab?.document_type || 'CC'} {collab?.document_id || 'Sin documento'}</span>
+                                <span>•</span>
+                                <span style={{ fontWeight: 700, color: readyCheck.ready ? '#059669' : '#D97706' }}>
+                                    {readyCheck.ready ? 'Listo para Nómina' : `Incompleto (${readyCheck.missingFields.length})`}
+                                </span>
+                            </div>
                         </div>
                     </div>
-                    <button type="button" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '6px' }}>
-                        <X size={20} />
-                    </button>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                        {collab && (
+                            <button
+                                type="button"
+                                onClick={() => setShowCarnetModal(true)}
+                                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '7px 11px', borderRadius: '8px', border: '1px solid #0D7A57', backgroundColor: '#ECFDF5', color: '#065F46', fontSize: '0.76rem', fontWeight: 800, cursor: 'pointer' }}
+                            >
+                                <CreditCard size={14} /> Imprimir Carnet
+                            </button>
+                        )}
+                        <button type="button" onClick={onClose} style={{ border: 'none', background: 'transparent', cursor: 'pointer', color: '#64748B', padding: '6px' }}>
+                            <X size={20} />
+                        </button>
+                    </div>
                 </div>
 
                 <div style={{ padding: '0.65rem 1.25rem', borderBottom: '1px solid #E2E8F0', display: 'flex', gap: '6px', flexWrap: 'wrap', backgroundColor: '#FFFFFF' }}>
@@ -251,6 +281,62 @@ export default function HrCollaboratorDrawer({
                                 <div><label style={labelStyle}>Teléfono / WhatsApp</label><input style={inputStyle} disabled={!canOperate} value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
                                 <div><label style={labelStyle}>Correo Corporativo</label><input type="email" style={inputStyle} disabled={!canOperate} value={form.email || ''} onChange={(e) => setForm({ ...form, email: e.target.value })} /></div>
                                 <div><label style={labelStyle}>Dirección Residencia</label><input style={inputStyle} disabled={!canOperate} value={form.address || ''} onChange={(e) => setForm({ ...form, address: e.target.value })} /></div>
+                                <div>
+                                    <label style={labelStyle}>Grupo Sanguíneo (RH)</label>
+                                    <select style={inputStyle} disabled={!canOperate} value={form.blood_type || ''} onChange={(e) => setForm({ ...form, blood_type: e.target.value })}>
+                                        <option value="">-- Sin definir --</option>
+                                        {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'].map((rh) => <option key={rh} value={rh}>{rh}</option>)}
+                                    </select>
+                                </div>
+                                <div><label style={labelStyle}>Sede / Planta</label><input style={inputStyle} disabled={!canOperate} placeholder="Ej. Planta Principal" value={form.site || ''} onChange={(e) => setForm({ ...form, site: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Contacto de Emergencia</label><input style={inputStyle} disabled={!canOperate} placeholder="Nombre completo" value={form.emergency_contact_name || ''} onChange={(e) => setForm({ ...form, emergency_contact_name: e.target.value })} /></div>
+                                <div><label style={labelStyle}>Teléfono de Emergencia</label><input style={inputStyle} disabled={!canOperate} placeholder="Ej. 300 000 0000" value={form.emergency_contact_phone || ''} onChange={(e) => setForm({ ...form, emergency_contact_phone: e.target.value })} /></div>
+                            </div>
+                            <div style={{ border: '1px solid #E2E8F0', borderRadius: '10px', padding: '0.85rem', backgroundColor: '#F8FAFC', display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
+                                <div style={{ fontSize: '0.76rem', fontWeight: 800, color: '#0F172A', textTransform: 'uppercase' }}>
+                                    Avatar &amp; Privacidad en Pantallas (Ley 1581 Nivel 2)
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+                                    {HR_AVATAR_PRESETS.map((opt) => {
+                                        const selected = normalizeAvatarPreset(form.avatar_preset) === opt.id;
+                                        return (
+                                            <button
+                                                key={opt.id}
+                                                type="button"
+                                                disabled={!canOperate}
+                                                onClick={() => setForm({ ...form, avatar_preset: opt.id })}
+                                                style={{
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    alignItems: 'center',
+                                                    gap: '3px',
+                                                    padding: '4px',
+                                                    borderRadius: '10px',
+                                                    border: selected ? `2px solid ${THEME.colors.primary}` : '1px solid #CBD5E1',
+                                                    backgroundColor: selected ? '#ECFDF5' : '#FFFFFF',
+                                                    cursor: canOperate ? 'pointer' : 'not-allowed',
+                                                }}
+                                            >
+                                                <img src={opt.src} alt={opt.label} style={{ width: '44px', height: '44px', borderRadius: '8px', objectFit: 'cover' }} />
+                                                <span style={{ fontSize: '0.65rem', fontWeight: 700, color: selected ? '#065F46' : '#475569' }}>{opt.label}</span>
+                                            </button>
+                                        );
+                                    })}
+                                </div>
+                                <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '0.78rem', fontWeight: 700, color: '#0F172A', cursor: canOperate && hasConsent1581 ? 'pointer' : 'not-allowed' }}>
+                                    <input
+                                        type="checkbox"
+                                        disabled={!canOperate || (!hasConsent1581 && !form.photo_display_consent)}
+                                        checked={Boolean(form.photo_display_consent)}
+                                        onChange={(e) => setForm({ ...form, photo_display_consent: e.target.checked })}
+                                    />
+                                    Autorizó mostrar foto real en pantallas compartidas (kiosco / carteleras)
+                                </label>
+                                {!hasConsent1581 && (
+                                    <span style={{ fontSize: '0.7rem', color: '#92400E', fontWeight: 600 }}>
+                                        Requiere archivar el Consentimiento Ley 1581 firmado para activar foto en pantallas compartidas.
+                                    </span>
+                                )}
                             </div>
                             {canOperate && (
                                 <button
@@ -262,6 +348,8 @@ export default function HrCollaboratorDrawer({
                                             'contract_type', 'apprenticeship_stage', 'hire_date', 'birth_date', 'base_salary',
                                             'salary_modality', 'mobility_allowance_monthly', 'vacation_opening_balance_days',
                                             'cost_center', 'phone', 'email', 'address',
+                                            'blood_type', 'site', 'emergency_contact_name', 'emergency_contact_phone',
+                                            'avatar_preset', 'photo_display_consent',
                                         ])
                                     }
                                     style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '8px 16px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, fontSize: '0.84rem', cursor: 'pointer' }}
@@ -359,6 +447,28 @@ export default function HrCollaboratorDrawer({
                     )}
                 </div>
             </div>
+            {collab && (
+                <HrCarnetPreviewModal
+                    open={showCarnetModal}
+                    onClose={() => setShowCarnetModal(false)}
+                    items={[
+                        {
+                            contact_name: form.contact_name || collab.contact_name || 'Colaborador',
+                            document_type: form.document_type || collab.document_type,
+                            document_id: form.document_id || collab.document_id,
+                            role: form.role || collab.role,
+                            site: form.site || collab.site,
+                            blood_type: form.blood_type || collab.blood_type,
+                            eps_name: form.eps_name || collab.eps_name,
+                            arl_name: form.arl_name || collab.arl_name,
+                            emergency_contact_name: form.emergency_contact_name || collab.emergency_contact_name,
+                            emergency_contact_phone: form.emergency_contact_phone || collab.emergency_contact_phone,
+                            qr_token: collab.qr_token,
+                            portrait_url: privatePortraitUrl,
+                        },
+                    ]}
+                />
+            )}
         </div>
     );
 }

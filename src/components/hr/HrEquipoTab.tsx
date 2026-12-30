@@ -3,13 +3,16 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
     Search, Plus, Users, AlertTriangle, Cake, CheckCircle2, Clock,
-    ArrowUpDown, ArrowUp, ArrowDown, Eye, X, UserCheck
+    ArrowUpDown, ArrowUp, ArrowDown, Eye, X, UserCheck, CreditCard
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { formatContractTypeLabel, formatEmploymentStatusLabel } from '@/lib/hr/hrUiLabels';
+import { resolvePrivatePortraitUrl } from '@/lib/hr/hrAvatarCatalog';
+import type { CollaboratorBadgePrintData } from '@/lib/hr/hrGoldenPrint';
 import HrCollaboratorDrawer, { type HrEffectiveRole } from './HrCollaboratorDrawer';
+import HrCarnetPreviewModal from './HrCarnetPreviewModal';
 
 interface Props {
     hrRole: HrEffectiveRole;
@@ -31,6 +34,8 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
     const [sortKey, setSortKey] = useState<SortKey>('contact_name');
     const [sortDir, setSortDir] = useState<'asc' | 'desc' | null>('asc');
     const [selectedCollabId, setSelectedCollabId] = useState<string | null>(null);
+    const [batchCarnets, setBatchCarnets] = useState<CollaboratorBadgePrintData[] | null>(null);
+    const [loadingCarnets, setLoadingCarnets] = useState(false);
 
     // Quick create modal
     const [showCreate, setShowCreate] = useState(false);
@@ -296,6 +301,55 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                         <input type="checkbox" checked={includeRetired} onChange={(e) => setIncludeRetired(e.target.checked)} />
                         Ver retirados
                     </label>
+                    <button
+                        type="button"
+                        disabled={loadingCarnets || filteredRows.length === 0}
+                        onClick={async () => {
+                            setLoadingCarnets(true);
+                            try {
+                                const { data: sessionData } = await supabase.auth.getSession();
+                                const token = sessionData?.session?.access_token;
+                                const res = await fetch(`/api/hr/collaborators?includeRetired=${includeRetired}&includePortraits=1`, {
+                                    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+                                    cache: 'no-store',
+                                });
+                                const json = await res.json().catch(() => null);
+                                if (!res.ok || !json?.success) {
+                                    throw new Error(json?.error || 'Error preparando carnets en lote');
+                                }
+                                const visibleIds = new Set(filteredRows.map((r) => r.id));
+                                const rows = (json.collaborators || []).filter(
+                                    (c: any) => visibleIds.has(c.id) && c.employment_status !== 'retirado'
+                                );
+                                setBatchCarnets(
+                                    rows.map((c: any) => ({
+                                        contact_name: c.contact_name || 'Colaborador',
+                                        document_type: c.document_type,
+                                        document_id: c.document_id,
+                                        role: c.role,
+                                        site: c.site,
+                                        blood_type: c.blood_type,
+                                        eps_name: c.eps_name,
+                                        arl_name: c.arl_name,
+                                        emergency_contact_name: c.emergency_contact_name,
+                                        emergency_contact_phone: c.emergency_contact_phone,
+                                        qr_token: c.qr_token,
+                                        portrait_url: resolvePrivatePortraitUrl({
+                                            portraitSignedUrl: c.portrait_signed_url,
+                                            avatarPreset: c.avatar_preset,
+                                        }),
+                                    }))
+                                );
+                            } catch (err: any) {
+                                onNotify(err?.message || 'Error preparando carnets en lote', 'error');
+                            } finally {
+                                setLoadingCarnets(false);
+                            }
+                        }}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', minHeight: '44px', padding: '7px 12px', borderRadius: '8px', border: '1px solid #0D7A57', backgroundColor: '#ECFDF5', color: '#065F46', fontWeight: 700, fontSize: '0.78rem', cursor: 'pointer' }}
+                    >
+                        <CreditCard size={15} /> {loadingCarnets ? 'Cargando...' : 'Carnets (Lote)'}
+                    </button>
                     {canOperate && (
                         <button
                             type="button"
@@ -428,6 +482,11 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     </form>
                 </div>
             )}
+            <HrCarnetPreviewModal
+                open={Boolean(batchCarnets && batchCarnets.length > 0)}
+                onClose={() => setBatchCarnets(null)}
+                items={batchCarnets || []}
+            />
         </div>
     );
 }

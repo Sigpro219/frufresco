@@ -134,6 +134,7 @@ export async function POST(
                     employment_status: 'retiro_en_proceso',
                     store_payroll_enabled: false,
                     biometric_enabled: false,
+                    photo_display_consent: false,
                 })
                 .eq('id', id);
             if (updErr) return NextResponse.json({ success: false, error: updErr.message }, { status: 500 });
@@ -339,6 +340,7 @@ export async function POST(
                     is_active: false,
                     store_payroll_enabled: false,
                     biometric_enabled: false,
+                    photo_display_consent: false,
                     termination_date: parsed.data.termination_date,
                     termination_reason: parsed.data.termination_reason,
                 })
@@ -478,6 +480,8 @@ export async function POST(
                 termination_date: null,
                 termination_reason: null,
                 biometric_enabled: false,
+                photo_path: null,
+                photo_display_consent: false,
                 store_payroll_enabled: true,
                 vacation_opening_balance_days: 0,
                 hire_date: parsed.data.hire_date,
@@ -488,6 +492,11 @@ export async function POST(
             .eq('id', id);
 
         if (rehireErr) return NextResponse.json({ success: false, error: rehireErr.message }, { status: 500 });
+
+        await supabaseAdmin.storage
+            .from('hr-biometrics-evidence')
+            .remove([`portraits/${id}.webp`])
+            .catch(() => {});
 
         await supabaseAdmin.from('hr_employment_history').insert({
             collaborator_id: id,
