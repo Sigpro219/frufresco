@@ -26482,52 +26482,80 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 
 ### Escenario 702: Optimización de Rendimiento en Modelos de Precios — Paralelización, Caché de Catálogo Base, Fast-Path manual_fixed y Paginación Completa de Conversiones (v1.9.702 — 2026-12-30)
 
-- **Estado:** 🟡 EN DISEÑO (PRE-VUELO GOLDFISH)
-- **Alcance:** Optimización pura de latencia y red en `src/app/admin/commercial/settings/page.tsx` (único archivo de código a modificar; cero cambios de esquema SQL ni reglas de negocio/tarificación).
+- **Estado:** 🟢 IMPLEMENTADO & CERTIFICADO POR GOLDFISH (2026-12-30)
+- **Alcance:** Optimización pura de latencia y red en `src/app/admin/commercial/settings/page.tsx` y paginación defensiva en `GET /api/commercial/pricing-model-prices` (`src/app/api/commercial/pricing-model-prices/route.ts`). Cero cambios de esquema SQL ni reglas de negocio/tarificación.
 
 #### A. Diagnóstico de Causa Raíz (Medido en Disco & BD)
 1. **Waterfall secuencial masivo en `fetchMatrixData`:** En cada cambio de modelo, `src/app/admin/commercial/settings/page.tsx` ejecuta en serie ~13–15 viajes HTTP descargando ~9.300 filas (`products`: 1.385, `pricing_rules`: 551, `commercial_cost_matrix`: 575, `purchase_history_normalized`: 3.170, `purchases`: 3.170, `product_conversions`: 1.042), incluso para modelos `manual_fixed` de 7 ítems.
-2. **Truncamiento silencioso de `product_conversions`:** Se consulta hoy sin `fetchAllRows`, truncando silenciosamente por encima de 1.000 filas en PostgREST (1.042 filas reales en BD).
+2. **Truncamiento silencioso de `product_conversions` y `pricing_model_prices`:**
+   - `product_conversions` (1.042 filas en BD) se consulta hoy sin `fetchAllRows` tanto en `fetchMatrixData` como en `fetchTemplateItems` (`settings/page.tsx:926`), truncando silenciosamente por encima de 1.000 filas en PostgREST.
+   - `GET /api/commercial/pricing-model-prices` (`route.ts:47–60`) consulta sin paginación `range`, vulnerable a truncamiento > 1.000 tarifas manuales.
 3. **Doble fetch desperdiciado en `manual_fixed`:** `fetchModels()` consulta `/api/commercial/pricing-model-prices?modelIds=...` secuencialmente tras `pricing_rules` y descarta las filas (solo guarda el conteo), provocando una segunda llamada idéntica en `fetchMatrixData`.
-4. **Sobre-cómputo eager del catálogo completo en `manual_fixed`:** `fetchMatrixData` calcula `resolveProdBaseCost()` para los ~681 productos activos al abrir el modelo aunque el panel `+ Agregar producto` (`isAddManualProductOpen`) esté cerrado.
+4. **Sobre-cómputo eager del catálogo completo en `manual_fixed`:** `fetchMatrixData` calcula el costo base para los ~681 productos activos al abrir el modelo aunque el panel `+ Agregar producto` (`isAddManualProductOpen`) esté cerrado.
 
-#### B. Contrato Técnico Exacto (`src/app/admin/commercial/settings/page.tsx`)
-1. **Caché de Catálogo Base Compartido (`sharedCatalogCacheRef`):**
-   - `useRef<{ fetchedAt: number; allProds: any[]; costMap: Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>; purchasesMap: Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>; conversions: any[] } | null>(null)` + `sharedCatalogPromiseRef` (deduplicación *in-flight*).
+#### B. Contrato Técnico Exacto
+1. **Caché de Catálogo Base Compartido (`sharedCatalogCacheRef` + `sharedCatalogPromiseRef` + `sharedCatalogGenRef` + `baseCatalogVersion`):**
+   - `sharedCatalogCacheRef = useRef<{ fetchedAt: number; allProds: any[]; costMap: Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>; purchasesMap: Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>; conversions: any[] } | null>(null)`
+   - `sharedCatalogPromiseRef = useRef<Promise<...> | null>(null)`, `sharedCatalogGenRef = useRef(0)`, `const [baseCatalogVersion, setBaseCatalogVersion] = useState(0);`
    - TTL: `120_000` ms (2 minutos).
-   - Helper `loadSharedCatalogBase(forceRefresh = false)`: cuando no hay caché vigente o `forceRefresh === true`, ejecuta **en paralelo (`Promise.all`)** las 5 consultas independientes mediante `fetchAllRows` (de `@/lib/supabase`):
-     - `products` (`is_active = true`, con las mismas columnas actuales).
-     - `commercial_cost_matrix` (`is_active = true`).
-     - `purchase_history_normalized` (ordenado `created_at DESC`).
-     - `purchases` (ordenado `created_at DESC`).
-     - `product_conversions` (usando `fetchAllRows` para evitar truncamiento > 1.000 filas).
-   - Para modelos B2C (`modelData.name === 'Clientes B2C'`), filtrar en memoria `allProds.filter(p => p.show_on_web === true)` desde el catálogo cacheado sin re-consultar `products`.
-2. **Caché de Tarifas `manual_fixed` (`manualPricesCacheRef`) y Paralelización en `fetchModels()`:**
-   - `useRef<Map<string, Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>>>(new Map())`.
-   - En `fetchModels()`: ejecutar en paralelo (`Promise.all`) la carga de `pricing_rules` (para promedios) y `GET /api/commercial/pricing-model-prices?modelIds=...` (para modelos `manual_fixed`). Poblar `manualPricesCacheRef.current` con las filas recibidas además de `manualPriceCounts`.
-   - Mantener `manualPricesCacheRef.current` sincronizado en cada mutación de `manual_fixed`:
-     - `saveFixedPriceEdit`: actualiza `price` en `manualPricesCacheRef.current.get(selectedModel.id)`.
-     - `handleAddManualProduct`: actualiza la entrada en `manualPricesCacheRef.current` (o llama `fetchMatrixData(selectedModel.id, { forceManualRefresh: true })` sin `forceBaseRefresh`).
-     - `handleToggleManualStrategy`: actualiza `{ price: updatedPrice, strategy: nextStrategy }` en `manualPricesCacheRef.current`.
-     - `handleRemoveManualProduct`: elimina `productId` de `manualPricesCacheRef.current`.
-3. **Fast-Path `manual_fixed`, Paralelización y Guardia Anti-Race (`matrixRequestIdRef`):**
+   - Helper `loadSharedCatalogBase(forceRefresh = false)`:
+     - Si `!forceRefresh` y `sharedCatalogCacheRef.current` tiene `Date.now() - fetchedAt < 120_000`, retornar la caché existente.
+     - Si `!forceRefresh` y `sharedCatalogPromiseRef.current` está *in-flight*, retornar esa promesa.
+     - Si `forceRefresh === true` (o caché expirada/ausente), incrementar `const gen = ++sharedCatalogGenRef.current`, y ejecutar **en paralelo (`Promise.all`)** las 5 consultas mediante `fetchAllRows` (límite de seguridad `maxRows = 25000`, suficiente para volumen actual ≤ 3.200 filas) con **`.order(...)` determinístico** para paginación `LIMIT/OFFSET` estable:
+       - `products`: `is_active = true`, `.order('id', { ascending: true })`
+       - `commercial_cost_matrix`: `is_active = true`, `.order('product_id', { ascending: true })`
+       - `purchase_history_normalized`: `.order('created_at', { ascending: false }).order('id', { ascending: false })`
+       - `purchases`: `.order('created_at', { ascending: false }).order('id', { ascending: false })`
+       - `product_conversions`: `.order('id', { ascending: true })`
+     - **Anti-envenenamiento estricto:** `fetchAllRows` devuelve `{ data, error }` sin lanzar excepción; verificar `if (res.error) throw res.error` en las **5** respuestas. Si cualquiera falla, **NO** escribir en `sharedCatalogCacheRef.current`.
+     - **Guarda de generación:** al resolver exitosamente, solo si `gen === sharedCatalogGenRef.current`, guardar `sharedCatalogCacheRef.current`, llamar `setBaseCatalogVersion(v => v + 1)` y limpiar `sharedCatalogPromiseRef.current = null`. En `catch`, limpiar `sharedCatalogPromiseRef.current = null` solo si `gen === sharedCatalogGenRef.current`.
+   - Para `isB2C` (`modelData.name === 'Clientes B2C'`), filtrar en memoria `allProds.filter(p => p.show_on_web === true)` desde la caché sin re-consultar `products`.
+   - **Fix vecino en mismo archivo (`fetchTemplateItems`, `settings/page.tsx:926`):** reemplazar `supabase.from('product_conversions').select('*')` por `fetchAllRows((from, to) => supabase.from('product_conversions').select('*').order('id', { ascending: true }).range(from, to))` verificando `error`.
+
+2. **Helper Puro `resolveProdBaseCostFromMaps` + Lazy Modal Reactivo (`settings/page.tsx`):**
+   - Extraer a nivel de módulo en `settings/page.tsx`:
+     `resolveProdBaseCostFromMaps(prod: any, costMap: Map<...>, purchasesMap: Map<...>, conversions: any[]): number`
+     (misma lógica actual de `resolveProdBaseCost` pero pura, sin *closure* sobre variables locales de `fetchMatrixData`).
+   - Reemplazar el poblamiento *eager* de `manualCatalogProducts` en `fetchMatrixData` por un `useEffect` sobre `[isAddManualProductOpen, selectedModel?.id, baseCatalogVersion]`:
+     - Si `!isManualFixedModel(selectedModel) || !isAddManualProductOpen`, no calcular ni poblar candidatos.
+     - Si `isManualFixedModel(selectedModel) && isAddManualProductOpen`, ejecutar `await loadSharedCatalogBase(false)` (con bandera `cancelled` en *cleanup*) y calcular `setManualCatalogProducts(allProds.map(prod => ({ ...prod, _resolvedBaseCost: resolveProdBaseCostFromMaps(prod, costMap, purchasesMap, conversions) })))`. (No requiere `useMemo` sobre `ref`).
+
+3. **Caché de Tarifas `manual_fixed` (`manualPricesCacheRef`), Hoisting de `getAuthToken` y Paginación API:**
+   - Tipo: `manualPricesCacheRef = useRef<Map<string, { fetchedAt: number; prices: Map<string, { price: number; strategy: 'fixed' | 'at_cost' }> }>>(new Map())` con TTL `120_000` ms.
+   - Mover la declaración de `const getAuthToken` **arriba de `fetchModels`** en `settings/page.tsx` para eliminar riesgo de TDZ.
+   - En `fetchModels()`: ejecutar en paralelo (`Promise.all`) la carga de `pricing_rules` y la consulta `/api/commercial/pricing-model-prices?modelIds=...` (para modelos `manual_fixed`), aislando esta última en su propio `try/catch` no-fatal para no abortar `setModels`, `setModelAverages` ni `setLoadingModels(false)` ante un `401`/error de red. **Solo** poblar `manualPricesCacheRef.current` cuando `res.ok && Array.isArray(json?.rows)` (si falla, no crear entradas vacías en caché).
+   - En `GET /api/commercial/pricing-model-prices` (`src/app/api/commercial/pricing-model-prices/route.ts:47–60`): paginar en bucle de 1.000 filas (`.order('model_id', { ascending: true }).order('product_id', { ascending: true }).range(from, to)`) manteniendo el fallback `42703` por si falta `pricing_strategy`.
+   - En las 4 mutaciones `manual_fixed` (`saveFixedPriceEdit`, `handleAddManualProduct`, `handleToggleManualStrategy`, `handleRemoveManualProduct`):
+     - Capturar `const targetModelId = selectedModel.id` (y `targetModelName`) antes del `await` y validar `selectedModelIdRef.current === targetModelId` antes de mutar estados visuales (`matrixData`, `manualPriceCounts`, mensajes, resets de modal/formulario o indicadores por fila).
+     - Ante error HTTP/red o si el entry en `manualPricesCacheRef.current` aún no existe, **no** crear ni modificar `manualPricesCacheRef.current` (evita mapas parciales de 1 ítem marcados como caché completa) ni refrescar `fetchedAt`.
+     - `saveFixedPriceEdit`: si existe caché para `targetModelId`, actualiza `{ price: parsed, strategy: 'fixed' }` en `prices`.
+     - `handleAddManualProduct`: si existe caché para `targetModelId`, agrega `{ price: savedPrice, strategy: addManualProductStrategy }` en `prices`; si `selectedModelIdRef.current === targetModelId`, actualiza `manualPriceCounts` y llama `fetchMatrixData(targetModelId)` (si no había caché previa, `fetchMatrixData` poblará la caché completa).
+     - `handleToggleManualStrategy`: si existe caché para `targetModelId`, actualiza `{ price: updatedPrice, strategy: nextStrategy }` en `prices`.
+     - `handleRemoveManualProduct`: si existe caché para `targetModelId`, elimina `productId` de `prices`, y solo muta `matrixData`/`manualPriceCounts`/mensaje si `selectedModelIdRef.current === targetModelId`.
+     - En `at_cost`, el `price` en caché es *fallback*; `fetchMatrixData` mantiene el recálculo vivo `computeAtCostEmployeePrice(baseCost, prod.iva_rate || 0)` cuando `baseCost > 0`.
+
+4. **Fast-Path `manual_fixed`, Guardia Anti-Race (`matrixRequestIdRef`) y Tabla de Call Sites:**
    - Firma: `fetchMatrixData(modelId: string, options?: { forceBaseRefresh?: boolean; forceManualRefresh?: boolean })`.
-   - `matrixRequestIdRef = useRef(0)`: incrementar al inicio de cada llamada y abortar cualquier actualización de estado (`setMatrixData`, `setRules`, `setLoadingRules`) si `reqId !== matrixRequestIdRef.current`.
-   - Resolver `modelData` primero desde `models.find(m => m.id === modelId)` (o `selectedModel` si coincide el `id`) evitando el roundtrip redundante a `pricing_models`; solo consultar Supabase si no está en memoria.
-   - Si `isManualFixed === true`:
-     - **Omitir completamente** la consulta a `pricing_rules` (`rulesData = []`).
-     - Si `manualPricesCacheRef.current.has(modelId)` y `!options?.forceManualRefresh`, usar el mapa cacheado; de lo contrario, ejecutar `GET /api/commercial/pricing-model-prices?modelId=...` **en paralelo** con `loadSharedCatalogBase(Boolean(options?.forceBaseRefresh))` y guardar el resultado en `manualPricesCacheRef.current`.
-     - Calcular `resolveProdBaseCost(prod)` únicamente para `productsToRender` (los ítems presentes en `fixedPriceMap`).
-     - **Lazy catalog para `+ Agregar producto`:** No poblar ni recalcular `_resolvedBaseCost` para los ~681 productos durante `fetchMatrixData`. Calcular `manualCatalogProducts` bajo demanda (en `useMemo` o `useEffect` disparado solo cuando `isAddManualProductOpen === true` sobre `sharedCatalogCacheRef.current`).
-   - Si `isManualFixed === false`:
-     - Ejecutar `loadSharedCatalogBase(Boolean(options?.forceBaseRefresh))` y `fetchAllRows(pricing_rules)` **en paralelo (`Promise.all`)**.
-4. **Invalidación Explícita de Caché:**
-   - En `handleSyncPrices` (botón Sincronizar Precios) y tras carga masiva de Excel: llamar `fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true })`.
-   - Al guardar edición de regla/margen individual: llamar `fetchMatrixData(selectedModel.id)` (reutiliza catálogo base cacheado y solo refresca `pricing_rules`).
+   - `matrixRequestIdRef = useRef(0)`: al inicio `const reqId = ++matrixRequestIdRef.current`; abortar si `reqId !== matrixRequestIdRef.current` antes de `setMatrixData`, `setRules`, `setManualCatalogProducts`, `setManualPriceCounts`, en `catch` y en `finally` (`if (reqId === matrixRequestIdRef.current) setLoadingRules(false)`). Cuando `selectedModel` pasa a `null`, incrementar `matrixRequestIdRef.current`, limpiar estados y poner `setLoadingRules(false)`.
+   - Resolver `modelData` con prioridad `selectedModel?.id === modelId ? selectedModel : models.find(m => m.id === modelId)`, consultando `pricing_models` en Supabase solo si no está en memoria.
+   - Si `isManualFixed === true`: omitir `pricing_rules` (`rulesData = []`); si `manualPricesCacheRef.current.get(modelId)` está vigente (`< 120_000` ms) y `!options?.forceManualRefresh`, usarla junto con `loadSharedCatalogBase(...)`; de lo contrario, ejecutar `GET /api/commercial/pricing-model-prices?modelId=...` **en paralelo** con `loadSharedCatalogBase(...)` y guardar en `manualPricesCacheRef.current` solo si `res.ok`. Calcular `resolveProdBaseCostFromMaps` únicamente para `productsToRender` (ítems presentes en `fixedPriceMap`).
+   - Si `isManualFixed === false`: ejecutar `loadSharedCatalogBase(...)` y `fetchAllRows(pricing_rules)` **en paralelo (`Promise.all`)**, verificando `rulesErr`.
+   - `useEffect` de cambio de modelo (`L631–649`): depender de `selectedModel?.id`, `selectedModel?.base_margin_percent`, `selectedModel?.pricing_mode` (evitando que `toggleAutosyncDay` `L1519` y `toggleAutosyncEnabled` `L1537` disparen `fetchMatrixData` y borren búsqueda/paginación).
+   - **Los 6 call sites reales de `fetchMatrixData` en `settings/page.tsx`:**
+     1. `useEffect` (`L634`): `fetchMatrixData(selectedModel.id)`
+     2. `handleAddManualProduct` (`L759`): `fetchMatrixData(targetModelId)`
+     3. `importFromExcel` (`L1917`): `fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true })`
+     4. `createRule` (`L1961`): `fetchMatrixData(selectedModel.id)`
+     5. `deleteRule` (`L1981`): `fetchMatrixData(selectedModel.id)`
+     6. `syncPricesToCatalog` (`L2001`, botón `'Fijar Precios'` en `Clientes B2C`): `fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true })`
+     *(Nota: `saveMarginEdit` `L1542` no llama `fetchMatrixData`; muta `matrixData` localmente y ejecuta `triggerServerPriceSync([productId])`.)*
+   - En `saveModelChanges` (`L1439–1454`): si cambia `base_margin_percent`, ejecutar `await triggerServerPriceSync()` **antes** de `setSelectedModel(updated)`.
 
 #### C. Criterios de Aceptación (`GC-1` a `GC-5`)
-- `GC-1` *(Sin Waterfall)*: `loadSharedCatalogBase` ejecuta las 5 consultas base en paralelo con `Promise.all` y pagina `product_conversions` con `fetchAllRows` (0 truncamiento > 1.000 filas).
-- `GC-2` *(Caché entre modelos + TTL 120s)*: Cambiar de *General Institucional* a *Lista Colaboradores & Segundas* y volver reutiliza `sharedCatalogCacheRef` (0 re-descargas de `products`/`purchases`/`commercial_cost_matrix`) y `manualPricesCacheRef` (0 re-fetch redundante de `/api/commercial/pricing-model-prices`).
-- `GC-3` *(Fast-Path `manual_fixed` + Lazy Modal)*: En `manual_fixed` no se consulta `pricing_rules` ni `pricing_models` (si ya está en memoria), y `_resolvedBaseCost` de los ~681 candidatos solo se calcula cuando `isAddManualProductOpen === true`.
-- `GC-4` *(Consistencia & Anti-Race)*: Mutaciones (`saveFixedPriceEdit`, `handleAddManualProduct`, `handleToggleManualStrategy`, `handleRemoveManualProduct`) mantienen `manualPricesCacheRef` sincronizado; `handleSyncPrices` y carga Excel invalidan con `forceBaseRefresh: true, forceManualRefresh: true`; `matrixRequestIdRef` descarta respuestas obsoletas ante cambios rápidos de modelo.
+- `GC-1` *(Sin Waterfall + Paginación Determinística)*: `loadSharedCatalogBase` ejecuta las 5 consultas base en paralelo con `Promise.all`, `.order(...)` determinístico, check de `error !== null` en todas y paginación completa de `product_conversions` (en `fetchMatrixData` y `fetchTemplateItems`) y de `GET /api/commercial/pricing-model-prices`.
+- `GC-2` *(Caché entre modelos + TTL 120s + Anti-Envenenamiento)*: Cambiar de modelo reutiliza `sharedCatalogCacheRef` y `manualPricesCacheRef` (TTL 120s); errores HTTP/Supabase nunca se cachean; `sharedCatalogGenRef` evita sobrescrituras obsoletas ante `forceBaseRefresh: true`.
+- `GC-3` *(Fast-Path `manual_fixed` + Lazy Modal)*: En `manual_fixed` se omite `pricing_rules` y `pricing_models` (si está en memoria), y `_resolvedBaseCost` de candidatos solo se calcula cuando `isAddManualProductOpen === true`.
+- `GC-4` *(Consistencia & Anti-Race)*: Las 4 mutaciones manuales capturan `targetModelId` y sincronizan `manualPricesCacheRef`; `importFromExcel` y `syncPricesToCatalog` invalidan ambas cachés; `matrixRequestIdRef` protege todos los `setState` y `finally`.
 - `GC-5` *(Compuertas)*: `npx.cmd tsc --noEmit` EXIT 0, `tests/hr/employeeStoreAtCost699.test.ts` PASS, `npm.cmd run bdd-guard` EXIT 0, y cero cambios de reglas de negocio/precios.
+
+

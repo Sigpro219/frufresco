@@ -5,6 +5,72 @@ import { supabase, fetchAllRows } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { resolveLatestProductCost, applyProductUnitConversion, computeAtCostEmployeePrice, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID, FAMILIA_CORTES_CORPORATIVO_ID, DEFAULT_INSTITUTIONAL_MARGIN_PCT } from '@/lib/pricingUtils';
 
+const SHARED_CATALOG_TTL_MS = 120_000;
+
+interface SharedCatalogCostEntry {
+    cost: number;
+    updatedAt: number;
+    updatedBy?: string | null;
+}
+
+interface SharedCatalogPurchaseEntry {
+    cost: number;
+    createdAt: number;
+    createdAtIso: string;
+    unit?: string | null;
+}
+
+interface SharedCatalogBase {
+    fetchedAt: number;
+    allProds: any[];
+    costMap: Map<string, SharedCatalogCostEntry>;
+    purchasesMap: Map<string, SharedCatalogPurchaseEntry>;
+    conversions: any[];
+}
+
+interface ManualPriceCacheEntry {
+    fetchedAt: number;
+    prices: Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>;
+}
+
+const resolveProdBaseCostFromMaps = (
+    prod: any,
+    costMap: Map<string, SharedCatalogCostEntry>,
+    purchasesMap: Map<string, SharedCatalogPurchaseEntry>,
+    conversions: any[]
+): number => {
+    const directResolved = resolveLatestProductCost(
+        costMap.get(prod.id),
+        purchasesMap.get(prod.id)
+    );
+
+    let baseCost = directResolved.cost;
+    if (baseCost > 0 && directResolved.unit) {
+        baseCost = applyProductUnitConversion(
+            baseCost,
+            prod.id,
+            directResolved.unit,
+            prod.unit_of_measure,
+            conversions
+        );
+    } else if ((!baseCost || baseCost <= 0) && prod.parent_id) {
+        const parentResolved = resolveLatestProductCost(
+            costMap.get(prod.parent_id),
+            purchasesMap.get(prod.parent_id)
+        );
+        if (parentResolved.cost > 0) {
+            baseCost = applyProductUnitConversion(
+                parentResolved.cost,
+                prod.id,
+                parentResolved.unit,
+                prod.unit_of_measure,
+                conversions
+            );
+        }
+    }
+    return baseCost;
+};
+
 const computeEffectiveCost = (baseCost: number, shrinkagePct: number): number => {
     const safeCost = Number(baseCost) || 0;
     const safeShrink = Math.min(Math.max(Number(shrinkagePct) || 0, 0), 90);
@@ -240,21 +306,181 @@ export default function PricingSettingsPage({
     const [addingManualProduct, setAddingManualProduct] = useState(false);
     const [removingManualProductId, setRemovingManualProductId] = useState<string | null>(null);
     const [manualActionMsg, setManualActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+    const sharedCatalogCacheRef = useRef<SharedCatalogBase | null>(null);
+    const sharedCatalogPromiseRef = useRef<Promise<SharedCatalogBase> | null>(null);
+    const sharedCatalogGenRef = useRef(0);
+    const [baseCatalogVersion, setBaseCatalogVersion] = useState(0);
+    const manualPricesCacheRef = useRef<Map<string, ManualPriceCacheEntry>>(new Map());
+    const matrixRequestIdRef = useRef(0);
+    const selectedModelIdRef = useRef<string | null>(null);
+
+    useEffect(() => {
+        selectedModelIdRef.current = selectedModel?.id ?? null;
+    }, [selectedModel?.id]);
+
+    const getAuthToken = async (): Promise<string> => {
+        const { data: sessionData } = await supabase.auth.getSession();
+        const accessToken = sessionData?.session?.access_token;
+        if (!accessToken) {
+            throw new Error('Sesión expirada. Recarga la página e inicia sesión de nuevo.');
+        }
+        return accessToken;
+    };
+
+    const loadSharedCatalogBase = async (forceRefresh = false): Promise<SharedCatalogBase> => {
+        const cached = sharedCatalogCacheRef.current;
+        if (!forceRefresh && cached && (Date.now() - cached.fetchedAt < SHARED_CATALOG_TTL_MS)) {
+            return cached;
+        }
+        if (!forceRefresh && sharedCatalogPromiseRef.current) {
+            return sharedCatalogPromiseRef.current;
+        }
+
+        const gen = ++sharedCatalogGenRef.current;
+        const promise = (async () => {
+            const [prodsRes, ccmRes, phnRes, purchasesRes, convRes] = await Promise.all([
+                fetchAllRows<any>(
+                    (from, to) => supabase
+                        .from('products')
+                        .select('id, name, sku, accounting_id, iva_rate, category, parent_id, utility_deviation_pct, theoretical_shrinkage_pct, unit_of_measure, show_on_web')
+                        .eq('is_active', true)
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<{ product_id: string; manual_cost: number; updated_at: string; updated_by: string | null; is_active: boolean }>(
+                    (from, to) => supabase
+                        .from('commercial_cost_matrix')
+                        .select('product_id, manual_cost, updated_at, updated_by, is_active')
+                        .eq('is_active', true)
+                        .order('product_id', { ascending: true })
+                        .range(from, to)
+                ),
+                fetchAllRows<{ product_id: string; unit_price: number; normalized_price: number; purchase_unit: string; created_at: string }>(
+                    (from, to) => supabase
+                        .from('purchase_history_normalized')
+                        .select('product_id, unit_price, normalized_price, purchase_unit, created_at')
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: false })
+                        .range(from, to)
+                ),
+                fetchAllRows<{ product_id: string; unit_price: number; purchase_unit: string; created_at: string }>(
+                    (from, to) => supabase
+                        .from('purchases')
+                        .select('product_id, unit_price, purchase_unit, created_at')
+                        .order('created_at', { ascending: false })
+                        .order('id', { ascending: false })
+                        .range(from, to)
+                ),
+                fetchAllRows<any>(
+                    (from, to) => supabase
+                        .from('product_conversions')
+                        .select('*')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+            ]);
+
+            if (prodsRes.error) throw prodsRes.error;
+            if (ccmRes.error) throw ccmRes.error;
+            if (phnRes.error) throw phnRes.error;
+            if (purchasesRes.error) throw purchasesRes.error;
+            if (convRes.error) throw convRes.error;
+
+            const costMap = new Map<string, SharedCatalogCostEntry>();
+            (ccmRes.data || []).forEach(c => {
+                if (c.manual_cost && Number(c.manual_cost) > 0) {
+                    costMap.set(c.product_id, {
+                        cost: Number(c.manual_cost),
+                        updatedAt: c.updated_at ? new Date(c.updated_at).getTime() : 0,
+                        updatedBy: c.updated_by || null
+                    });
+                }
+            });
+
+            const purchasesMap = new Map<string, SharedCatalogPurchaseEntry>();
+            (phnRes.data || []).forEach(p => {
+                const normCost = Number(p.normalized_price || p.unit_price || 0);
+                if (!purchasesMap.has(p.product_id) && normCost > 0) {
+                    purchasesMap.set(p.product_id, {
+                        cost: normCost,
+                        createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
+                        createdAtIso: p.created_at || new Date().toISOString(),
+                        unit: null
+                    });
+                }
+            });
+            (purchasesRes.data || []).forEach(p => {
+                if (!purchasesMap.has(p.product_id) && Number(p.unit_price) > 0) {
+                    purchasesMap.set(p.product_id, {
+                        cost: Number(p.unit_price),
+                        createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
+                        createdAtIso: p.created_at || new Date().toISOString(),
+                        unit: p.purchase_unit || null
+                    });
+                }
+            });
+
+            const payload: SharedCatalogBase = {
+                fetchedAt: Date.now(),
+                allProds: prodsRes.data || [],
+                costMap,
+                purchasesMap,
+                conversions: convRes.data || [],
+            };
+
+            if (gen === sharedCatalogGenRef.current) {
+                sharedCatalogCacheRef.current = payload;
+                sharedCatalogPromiseRef.current = null;
+                setBaseCatalogVersion(v => v + 1);
+            }
+            return payload;
+        })().catch(err => {
+            if (gen === sharedCatalogGenRef.current) {
+                sharedCatalogPromiseRef.current = null;
+            }
+            throw err;
+        });
+
+        sharedCatalogPromiseRef.current = promise;
+        return promise;
+    };
 
     const fetchModels = async () => {
         setLoadingModels(true);
-        const { data, error } = await supabase
+        const { data } = await supabase
             .from('pricing_models')
             .select('*');
 
         if (data) {
-            // Calcular utilidad promedio para cada modelo desde pricing_rules
-            const { data: allRules } = await fetchAllRows<{ model_id: string; margin_adjustment: number | null }>(
-                (from, to) => supabase.from('pricing_rules').select('model_id, margin_adjustment').range(from, to)
-            );
+            const manualModelIds = data.filter(isManualFixedModel).map(m => m.id);
 
+            const [rulesRes, manualRes] = await Promise.all([
+                fetchAllRows<{ model_id: string; margin_adjustment: number | null }>(
+                    (from, to) => supabase
+                        .from('pricing_rules')
+                        .select('model_id, margin_adjustment')
+                        .order('id', { ascending: true })
+                        .range(from, to)
+                ),
+                (async () => {
+                    if (manualModelIds.length === 0) return null;
+                    try {
+                        const token = await getAuthToken();
+                        const res = await fetch(`/api/commercial/pricing-model-prices?modelIds=${encodeURIComponent(manualModelIds.join(','))}`, {
+                            headers: { Authorization: `Bearer ${token}` },
+                            cache: 'no-store'
+                        });
+                        const json = await res.json().catch(() => ({}));
+                        return { ok: res.ok, rows: Array.isArray(json?.rows) ? json.rows : null };
+                    } catch {
+                        return null;
+                    }
+                })(),
+            ]);
+
+            const allRules = rulesRes?.data || [];
             const avgMap: Record<string, number> = {};
-            if (allRules && allRules.length > 0) {
+            if (allRules.length > 0) {
                 const sumMap: Record<string, { sum: number; count: number }> = {};
                 allRules.forEach(r => {
                     if (!sumMap[r.model_id]) sumMap[r.model_id] = { sum: 0, count: 0 };
@@ -284,26 +510,26 @@ export default function PricingSettingsPage({
             }
             setModelAverages(avgMap);
 
-            // Contar tarifas activas reales en pricing_model_prices para modelos manual_fixed (vía API Admin)
-            const manualModelIds = data.filter(isManualFixedModel).map(m => m.id);
+            // Contar tarifas activas reales y precalentar manualPricesCacheRef solo cuando la respuesta sea válida
             if (manualModelIds.length > 0) {
-                try {
-                    const token = await getAuthToken();
-                    const res = await fetch(`/api/commercial/pricing-model-prices?modelIds=${encodeURIComponent(manualModelIds.join(','))}`, {
-                        headers: { Authorization: `Bearer ${token}` },
-                        cache: 'no-store'
-                    });
-                    const json = await res.json().catch(() => ({}));
+                if (manualRes?.ok && Array.isArray(manualRes.rows)) {
                     const countsMap: Record<string, number> = {};
-                    manualModelIds.forEach(id => { countsMap[id] = 0; });
-                    if (res.ok && Array.isArray(json?.rows)) {
-                        json.rows.forEach((r: any) => {
-                            countsMap[r.model_id] = (countsMap[r.model_id] || 0) + 1;
-                        });
-                    }
+                    const nowTs = Date.now();
+                    manualModelIds.forEach(id => {
+                        countsMap[id] = 0;
+                        manualPricesCacheRef.current.set(id, { fetchedAt: nowTs, prices: new Map() });
+                    });
+                    manualRes.rows.forEach((r: any) => {
+                        countsMap[r.model_id] = (countsMap[r.model_id] || 0) + 1;
+                        const entry = manualPricesCacheRef.current.get(r.model_id);
+                        if (entry) {
+                            entry.prices.set(r.product_id, {
+                                price: Number(r.price),
+                                strategy: r.pricing_strategy === 'at_cost' ? 'at_cost' : 'fixed',
+                            });
+                        }
+                    });
                     setManualPriceCounts(countsMap);
-                } catch {
-                    // non-fatal
                 }
             } else {
                 setManualPriceCounts({});
@@ -330,12 +556,6 @@ export default function PricingSettingsPage({
                 if (daysA !== daysB) return daysB - daysA;
 
                 // 3. Ordenar por tamaño (Grande > Mediano > Pequeño)
-                const sizePriority: Record<string, number> = {
-                    'Grande': 1,
-                    'Mediano': 2,
-                    'Pequeño': 3
-                };
-
                 const getSizePriority = (name: string) => {
                     if (name.toLowerCase().includes('grande')) return 1;
                     if (name.toLowerCase().includes('mediano')) return 2;
@@ -355,61 +575,93 @@ export default function PricingSettingsPage({
         setLoadingModels(false);
     };
 
-    const fetchMatrixData = async (modelId: string) => {
+    const fetchMatrixData = async (
+        modelId: string,
+        options?: { forceBaseRefresh?: boolean; forceManualRefresh?: boolean }
+    ) => {
+        const reqId = ++matrixRequestIdRef.current;
         setLoadingRules(true);
         try {
-            // Get model first
-            const { data: modelData, error: modelErr } = await supabase
-                .from('pricing_models')
-                .select('*')
-                .eq('id', modelId)
-                .single();
-            
-            if (modelErr || !modelData) throw modelErr || new Error("Model not found");
+            // Resolver modelData desde memoria antes de consultar Supabase
+            let modelData = selectedModel?.id === modelId
+                ? selectedModel
+                : models.find(m => m.id === modelId);
+
+            if (!modelData) {
+                const { data: fetchedModel, error: modelErr } = await supabase
+                    .from('pricing_models')
+                    .select('*')
+                    .eq('id', modelId)
+                    .single();
+                if (modelErr || !fetchedModel) throw modelErr || new Error('Model not found');
+                modelData = fetchedModel;
+            }
+
             const isB2C = modelData.name === 'Clientes B2C';
             const isManualFixed = isManualFixedModel(modelData);
 
-            // 1. Fetch active products with range-looping to bypass 1000 limit
-            let allProds: any[] = [];
-            let pageNum = 0;
-            const PAGE_SIZE = 1000;
-            let finished = false;
-            
-            while (!finished) {
-                let query = supabase
-                    .from('products')
-                    .select('id, name, sku, accounting_id, iva_rate, category, parent_id, utility_deviation_pct, theoretical_shrinkage_pct, unit_of_measure, show_on_web')
-                    .eq('is_active', true)
-                    .range(pageNum * PAGE_SIZE, (pageNum + 1) * PAGE_SIZE - 1);
-                
-                if (isB2C) {
-                    query = query.eq('show_on_web', true);
-                }
-                
-                const { data, error } = await query;
-                if (error) throw error;
-                if (data && data.length > 0) {
-                    allProds = [...allProds, ...data];
-                    if (data.length < PAGE_SIZE) {
-                        finished = true;
-                    } else {
-                        pageNum++;
-                    }
+            let base: SharedCatalogBase;
+            let rulesData: PricingRuleItem[] = [];
+            const fixedPriceMap = new Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>();
+
+            if (isManualFixed) {
+                const cachedManual = !options?.forceManualRefresh ? manualPricesCacheRef.current.get(modelId) : undefined;
+                const hasValidManualCache = Boolean(cachedManual && (Date.now() - cachedManual.fetchedAt < SHARED_CATALOG_TTL_MS));
+
+                if (hasValidManualCache && cachedManual) {
+                    base = await loadSharedCatalogBase(Boolean(options?.forceBaseRefresh));
+                    cachedManual.prices.forEach((val, pid) => fixedPriceMap.set(pid, val));
                 } else {
-                    finished = true;
+                    const [loadedBase, apiJson] = await Promise.all([
+                        loadSharedCatalogBase(Boolean(options?.forceBaseRefresh)),
+                        (async () => {
+                            const token = await getAuthToken();
+                            const apiRes = await fetch(`/api/commercial/pricing-model-prices?modelId=${encodeURIComponent(modelId)}`, {
+                                headers: { Authorization: `Bearer ${token}` },
+                                cache: 'no-store'
+                            });
+                            const json = await apiRes.json().catch(() => ({}));
+                            if (!apiRes.ok) {
+                                throw new Error(json?.error || 'Error consultando precios manuales');
+                            }
+                            return json;
+                        })()
+                    ]);
+                    base = loadedBase;
+                    const freshMap = new Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>();
+                    (apiJson?.rows || []).forEach((r: any) => {
+                        const entry = {
+                            price: Number(r.price),
+                            strategy: (r.pricing_strategy === 'at_cost' ? 'at_cost' : 'fixed') as 'fixed' | 'at_cost',
+                        };
+                        fixedPriceMap.set(r.product_id, entry);
+                        freshMap.set(r.product_id, entry);
+                    });
+                    manualPricesCacheRef.current.set(modelId, { fetchedAt: Date.now(), prices: freshMap });
                 }
+            } else {
+                const modelIdsToFetch = modelId === GENERAL_INSTITUCIONAL_ID ? [modelId] : [modelId, GENERAL_INSTITUCIONAL_ID];
+                const [loadedBase, rulesRes] = await Promise.all([
+                    loadSharedCatalogBase(Boolean(options?.forceBaseRefresh)),
+                    fetchAllRows<PricingRuleItem>(
+                        (from, to) => supabase
+                            .from('pricing_rules')
+                            .select('*')
+                            .in('model_id', modelIdsToFetch)
+                            .order('id', { ascending: true })
+                            .range(from, to)
+                    )
+                ]);
+                if (rulesRes.error) throw rulesRes.error;
+                base = loadedBase;
+                rulesData = rulesRes.data || [];
             }
 
-            // 2. Fetch exception rules for this model and General Institucional baseline
-            const modelIdsToFetch = modelId === GENERAL_INSTITUCIONAL_ID ? [modelId] : [modelId, GENERAL_INSTITUCIONAL_ID];
-            const { data: rulesData, error: rulesErr } = await fetchAllRows<PricingRuleItem>(
-                (from, to) => supabase.from('pricing_rules').select('*').in('model_id', modelIdsToFetch).range(from, to)
-            );
-            if (rulesErr) throw rulesErr;
-            
+            if (reqId !== matrixRequestIdRef.current) return;
+
             const rulesMap = new Map();
             const giRulesMap = new Map();
-            rulesData?.forEach(r => {
+            rulesData.forEach(r => {
                 if (r.model_id === modelId) {
                     rulesMap.set(r.product_id, r);
                 } else if (r.model_id === GENERAL_INSTITUCIONAL_ID) {
@@ -417,127 +669,17 @@ export default function PricingSettingsPage({
                 }
             });
 
-            // 3. Fetch canonical cost matrix (SDD Escenarios 337 & 343)
-            const { data: ccmData } = await fetchAllRows<{ product_id: string; manual_cost: number; updated_at: string; updated_by: string | null; is_active: boolean }>(
-                (from, to) => supabase.from('commercial_cost_matrix').select('product_id, manual_cost, updated_at, updated_by, is_active').eq('is_active', true).range(from, to)
-            );
-            const costMap = new Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>();
-            ccmData?.forEach(c => {
-                if (c.manual_cost && Number(c.manual_cost) > 0) {
-                    costMap.set(c.product_id, {
-                        cost: Number(c.manual_cost),
-                        updatedAt: c.updated_at ? new Date(c.updated_at).getTime() : 0,
-                        updatedBy: c.updated_by || null
-                    });
-                }
-            });
-
-            // 4. Fetch latest purchases (purchase_history_normalized + purchases fallback)
-            const [{ data: phnData }, { data: purchasesData }] = await Promise.all([
-                fetchAllRows<{ product_id: string; unit_price: number; normalized_price: number; purchase_unit: string; created_at: string }>(
-                    (from, to) => supabase.from('purchase_history_normalized').select('product_id, unit_price, normalized_price, purchase_unit, created_at').order('created_at', { ascending: false }).range(from, to)
-                ),
-                fetchAllRows<{ product_id: string; unit_price: number; purchase_unit: string; created_at: string }>(
-                    (from, to) => supabase.from('purchases').select('product_id, unit_price, purchase_unit, created_at').order('created_at', { ascending: false }).range(from, to)
-                )
-            ]);
-
-            const purchasesMap = new Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>();
-            phnData?.forEach(p => {
-                const normCost = Number(p.normalized_price || p.unit_price || 0);
-                if (!purchasesMap.has(p.product_id) && normCost > 0) {
-                    purchasesMap.set(p.product_id, {
-                        cost: normCost,
-                        createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
-                        createdAtIso: p.created_at || new Date().toISOString(),
-                        unit: null
-                    });
-                }
-            });
-            purchasesData?.forEach(p => {
-                if (!purchasesMap.has(p.product_id) && Number(p.unit_price) > 0) {
-                    purchasesMap.set(p.product_id, {
-                        cost: Number(p.unit_price),
-                        createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
-                        createdAtIso: p.created_at || new Date().toISOString(),
-                        unit: p.purchase_unit || null
-                    });
-                }
-            });
-
-            // 5. Fetch conversions (and manual_fixed prices when applicable)
-            const { data: convData } = await supabase
-                .from('product_conversions')
-                .select('*');
-            const conversions = convData || [];
-
-            const resolveProdBaseCost = (prod: any): number => {
-                const directResolved = resolveLatestProductCost(
-                    costMap.get(prod.id),
-                    purchasesMap.get(prod.id)
-                );
-
-                let baseCost = directResolved.cost;
-                if (baseCost > 0 && directResolved.unit) {
-                    baseCost = applyProductUnitConversion(
-                        baseCost,
-                        prod.id,
-                        directResolved.unit,
-                        prod.unit_of_measure,
-                        conversions
-                    );
-                } else if ((!baseCost || baseCost <= 0) && prod.parent_id) {
-                    const parentResolved = resolveLatestProductCost(
-                        costMap.get(prod.parent_id),
-                        purchasesMap.get(prod.parent_id)
-                    );
-                    if (parentResolved.cost > 0) {
-                        baseCost = applyProductUnitConversion(
-                            parentResolved.cost,
-                            prod.id,
-                            parentResolved.unit,
-                            prod.unit_of_measure,
-                            conversions
-                        );
-                    }
-                }
-                return baseCost;
-            };
-
-            const fixedPriceMap = new Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>();
-            if (isManualFixed) {
-                setManualCatalogProducts(
-                    allProds.map(prod => ({
-                        ...prod,
-                        _resolvedBaseCost: resolveProdBaseCost(prod)
-                    }))
-                );
-                const token = await getAuthToken();
-                const apiRes = await fetch(`/api/commercial/pricing-model-prices?modelId=${encodeURIComponent(modelId)}`, {
-                    headers: { Authorization: `Bearer ${token}` },
-                    cache: 'no-store'
-                });
-                const apiJson = await apiRes.json().catch(() => ({}));
-                if (!apiRes.ok) {
-                    throw new Error(apiJson?.error || 'Error consultando precios manuales');
-                }
-                (apiJson?.rows || []).forEach((r: any) => {
-                    fixedPriceMap.set(r.product_id, {
-                        price: Number(r.price),
-                        strategy: r.pricing_strategy === 'at_cost' ? 'at_cost' : 'fixed',
-                    });
-                });
-            } else {
-                setManualCatalogProducts([]);
-            }
+            const allProds = isB2C
+                ? base.allProds.filter(p => p.show_on_web === true)
+                : base.allProds;
 
             const productsToRender = isManualFixed
                 ? allProds.filter(prod => fixedPriceMap.has(prod.id))
                 : allProds;
 
-            // 6. Build the matrix data using canonical "ÚLTIMO" price precedence (SDD Escenarios 337 & 343)
+            // Build the matrix data using canonical "ÚLTIMO" price precedence (SDD Escenarios 337 & 343)
             const matrix = productsToRender.map(prod => {
-                const baseCost = resolveProdBaseCost(prod);
+                const baseCost = resolveProdBaseCostFromMaps(prod, base.costMap, base.purchasesMap, base.conversions);
 
                 // Margin adjustment rule if exists, or cascade from General Institucional baseline
                 const rule = rulesMap.get(prod.id);
@@ -547,7 +689,7 @@ export default function PricingSettingsPage({
                     : DEFAULT_INSTITUTIONAL_MARGIN_PCT;
                 const modelDelta = Number(modelData.base_margin_percent) || 0;
                 const expectedCascadeMargin = giBaseMargin + modelDelta;
-                
+
                 let absoluteMargin: number;
                 let adjustment: number = 0;
                 let isInherited = false;
@@ -611,16 +753,19 @@ export default function PricingSettingsPage({
 
             // Sort by product name
             matrix.sort((a, b) => a.name.localeCompare(b.name));
+            if (reqId !== matrixRequestIdRef.current) return;
             setMatrixData(matrix);
             if (isManualFixed) {
                 setManualPriceCounts(prev => ({ ...prev, [modelId]: matrix.length }));
             }
-            // set legacy rules for compatibility if any other code relies on it
-            setRules(rulesData || []);
+            setRules(rulesData);
         } catch (err: any) {
+            if (reqId !== matrixRequestIdRef.current) return;
             console.error('Error fetching matrix data:', err);
         } finally {
-            setLoadingRules(false);
+            if (reqId === matrixRequestIdRef.current) {
+                setLoadingRules(false);
+            }
         }
     };
 
@@ -629,7 +774,7 @@ export default function PricingSettingsPage({
     }, []);
 
     useEffect(() => {
-        if (selectedModel) {
+        if (selectedModel?.id) {
             setMatrixData([]);
             fetchMatrixData(selectedModel.id);
             // Reset edit state when switching models
@@ -645,22 +790,41 @@ export default function PricingSettingsPage({
             setEditingFixedPrices({});
             setSavingFixedPrices({});
         } else {
+            matrixRequestIdRef.current += 1;
             setMatrixData([]);
             setRules([]);
+            setManualCatalogProducts([]);
+            setLoadingRules(false);
         }
-    }, [selectedModel]);
+    }, [selectedModel?.id, selectedModel?.base_margin_percent, selectedModel?.pricing_mode]);
 
-    const getAuthToken = async (): Promise<string> => {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const accessToken = sessionData?.session?.access_token;
-        if (!accessToken) {
-            throw new Error('Sesión expirada. Recarga la página e inicia sesión de nuevo.');
+    useEffect(() => {
+        if (!selectedModel || !isManualFixedModel(selectedModel) || !isAddManualProductOpen) {
+            return;
         }
-        return accessToken;
-    };
+        let cancelled = false;
+        (async () => {
+            try {
+                const base = await loadSharedCatalogBase(false);
+                if (cancelled) return;
+                setManualCatalogProducts(
+                    base.allProds.map(prod => ({
+                        ...prod,
+                        _resolvedBaseCost: resolveProdBaseCostFromMaps(prod, base.costMap, base.purchasesMap, base.conversions)
+                    }))
+                );
+            } catch (err) {
+                console.error('Error loading manual catalog candidates:', err);
+            }
+        })();
+        return () => {
+            cancelled = true;
+        };
+    }, [isAddManualProductOpen, selectedModel?.id, baseCatalogVersion]);
 
     const saveFixedPriceEdit = async (productId: string, rawVal: string) => {
         if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        const targetModelId = selectedModel.id;
         const cleaned = rawVal.replace(/[^\d.,]/g, '').replace(/\./g, '').replace(',', '.');
         const parsed = Math.round(Number(cleaned));
 
@@ -686,33 +850,46 @@ export default function PricingSettingsPage({
                     Authorization: `Bearer ${token}`,
                 },
                 body: JSON.stringify({
-                    rows: [{ model_id: selectedModel.id, product_id: productId, price: parsed }]
+                    rows: [{ model_id: targetModelId, product_id: productId, price: parsed }]
                 }),
             });
             const json = await res.json().catch(() => ({}));
             if (!res.ok || !json?.success) {
                 throw new Error(json?.error || 'Error guardando precio fijo');
             }
-            setMatrixData(prev => prev.map(item =>
-                item.product_id === productId ? { ...item, fixed_price: parsed } : item
-            ));
-            setSavingFixedPrices(prev => ({ ...prev, [productId]: 'success' }));
-            setTimeout(() => {
-                setSavingFixedPrices(prev => {
-                    const next = { ...prev };
-                    delete next[productId];
-                    return next;
-                });
-            }, 2000);
+            const existingCache = manualPricesCacheRef.current.get(targetModelId);
+            if (existingCache) {
+                existingCache.prices.set(productId, { price: parsed, strategy: 'fixed' });
+            }
+
+            if (selectedModelIdRef.current === targetModelId) {
+                setMatrixData(prev => prev.map(item =>
+                    item.product_id === productId ? { ...item, fixed_price: parsed, pricing_strategy: 'fixed' } : item
+                ));
+                setSavingFixedPrices(prev => ({ ...prev, [productId]: 'success' }));
+                setTimeout(() => {
+                    if (selectedModelIdRef.current !== targetModelId) return;
+                    setSavingFixedPrices(prev => {
+                        const next = { ...prev };
+                        delete next[productId];
+                        return next;
+                    });
+                }, 2000);
+            }
         } catch (err: any) {
-            setSavingFixedPrices(prev => ({ ...prev, [productId]: 'error' }));
-            setManualActionMsg({ type: 'error', text: err?.message || 'Error guardando precio fijo' });
+            if (selectedModelIdRef.current === targetModelId) {
+                setSavingFixedPrices(prev => ({ ...prev, [productId]: 'error' }));
+                setManualActionMsg({ type: 'error', text: err?.message || 'Error guardando precio fijo' });
+            }
         }
     };
 
     const handleAddManualProduct = async () => {
         if (!selectedModel || !isManualFixedModel(selectedModel) || !selectedManualProductToAdd) return;
-        const isAtCost = addManualProductStrategy === 'at_cost';
+        const targetModelId = selectedModel.id;
+        const productToAdd = selectedManualProductToAdd;
+        const strategyToAdd = addManualProductStrategy;
+        const isAtCost = strategyToAdd === 'at_cost';
         const parsed = Math.round(Number(String(addManualProductPrice).replace(/[^\d]/g, '')));
         if (!isAtCost && (!Number.isFinite(parsed) || parsed <= 0)) {
             setManualActionMsg({ type: 'error', text: 'Ingresa un precio fijo válido en COP mayor a 0.' });
@@ -731,10 +908,10 @@ export default function PricingSettingsPage({
                 },
                 body: JSON.stringify({
                     rows: [{
-                        model_id: selectedModel.id,
-                        product_id: selectedManualProductToAdd.id,
+                        model_id: targetModelId,
+                        product_id: productToAdd.id,
                         price: isAtCost ? 0 : parsed,
-                        pricing_strategy: addManualProductStrategy,
+                        pricing_strategy: strategyToAdd,
                     }]
                 }),
             });
@@ -743,22 +920,34 @@ export default function PricingSettingsPage({
                 throw new Error(json?.error || 'Error agregando producto al modelo');
             }
 
-            const addedName = selectedManualProductToAdd.name;
+            const addedName = productToAdd.name;
             const savedPrice = Number(json?.rows?.[0]?.price || parsed || 0);
-            setSelectedManualProductToAdd(null);
-            setAddManualProductQuery('');
-            setAddManualProductPrice('');
-            setAddManualProductStrategy('fixed');
-            setIsAddManualProductOpen(false);
-            setManualActionMsg({
-                type: 'success',
-                text: isAtCost
-                    ? `"${addedName}" agregado en modalidad Al Costo + IVA (${formatMoney(savedPrice)}).`
-                    : `"${addedName}" agregado con precio fijo ${formatMoney(savedPrice)}.`
-            });
-            await fetchMatrixData(selectedModel.id);
+            const existingCache = manualPricesCacheRef.current.get(targetModelId);
+            if (existingCache) {
+                existingCache.prices.set(productToAdd.id, { price: savedPrice, strategy: strategyToAdd });
+            }
+
+            if (selectedModelIdRef.current === targetModelId) {
+                if (existingCache) {
+                    setManualPriceCounts(prev => ({ ...prev, [targetModelId]: existingCache.prices.size }));
+                }
+                setSelectedManualProductToAdd(null);
+                setAddManualProductQuery('');
+                setAddManualProductPrice('');
+                setAddManualProductStrategy('fixed');
+                setIsAddManualProductOpen(false);
+                setManualActionMsg({
+                    type: 'success',
+                    text: isAtCost
+                        ? `"${addedName}" agregado en modalidad Al Costo + IVA (${formatMoney(savedPrice)}).`
+                        : `"${addedName}" agregado con precio fijo ${formatMoney(savedPrice)}.`
+                });
+                await fetchMatrixData(targetModelId);
+            }
         } catch (err: any) {
-            setManualActionMsg({ type: 'error', text: err?.message || 'Error agregando producto' });
+            if (selectedModelIdRef.current === targetModelId) {
+                setManualActionMsg({ type: 'error', text: err?.message || 'Error agregando producto' });
+            }
         } finally {
             setAddingManualProduct(false);
         }
@@ -766,6 +955,7 @@ export default function PricingSettingsPage({
 
     const handleToggleManualStrategy = async (item: any) => {
         if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        const targetModelId = selectedModel.id;
         const nextStrategy: 'fixed' | 'at_cost' = item.pricing_strategy === 'at_cost' ? 'fixed' : 'at_cost';
         const fallbackPrice = Number(item.fixed_price) > 0 ? Number(item.fixed_price) : Math.max(1, Math.round(Number(item.base_cost) || 1000));
 
@@ -781,7 +971,7 @@ export default function PricingSettingsPage({
                 },
                 body: JSON.stringify({
                     rows: [{
-                        model_id: selectedModel.id,
+                        model_id: targetModelId,
                         product_id: item.product_id,
                         price: nextStrategy === 'at_cost' ? 0 : fallbackPrice,
                         pricing_strategy: nextStrategy,
@@ -793,19 +983,28 @@ export default function PricingSettingsPage({
                 throw new Error(json?.error || 'Error cambiando modalidad');
             }
             const updatedPrice = Number(json?.rows?.[0]?.price || fallbackPrice);
-            setMatrixData(prev => prev.map(row =>
-                row.product_id === item.product_id
-                    ? { ...row, pricing_strategy: nextStrategy, fixed_price: updatedPrice }
-                    : row
-            ));
-            setManualActionMsg({
-                type: 'success',
-                text: nextStrategy === 'at_cost'
-                    ? `"${item.name}" cambiado a Al Costo + IVA (${formatMoney(updatedPrice)}).`
-                    : `"${item.name}" cambiado a Precio Fijo (${formatMoney(updatedPrice)}).`
-            });
+            const existingCache = manualPricesCacheRef.current.get(targetModelId);
+            if (existingCache) {
+                existingCache.prices.set(item.product_id, { price: updatedPrice, strategy: nextStrategy });
+            }
+
+            if (selectedModelIdRef.current === targetModelId) {
+                setMatrixData(prev => prev.map(row =>
+                    row.product_id === item.product_id
+                        ? { ...row, pricing_strategy: nextStrategy, fixed_price: updatedPrice }
+                        : row
+                ));
+                setManualActionMsg({
+                    type: 'success',
+                    text: nextStrategy === 'at_cost'
+                        ? `"${item.name}" cambiado a Al Costo + IVA (${formatMoney(updatedPrice)}).`
+                        : `"${item.name}" cambiado a Precio Fijo (${formatMoney(updatedPrice)}).`
+                });
+            }
         } catch (err: any) {
-            setManualActionMsg({ type: 'error', text: err?.message || 'Error cambiando modalidad' });
+            if (selectedModelIdRef.current === targetModelId) {
+                setManualActionMsg({ type: 'error', text: err?.message || 'Error cambiando modalidad' });
+            }
         } finally {
             setTogglingStrategyId(null);
         }
@@ -813,6 +1012,8 @@ export default function PricingSettingsPage({
 
     const handleRemoveManualProduct = async (productId: string, productName: string) => {
         if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        const targetModelId = selectedModel.id;
+        const targetModelName = selectedModel.name;
         setRemovingManualProductId(productId);
         setManualActionMsg(null);
         try {
@@ -824,7 +1025,7 @@ export default function PricingSettingsPage({
                     Authorization: `Bearer ${token}`,
                 },
                 body: JSON.stringify({
-                    model_id: selectedModel.id,
+                    model_id: targetModelId,
                     product_id: productId
                 }),
             });
@@ -833,14 +1034,22 @@ export default function PricingSettingsPage({
                 throw new Error(json?.error || 'Error retirando producto del modelo');
             }
 
-            setMatrixData(prev => {
-                const next = prev.filter(item => item.product_id !== productId);
-                setManualPriceCounts(c => ({ ...c, [selectedModel.id]: next.length }));
-                return next;
-            });
-            setManualActionMsg({ type: 'success', text: `"${productName}" retirado de ${selectedModel.name}.` });
+            const existingCache = manualPricesCacheRef.current.get(targetModelId);
+            if (existingCache) {
+                existingCache.prices.delete(productId);
+            }
+
+            if (selectedModelIdRef.current === targetModelId) {
+                setMatrixData(prev => prev.filter(item => item.product_id !== productId));
+                if (existingCache) {
+                    setManualPriceCounts(c => ({ ...c, [targetModelId]: existingCache.prices.size }));
+                }
+                setManualActionMsg({ type: 'success', text: `"${productName}" retirado de ${targetModelName}.` });
+            }
         } catch (err: any) {
-            setManualActionMsg({ type: 'error', text: err?.message || 'Error retirando producto' });
+            if (selectedModelIdRef.current === targetModelId) {
+                setManualActionMsg({ type: 'error', text: err?.message || 'Error retirando producto' });
+            }
         } finally {
             setRemovingManualProductId(null);
         }
@@ -916,16 +1125,20 @@ export default function PricingSettingsPage({
                     { data: overrideCosts },
                     { data: phnData },
                     { data: purchasesData },
-                    { data: convData },
+                    { data: convRes, error: convErr },
                     { data: giRulesData }
                 ] = await Promise.all([
                     supabase.from('commercial_cost_matrix').select('product_id, manual_cost, updated_at, updated_by, is_active').eq('is_active', true).in('product_id', targetProdIds),
                     supabase.from('commercial_overrides').select('product_id, manual_cost, updated_at').in('product_id', targetProdIds),
                     supabase.from('purchase_history_normalized').select('product_id, unit_price, normalized_price, purchase_unit, created_at').in('product_id', targetProdIds).order('created_at', { ascending: false }),
                     supabase.from('purchases').select('product_id, unit_price, purchase_unit, created_at').in('product_id', targetProdIds).order('created_at', { ascending: false }),
-                    supabase.from('product_conversions').select('*'),
+                    fetchAllRows<any>(
+                        (from, to) => supabase.from('product_conversions').select('*').order('id', { ascending: true }).range(from, to)
+                    ),
                     supabase.from('pricing_rules').select('product_id, margin_adjustment').eq('model_id', GENERAL_INSTITUCIONAL_ID).in('product_id', targetProdIds)
                 ]);
+                if (convErr) throw convErr;
+                const convData = convRes;
 
                 const costMap = new Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>();
                 (overrideCosts || []).forEach((c: any) => {
@@ -1428,6 +1641,13 @@ export default function PricingSettingsPage({
             }
         } else {
             const marginChanged = Number(editModelData.margin) !== Number(selectedModel.base_margin_percent);
+            if (marginChanged) {
+                try {
+                    await triggerServerPriceSync();
+                } catch (syncErr: any) {
+                    alert('El modelo se actualizó, pero falló la sincronización de precios: ' + (syncErr?.message || 'Error'));
+                }
+            }
             // Update local state
             const updated = { 
                 ...selectedModel, 
@@ -1448,14 +1668,6 @@ export default function PricingSettingsPage({
             });
             setModels(updatedList);
             setIsEditingModel(false);
-
-            if (marginChanged) {
-                try {
-                    await triggerServerPriceSync();
-                } catch (syncErr: any) {
-                    alert('El modelo se actualizó, pero falló la sincronización de precios: ' + (syncErr?.message || 'Error'));
-                }
-            }
         }
     };
 
@@ -1914,7 +2126,7 @@ export default function PricingSettingsPage({
                 const skippedNote = skippedCount > 0 ? ` (${skippedCount} filas omitidas por falta de ID o valor válido)` : '';
                 const directNote = directPricesToUpsert.length > 0 ? `, ${directPricesToUpsert.length} precios directos aplicados` : '';
                 setExcelSuccess(`Planilla cargada. Se procesaron ${processedCount} filas: ${rulesToUpsert.length} excepciones creadas/actualizadas, ${ruleIdsToDelete.length} reglas removidas${directNote}.${skippedNote}`);
-                await fetchMatrixData(selectedModel.id);
+                await fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true });
             } catch (err: any) {
                 console.error('Error importing Excel:', err);
                 setExcelError(`Error al procesar el archivo: ${err.message}`);
@@ -1998,7 +2210,7 @@ export default function PricingSettingsPage({
 
             const res = await triggerServerPriceSync();
 
-            await fetchMatrixData(selectedModel.id);
+            await fetchMatrixData(selectedModel.id, { forceBaseRefresh: true, forceManualRefresh: true });
             alert(`¡Éxito! Se han recalculado y sincronizado ${res.products_processed} productos en la Matriz y Catálogo.`);
         } catch (err: any) {
             console.error('Error en Sync:', err);

@@ -43,25 +43,48 @@ export async function GET(req: NextRequest) {
             return NextResponse.json({ error: 'modelId o modelIds requerido' }, { status: 400 });
         }
 
-        let rows: any[] | null = null;
-        const res = await supabaseAdmin
-            .from('pricing_model_prices')
-            .select('model_id, product_id, price, pricing_strategy, updated_at')
-            .in('model_id', modelIds)
-            .gt('price', 0);
+        const PAGE_SIZE = 1000;
+        const MAX_ROWS = 25000;
+        let rows: any[] = [];
+        let useFallback = false;
+        let from = 0;
 
-        if (res.error && res.error.code === '42703') {
-            const fb = await supabaseAdmin
-                .from('pricing_model_prices')
-                .select('model_id, product_id, price, updated_at')
-                .in('model_id', modelIds)
-                .gt('price', 0);
-            if (fb.error) throw fb.error;
-            rows = (fb.data || []).map((r: any) => ({ ...r, pricing_strategy: 'fixed' }));
-        } else if (res.error) {
-            throw res.error;
-        } else {
-            rows = res.data || [];
+        while (from < MAX_ROWS) {
+            const to = from + PAGE_SIZE - 1;
+            const res = useFallback
+                ? await supabaseAdmin
+                    .from('pricing_model_prices')
+                    .select('model_id, product_id, price, updated_at')
+                    .in('model_id', modelIds)
+                    .gt('price', 0)
+                    .order('model_id', { ascending: true })
+                    .order('product_id', { ascending: true })
+                    .range(from, to)
+                : await supabaseAdmin
+                    .from('pricing_model_prices')
+                    .select('model_id, product_id, price, pricing_strategy, updated_at')
+                    .in('model_id', modelIds)
+                    .gt('price', 0)
+                    .order('model_id', { ascending: true })
+                    .order('product_id', { ascending: true })
+                    .range(from, to);
+
+            if (!useFallback && res.error && res.error.code === '42703') {
+                useFallback = true;
+                rows = [];
+                from = 0;
+                continue;
+            }
+            if (res.error) throw res.error;
+
+            const batch = res.data || [];
+            if (useFallback) {
+                rows.push(...batch.map((r: any) => ({ ...r, pricing_strategy: 'fixed' })));
+            } else {
+                rows.push(...batch);
+            }
+            if (batch.length < PAGE_SIZE) break;
+            from += PAGE_SIZE;
         }
 
         return NextResponse.json({ success: true, rows });
