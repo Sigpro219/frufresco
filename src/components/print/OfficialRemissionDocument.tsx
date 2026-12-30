@@ -91,8 +91,8 @@ export default function OfficialRemissionDocument({
                 : prof?.contact_phone || prof?.phone
         ) || 'Sin registrar';
 
-    return (
-        <div className="order-remission-group">
+    const folios = (
+        <>
             {copies.map((copyInfo, copyIdx) =>
                 remissionPages.map((pageItems, pageIdx) => {
                     const isLastPage = pageIdx === remissionPages.length - 1;
@@ -715,6 +715,12 @@ export default function OfficialRemissionDocument({
                     );
                 })
             )}
-        </div>
+        </>
     );
+
+    if (mode === 'dock_duplicate') {
+        return <>{folios}</>;
+    }
+
+    return <div className="order-remission-group">{folios}</div>;
 }

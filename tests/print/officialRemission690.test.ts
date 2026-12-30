@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
     cleanAddress,
     cleanPhoneNumber,
@@ -156,4 +158,31 @@ test('normalizeRemissionUnit, paginateRemissionItems, cleanAddress y cleanPhoneN
     assert.equal(cleanAddress('Diag 44 68 B 30, Bogotá, Cundinamarca, Colombia'), 'Diag 44 68 B 30');
     assert.equal(cleanPhoneNumber('No detectado'), '');
     assert.equal(cleanPhoneNumber('3015421761'), '3015421761');
+});
+
+test('GC-7: anti-anidamiento .order-remission-group y selector hijo directo para salto de página en lote', () => {
+    const root = process.cwd();
+    const docSrc = fs.readFileSync(path.join(root, 'src/components/print/OfficialRemissionDocument.tsx'), 'utf8');
+    assert.match(docSrc, /if\s*\(\s*mode\s*===\s*'dock_duplicate'\s*\)\s*\{\s*return\s*<>\{folios\}<\/>;/);
+    assert.match(docSrc, /return\s*<div className="order-remission-group">\{folios\}<\/div>;/);
+
+    for (const relPath of [
+        'src/components/print/printViaNewWindow.ts',
+        'src/components/print/GoldenPrintStyles.tsx',
+    ]) {
+        const cssSrc = fs.readFileSync(path.join(root, relPath), 'utf8');
+        assert.ok(
+            cssSrc.includes('.print-doc-wrapper > .order-remission-group:last-of-type .page-break:last-of-type'),
+            `${relPath} debe usar selector hijo directo .print-doc-wrapper > .order-remission-group:last-of-type`
+        );
+        assert.ok(
+            cssSrc.includes('body > .order-remission-group:last-of-type .page-break:last-of-type'),
+            `${relPath} debe usar selector hijo directo body > .order-remission-group:last-of-type`
+        );
+        assert.equal(
+            /^\s*\.order-remission-group:last-of-type\s+\.page-break:last-of-type/m.test(cssSrc),
+            false,
+            `${relPath} no debe tener selector sin anclaje .order-remission-group:last-of-type`
+        );
+    }
 });

@@ -224,7 +224,8 @@ export function printViaNewWindow(options: PrintViaNewWindowOptions): Window | n
             break-after: page !important;
         }
         .print-doc-wrapper > .page-break:last-child,
-        .order-remission-group:last-of-type .page-break:last-of-type {
+        .print-doc-wrapper > .order-remission-group:last-of-type .page-break:last-of-type,
+        body > .order-remission-group:last-of-type .page-break:last-of-type {
             page-break-after: avoid !important;
             break-after: avoid !important;
         }
