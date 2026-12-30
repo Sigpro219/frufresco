@@ -75,6 +75,8 @@ import {
     MinusCircle
 } from 'lucide-react';
 import RoutePlannerGuideModal from '@/components/transport/RoutePlannerGuideModal';
+import ClientGpsPickerModal from '@/components/shared/ClientGpsPickerModal';
+import { applyClientGpsPatchToOrders } from '@/lib/transport/gpsOrderPatch';
 
 interface Order {
     id: string;
@@ -122,7 +124,15 @@ interface Vehicle {
     support_tier_label?: string;
 }
 
-export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: { readOnly?: boolean; refreshTrigger?: number }) {
+export default function RoutePlanner({
+    readOnly = false,
+    refreshTrigger = 0,
+    onDeliveryDateChange,
+}: {
+    readOnly?: boolean;
+    refreshTrigger?: number;
+    onDeliveryDateChange?: (date: string) => void;
+}) {
     const [orders, setOrders] = useState<Order[]>([]);
     const [priorityOrderIds, setPriorityOrderIds] = useState<string[]>([]);
 
@@ -304,6 +314,25 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
     const [stopEtas, setStopEtas] = useState<Record<string, string>>({});
     const [confirmedManifest, setConfirmedManifest] = useState<any[] | null>(null);
     const [showPreConfirm, setShowPreConfirm] = useState(false);
+    const [confirmPartialReleaseAck, setConfirmPartialReleaseAck] = useState(false);
+    const [gpsModalTarget, setGpsModalTarget] = useState<{
+        profileId: string | null;
+        orderId: string;
+        clientName: string;
+        address?: string;
+        lat?: number | null;
+        lng?: number | null;
+    } | null>(null);
+
+    useEffect(() => {
+        onDeliveryDateChange?.(selectedDeliveryDate);
+    }, [selectedDeliveryDate, onDeliveryDateChange]);
+
+    useEffect(() => {
+        if (showPreConfirm) {
+            setConfirmPartialReleaseAck(false);
+        }
+    }, [showPreConfirm]);
     const [optimizationSource, setOptimizationSource] = useState<'google' | null>(null);
     const [routePolylines, setRoutePolylines] = useState<Record<string, string>>({});
     const [routeMetrics, setRouteMetrics] = useState<Record<string, { distance_km: number; travel_min: number; total_min: number; wait_min: number; break_min: number; service_min?: number; return_eta?: string }>>({});
@@ -2140,7 +2169,12 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                         : gps.status === 'out_of_bounds'
                                                             ? 'GPS Fuera Zona'
                                                             : 'Sin GPS';
-                                                    return (
+                                                    const actionLabel = gps.status === 'generic_centroid'
+                                                        ? 'Fijar GPS · Genérico'
+                                                        : gps.status === 'out_of_bounds'
+                                                            ? 'Fijar GPS · Fuera zona'
+                                                            : 'Fijar GPS · Sin GPS';
+                                                    return readOnly ? (
                                                         <span
                                                             title={gps.reason || 'Sin coordenadas GPS válidas'}
                                                             style={{
@@ -2159,6 +2193,39 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                             <AlertTriangle size={9} />
                                                             {badgeText}
                                                         </span>
+                                                    ) : (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation();
+                                                                setGpsModalTarget({
+                                                                    profileId: order.profile_id || null,
+                                                                    orderId: order.id,
+                                                                    clientName: order.customer_name,
+                                                                    address: order.address,
+                                                                    lat: order.latitude ?? null,
+                                                                    lng: order.longitude ?? null,
+                                                                });
+                                                            }}
+                                                            title="Clic para fijar coordenadas GPS de este cliente"
+                                                            style={{
+                                                                fontSize: '0.58rem',
+                                                                fontWeight: '800',
+                                                                backgroundColor: '#FEF2F2',
+                                                                color: '#B91C1C',
+                                                                border: '1px solid #F87171',
+                                                                padding: '2px 6px',
+                                                                borderRadius: '5px',
+                                                                display: 'inline-flex',
+                                                                alignItems: 'center',
+                                                                gap: '3px',
+                                                                cursor: 'pointer',
+                                                                boxShadow: '0 1px 2px rgba(185, 28, 28, 0.12)'
+                                                            }}
+                                                        >
+                                                            <MapPin size={9} />
+                                                            {actionLabel}
+                                                        </button>
                                                     );
                                                 })()}
                                                 {!order.is_b2b && order.payment_method === 'contra_entrega' && order.payment_status !== 'Pagado' && (
@@ -3960,7 +4027,12 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                                                 : gps.status === 'out_of_bounds'
                                                                                     ? 'GPS Fuera Zona'
                                                                                     : 'Sin GPS';
-                                                                            return (
+                                                                            const actionLabel = gps.status === 'generic_centroid'
+                                                                                ? 'Fijar GPS · Genérico'
+                                                                                : gps.status === 'out_of_bounds'
+                                                                                    ? 'Fijar GPS · Fuera zona'
+                                                                                    : 'Fijar GPS · Sin GPS';
+                                                                            return readOnly || !order ? (
                                                                                 <span
                                                                                     title={gps.reason || 'Cliente sin coordenadas GPS válidas'}
                                                                                     style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #FECACA', padding: '1px 5px', borderRadius: '4px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
@@ -3968,6 +4040,26 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                                                                     <AlertTriangle size={9} />
                                                                                     {badgeText}
                                                                                 </span>
+                                                                            ) : (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={(e) => {
+                                                                                        e.stopPropagation();
+                                                                                        setGpsModalTarget({
+                                                                                            profileId: order.profile_id || null,
+                                                                                            orderId: order.id,
+                                                                                            clientName: order.customer_name,
+                                                                                            address: order.address,
+                                                                                            lat: order.latitude ?? null,
+                                                                                            lng: order.longitude ?? null,
+                                                                                        });
+                                                                                    }}
+                                                                                    title="Clic para fijar coordenadas GPS de este cliente"
+                                                                                    style={{ fontSize: '0.58rem', fontWeight: '800', backgroundColor: '#FEF2F2', color: '#B91C1C', border: '1px solid #F87171', padding: '2px 6px', borderRadius: '5px', display: 'inline-flex', alignItems: 'center', gap: '3px', cursor: 'pointer', boxShadow: '0 1px 2px rgba(185, 28, 28, 0.12)' }}
+                                                                                >
+                                                                                    <MapPin size={9} />
+                                                                                    {actionLabel}
+                                                                                </button>
                                                                             );
                                                                         })()}
                                                                         {spaceLabel && (
@@ -4679,6 +4771,37 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                         </div>
                                     </div>
 
+                                    {!showAllDates && (releaseStatus?.state === 'partial_release' || releaseStatus?.state === 'waiting_orders') && (releaseStatus?.pendingCount || 0) > 0 && (
+                                        <div style={{
+                                            backgroundColor: releaseStatus.state === 'waiting_orders' ? '#FEF2F2' : '#FFFBEB',
+                                            border: `1px solid ${releaseStatus.state === 'waiting_orders' ? '#FECACA' : '#FDE68A'}`,
+                                            color: releaseStatus.state === 'waiting_orders' ? '#991B1B' : '#92400E',
+                                            borderRadius: '10px',
+                                            padding: '0.7rem 0.9rem',
+                                            marginTop: '0.6rem',
+                                            display: 'flex',
+                                            flexDirection: 'column',
+                                            gap: '0.45rem',
+                                            fontSize: '0.76rem',
+                                            fontWeight: 700,
+                                        }}>
+                                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                                <AlertTriangle size={15} />
+                                                <span>
+                                                    Atención: aún hay {releaseStatus.pendingCount} pedido(s) sin liberar en Pedidos para esta fecha.
+                                                </span>
+                                            </div>
+                                            <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', fontWeight: 600 }}>
+                                                <input
+                                                    type="checkbox"
+                                                    checked={confirmPartialReleaseAck}
+                                                    onChange={(e) => setConfirmPartialReleaseAck(e.target.checked)}
+                                                />
+                                                <span>Entiendo que aún hay pedidos sin liberar en Pedidos y deseo confirmar rutas parciales</span>
+                                            </label>
+                                        </div>
+                                    )}
+
                                     {/* Footer Bar */}
                                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '1rem', borderTop: '1px solid #F1F5F9', paddingTop: '1rem', flexWrap: 'wrap' }}>
                                         <span style={{ fontSize: '0.76rem', fontWeight: '700', color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
@@ -4698,31 +4821,46 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                                             >
                                                 Regresar al Planeador
                                             </button>
-                                            <button
-                                                onClick={async () => {
-                                                    setShowPreConfirm(false);
-                                                    await handleConfirmRoutes();
-                                                }}
-                                                style={{
-                                                    padding: '0.65rem 1.5rem', borderRadius: '10px',
-                                                    backgroundColor: '#10B981', border: 'none',
-                                                    color: 'white', fontWeight: '800', fontSize: '0.82rem',
-                                                    cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
-                                                    boxShadow: '0 4px 6px -1px rgba(16, 185, 129, 0.25)',
-                                                    transition: 'all 0.2s'
-                                                }}
-                                                onMouseEnter={(e) => {
-                                                    e.currentTarget.style.backgroundColor = '#059669';
-                                                    e.currentTarget.style.transform = 'translateY(-1px)';
-                                                }}
-                                                onMouseLeave={(e) => {
-                                                    e.currentTarget.style.backgroundColor = '#10B981';
-                                                    e.currentTarget.style.transform = 'translateY(0)';
-                                                }}
-                                            >
-                                                <Check size={15} strokeWidth={2.5} />
-                                                <span>Confirmar y Lanzar</span>
-                                            </button>
+                                            {(() => {
+                                                const needsAck =
+                                                    !showAllDates &&
+                                                    (releaseStatus?.state === 'partial_release' || releaseStatus?.state === 'waiting_orders') &&
+                                                    (releaseStatus?.pendingCount || 0) > 0;
+                                                const confirmBlocked = needsAck && !confirmPartialReleaseAck;
+                                                return (
+                                                    <button
+                                                        disabled={confirmBlocked}
+                                                        onClick={async () => {
+                                                            if (confirmBlocked) return;
+                                                            setShowPreConfirm(false);
+                                                            await handleConfirmRoutes();
+                                                        }}
+                                                        style={{
+                                                            padding: '0.65rem 1.5rem', borderRadius: '10px',
+                                                            backgroundColor: confirmBlocked ? '#CBD5E1' : '#10B981', border: 'none',
+                                                            color: confirmBlocked ? '#475569' : 'white', fontWeight: '800', fontSize: '0.82rem',
+                                                            cursor: confirmBlocked ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', gap: '6px',
+                                                            boxShadow: confirmBlocked ? 'none' : '0 4px 6px -1px rgba(16, 185, 129, 0.25)',
+                                                            transition: 'all 0.2s'
+                                                        }}
+                                                        onMouseEnter={(e) => {
+                                                            if (!confirmBlocked) {
+                                                                e.currentTarget.style.backgroundColor = '#059669';
+                                                                e.currentTarget.style.transform = 'translateY(-1px)';
+                                                            }
+                                                        }}
+                                                        onMouseLeave={(e) => {
+                                                            if (!confirmBlocked) {
+                                                                e.currentTarget.style.backgroundColor = '#10B981';
+                                                                e.currentTarget.style.transform = 'translateY(0)';
+                                                            }
+                                                        }}
+                                                    >
+                                                        <Check size={15} strokeWidth={2.5} />
+                                                        <span>Confirmar y Lanzar</span>
+                                                    </button>
+                                                );
+                                            })()}
                                         </div>
                                     </div>
                                 </>
@@ -4987,6 +5125,20 @@ export default function RoutePlanner({ readOnly = false, refreshTrigger = 0 }: {
                 isOpen={showGuideModal}
                 onClose={() => setShowGuideModal(false)}
                 currentParams={params}
+            />
+            <ClientGpsPickerModal
+                isOpen={Boolean(gpsModalTarget)}
+                onClose={() => setGpsModalTarget(null)}
+                clientName={gpsModalTarget?.clientName || ''}
+                profileId={gpsModalTarget?.profileId || null}
+                orderId={gpsModalTarget?.orderId || null}
+                initialAddress={gpsModalTarget?.address || ''}
+                initialLat={gpsModalTarget?.lat ?? null}
+                initialLng={gpsModalTarget?.lng ?? null}
+                readOnly={readOnly}
+                onSaved={(result) => {
+                    setOrders((prev) => applyClientGpsPatchToOrders(prev, result));
+                }}
             />
             </div>
             <style>{`

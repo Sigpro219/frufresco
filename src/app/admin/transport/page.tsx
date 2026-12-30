@@ -11,6 +11,7 @@ import { GOOGLE_MAPS_MAP_ID } from '@/lib/constants';
 import { normalizeFleetOwnership } from '@/lib/transport/fleetOwnership';
 import { formatBogotaDate, getBogotaDateString, getBogotaDayRangeUtcIso } from '@/lib/dateUtils';
 import { reportErrorToBlackBox } from '@/lib/telemetry/gembaBlackBox';
+import TransportReleaseAndonPill from '@/components/transport/TransportReleaseAndonPill';
 import { 
     Truck, 
     CheckCircle2, 
@@ -387,6 +388,7 @@ export default function TransportControlTower() {
     };
     const [loading, setLoading] = useState(true);
     const [plannerRefreshTick, setPlannerRefreshTick] = useState(0);
+    const [andonDate, setAndonDate] = useState<string>(() => getBogotaDateString());
     const isMounted = useRef(true);
     const hasInitialLoaded = useRef(false);
 
@@ -928,6 +930,12 @@ export default function TransportControlTower() {
                                 </button>
                             </>
                         )}
+
+                        <TransportReleaseAndonPill
+                            date={andonDate}
+                            refreshTrigger={plannerRefreshTick}
+                            onClickNavigatePlanner={() => setActiveTab('planner')}
+                        />
 
                         <button 
                             onClick={() => {
@@ -1851,7 +1859,11 @@ export default function TransportControlTower() {
                             </div>
                         </div>
                     ) : activeTab === 'planner' ? (
-                        <RoutePlanner readOnly={!canEdit} refreshTrigger={plannerRefreshTick} />
+                        <RoutePlanner
+                            readOnly={!canEdit}
+                            refreshTrigger={plannerRefreshTick}
+                            onDeliveryDateChange={setAndonDate}
+                        />
                     ) : activeTab === 'staging' ? (
                         <StagingSpacesManagement readOnly={!canEdit} />
                     ) : activeTab === 'fleet' ? (

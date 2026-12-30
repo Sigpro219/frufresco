@@ -24,6 +24,7 @@ import {
 } from '@/lib/transport/gpsHygiene';
 import { isThirdPartyVehicle } from '@/lib/transport/fleetOwnership';
 import { getSplitParentOrderId } from '@/lib/orders/splitParentHelper';
+import { resolveGcpOptimizerCredentials } from '@/lib/transport/gcpCredentials';
 
 const OptimizeRequestSchema = z.object({
     orders: z.array(z.any()).min(1, 'Se requiere al menos un pedido para optimizar rutas'),
@@ -848,47 +849,54 @@ export async function POST(request: Request) {
             }, { status: 503, headers: { 'x-request-id': requestId } });
         }
 
-        const gcpProjectId = process.env.GCP_PROJECT_ID;
-        const gcpApiKey = process.env.GCP_OPTIMIZATION_KEY;
-
-        let serviceAccountData: any = null;
-        if (process.env.GCP_SERVICE_ACCOUNT_KEY) {
-            try {
-                const rawKey = process.env.GCP_SERVICE_ACCOUNT_KEY.trim();
-                if (rawKey.startsWith('{')) {
-                    serviceAccountData = JSON.parse(rawKey);
-                } else {
-                    const decoded = Buffer.from(rawKey, 'base64').toString('utf8');
-                    serviceAccountData = JSON.parse(decoded);
-                }
-            } catch (envErr) {
-                console.error("Error parsing GCP_SERVICE_ACCOUNT_KEY environment variable:", envErr);
-            }
-        }
-
-        if (!serviceAccountData) {
+        let fileServiceAccountJson: string | null = null;
+        if (!process.env.GCP_SERVICE_ACCOUNT_KEY) {
             const serviceAccountPath = path.join(process.cwd(), 'gcp-service-account.json');
             try {
                 if (fs.existsSync(serviceAccountPath)) {
-                    serviceAccountData = JSON.parse(fs.readFileSync(serviceAccountPath, 'utf8'));
+                    fileServiceAccountJson = fs.readFileSync(serviceAccountPath, 'utf8');
                 }
             } catch (_) {}
         }
 
-        const hasServiceAccount = !!serviceAccountData;
-        if (!hasServiceAccount && !(gcpProjectId && gcpApiKey)) {
+        const credResolution = resolveGcpOptimizerCredentials({
+            rawServiceAccountKey: process.env.GCP_SERVICE_ACCOUNT_KEY,
+            rawProjectId: process.env.GCP_PROJECT_ID,
+            rawOptimizationKey: process.env.GCP_OPTIMIZATION_KEY,
+            fileServiceAccountJson,
+        });
+
+        if (credResolution.status === 'missing' || credResolution.status === 'invalid') {
+            const isInvalid = credResolution.status === 'invalid';
+            const errorCode = isInvalid ? 'INVALID_GCP_CREDENTIALS' : 'MISSING_GCP_CREDENTIALS';
+            try {
+                await reportServerErrorToBlackBox({
+                    source: 'api',
+                    module: 'transport_optimize',
+                    route: '/api/transport/optimize',
+                    error: new Error(errorCode),
+                });
+            } catch (_) {}
             return NextResponse.json({
                 type: 'https://frufresco.com/errors/route-optimizer-unavailable',
-                title: 'Credenciales de Google Route Optimization no configuradas',
+                title: isInvalid
+                    ? 'Credenciales de Google Route Optimization mal formateadas'
+                    : 'Credenciales de Google Route Optimization no configuradas',
                 status: 503,
-                code: 'MISSING_GCP_CREDENTIALS',
-                detail: 'No se encontraron credenciales válidas de Google Cloud (GCP_SERVICE_ACCOUNT_KEY ni GCP_PROJECT_ID/GCP_OPTIMIZATION_KEY). No se generaron rutas simuladas; realiza la asignación manual o configura la cuenta de servicio.',
+                code: errorCode,
+                detail: isInvalid
+                    ? 'La variable GCP_SERVICE_ACCOUNT_KEY está definida pero no contiene un JSON/Base64 válido con client_email y private_key. Corrige la variable en el entorno y redespliega; mientras tanto realiza la asignación manual.'
+                    : 'No se encontraron credenciales válidas de Google Cloud (GCP_SERVICE_ACCOUNT_KEY ni GCP_PROJECT_ID/GCP_OPTIMIZATION_KEY). No se generaron rutas simuladas; realiza la asignación manual o configura la cuenta de servicio.',
                 requestId
             }, { status: 503, headers: { 'x-request-id': requestId } });
         }
 
+        const gcpApiKey = credResolution.apiKey;
+        const serviceAccountData = credResolution.serviceAccount;
+        const hasServiceAccount = credResolution.status === 'service_account' && !!serviceAccountData;
+
         let accessToken: string | null = null;
-        let projectId = gcpProjectId || serviceAccountData?.project_id || 'frufresco';
+        let projectId = credResolution.projectId || 'frufresco';
 
         // Check if we have a valid cached OAuth2 token
         if (cachedOAuthToken && cachedOAuthToken.expiresAt > Date.now() + 60000) {

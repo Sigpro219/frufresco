@@ -26222,3 +26222,258 @@ Queda **terminantemente prohibido** dar por entregado el proyecto o cerrar la Fa
   9. `extractValidEmbedding` acepta `Float32Array` válido y rechaza vector todo-ceros; `evaluateLivenessScores(undefined, undefined)` retorna `{ ok: false, score: 0 }` (fail-closed).
   10. Verificación contractual en `tests/hr/goldenCases.test.ts`: `enroll/route.ts` no importa `verifyBiometricsKioskOrHr` ni acepta `X-Biometrics-Kiosk-Token`, `BiometriaKioskEnrollModal.tsx` usa `persistSession: false` + `scope: 'local'`, `sw.js` usa `frufresco-biometria-v2`, `punch/route.ts` valida piso `0.72` / `0.45`.
 - Compuertas obligatorias: `src/app/display/biometria/page.tsx <= 500 L`, `BiometriaKioskViewport.tsx <= 160 L`, `BiometriaKioskEnrollModal.tsx <= 320 L`, `'use client';` línea 1, `0` Tailwind, `0` emojis, `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `node scripts/run-unit-tests.mjs`.
+
+---
+
+### Escenario 699 — Modalidad Dual en `Lista Colaboradores & Segundas` (`pricing_strategy`: `fixed` sin Inventario vs. `at_cost` con IVA Incluido y Descarga en Columna N) (`v1.9.699`, 2026-12-30)
+- **Estado:** `🟢 IMPLEMENTADO & CERTIFICADO POR GOLDFISH (2026-12-30)`
+- **Contexto / Decisión PO (2026-12-30):**
+  - En `Lista Colaboradores & Segundas` (`pricing_models.pricing_mode = 'manual_fixed'`, `id = 20326c66-1015-4697-a649-7225c331e36b`), coexisten productos de rescate de merma/segunda (precio fijo manual, sin impacto en inventario) con productos de primera calidad vendidos al costo a colaboradores (ej. `#663` *Cubeta huevos tipo AA x 30 unds.*, o a futuro aceite u otros productos con IVA), cuyo precio debe seguir automáticamente el costo vigente + IVA (utilidad `0%`, sin merma) y descargar inventario vendible en Columna N (`inventory_movements`, `reference_type = 'employee_sale'`).
+
+#### 1. Migración SQL Expand-Only (Compuerta 5 — `supabase/migrations/20261230101500_escenario_699_manual_fixed_at_cost.sql`)
+- Añadir columna aditiva e idempotente en `public.pricing_model_prices`:
+  ```sql
+  ALTER TABLE public.pricing_model_prices
+      ADD COLUMN IF NOT EXISTS pricing_strategy TEXT NOT NULL DEFAULT 'fixed';
+  ```
+- Crear constraint idempotente `pricing_model_prices_pricing_strategy_check`:
+  ```sql
+  CHECK (pricing_strategy IN ('fixed', 'at_cost'))
+  ```
+- Backfill puntual e idempotente para `#663` (`product_id = 'b9ee84ba-fdaa-4e53-9a09-0ed6ac48ce33'`) en `model_id = '20326c66-1015-4697-a649-7225c331e36b'` → `SET pricing_strategy = 'at_cost'`.
+- Sin eliminar ni alterar columnas existentes (`100%` retrocompatible).
+
+#### 2. Motor Puro y Helper de Costo en Servidor (`src/lib/pricingUtils.ts`)
+- Exportar helper puro:
+  ```ts
+  export function computeAtCostEmployeePrice(baseCost: number, ivaRatePct: number): number
+  ```
+  - Si `!Number.isFinite(baseCost) || baseCost <= 0`, retorna `0`.
+  - Caso contrario retorna `Math.round(baseCost * (1 + Math.max(0, Number(ivaRatePct) || 0) / 100))` (IVA incluido, utilidad `0%`, sin merma teórica ni redondeo a `$50`).
+- Exportar helper servidor compartido `resolveServerProductsBaseCosts(supabaseAdmin, productIds: string[])`:
+  - Consulta en paralelo `products` (`id, parent_id, unit_of_measure, iva_rate`), `commercial_cost_matrix` (`is_active = true`), `purchase_history_normalized` (`created_at DESC`), `purchases` (`created_at DESC, is_pre_digital_entry` filtrado con `isSafePurchaseForCost`) y `product_conversions` (incluyendo `parent_id` cuando exista).
+  - Resuelve para cada `productId` el costo base canónico (`resolveLatestProductCost` + `applyProductUnitConversion`, con fallback a `parent_id`) y retorna `Map<string, { baseCost: number; ivaRate: number; atCostPrice: number }>`.
+- En `recalculateAndSyncProductPrices` y `batchRecalculateAndSyncPrices`:
+  - Para modelos con `pricing_mode === 'manual_fixed'`, **seguir saltando** todas las filas `'fixed'` (o sin fila en `pricing_model_prices`), **pero sí recalcular y actualizar** las filas existentes en `pricing_model_prices` que tengan `pricing_strategy === 'at_cost'` (en `batchRecalculateAndSyncPrices` siempre que existan modelos `manual_fixed`, incluso en `isMidnightCron` independientemente de `b2c_autosync_enabled`, para mantener los costos al día).
+  - **Batching homogéneo PostgREST:** las actualizaciones de filas `'at_cost'` (`{ model_id, product_id, price, pricing_strategy: 'at_cost', updated_at }`) se envían en un `upsert` separado de `pmpUpdates` / `pmpBatch` de los modelos de margen (que no incluyen `pricing_strategy`), evitando colisiones de claves heterogéneas en PostgREST.
+
+#### 3. API Comercial (`src/app/api/commercial/pricing-model-prices/route.ts`)
+- Extender `POST` para aceptar `pricing_strategy?: 'fixed' | 'at_cost'` (default `'fixed'`) por fila:
+  - Si `pricing_strategy === 'fixed'`: exige `Number(r.price) > 0` y hace upsert `{ model_id, product_id, price: Math.round(Number(r.price)), pricing_strategy: 'fixed', updated_at }`.
+  - Si `pricing_strategy === 'at_cost'`: invoca `resolveServerProductsBaseCosts(supabaseAdmin, atCostIds)` y obtiene `atCostPrice = computeAtCostEmployeePrice(baseCost, ivaRate)`. Si `atCostPrice <= 0`, responde `400` con `"El producto no tiene costo base vigente en Matriz de Costos ni Compras"`. Si `atCostPrice > 0`, hace upsert `{ model_id, product_id, price: atCostPrice, pricing_strategy: 'at_cost', updated_at }`.
+- Conservar intacto `DELETE`.
+
+#### 4. UI Comercial (`src/app/admin/commercial/settings/page.tsx`)
+- En `fetchMatrixData` para `isManualFixed`: seleccionar `product_id, price, pricing_strategy` de `pricing_model_prices`.
+- En el picker `+ Agregar producto` y en cada fila de la tabla `manual_fixed`: selector de 2 estados **`Fijo ($)`** vs **`Al costo (0% + IVA)`**:
+  - Modo `Fijo ($)`: input numérico COP editable como hoy; botón `Guardar` del picker habilitado cuando `selectedManualProductToAdd` y `Number(addManualProductPrice) > 0`.
+  - Modo `Al costo`: badge solo lectura `Al costo + IVA` mostrando `computeAtCostEmployeePrice(p.base_cost, p.iva_rate)` (o `p.fixed_price` guardado), sin input manual; en el picker `+ Agregar producto`, el botón `Guardar` se habilita si `computeAtCostEmployeePrice(candBaseCost, candIvaRate) > 0` (mostrando el precio calculado en vivo en lugar de exigir input manual); al cambiar el toggle `Fijo` ↔ `Al costo` en una fila, persiste vía `POST /api/commercial/pricing-model-prices`.
+- Invariantes: `'use client';` línea 1, `100%` `lucide-react`, `#ID` jamás `SKU`, cero `products.base_price`.
+
+#### 5. API Tienda Interna & Enrutamiento Dual (`src/app/api/hr/employee-sales/route.ts`)
+- **Resolución compartida `GET` y `POST`:** Tanto `GET` como `POST` llaman a `resolveServerProductsBaseCosts(supabaseAdmin, atCostProductIds)` para todas las filas de `pricing_model_prices` con `pricing_strategy === 'at_cost'`, usando `atCostPrice > 0 ? atCostPrice : Math.round(Number(r.price))` para garantizar paridad exacta entre el precio mostrado y el cobrado.
+- `GET /api/hr/employee-sales`:
+  - Selecciona `product_id, price, pricing_strategy, updated_at` junto con `products(id, name, accounting_id, unit_of_measure, category, parent_id, iva_rate, is_active, show_on_web)`.
+  - Expone por ítem `pricingStrategy: 'fixed' | 'at_cost'` y `affectsInventory: boolean` (`pricingStrategy === 'at_cost'`).
+  - Si `includeHistory === true`, consulta `hr_segundas_sales` (`limit 100`) y `inventory_movements` (`reference_type = 'employee_sale'`, `notes ILIKE '[TIENDA INTERNA - AL COSTO]%'`, `select('id, product_id, quantity, payroll_amount_cop, collaborator_id, notes, created_at, applied_period_id, applied_settlement_id, collaborators(contact_name, document_id), products(name, accounting_id, unit_of_measure)')`, `order('created_at', { ascending: false })`, `limit 100`).
+  - **Contrato explícito de normalización en `sales[]` para filas de `inventory_movements`:**
+    - `id`: `mov.id`
+    - `source`: `'inventory_movement'` (vs `'hr_segundas_sales'` en `hr_segundas_sales`)
+    - `pricingStrategy`: `'at_cost'` (vs `'fixed'`)
+    - `sale_date`: `getBogotaDateString(mov.created_at)`
+    - `collaborators`: `mov.collaborators`
+    - `accounting_id`: `mov.products?.accounting_id != null ? String(mov.products.accounting_id) : null`
+    - `product_name`: `mov.products?.name || 'Producto'`
+    - `quantity`: `Math.abs(Number(mov.quantity) || 0)`
+    - `unit`: `mov.products?.unit_of_measure || 'Unidad'`
+    - `total_cop`: `Math.round(Number(mov.payroll_amount_cop) || 0)`
+    - `voided_at`: `null`
+    - `isSettled`: `Boolean(mov.applied_period_id || mov.applied_settlement_id)` (aplicado también en `hr_segundas_sales`).
+- `POST /api/hr/employee-sales`:
+  - Valida el cupo mensual (`getCollaboratorMonthlyQuota`) sobre la suma total de todas las líneas (`fixed` + `at_cost`) usando el precio vivo resuelto antes de escribir.
+  - Enruta cada línea por su `pricing_strategy` resuelta en servidor:
+    - **`pricing_strategy === 'fixed'`:** inserta **exclusivamente** en `public.hr_segundas_sales` (`0` filas en `inventory_movements`).
+    - **`pricing_strategy === 'at_cost'`:** inserta **exclusivamente** en `public.inventory_movements` (`0` filas en `hr_segundas_sales` para evitar doble descuento en `employeeQuota.ts` y `payslips/route.ts`), con columnas: `product_id`, `warehouse_id` (primera bodega de `warehouses`), `quantity: -line.qty`, `type: 'exit'`, `reference_type: 'employee_sale'`, `reference_id: null`, `payroll_amount_cop: line.lineTotal`, `collaborator_id: collaboratorId`, `created_by: auth.userId`, `notes: "[TIENDA INTERNA - AL COSTO] #<accountingId> <name> | Cant: <qty> <uom> | Unit: $<unitPrice> (IVA inc.) | Empleado: <contactName> | <userNotes>"`, `created_at: "${saleDate}T17:00:00.000Z"`.
+  - Registra auditoría `HR_SEGUNDAS_SALE_CREATED` con desglose `fixed_lines_count` y `at_cost_lines_count`.
+- `DELETE /api/hr/employee-sales`:
+  - Acepta `{ saleId: uuid, reason: string, source?: 'hr_segundas_sales' | 'inventory_movement' }` (default `'hr_segundas_sales'`).
+  - En ambos orígenes (`hr_segundas_sales` e `inventory_movement`), verifica `applied_period_id IS NULL AND applied_settlement_id IS NULL` (respondiendo `409 Conflict` si ya fue liquidada en nómina).
+  - Si `source === 'inventory_movement'`, verifica además `reference_type = 'employee_sale'` y `notes ILIKE '[TIENDA INTERNA - AL COSTO]%'`, elimina la fila de `inventory_movements` (revirtiendo Columna N) y audita `HR_AT_COST_SALE_VOIDED`.
+
+#### 6. UI Tienda Interna (`src/components/hr/HrInternalStoreTab.tsx`)
+- Actualizar subtítulos/avisos de catálogo para reflejar la modalidad dual (*Segundas precio fijo sin inventario + Productos al costo con descarga en inventario*).
+- Mostrar badge compacto `Al costo · Descarga Inv.` vs `Precio fijo · Segundas` en el catálogo y en el historial, deshabilitar/ocultar el botón `Anular` cuando `s.isSettled === true`, y enviar `source: s.source || 'hr_segundas_sales'` al anular (`DELETE /api/hr/employee-sales`).
+
+#### 7. Criterios de Aceptación (`GC-1` a `GC-6`) y Pruebas (`tests/hr/employeeStoreAtCost699.test.ts` — nuevo)
+- `GC-1`: `computeAtCostEmployeePrice(13500, 0) === 13500` (huevos IVA 0%, sin redondeo a `$50` ni merma).
+- `GC-2`: `computeAtCostEmployeePrice(10000, 19) === 11900` y `computeAtCostEmployeePrice(10000, 5) === 10500` (aceite / despensa con IVA incluido, utilidad `0%`).
+- `GC-3`: `pricingUtils.ts` en `manual_fixed` mantiene intactos los ítems `'fixed'` y sincroniza únicamente los ítems `'at_cost'`.
+- `GC-4`: Enrutamiento dual en `POST /api/hr/employee-sales` — línea `'fixed'` escribe solo en `hr_segundas_sales`; línea `'at_cost'` escribe solo en `inventory_movements (reference_type = 'employee_sale', quantity = -qty, payroll_amount_cop = lineTotal)` sin duplicar en `hr_segundas_sales`.
+- `GC-5`: Cupo (`employeeQuota.ts`) y Nómina (`payslips/route.ts`) suman ambos sin doble conteo; anulación de `'at_cost'` bloqueada con `409` si `applied_period_id` o `applied_settlement_id` no es nulo.
+- `GC-6`: Compuertas `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `npx.cmd tsx --test tests/hr/employeeStoreAtCost699.test.ts`.
+
+---
+
+### Escenario 700 — Rediseño Integral de Ergonomía, Espacios/Vacío, Contraste WCAG AAA y Lenguaje Humano en Todo Talento Humano (`/admin/hr` + `/display/biometria`) (`v1.9.700`, 2026-12-30)
+- **Estado:** `🟢 APROBADO PRE-CÓDIGO POR GOLDFISH PRO (2026-12-30)`
+- **Alcance:** Auditoría integral `/calidad` + `/frontend-design` + `/disenador` sobre los 5 módulos (13 subvistas) de `/admin/hr` y el kiosco `/display/biometria`.
+- **Cambios de Base de Datos y APIs:** **NINGUNO** (`0` migraciones SQL, `0` cambios de contratos o payloads en `/api/hr/*`). Cambio 100% en capa de presentación, ergonomía, accesibilidad WCAG AAA, diccionario puro de etiquetas humanas y selección segura de backend WebGL/CPU.
+- **Independencia con Escenario 699:** `Escenario 700` es independiente del estado de implementación del `Escenario 699`; en `HrInternalStoreTab.tsx` conserva intactos `addToCart` y el payload `/api/hr/employee-sales`, expresando el copy en lenguaje humano (*"Catálogo de Segundas"*, *"Registrar compra (descuento por nómina)"*, sin mencionar *"Columna N"* ni *"UUID"*).
+
+#### A. Diccionario Centralizado de Lenguaje Humano (`src/lib/hr/hrUiLabels.ts` — NUEVO, puro TS, `<= 220 L`, `0` imports React/Supabase)
+Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con fallback legible seguro):
+- `formatHrRoleLabel(role)`: `admin` → `'Administrador de Talento Humano'`, `manager` → `'Jefe de Talento Humano'`, `assistant` → `'Auxiliar de Talento Humano'`, `auditor` → `'Revisor (Solo lectura)'`.
+- `formatEmploymentStatusLabel(status)`: `active` → `'Activo'`, `incapacitated` → `'Incapacitado'`, `vacation` → `'En vacaciones'`, `suspended` → `'Suspendido'`, `retiro_en_proceso` → `'Retiro en proceso'`, `retirado` → `'Retirado'`.
+- `formatContractTypeLabel(type, stage?)`: `termino_indefinido` → `'Término indefinido'`, `aprendizaje` → `'Aprendizaje SENA (Lectiva)'` (`stage === 'lectiva'`) / `'Aprendizaje SENA (Práctica)'` (`stage === 'practica'`) / `'Aprendizaje SENA'`.
+- `formatPunchTypeLabel(type)`: `clock_in` → `'Entrada'`, `lunch_out` → `'Salida almuerzo'`, `lunch_in` → `'Regreso almuerzo'`, `clock_out` → `'Salida'`, `break_out` → `'Inicio pausa'`, `break_in` → `'Fin pausa'`.
+- `formatPunchMethodLabel(method)`: `face_liveness` → `'Reconocimiento facial'`, `qr_fallback` → `'Código QR'`, `doc_fallback` → `'Cédula'`, `manual_hr` → `'Registro manual'`.
+- `formatPunchStatusLabel(status, isOddUnresolved?)`: `isOddUnresolved` → `'Salida pendiente'`; `verified` → `'Verificada'`, `pending_review` → `'Pendiente revisión'`, `approved` → `'Aprobada'`, `rejected` → `'Rechazada'`.
+- `formatApprovalStatusLabel(status)`: `suggested` → `'Por aprobar'`, `pending` → `'Pendiente'`, `approved` → `'Aprobada'`, `applied` → `'Aplicada en nómina'`, `rejected` → `'Rechazada'`, `voided` → `'Anulada'`.
+- `formatLoanStatusLabel(status)`: `pending_approval` → `'Por aprobar'`, `active` → `'Activo'`, `paid` → `'Pagado'`, `settled_on_termination` → `'Saldado en liquidación'`, `cancelled` → `'Cancelado'`.
+- `formatLoanBasisLabel(basis)`: `monthly_flat` → `'Interés mensual fijo'`, `fortnightly_flat` → `'Interés quincenal fijo'`, `total_flat` → `'Interés único fijo'`, `none` → `'Sin interés (0%)'`.
+- `formatRncStatusLabel(status)`: `pending_collaborator_map` → `'Falta asignar'`, `pending_hr_review` → `'En revisión TH'`, `approved_for_payroll` → `'Aprobado para nómina'`, `postponed` → `'Pospuesto'`, `deferred_to_loan` → `'Diferido a cuotas'`, `waived` → `'Condonado'`, `applied` → `'Aplicado en nómina'`.
+- `formatPeriodStatusLabel(status)`: `draft` → `'Borrador'`, `closed` → `'Cerrada'`, `reopened` → `'Reabierta'`, `voided` → `'Anulada'`.
+- `formatSettlementTypeLabel(type)`: `final_termination` → `'Liquidación definitiva'`, `prima_s1` → `'Prima 1er semestre'`, `prima_s2` → `'Prima 2do semestre'`, `cesantias_annual` → `'Cesantías anuales'`, `cesantias_interest` → `'Intereses de cesantías'`.
+- `formatVacationEntryLabel(entryType, direction?)`: `taken` → `'Disfrute'`, `compensated` → `'Compensación en dinero'`, `adjustment` → `'Ajuste manual'`, `opening_balance` → `'Saldo inicial'`, `termination_payout` → `'Liquidación definitiva'` + `direction` (`'credit'` → `'Suma'`, `'debit'` → `'Descuento'`).
+- `formatAuditModuleLabel(mod)`: `HR` → `'Talento Humano'`, `PAYROLL` → `'Nómina'`, `BIOMETRICS` → `'Biometría'`, `SECURITY` → `'Seguridad'`, `SETTINGS` → `'Configuración'`.
+- `formatAuditActionLabel(action)`: traduce claves frecuentes de bitácora a español legible con fallback formateado sin guiones bajos.
+- `formatAuditDetailsSummary(details)`: convierte objeto `details` en resumen legible clave-valor en español truncado a `160` caracteres (jamás `JSON.stringify` crudo en celda).
+- `formatEntrySideLabel(side)`: `debit` → `'Débito'`, `credit` → `'Crédito'`.
+- `formatPucThirdPartyLabel(mode)`: `collaborator` → `'Colaborador'`, `company` → `'Empresa'`, `entity_eps` → `'EPS'`, `entity_afp` → `'Fondo de Pensión (AFP)'`, `entity_arl` → `'ARL'`, `entity_ccf` → `'Caja de Compensación'`, `entity_cesantias` → `'Fondo de Cesantías'`.
+- `formatDocExpirationStatusLabel(expSt)`: `valid` → `'Vigente'`, `expiring_soon` → `'Por vencer'`, `expired` → `'Vencido'`.
+- `formatOperationalRoleSourceLabel(source)`: `hr` → `'Talento Humano'`, `ops_backup` → `'Respaldo operativo'`.
+- `formatHistoryEventTypeLabel(eventType)`: `hire` → `'Ingreso'`, `termination_phase1` → `'Inicio de retiro'`, `termination_phase2` → `'Retiro definitivo'`, `rehire` → `'Reingreso'`, `salary_change` → `'Cambio salarial'`.
+- `formatPaymentMethodLabel(method)` & `formatPaymentStatusLabel(status)` (para `HrPickupQrSubtab.tsx`).
+
+#### B. Ola 1 — Bloqueadores `/calidad` (P0)
+1. **Tablas Sticky + Alineación Numérica `tabular-nums` en Todo `/admin/hr`:**
+   - Incluir **`src/components/hr/HrSortableTh.tsx`** agregando `position: 'sticky', top: 0, zIndex: 10`, `backgroundColor: '#F1F5F9'` y `borderBottom: '2px solid #CBD5E1'` para cubrir las 8 tablas ordenables (`HrPayslipsTab.tsx`, `HrNoveltiesSubtab.tsx`, `HrRncSubtab.tsx`, `HrVacationsSubtab.tsx`, `HrSettlementsPilaSubtab.tsx`, `HrAttendanceShiftsSubtab.tsx`, `HrOvertimeSubtab.tsx`, `HrLoansSubtab.tsx`), además de los `<th>` directos en `HrAuditLogsSubtab.tsx` y Matriz PUC en `HrPayrollSettingsTab.tsx` (cambiando `borderCollapse: 'collapse'` → `'separate', borderSpacing: 0` + `position: 'sticky', top: 0, zIndex: 10`).
+   - Contenedor de tablas largas (`HrPayslipsTab.tsx`, `HrVacationsSubtab.tsx`, `HrPayrollSettingsTab.tsx` Matriz PUC) con `maxHeight: '62vh', overflowY: 'auto', overflowX: 'auto'` (cumpliendo la Ley Marcial de `disenador`: cero `top > 0` dentro de contenedores con overflow).
+   - En `HrPayslipsTab.tsx`, `HrNoveltiesSubtab.tsx` y `HrRncSubtab.tsx`: todas las celdas de dinero y días estrictamente con `textAlign: 'right', fontVariantNumeric: 'tabular-nums'`. En `HrPayslipsTab.tsx`, cuando `Number(s.net_pay) < 0`, mostrar badge *"Descuentos superan el devengo"* apilado verticalmente sin solaparse con `s.net_pay_violation` (*"Mínimo protegido: $..."*).
+2. **Eliminación de `404` WASM + Fallback Claro de Cámara + Bump SW `v3` en `/display/biometria`:**
+   - En `src/lib/hr/biometriaClientModel.ts`: guarda SSR (`if (typeof document === 'undefined') throw ...`), sonda WebGL con liberación inmediata (`gl?.getExtension('WEBGL_lose_context')?.loseContext()`), selección `backend: hasWebgl ? 'webgl' : 'cpu'`, y `try/catch` envolviendo `human.load()` + `human.warmup()` que ante fallo hace fallback limpio a una nueva instancia `backend: 'cpu'` (nunca `wasm`).
+   - En `src/components/hr/BiometriaKioskViewport.tsx`: cuando `!cameraReady`, mostrar overlay claro en español con icono Lucide `CameraOff` y guía *"Cámara frontal no detectada o sin permiso. Habilita la cámara o usa el botón QR / Cédula abajo."* (nunca spinner infinito ni icono roto).
+   - En `public/display/biometria/sw.js`: incrementar `CACHE_NAME` de `'frufresco-biometria-v2'` → **`'frufresco-biometria-v3'`** para invalidar la caché de Escenario 698 en dispositivos PWA existentes y actualizar la aserción correspondiente en `GC-07` (`tests/hr/goldenCases.test.ts`).
+
+#### C. Ola 2 — Espacios, Uso del Vacío, Jerarquía & Ergonomía Táctil (P1)
+1. **Shell `/admin/hr` (`src/app/admin/hr/page.tsx`):**
+   - Aumentar respiro del canvas (`padding: '1.5rem 3.5rem 3rem 1.75rem'` en escritorio para despejar completamente el botón flotante global `PQR`, con padding compacto en móvil sin `overflow-x`).
+   - Reemplazar subtítulo técnico `Rol activo: ... · Escenario 695` por `Perfil: {formatHrRoleLabel(hrRole)}` con subtítulo operativo claro.
+2. **Banda Ejecutiva de 4 KPIs en Primer Pliegue (`HrEquipoTab.tsx`):**
+   - Agregar 4 tarjetas KPI limpias sobre la barra de filtros (`Colaboradores activos`, `Listos para nómina`, `Documentos por vencer`, `Sin usuario del sistema`) con `fontVariantNumeric: 'tabular-nums'`, `padding: '1rem 1.15rem'` y clic directo para filtrar. `Colaboradores activos` cuenta `collaborators.filter((c) => c.employment_status !== 'retirado').length` (invariante aunque `includeRetired === true`) y `Documentos por vencer` reutiliza `counts.expiring` (`expiredCount + expiringSoonCount > 0`).
+3. **Jerarquía Visual de 3 Niveles (`HrOperacionTab.tsx`, `HrBeneficiosTab.tsx`, `HrNominaTab.tsx`, `HrConfigTab.tsx`, `HrSettlementsPilaSubtab.tsx`, `HrPayrollSettingsTab.tsx`):**
+   - Nivel 1 (shell): botones sólidos primarios.
+   - Nivel 2 (subtabs de módulo): pestañas con borde inferior activo (`borderBottom: '2.5px solid #0D7A57'`, fondo transparente) sobre línea separadora `#E2E8F0`.
+   - Nivel 3 (controles internos como `Liquidaciones / Planilla PILA` y `Configuración`): barra segmentada compacta sobre fondo `#F1F5F9` con pestaña activa blanca y sombra suave. Eliminar duplicación de nombre `Parámetros Legales` en nivel 2 vs. nivel 3 (nivel 2: `'Configuración General'`; nivel 3: `'Parámetros Legales'`, `'Membrete y World Office'`, `'Cuenta Dispersora'`, `'Cuentas Contables (PUC)'`, `'Estación Biométrica'`).
+4. **Formularios con `<label>`, Estados `disabled` Reales, Grid Móvil y Estados Vacíos Guiados:**
+   - Agregar `<label>` visibles (`fontSize: '0.74rem', fontWeight: 700, color: '#334155'`) en todos los campos de `HrLoansSubtab.tsx`, `HrAttendanceShiftsSubtab.tsx` y `HrOvertimeSubtab.tsx` (con unidad `hrs` visible).
+   - En `HrPayrollSettingsTab.tsx`: convertir `Banco Dispersor` y `Tipo de Cuenta` en `<select>` con **`value` contractuales exactos en minúsculas**:
+     - `hr_payroll_payer_bank`: `'bancolombia'` (`Bancolombia`), `'davivienda'` (`Davivienda`), `'bogota'` (`Banco de Bogotá`).
+     - `hr_payroll_payer_account_type`: `'ahorros'` (`Ahorros`), `'corriente'` (`Corriente`).
+   - En `HrInternalStoreTab.tsx`: usar `gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))'` para evitar desbordamiento horizontal en `375px`.
+   - Aplicar `opacity: 0.45, cursor: 'not-allowed'` explícito a todos los botones `disabled` en `HrInternalStoreTab.tsx`, `HrPickupQrSubtab.tsx`, `HrDayZeroSubtab.tsx`, `HrBankWoPanel.tsx` y `HrSettlementsPilaSubtab.tsx`.
+   - Agregar tarjetas de estado vacío centradas con icono Lucide + instrucción de 1 línea en `Planilla PILA` (cuando `!pilaPreview`), `Últimas Ventas Segundas`, `Entregas QR Bodega` y `Turnos Vigentes` (convertir párrafo `•` en grid de chips limpios).
+   - En `HrVacationsSubtab.tsx`: agregar encabezados de sección con respiro entre la tabla de *Saldos por colaborador* y la tabla de *Historial de solicitudes*.
+5. **Ergonomía Táctil & WCAG AAA en `/display/biometria` (`page.tsx`, `BiometriaKioskViewport.tsx`, `BiometriaKioskEnrollModal.tsx`):**
+   - Subir los 6 botones de tipo de marcación a `minHeight: '48px'` (`gap: '10px'`), botón `Enrolar RH` a `minHeight: '44px', whiteSpace: 'nowrap'` y controles del modal a `minHeight: '44px'`.
+   - Colapsar la configuración del código de estación cuando `tokenSaved === true` detrás de un botón discreto `Configurar` (engranaje) para dar protagonismo al visor de cámara.
+   - Mejorar contraste WCAG AAA en la franja `"Retire gorra, cofia y tapabocas · Mire de frente a la luz"` (`backgroundColor: '#022C22', color: '#FFFFFF'`) y píldora `"Centra tu rostro en el óvalo"` (`backgroundColor: 'rgba(2, 44, 34, 0.92)', color: '#FFFFFF'`).
+   - En `BiometriaKioskEnrollModal.tsx`: agregar `role="dialog"`, `aria-modal="true"`, `aria-labelledby`, `<label>` visibles para Correo y Contraseña, botón mostrar/ocultar contraseña (`Eye`/`EyeOff`) y cambiar CTA a `"Ingresar como Talento Humano"`.
+
+#### D. Ola 3 — Erradicación Total de Jerga Técnica (P2)
+- Aplicar `src/lib/hr/hrUiLabels.ts` en todos los componentes de `src/app/admin/hr/**`, `src/components/hr/**` y `src/app/display/biometria/**`.
+- Reemplazos obligatorios de copy visible en UI:
+  - `Escenario 695` → eliminado de cabecera (`src/app/admin/hr/page.tsx`).
+  - `Herramientas Día Cero` → `'Carga Inicial y Migración'` (`HrConfigTab.tsx`, `HrCollaboratorDrawerOps.tsx`).
+  - `Abrir Kiosco PWA` → `'Abrir Estación Biométrica'` (`HrAttendanceShiftsSubtab.tsx`).
+  - `SALIDA_PENDIENTE` → `'Salida pendiente'` (limpiando también el sort key en `HrAttendanceShiftsSubtab.tsx:65`).
+  - `Columna N OK (...)` / `Falta sincronización Columna N` / `Columna N` → `'Pedido verificado en bodega (...)'` / `'Pendiente de validación en bodega'` / `'Compras históricas de empleados sin asignar'` (`HrPickupQrSubtab.tsx`, `HrDayZeroSubtab.tsx`).
+  - `0 afectación a Inventario` / `Selección Obligatoria por UUID` / `por UUID` / placeholder `#PED-XXXX / UUID...` → `'Catálogo de Segundas'` / `'Registrar compra (descuento por nómina)'` / `'conservando todo el historial'` / `'Escanear código QR o escribir #PED-XXXX...'` (`HrInternalStoreTab.tsx`, `HrCollaboratorDrawerOps.tsx`, `HrPickupQrSubtab.tsx`).
+  - `Autenticar RH (Efímero)` → `'Ingresar como Talento Humano'` (`BiometriaKioskEnrollModal.tsx`).
+  - `Validar (Dry-Run)` / `status = voided` → `'Validar archivo'` / `'Periodo anulado correctamente'` (`HrDayZeroSubtab.tsx`).
+  - `Estado Token Kiosco Biométrico: Activo (SHA-256 configurado)` → `'Estado de la estación biométrica: Vinculada y activa'` (`HrPayrollSettingsTab.tsx`).
+  - `Token de Kiosco (Admin TH → Config)` / `Pega X-Biometrics-Kiosk-Token...` → `'Código de estación'` / `'Pega el código de la estación...'` (`src/app/display/biometria/page.tsx`, conservando intacto el header HTTP `'X-Biometrics-Kiosk-Token'`).
+  - `Art. 149` (botón) → `'Recibo de préstamo'` (`HrLoansSubtab.tsx`).
+  - `Bloqueo de Cierre (422)` / `IBC+` / `+IBC?` → `'Requisitos pendientes para cerrar la nómina'` / `'Incluido en base'` / `'¿Incluir en base?'` (`HrPayslipsTab.tsx`).
+  - `Alertas PILA (422)` → `'Validaciones pendientes para PILA'` (`HrSettlementsPilaSubtab.tsx`).
+  - Eliminar `<code>{JSON.stringify(l.details)}</code>` en `HrAuditLogsSubtab.tsx` reemplazándolo por `formatAuditDetailsSummary(l.details)` y traducir todos los estados/enums crudos vía `hrUiLabels.ts`.
+
+#### E. Criterios de Aceptación (`GC-08`) y Compuertas
+- `GC-08` en `tests/hr/goldenCases.test.ts`:
+  1. Pruebas unitarias de todas las funciones de `src/lib/hr/hrUiLabels.ts` (enums reales de BD/TS + fallback legible seguro ante nulos/desconocidos).
+  2. Auditoría estática automatizada de **copy visible en JSX/UI** (excluyendo headers HTTP como `'X-Biometrics-Kiosk-Token'` y llamadas `JSON.stringify` en `fetch`) que verifica `0` apariciones de las 16 cadenas prohibidas (`Escenario 695`, `Columna N`, `por UUID`, `/ UUID`, `Autenticar RH (Efímero)`, `Validar (Dry-Run)`, `status = voided`, `SALIDA_PENDIENTE`, `Herramientas Día Cero`, `0 afectación a Inventario`, `Abrir Kiosco PWA`, `Token de Kiosco (Admin TH → Config)`, `SHA-256`, `/Art\.\s*149/` en `HrLoansSubtab.tsx`, `(422)`, `IBC+`, `+IBC?`) y ausencia de `<code>{JSON.stringify` en `src/app/admin/hr/**`, `src/components/hr/**` y `src/app/display/biometria/**`.
+  3. Verificación estática de `biometriaClientModel.ts` (fallback `webgl`/`cpu`, guarda SSR, `0` referencias a `wasm` incluso en comentarios), `BiometriaKioskEnrollModal.tsx` (`role="dialog"`, `aria-modal="true"`), `HrSortableTh.tsx` (`position: 'sticky'`), `HrPayslipsTab.tsx` (`tabular-nums`, `textAlign: 'right'`), `sw.js` (`frufresco-biometria-v3` sincronizado en `GC-07`), y presupuesto de líneas (`src/app/display/biometria/page.tsx <= 540 L`, `BiometriaKioskEnrollModal.tsx <= 360 L`, `BiometriaKioskViewport.tsx <= 160 L`, `hrUiLabels.ts <= 220 L`, todos los demás `.tsx` HR `<= 600 L`).
+- Compuertas: `npx.cmd tsc --noEmit`, `npm.cmd run bdd-guard`, `node scripts/run-unit-tests.mjs` y re-auditoría en vivo con `/calidad` en navegador hasta lograr **`APROBADO`**.
+
+### Escenario 701 — Señal Andon Global de Liberación de Pedidos en `/admin/transport` + Badge GPS Interactivo con Modal Reutilizable `ClientGpsPickerModal` (`v1.9.701`, 2026-12-30)
+- **Estado:** `🟢 IMPLEMENTADO & VERIFICADO (2026-12-30)`
+- **Contexto / Origen (Gemba Operaciones Transporte, 2026-12-30):**
+  1. La planeación de transporte depende directamente de que el módulo **Pedidos** haya lanzado la operación del día. Aunque `GET /api/transport/release-status` (`Escenario 640`) ya calcula los 5 estados exactos, hoy la señal solo vive escondida en la barra secundaria de `RoutePlanner.tsx` (`!showAllDates`), no tiene refresco automático en vivo y no aplica fricción consciente al confirmar rutas con liberación parcial.
+  2. En `RoutePlanner.tsx` (líneas 2136–2160 y 3956–3970), los pedidos con coordenadas defectuosas muestran el badge estático `GPS Genérico` / `Sin GPS` / `GPS Fuera Zona` (ej. múltiples pedidos de un mismo cliente como Piscilago o Peñalisa), obligando a salir de Transporte para corregir el GPS en Clientes. Además, `RoutePlanner.tsx:597-598` evalúa `o.latitude ?? o.profiles?.latitude`, por lo que actualizar solo `profiles` no corrige pedidos ya creados con centroide estampado en `orders.latitude`.
+
+#### A. Pilar 1 — Señal Andon Global de Liberación de Pedidos + Pulso Vivo + Fricción Consciente
+1. **Motor Puro de ViewModel (`src/lib/transport/releaseAndon.ts` — NUEVO):**
+   - **Tipos exportados:**
+     - `ReleaseSemaphoreState = 'empty' | 'waiting_orders' | 'partial_release' | 'released' | 'sealed'`.
+     - `TransportReleaseStatusPayload = { date: string; state: ReleaseSemaphoreState; pendingCount: number; launchedCount: number; unroutedCount: number; routedCount: number; totalOperationalCount: number; launchCutoff: { launchedAt: string; launchedByName: string } | null }`.
+     - `ReleaseAndonTone = 'red' | 'amber' | 'green' | 'blue' | 'neutral'`.
+     - `ReleaseAndonViewModel = { state: ReleaseSemaphoreState; tone: ReleaseAndonTone; label: string; tooltip: string; requiresPartialConfirm: boolean }`.
+   - **Función pura `buildReleaseAndonViewModel(payload: TransportReleaseStatusPayload | null, dateStr: string): ReleaseAndonViewModel`:**
+     - Formatea `shortDate` (`DD/MM`) usando `parseBogotaDate` / `formatBogotaDate` de `@/lib/dateUtils` (soberanía horaria `America/Bogota`).
+     - Mapeo exacto de los 5 estados:
+       - `waiting_orders` → `tone: 'red'`, `label: "Pedidos (${shortDate}): Sin liberar (0/${totalOperationalCount})"`, `requiresPartialConfirm: true`.
+       - `partial_release` → `tone: 'amber'`, `label: "Pedidos (${shortDate}): Parcial (${launchedCount}/${totalOperationalCount})"`, `requiresPartialConfirm: true`.
+       - `released` → `tone: 'green'`, `label: "Pedidos (${shortDate}): Liberado${launchedHHmm ? ` · ${launchedHHmm}` : ` (${launchedCount}/${totalOperationalCount})`}"`, `requiresPartialConfirm: false`.
+       - `sealed` → `tone: 'blue'`, `label: "Pedidos (${shortDate}): Rutas selladas (${routedCount}/${totalOperationalCount})"`, `requiresPartialConfirm: false`.
+       - `empty` o `payload === null` → `tone: 'neutral'`, `label: "Pedidos (${shortDate}): Sin pedidos"`, `requiresPartialConfirm: false`.
+     - `tooltip` incluye hora Bogotá (`HH:mm`) y `launchedByName` si `launchCutoff` existe, más conteo de pendientes/liberados/sin ruta.
+2. **Píldora Andon Global (`src/components/transport/TransportReleaseAndonPill.tsx` — NUEVO, `'use client';` línea 1, 100% `lucide-react`):**
+   - Props: `{ date: string; refreshTrigger?: number; onClickNavigatePlanner?: () => void }`.
+   - Consulta `GET /api/transport/release-status?date=${date}&t=${Date.now()}` (`cache: 'no-store'`, con `AbortController`).
+   - **Pulso vivo:** `setInterval` cada `45000` ms únicamente cuando `document.visibilityState === 'visible'`; escucha `visibilitychange` para refrescar al volver a primer plano; limpia `clearInterval`, listener y `AbortController` en desmontaje.
+   - Renderiza píldora compacta estilo Andon (mismo lenguaje visual que `Inv. Hoy (DD/MM): Sin cerrar` en `/admin/orders/loading`: punto de estado + etiqueta legible + `title={vm.tooltip}`). Al hacer clic, dispara `onClickNavigatePlanner?.()` y refresca de inmediato.
+3. **Montaje en Cabecera de `/admin/transport` (`src/app/admin/transport/page.tsx`):**
+   - Añadir estado `andonDate` inicializado con `getBogotaDateString()` y montar `<TransportReleaseAndonPill date={andonDate} refreshTrigger={plannerRefreshTick} onClickNavigatePlanner={() => setActiveTab('planner')} />` en la barra superior derecha (junto al botón `Actualizar`, líneas ~935–950), visible en todas las pestañas.
+   - Pasar prop opcional `onDeliveryDateChange={(d) => setAndonDate(d)}` a `<RoutePlanner />` (retrocompatible: en `RoutePlanner.tsx`, `onDeliveryDateChange?: (date: string) => void` se notifica en `useEffect` cuando cambia `selectedDeliveryDate`).
+4. **Fricción Consciente en Pre-Confirmación (`src/components/RoutePlanner.tsx`, líneas ~4680–4715):**
+   - Estado local `confirmPartialReleaseAck` (`boolean`, reseteado a `false` cada vez que se abre `showPreConfirm`).
+   - Si `!showAllDates && (releaseStatus?.state === 'partial_release' || releaseStatus?.state === 'waiting_orders') && (releaseStatus?.pendingCount || 0) > 0`:
+     - Mostrar aviso explícito ámbar/rojo dentro del modal Pre-Confirmación indicando `releaseStatus.pendingCount` pedido(s) sin liberar en Pedidos y un checkbox obligatorio `"Entiendo que aún hay pedidos sin liberar en Pedidos y deseo confirmar rutas parciales"`.
+     - Deshabilitar el botón final de confirmación hasta que `confirmPartialReleaseAck === true` (cero `window.confirm`).
+
+#### B. Pilar 2 — Badge GPS Interactivo & Modal Reutilizable `ClientGpsPickerModal`
+1. **Endpoint API `PATCH /api/transport/client-gps` (`src/app/api/transport/client-gps/route.ts` — NUEVO):**
+   - Guardia: `verifySessionAndPermission(request, 'admin.transport.edit')` → HTTP `401` si no autorizado.
+   - **Schema Zod (`ClientGpsUpdateSchema`):**
+     - `profileId: z.string().uuid().nullable().optional()`
+     - `orderId: z.string().uuid().nullable().optional()` (refinement: requiere al menos `profileId` u `orderId` → HTTP `400`).
+     - `latitude: z.number().finite()`, `longitude: z.number().finite()`.
+     - `address: z.string().trim().max(300).optional()`, `updateAddress: z.boolean().optional().default(false)`.
+   - **Compuerta de calidad GPS:** Evaluar `classifyOrderGps(latitude, longitude)` (`src/lib/transport/gpsHygiene.ts`). Si `status !== 'valid'` → HTTP **`422`** `{ error: gps.reason || 'Coordenadas GPS inválidas o genéricas', code: 'INVALID_GPS_COORDINATES' }` (impide guardar otro centroide genérico o fuera de zona).
+   - **Persistencia (resuelve precedencia `orders.latitude ?? profiles.latitude`):**
+     - Si `profileId` existe: actualizar `profiles` (`latitude`, `longitude`, y `address` únicamente si `updateAddress === true && address`).
+     - Actualizar `orders` (`latitude`, `longitude`):
+       - Si `profileId` existe: actualizar todos los pedidos de `profile_id = profileId` en `PICKING_PIPELINE_STATUSES` con `assigned_route_id IS NULL` (`.select('id')`).
+       - Si `orderId` existe y no quedó incluido en la lista anterior: actualizar también `orders` con `.eq('id', orderId)` (`.select('id')`).
+   - En `catch`, reportar a `reportServerErrorToBlackBox({ source: 'api', module: 'transport_client_gps', route: '/api/transport/client-gps', error })` (no-fatal) y responder HTTP `500`.
+   - Respuesta `200`: `{ success: true, profileId: string | null, updatedOrderIds: string[], latitude: number, longitude: number }`.
+2. **Helper Puro de Propagación en Memoria (`src/lib/transport/gpsOrderPatch.ts` — NUEVO):**
+   - `applyClientGpsPatchToOrders<T extends { id: string; profile_id?: string | null; latitude?: number; longitude?: number; profiles?: { latitude?: number | null; longitude?: number | null } | null }>(orders: T[], patch: { profileId: string | null; updatedOrderIds: string[]; latitude: number; longitude: number }): T[]`
+   - Actualiza inmutablemente `latitude`, `longitude` y `profiles.latitude/longitude` en cada pedido cuyo `id` esté en `updatedOrderIds` o cuyo `profile_id === patch.profileId` (cuando `patch.profileId` no es nulo).
+3. **Modal Reutilizable `src/components/shared/ClientGpsPickerModal.tsx` (NUEVO, `'use client';` línea 1, 100% `lucide-react`, cero emojis):**
+   - **Props exportadas (`ClientGpsPickerModalProps`):**
+     - `isOpen: boolean`, `onClose: () => void`, `clientName: string`, `profileId?: string | null`, `orderId?: string | null`, `initialAddress?: string`, `initialLat?: number | null`, `initialLng?: number | null`, `readOnly?: boolean`, `onSaved: (result: { profileId: string | null; updatedOrderIds: string[]; latitude: number; longitude: number }) => void`.
+   - Reutiliza `GooglePlacesAddressInput` (`src/components/checkout/GooglePlacesAddressInput.tsx`) para búsqueda/geocodificación + contenedor interactivo de Google Maps (`window.google?.maps`) con pin arrastrable y clic en mapa (con fallback limpio a inputs numéricos `Latitud` / `Longitud` si Maps JS no está cargado) + checkbox opcional desmarcado por defecto `"También actualizar texto de dirección en el perfil"`.
+   - Evalúa en vivo `classifyOrderGps(lat, lng)`: muestra badge verde (`GPS Válido`) o alerta roja (`gps.reason`) y deshabilita `Guardar Coordenadas` mientras `status !== 'valid'` o `readOnly`.
+   - Al guardar, invoca `PATCH /api/transport/client-gps` (con Bearer/cookie de sesión) y al recibir `200` ejecuta `onSaved(result)` y cierra el modal.
+4. **Incisión Quirúrgica en `src/components/RoutePlanner.tsx` (`diff < 40 L`):**
+   - Estado local `gpsModalTarget: { profileId: string | null; orderId: string; clientName: string; address?: string; lat?: number | null; lng?: number | null } | null`.
+   - En los 2 renders del badge GPS (tabla de pedidos línea ~2145 y tarjeta de parada en camión línea ~3964): cuando `!readOnly`, reemplazar `<span>` por `<button type="button" onClick={(e) => { e.stopPropagation(); setGpsModalTarget(...); }}>` con `cursor: 'pointer'` y tooltip `"Clic para fijar coordenadas GPS de este cliente"`.
+   - Montar `<ClientGpsPickerModal />` conectado a `gpsModalTarget` y en `onSaved` aplicar `setOrders((prev) => applyClientGpsPatchToOrders(prev, result))`.
+
+#### C. Criterios de Aceptación (`GC-1` a `GC-5`) y Pruebas (`tests/transport/transportAndonAndGps701.test.ts` — NUEVO, `node:test`)
+- `GC-1` *(Andon 5 estados + `America/Bogota`)*: `buildReleaseAndonViewModel` genera tono, etiqueta `DD/MM` Bogotá y `requiresPartialConfirm` exactos para los 5 estados (`waiting_orders`, `partial_release`, `released`, `sealed`, `empty`) + `null`.
+- `GC-2` *(Fricción consciente)*: `requiresPartialConfirm === true` únicamente en `waiting_orders` y `partial_release`; `false` en `released`, `sealed` y `empty`.
+- `GC-3` *(Compuerta calidad GPS)*: `classifyOrderGps` rechaza centroides genéricos de Bogotá y coordenadas fuera de zona (`422` en API), y acepta coordenadas válidas (ej. Piscilago `4.205, -74.669` o Bogotá `4.667, -74.055`).
+- `GC-4` *(Propagación multi-pedido por `profile_id`)*: `applyClientGpsPatchToOrders` actualiza en un solo paso todos los pedidos pendientes del mismo cliente (ej. `ESP 23` y `ESP 29` de Piscilago) sin alterar otros clientes.
+- `GC-5` *(Compuertas)*: `'use client';` línea 1 en los nuevos componentes, 100% `lucide-react`, `npx.cmd tsx --test tests/transport/transportAndonAndGps701.test.ts tests/transport/gcpCredentials.test.ts tests/transport/transportGuards.test.ts`, `npx.cmd tsc --noEmit` con 0 errores en los archivos tocados y `node scripts/audit-bogota-dates.mjs` con `0 violation(s)`.
