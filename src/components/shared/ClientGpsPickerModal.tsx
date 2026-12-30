@@ -98,7 +98,7 @@ export default function ClientGpsPickerModal({
             center: startPos,
             zoom: initialCheck.status === 'valid' ? 15 : 12,
             streetViewControl: false,
-            mapTypeControl: false,
+            mapTypeControl: true,
         });
 
         const marker = new gMaps.Marker({
@@ -211,15 +211,15 @@ export default function ClientGpsPickerModal({
                     backgroundColor: 'white',
                     borderRadius: '16px',
                     width: '100%',
-                    maxWidth: '640px',
+                    maxWidth: 'min(94vw, 1020px)',
                     maxHeight: '92vh',
                     overflowY: 'auto',
                     boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
                     border: '1px solid #E2E8F0',
-                    padding: '1.25rem',
+                    padding: '1.5rem 1.75rem',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '0.9rem',
+                    gap: '1rem',
                 }}
             >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '0.75rem' }}>
@@ -253,8 +253,8 @@ export default function ClientGpsPickerModal({
                 <GooglePlacesAddressInput
                     address={address}
                     onAddressChange={setAddress}
-                    latitude={lat}
-                    longitude={lng}
+                    latitude={isGpsValid ? lat : null}
+                    longitude={isGpsValid ? lng : null}
                     label="Buscar dirección en Google Places"
                     required={false}
                     onOpenMapPicker={() => {
@@ -275,7 +275,7 @@ export default function ClientGpsPickerModal({
                     ref={mapContainerRef}
                     style={{
                         width: '100%',
-                        height: mapsReady ? '240px' : '0px',
+                        height: mapsReady ? 'clamp(340px, 48vh, 480px)' : '0px',
                         borderRadius: '10px',
                         overflow: 'hidden',
                         border: mapsReady ? '1px solid #CBD5E1' : 'none',
