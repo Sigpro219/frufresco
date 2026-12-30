@@ -1182,4 +1182,25 @@ test('GC-10 Escenario 706: Privacidad 2 Niveles, 9 Avatares FruFresco, Retrato e
     assert.ok(collabIdSrc.includes('avatar_preset'));
     assert.ok(collabIdSrc.includes('422'));
     assert.ok(collabIdSrc.includes('.strict()'));
+
+    // GC-10.7 (Escenario 707): Carnet físico exige foto real (FOTO PENDIENTE si falta) + PDF CR80 vectorial [54, 85.6]
+    const noPhotoBadge = buildCollaboratorBadgePrintHtml(
+        { name: 'INVESTMENTS CORTES SAS', nit: '901393217-5', phone: '313 398 9069' },
+        {
+            contact_name: 'Pedro Sin Foto',
+            document_id: '1000222333',
+            has_real_photo: false,
+            portrait_url: '/avatars/m_01.jpg',
+        },
+        { qrSvgFront: cleanSvg, qrSvgBack: cleanSvg },
+        'http://localhost:3001'
+    );
+    assert.ok(noPhotoBadge.includes('FOTO<br/>PENDIENTE'));
+    assert.equal(noPhotoBadge.includes('/avatars/'), false);
+
+    const carnetPdfSrc = fs.readFileSync(path.join(root, 'src/lib/hr/hrCarnetPdf.ts'), 'utf8');
+    assert.ok(carnetPdfSrc.includes('downloadCr80BadgesPdf'));
+    assert.ok(carnetPdfSrc.includes('CR80_WIDTH_MM = 54'));
+    assert.ok(carnetPdfSrc.includes('CR80_HEIGHT_MM = 85.6'));
+    assert.ok(carnetPdfSrc.includes('FOTO PENDIENTE'));
 });

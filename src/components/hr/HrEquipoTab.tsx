@@ -9,7 +9,6 @@ import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { formatContractTypeLabel, formatEmploymentStatusLabel } from '@/lib/hr/hrUiLabels';
-import { resolvePrivatePortraitUrl } from '@/lib/hr/hrAvatarCatalog';
 import type { CollaboratorBadgePrintData } from '@/lib/hr/hrGoldenPrint';
 import HrCollaboratorDrawer, { type HrEffectiveRole } from './HrCollaboratorDrawer';
 import HrCarnetPreviewModal from './HrCarnetPreviewModal';
@@ -334,10 +333,8 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                                         emergency_contact_name: c.emergency_contact_name,
                                         emergency_contact_phone: c.emergency_contact_phone,
                                         qr_token: c.qr_token,
-                                        portrait_url: resolvePrivatePortraitUrl({
-                                            portraitSignedUrl: c.portrait_signed_url,
-                                            avatarPreset: c.avatar_preset,
-                                        }),
+                                        portrait_url: c.portrait_signed_url || null,
+                                        has_real_photo: Boolean(c.portrait_signed_url),
                                     }))
                                 );
                             } catch (err: any) {

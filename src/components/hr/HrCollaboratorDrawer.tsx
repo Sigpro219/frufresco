@@ -464,7 +464,8 @@ export default function HrCollaboratorDrawer({
                             emergency_contact_name: form.emergency_contact_name || collab.emergency_contact_name,
                             emergency_contact_phone: form.emergency_contact_phone || collab.emergency_contact_phone,
                             qr_token: collab.qr_token,
-                            portrait_url: privatePortraitUrl,
+                            portrait_url: portraitSignedUrl || null,
+                            has_real_photo: Boolean(portraitSignedUrl),
                         },
                     ]}
                 />

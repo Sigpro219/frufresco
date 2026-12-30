@@ -286,6 +286,7 @@ export interface CollaboratorBadgePrintData {
     emergency_contact_phone?: string | null;
     qr_token?: string | null;
     portrait_url?: string | null;
+    has_real_photo?: boolean;
 }
 
 export interface BadgeQrSvgPair {
@@ -310,27 +311,32 @@ function buildCr80CardMarkup(
 ): string {
     const frontQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgFront);
     const backQr = sanitizeBadgeSvgMarkup(qrSvgs.qrSvgBack);
-    const portraitSrc = collaborator.portrait_url || '/avatars/neutral_01.jpg';
+    const hasRealPhoto = collaborator.has_real_photo !== undefined
+        ? collaborator.has_real_photo && Boolean(collaborator.portrait_url)
+        : Boolean(collaborator.portrait_url && !collaborator.portrait_url.startsWith('/avatars/'));
+    const portraitBoxHtml = hasRealPhoto && collaborator.portrait_url
+        ? `<img src="${escapeHtml(collaborator.portrait_url)}" alt="${escapeHtml(collaborator.contact_name)}" style="width:100%;height:100%;object-fit:cover;" />`
+        : `<div style="width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:2mm;background:#F8FAFC;color:#64748B;font-size:6pt;font-weight:800;line-height:1.25;">FOTO<br/>PENDIENTE</div>`;
     const docLabel = `${collaborator.document_type || 'CC'} ${collaborator.document_id || 'N/A'}`;
     const rhLabel = collaborator.blood_type || 'N/D';
     const siteLabel = collaborator.site || 'Planta Principal';
     const epsLabel = collaborator.eps_name || 'No registrada';
     const arlLabel = collaborator.arl_name || 'No registrada';
-    const emergName = collaborator.emergency_contact_name || 'Talento Humano';
-    const emergPhone = collaborator.emergency_contact_phone || company.phone;
+    const hasEmerg = Boolean(collaborator.emergency_contact_name || collaborator.emergency_contact_phone);
+    const emergName = hasEmerg ? (collaborator.emergency_contact_name || 'Familiar registrado') : 'No registrado';
+    const emergPhone = hasEmerg ? (collaborator.emergency_contact_phone || '') : '';
     const cardBorder = isBatch ? 'border:0.35mm dashed #94A3B8;' : 'border:none;';
     const cardBreak = isBatch ? '' : 'page-break-after:always;';
 
     const frontFace = `
         <div style="width:54mm;height:85.6mm;${cardBorder}${cardBreak}position:relative;overflow:hidden;background:#FFFFFF;display:flex;flex-direction:column;justify-content:space-between;padding:3mm;border-radius:2mm;">
             <div style="position:absolute;top:0;left:0;right:0;height:2.4mm;background:#065F46;"></div>
-            <div style="display:flex;flex-direction:column;align-items:center;padding-top:2.2mm;">
-                <img src="/logo.png" alt="FruFresco" style="height:8.5mm;width:auto;object-fit:contain;" />
-                <div style="font-size:6pt;font-weight:800;letter-spacing:0.1em;color:#065F46;margin-top:0.8mm;">IDENTIFICACIÓN PLANTA</div>
+            <div style="display:flex;flex-direction:column;align-items:center;padding-top:1mm;">
+                <img src="/logo.png" alt="FruFresco" style="height:14.5mm;width:auto;object-fit:contain;" />
             </div>
-            <div style="display:flex;flex-direction:column;align-items:center;margin:1.2mm 0;">
-                <div style="width:24mm;height:28mm;border-radius:3mm;overflow:hidden;border:0.6mm solid #0D7A57;background:#ECFDF5;">
-                    <img src="${escapeHtml(portraitSrc)}" alt="${escapeHtml(collaborator.contact_name)}" style="width:100%;height:100%;object-fit:cover;" />
+            <div style="display:flex;flex-direction:column;align-items:center;margin:1mm 0;">
+                <div style="width:23mm;height:26.5mm;border-radius:3mm;overflow:hidden;border:0.6mm solid #0D7A57;background:#ECFDF5;">
+                    ${portraitBoxHtml}
                 </div>
                 <div style="font-size:9.2pt;font-weight:900;color:#0F172A;text-align:center;line-height:1.15;margin-top:1.8mm;max-height:8mm;overflow:hidden;">${escapeHtml(collaborator.contact_name)}</div>
                 <div style="margin-top:1mm;background:#ECFDF5;color:#065F46;border:0.25mm solid #A7F3D0;border-radius:999px;padding:0.6mm 2.5mm;font-size:6.4pt;font-weight:800;text-transform:uppercase;text-align:center;">${escapeHtml(collaborator.role || 'COLABORADOR')}</div>
@@ -361,8 +367,8 @@ function buildCr80CardMarkup(
                     <div><strong style="color:#475569;">ARL:</strong> ${escapeHtml(arlLabel)}</div>
                     <div style="border-top:0.25mm solid #E2E8F0;padding-top:1.2mm;">
                         <div style="font-weight:800;color:#475569;">CONTACTO DE EMERGENCIA</div>
-                        <div style="font-weight:900;color:#0F172A;">${escapeHtml(emergName)}</div>
-                        <div style="font-weight:800;color:#065F46;">${escapeHtml(emergPhone)}</div>
+                        <div style="font-weight:900;color:${hasEmerg ? '#0F172A' : '#64748B'};">${escapeHtml(emergName)}</div>
+                        ${emergPhone ? `<div style="font-weight:800;color:#065F46;">${escapeHtml(emergPhone)}</div>` : ''}
                     </div>
                 </div>
             </div>
