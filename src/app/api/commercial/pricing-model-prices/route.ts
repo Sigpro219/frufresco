@@ -1,7 +1,75 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createAdminClient } from '@/lib/supabase';
+import { resolveServerProductsBaseCosts } from '@/lib/pricingUtils';
 
 export const dynamic = 'force-dynamic';
+
+/**
+ * Lee tarifas directas de `pricing_model_prices` para modelos manual_fixed desde el panel Comercial,
+ * evitando bloqueos RLS del cliente del navegador.
+ */
+export async function GET(req: NextRequest) {
+    try {
+        const authHeader = req.headers.get('authorization') || '';
+        const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return NextResponse.json({ error: 'Sesión no autorizada' }, { status: 401 });
+        }
+
+        const supabaseAdmin = createAdminClient();
+        const { data: authData, error: authErr } = await supabaseAdmin.auth.getUser(token);
+        if (authErr || !authData?.user) {
+            return NextResponse.json({ error: 'Token de sesión inválido' }, { status: 401 });
+        }
+
+        const { data: callerProfile } = await supabaseAdmin
+            .from('profiles')
+            .select('id, role, is_active')
+            .eq('id', authData.user.id)
+            .maybeSingle();
+
+        const role = callerProfile?.role || '';
+        if (!callerProfile || callerProfile.is_active === false || role === 'b2c_client' || role === 'b2b_client') {
+            return NextResponse.json({ error: 'Permisos insuficientes' }, { status: 403 });
+        }
+
+        const modelId = req.nextUrl.searchParams.get('modelId')?.trim() || '';
+        const modelIdsParam = req.nextUrl.searchParams.get('modelIds')?.trim() || '';
+        const modelIds = modelIdsParam
+            ? modelIdsParam.split(',').map((s) => s.trim()).filter(Boolean)
+            : (modelId ? [modelId] : []);
+
+        if (modelIds.length === 0) {
+            return NextResponse.json({ error: 'modelId o modelIds requerido' }, { status: 400 });
+        }
+
+        let rows: any[] | null = null;
+        const res = await supabaseAdmin
+            .from('pricing_model_prices')
+            .select('model_id, product_id, price, pricing_strategy, updated_at')
+            .in('model_id', modelIds)
+            .gt('price', 0);
+
+        if (res.error && res.error.code === '42703') {
+            const fb = await supabaseAdmin
+                .from('pricing_model_prices')
+                .select('model_id, product_id, price, updated_at')
+                .in('model_id', modelIds)
+                .gt('price', 0);
+            if (fb.error) throw fb.error;
+            rows = (fb.data || []).map((r: any) => ({ ...r, pricing_strategy: 'fixed' }));
+        } else if (res.error) {
+            throw res.error;
+        } else {
+            rows = res.data || [];
+        }
+
+        return NextResponse.json({ success: true, rows });
+    } catch (err: any) {
+        console.error('[API pricing-model-prices GET] Error:', err?.message || err);
+        return NextResponse.json({ error: err?.message || 'Error consultando precios del modelo' }, { status: 500 });
+    }
+}
 
 /**
  * Persiste tarifas directas en `pricing_model_prices` desde carga Excel administrativa,
@@ -38,14 +106,56 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'No se recibieron tarifas para guardar' }, { status: 400 });
         }
 
-        const sanitized = rows
-            .filter((r: any) => r?.model_id && r?.product_id && Number.isFinite(Number(r.price)) && Number(r.price) > 0)
-            .map((r: any) => ({
-                model_id: String(r.model_id),
-                product_id: String(r.product_id),
-                price: Math.round(Number(r.price)),
-                updated_at: new Date().toISOString(),
-            }));
+        const atCostProductIds = rows
+            .filter((r: any) => r?.pricing_strategy === 'at_cost' && r?.product_id)
+            .map((r: any) => String(r.product_id));
+
+        const serverCosts = atCostProductIds.length > 0
+            ? await resolveServerProductsBaseCosts(supabaseAdmin, atCostProductIds)
+            : new Map();
+
+        const sanitized: Array<{
+            model_id: string;
+            product_id: string;
+            price: number;
+            pricing_strategy: 'fixed' | 'at_cost';
+            updated_at: string;
+        }> = [];
+        const nowIso = new Date().toISOString();
+
+        for (const r of rows) {
+            if (!r?.model_id || !r?.product_id) continue;
+            const strategy: 'fixed' | 'at_cost' = r?.pricing_strategy === 'at_cost' ? 'at_cost' : 'fixed';
+
+            if (strategy === 'at_cost') {
+                const resolved = serverCosts.get(String(r.product_id));
+                if (!resolved || resolved.atCostPrice <= 0) {
+                    return NextResponse.json(
+                        { error: 'El producto no tiene costo base vigente en Matriz de Costos ni Compras' },
+                        { status: 400 }
+                    );
+                }
+                sanitized.push({
+                    model_id: String(r.model_id),
+                    product_id: String(r.product_id),
+                    price: resolved.atCostPrice,
+                    pricing_strategy: 'at_cost',
+                    updated_at: nowIso,
+                });
+            } else if (Number.isFinite(Number(r.price)) && Number(r.price) > 0) {
+                sanitized.push({
+                    model_id: String(r.model_id),
+                    product_id: String(r.product_id),
+                    price: Math.round(Number(r.price)),
+                    pricing_strategy: 'fixed',
+                    updated_at: nowIso,
+                });
+            }
+        }
+
+        if (sanitized.length === 0) {
+            return NextResponse.json({ error: 'No se recibieron tarifas válidas para guardar' }, { status: 400 });
+        }
 
         for (let i = 0; i < sanitized.length; i += 100) {
             const batch = sanitized.slice(i, i + 100);
@@ -55,7 +165,16 @@ export async function POST(req: NextRequest) {
             if (error) throw error;
         }
 
-        return NextResponse.json({ success: true, count: sanitized.length });
+        return NextResponse.json({
+            success: true,
+            count: sanitized.length,
+            rows: sanitized.map((r) => ({
+                model_id: r.model_id,
+                product_id: r.product_id,
+                price: r.price,
+                pricing_strategy: r.pricing_strategy,
+            })),
+        });
     } catch (err: any) {
         console.error('[API pricing-model-prices] Error:', err?.message || err);
         return NextResponse.json({ error: err?.message || 'Error guardando precios del modelo' }, { status: 500 });

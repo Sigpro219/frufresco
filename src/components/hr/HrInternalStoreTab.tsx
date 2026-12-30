@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import { ShoppingBag, Plus, Trash2, CheckCircle2, Search, Lock } from 'lucide-react';
+import { ShoppingBag, Plus, Trash2, CheckCircle2, Search } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import SearchableSelect from '@/components/common/SearchableSelect';
@@ -115,7 +115,15 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
             });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error registrando venta');
-            onNotify(`Venta de Segundas registrada ($${Number(json.totalCop).toLocaleString('es-CO')} COP). Balance de Masas intacto.`, 'success');
+            const atCostCount = Number(json.atCostLinesCount || 0);
+            const fixedCount = Number(json.fixedLinesCount || 0);
+            const totalFormatted = Number(json.totalCop).toLocaleString('es-CO');
+            const msg = atCostCount > 0 && fixedCount > 0
+                ? `Compra registrada ($${totalFormatted} COP): Segundas en nómina + Al costo descargado de inventario.`
+                : atCostCount > 0
+                    ? `Venta al costo registrada ($${totalFormatted} COP). Inventario descargado automáticamente.`
+                    : `Venta de Segundas registrada ($${totalFormatted} COP). Balance de Masas intacto.`;
+            onNotify(msg, 'success');
             setCart([]);
             await loadAll();
         } catch (err: any) {
@@ -125,7 +133,7 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
         }
     };
 
-    const handleVoidSale = async (saleId: string) => {
+    const handleVoidSale = async (saleId: string, source: 'hr_segundas_sales' | 'inventory_movement' = 'hr_segundas_sales') => {
         if (!isManager) return;
         const reason = window.prompt('Motivo de anulación (mínimo 3 caracteres):');
         if (!reason || reason.trim().length < 3) return;
@@ -134,11 +142,11 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
             const res = await fetch('/api/hr/employee-sales', {
                 method: 'DELETE',
                 headers: { 'Content-Type': 'application/json', ...headers },
-                body: JSON.stringify({ saleId, reason: reason.trim() }),
+                body: JSON.stringify({ saleId, reason: reason.trim(), source }),
             });
             const json = await res.json();
             if (!res.ok || !json.success) throw new Error(json.error || 'Error anulando');
-            onNotify('Venta de segundas anulada.', 'success');
+            onNotify('Venta anulada correctamente.', 'success');
             await loadAll();
         } catch (err: any) {
             onNotify(err?.message || 'Error anulando', 'error');
@@ -146,12 +154,12 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
     };
 
     return (
-        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'grid', gridTemplateColumns: 'minmax(0, 1.3fr) minmax(320px, 0.9fr)', gap: '1rem' }}>
+        <div style={{ maxWidth: '1600px', margin: '0 auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: '1rem' }}>
             <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', flexWrap: 'wrap', gap: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 800, color: '#0F172A' }}>
                         <ShoppingBag size={18} color={THEME.colors.primary} />
-                        Catálogo Tienda Segundas (0 afectación a Inventario)
+                        Catálogo Tienda Interna (Segundas + Al Costo)
                     </div>
                     <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#475569', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
                         <input type="checkbox" checked={onlySegundas} onChange={(e) => setOnlySegundas(e.target.checked)} />
@@ -175,7 +183,19 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
                         {filteredCatalog.map((item) => (
                             <div key={item.productId} style={{ padding: '0.65rem', borderRadius: '8px', border: '1px solid #E2E8F0', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '4px' }}>
                                 <div>
-                                    <div style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B' }}>#{item.accountingId || '-'} · {item.unitOfMeasure}</div>
+                                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px' }}>
+                                        <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#64748B' }}>#{item.accountingId || '-'} · {item.unitOfMeasure}</span>
+                                        <span style={{
+                                            fontSize: '0.62rem',
+                                            fontWeight: 800,
+                                            padding: '1px 5px',
+                                            borderRadius: '4px',
+                                            backgroundColor: item.pricingStrategy === 'at_cost' ? '#EEF2FF' : '#F1F5F9',
+                                            color: item.pricingStrategy === 'at_cost' ? '#4338CA' : '#475569'
+                                        }}>
+                                            {item.pricingStrategy === 'at_cost' ? 'Al costo · Descarga Inv.' : 'Precio fijo · Segundas'}
+                                        </span>
+                                    </div>
                                     <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#0F172A' }}>{item.name}</div>
                                 </div>
                                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4px' }}>
@@ -195,7 +215,7 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                 <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem' }}>
                     <div style={{ fontWeight: 800, fontSize: '0.9rem', color: '#0F172A', marginBottom: '0.65rem' }}>
-                        Caja Tienda Segundas (Selección Obligatoria por UUID)
+                        Registrar compra (descuento por nómina)
                     </div>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.65rem' }}>
                         <SearchableSelect
@@ -230,8 +250,8 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
                             <span>${cartTotal.toLocaleString('es-CO')} COP</span>
                         </div>
                         {canOperate && (
-                            <button type="button" disabled={submitting || !selectedCollabId || cart.length === 0} onClick={handleSubmitSale} style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '6px', padding: '9px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 800, cursor: 'pointer' }}>
-                                <CheckCircle2 size={16} /> {submitting ? 'Registrando...' : 'Registrar Compra Segundas'}
+                            <button type="button" disabled={submitting || !selectedCollabId || cart.length === 0} onClick={handleSubmitSale} style={{ display: 'inline-flex', justifyContent: 'center', alignItems: 'center', gap: '6px', minHeight: '42px', padding: '9px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 800, cursor: submitting || !selectedCollabId || cart.length === 0 ? 'not-allowed' : 'pointer', opacity: submitting || !selectedCollabId || cart.length === 0 ? 0.45 : 1 }}>
+                                <CheckCircle2 size={16} /> {submitting ? 'Registrando...' : 'Registrar Compra'}
                             </button>
                         )}
                     </div>
@@ -239,17 +259,35 @@ export default function HrInternalStoreTab({ hrRole, onNotify }: Props) {
 
                 <div style={{ backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '1rem', maxHeight: '280px', overflowY: 'auto' }}>
                     <div style={{ fontWeight: 800, fontSize: '0.85rem', color: '#0F172A', marginBottom: '0.5rem' }}>
-                        Últimas Ventas Segundas
+                        Últimas Ventas Tienda Interna
                     </div>
-                    {salesHistory.slice(0, 15).map((s) => (
-                        <div key={s.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.77rem', padding: '5px 0', borderBottom: '1px solid #F1F5F9', opacity: s.voided_at ? 0.55 : 1 }}>
+                    {salesHistory.length === 0 ? (
+                        <div style={{ padding: '1.25rem 0.75rem', textAlign: 'center', color: '#475569', backgroundColor: '#F8FAFC', borderRadius: '8px', border: '1px dashed #CBD5E1', fontSize: '0.78rem' }}>
+                            Aún no hay ventas registradas. Selecciona productos y un colaborador para iniciar.
+                        </div>
+                    ) : salesHistory.slice(0, 15).map((s) => (
+                        <div key={`${s.source || 'seg'}-${s.id}`} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.77rem', padding: '5px 0', borderBottom: '1px solid #F1F5F9', opacity: s.voided_at ? 0.55 : 1, gap: '6px' }}>
                             <div>
-                                <b>{s.sale_date}</b> · {s.collaborators?.contact_name || '-'} · #{s.accounting_id || '-'} {s.product_name} ({s.quantity} {s.unit})
+                                <b>{s.sale_date}</b> · {s.collaborators?.contact_name || '-'} · #{s.accounting_id || '-'} {s.product_name} ({s.quantity} {s.unit}){' '}
+                                <span style={{
+                                    fontSize: '0.64rem',
+                                    fontWeight: 700,
+                                    padding: '1px 4px',
+                                    borderRadius: '4px',
+                                    backgroundColor: s.pricingStrategy === 'at_cost' ? '#EEF2FF' : '#F1F5F9',
+                                    color: s.pricingStrategy === 'at_cost' ? '#4338CA' : '#475569'
+                                }}>
+                                    {s.pricingStrategy === 'at_cost' ? 'Al costo' : 'Fijo'}
+                                </span>
                             </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
                                 <b>${Number(s.total_cop).toLocaleString('es-CO')}</b>
-                                {isManager && !s.voided_at && (
-                                    <button type="button" onClick={() => handleVoidSale(s.id)} style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>Anular</button>
+                                {s.isSettled ? (
+                                    <span style={{ fontSize: '0.68rem', fontWeight: 700, color: '#059669' }}>Liquidado</span>
+                                ) : (
+                                    isManager && !s.voided_at && (
+                                        <button type="button" onClick={() => handleVoidSale(s.id, s.source || 'hr_segundas_sales')} style={{ border: 'none', background: 'transparent', color: '#DC2626', cursor: 'pointer', fontSize: '0.72rem', fontWeight: 700 }}>Anular</button>
+                                    )
                                 )}
                             </div>
                         </div>

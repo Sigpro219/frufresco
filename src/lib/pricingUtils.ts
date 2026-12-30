@@ -134,6 +134,131 @@ export function applyProductUnitConversion(
     return Math.round(rawCost);
 }
 
+export type PricingModelPriceStrategy = 'fixed' | 'at_cost';
+
+/**
+ * Escenario 699: Calcula la tarifa al costo para colaboradores (utilidad 0%, sin merma, IVA incluido).
+ */
+export function computeAtCostEmployeePrice(baseCost: number, ivaRatePct: number): number {
+    if (!Number.isFinite(baseCost) || baseCost <= 0) return 0;
+    const safeIva = Math.max(0, Number(ivaRatePct) || 0);
+    return Math.round(baseCost * (1 + safeIva / 100));
+}
+
+export interface ServerResolvedProductCost {
+    baseCost: number;
+    ivaRate: number;
+    atCostPrice: number;
+}
+
+/**
+ * Escenario 699: Helper compartido en servidor para resolver el costo base canónico
+ * (Matriz de Costos vs Compras normalizadas/históricas + conversiones + fallback parent_id)
+ * y calcular el precio `at_cost` con IVA incluido.
+ */
+export async function resolveServerProductsBaseCosts(
+    supabaseClient: SupabaseClient,
+    productIds: string[]
+): Promise<Map<string, ServerResolvedProductCost>> {
+    const result = new Map<string, ServerResolvedProductCost>();
+    const uniqueIds = Array.from(new Set(productIds.filter(Boolean)));
+    if (uniqueIds.length === 0) return result;
+
+    const { data: prodsData, error: prodsErr } = await supabaseClient
+        .from('products')
+        .select('id, parent_id, unit_of_measure, iva_rate')
+        .in('id', uniqueIds);
+    if (prodsErr || !prodsData || prodsData.length === 0) return result;
+
+    const allIds = Array.from(
+        new Set([
+            ...uniqueIds,
+            ...prodsData.map((p: { parent_id?: string | null }) => p.parent_id).filter(Boolean) as string[],
+        ])
+    );
+
+    const [{ data: ccmRows }, { data: phnRows }, { data: purRows }, { data: convRows }] = await Promise.all([
+        supabaseClient
+            .from('commercial_cost_matrix')
+            .select('product_id, manual_cost, updated_at, updated_by, is_active')
+            .in('product_id', allIds)
+            .eq('is_active', true),
+        supabaseClient
+            .from('purchase_history_normalized')
+            .select('product_id, unit_price, normalized_price, purchase_unit, created_at')
+            .in('product_id', allIds)
+            .order('created_at', { ascending: false }),
+        supabaseClient
+            .from('purchases')
+            .select('product_id, unit_price, purchase_unit, created_at, is_pre_digital_entry')
+            .in('product_id', allIds)
+            .order('created_at', { ascending: false }),
+        supabaseClient
+            .from('product_conversions')
+            .select('product_id, from_unit, to_unit, conversion_factor')
+            .in('product_id', allIds),
+    ]);
+
+    const costMap = new Map<string, { cost: number; updatedAt: number; updatedBy?: string | null }>();
+    (ccmRows || []).forEach((c: CostMatrixRow) => {
+        if (c.manual_cost && Number(c.manual_cost) > 0) {
+            costMap.set(c.product_id, {
+                cost: Number(c.manual_cost),
+                updatedAt: c.updated_at ? new Date(c.updated_at).getTime() : 0,
+                updatedBy: c.updated_by || null,
+            });
+        }
+    });
+
+    const prodUomMap = new Map<string, string | null | undefined>(
+        prodsData.map((p: { id: string; unit_of_measure?: string | null }) => [p.id, p.unit_of_measure])
+    );
+    const purMap = new Map<string, { cost: number; createdAt: number; createdAtIso: string; unit?: string | null }>();
+    (phnRows || []).forEach((p: PurchaseHistoryRow) => {
+        const normCost = Number(p.normalized_price || p.unit_price || 0);
+        if (!purMap.has(p.product_id) && normCost > 0) {
+            purMap.set(p.product_id, {
+                cost: normCost,
+                createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
+                createdAtIso: p.created_at || new Date().toISOString(),
+                unit: null,
+            });
+        }
+    });
+    (purRows || []).forEach((p: PurchaseHistoryRow) => {
+        if (!isSafePurchaseForCost(p, prodUomMap.get(p.product_id))) return;
+        if (!purMap.has(p.product_id) && Number(p.unit_price) > 0) {
+            purMap.set(p.product_id, {
+                cost: Number(p.unit_price),
+                createdAt: p.created_at ? new Date(p.created_at).getTime() : 0,
+                createdAtIso: p.created_at || new Date().toISOString(),
+                unit: p.purchase_unit || null,
+            });
+        }
+    });
+
+    const conversions = (convRows || []) as ProductConversionRow[];
+
+    for (const prod of prodsData as Array<{ id: string; parent_id?: string | null; unit_of_measure?: string | null; iva_rate?: number | null }>) {
+        const directResolved = resolveLatestProductCost(costMap.get(prod.id), purMap.get(prod.id));
+        let baseCost = directResolved.cost;
+        if (baseCost > 0 && directResolved.unit) {
+            baseCost = applyProductUnitConversion(baseCost, prod.id, directResolved.unit, prod.unit_of_measure, conversions);
+        } else if ((!baseCost || baseCost <= 0) && prod.parent_id) {
+            const parentResolved = resolveLatestProductCost(costMap.get(prod.parent_id), purMap.get(prod.parent_id));
+            if (parentResolved.cost > 0) {
+                baseCost = applyProductUnitConversion(parentResolved.cost, prod.id, parentResolved.unit, prod.unit_of_measure, conversions);
+            }
+        }
+
+        const ivaRate = Number(prod.iva_rate) || 0;
+        const atCostPrice = computeAtCostEmployeePrice(baseCost, ivaRate);
+        result.set(prod.id, { baseCost: baseCost > 0 ? baseCost : 0, ivaRate, atCostPrice });
+    }
+
+    return result;
+}
+
 export interface MinimalProfile {
     id?: string;
     role?: string;
@@ -414,6 +539,41 @@ export async function recalculateAndSyncProductPrices(
             if (pmpErr) console.error('PMP Upsert error:', pmpErr);
         }
 
+        // Escenario 699: En modelos manual_fixed, actualizar únicamente filas marcadas como 'at_cost'
+        // usando batch separado homogéneo para PostgREST (sin tocar filas 'fixed').
+        const manualFixedIds = models
+            .filter((m: { id: string; name: string; pricing_mode?: string }) =>
+                m.pricing_mode === 'manual_fixed' || m.name === 'Lista Colaboradores & Segundas'
+            )
+            .map((m: { id: string }) => m.id);
+
+        if (manualFixedIds.length > 0) {
+            const atCostPrice = computeAtCostEmployeePrice(baseCost, Number(prod.iva_rate) || 0);
+            if (atCostPrice > 0) {
+                const { data: atCostRows, error: acErr } = await supabaseClient
+                    .from('pricing_model_prices')
+                    .select('model_id, product_id')
+                    .in('model_id', manualFixedIds)
+                    .eq('product_id', productId)
+                    .eq('pricing_strategy', 'at_cost');
+
+                if (!acErr && atCostRows && atCostRows.length > 0) {
+                    const nowIso = new Date().toISOString();
+                    const pmpAtCostUpdates = atCostRows.map((row: { model_id: string; product_id: string }) => ({
+                        model_id: row.model_id,
+                        product_id: row.product_id,
+                        price: atCostPrice,
+                        pricing_strategy: 'at_cost' as const,
+                        updated_at: nowIso,
+                    }));
+                    const { error: acUpsertErr } = await supabaseClient
+                        .from('pricing_model_prices')
+                        .upsert(pmpAtCostUpdates, { onConflict: 'model_id,product_id' });
+                    if (acUpsertErr) console.error('PMP at_cost Upsert error:', acUpsertErr);
+                }
+            }
+        }
+
         // SPEC.md §7.2: Se suprime la actualización del campo legado products.base_price.
         // La fuente de verdad canónica para Clientes Hogar y todos los modelos reside exclusivamente en pricing_model_prices.
 
@@ -520,6 +680,26 @@ export async function batchRecalculateAndSyncPrices(
         const bogotaNowStr = new Date().toLocaleString('en-US', { timeZone: 'America/Bogota' });
         const bogotaDayOfWeek = new Date(bogotaNowStr).getDay();
 
+        const manualFixedModels = (rawModels as Array<PricingModelRow & { pricing_mode?: string }>).filter(
+            (m) => m.pricing_mode === 'manual_fixed' || m.name === 'Lista Colaboradores & Segundas'
+        );
+        const manualFixedModelIds = manualFixedModels.map((m) => m.id);
+        const atCostByProduct = new Map<string, string[]>();
+        if (manualFixedModelIds.length > 0) {
+            const { data: acRows, error: acErr } = await supabaseClient
+                .from('pricing_model_prices')
+                .select('model_id, product_id')
+                .in('model_id', manualFixedModelIds)
+                .eq('pricing_strategy', 'at_cost');
+            if (!acErr && acRows) {
+                acRows.forEach((r: { model_id: string; product_id: string }) => {
+                    const list = atCostByProduct.get(r.product_id) || [];
+                    list.push(r.model_id);
+                    atCostByProduct.set(r.product_id, list);
+                });
+            }
+        }
+
         const models = (rawModels as Array<PricingModelRow & { pricing_mode?: string }>).filter((m) => {
             // Escenario 544: Jamás recalcular ni sobrescribir listas con pricing_mode = 'manual_fixed'
             if (m.pricing_mode === 'manual_fixed' || m.name === 'Lista Colaboradores & Segundas') return false;
@@ -607,6 +787,7 @@ export async function batchRecalculateAndSyncPrices(
         });
 
         const pmpBatch: Array<{ model_id: string; product_id: string; price: number; updated_at: string }> = [];
+        const pmpAtCostBatch: Array<{ model_id: string; product_id: string; price: number; pricing_strategy: 'at_cost'; updated_at: string }> = [];
         const overridesBatch: Array<{ product_id: string; manual_cost: number; expires_at: null; updated_by: string }> = [];
         const ccmFreezeBatch: Array<{ product_id: string; manual_cost: number; updated_at: string; updated_by: string; is_active: boolean }> = [];
 
@@ -712,6 +893,24 @@ export async function batchRecalculateAndSyncPrices(
                 });
             }
 
+            // Escenario 699: Sincronizar filas 'at_cost' en modelos manual_fixed (incluso en isMidnightCron)
+            const targetManualModelIds = atCostByProduct.get(prod.id);
+            if (targetManualModelIds && targetManualModelIds.length > 0) {
+                const atCostPrice = computeAtCostEmployeePrice(baseCost, Number(prod.iva_rate) || 0);
+                if (atCostPrice > 0) {
+                    const nowIso = new Date().toISOString();
+                    for (const manualModelId of targetManualModelIds) {
+                        pmpAtCostBatch.push({
+                            model_id: manualModelId,
+                            product_id: prod.id,
+                            price: atCostPrice,
+                            pricing_strategy: 'at_cost',
+                            updated_at: nowIso,
+                        });
+                    }
+                }
+            }
+
             processed++;
         }
 
@@ -742,6 +941,15 @@ export async function batchRecalculateAndSyncPrices(
                 .from('pricing_model_prices')
                 .upsert(chunk, { onConflict: 'model_id,product_id' });
             if (pmpUpsertErr) throw pmpUpsertErr;
+        }
+
+        // Escenario 699: Upsert separado homogéneo para filas 'at_cost' de modelos manual_fixed
+        for (let i = 0; i < pmpAtCostBatch.length; i += 250) {
+            const chunk = pmpAtCostBatch.slice(i, i + 250);
+            const { error: pmpAtCostErr } = await supabaseClient
+                .from('pricing_model_prices')
+                .upsert(chunk, { onConflict: 'model_id,product_id' });
+            if (pmpAtCostErr) throw pmpAtCostErr;
         }
 
         // SPEC.md §7.2: Supresión total de escritura a products.base_price en sincronización masiva.

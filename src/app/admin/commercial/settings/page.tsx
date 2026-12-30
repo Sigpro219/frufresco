@@ -3,7 +3,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { supabase, fetchAllRows } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
-import { resolveLatestProductCost, applyProductUnitConversion, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID, FAMILIA_CORTES_CORPORATIVO_ID, DEFAULT_INSTITUTIONAL_MARGIN_PCT } from '@/lib/pricingUtils';
+import { resolveLatestProductCost, applyProductUnitConversion, computeAtCostEmployeePrice, CLIENTES_HOGAR_ID, GENERAL_INSTITUCIONAL_ID, FAMILIA_CORTES_CORPORATIVO_ID, DEFAULT_INSTITUTIONAL_MARGIN_PCT } from '@/lib/pricingUtils';
 
 const computeEffectiveCost = (baseCost: number, shrinkagePct: number): number => {
     const safeCost = Number(baseCost) || 0;
@@ -235,6 +235,8 @@ export default function PricingSettingsPage({
     const [addManualProductQuery, setAddManualProductQuery] = useState('');
     const [selectedManualProductToAdd, setSelectedManualProductToAdd] = useState<any>(null);
     const [addManualProductPrice, setAddManualProductPrice] = useState('');
+    const [addManualProductStrategy, setAddManualProductStrategy] = useState<'fixed' | 'at_cost'>('fixed');
+    const [togglingStrategyId, setTogglingStrategyId] = useState<string | null>(null);
     const [addingManualProduct, setAddingManualProduct] = useState(false);
     const [removingManualProductId, setRemovingManualProductId] = useState<string | null>(null);
     const [manualActionMsg, setManualActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -282,20 +284,27 @@ export default function PricingSettingsPage({
             }
             setModelAverages(avgMap);
 
-            // Contar tarifas activas reales en pricing_model_prices para modelos manual_fixed
+            // Contar tarifas activas reales en pricing_model_prices para modelos manual_fixed (vía API Admin)
             const manualModelIds = data.filter(isManualFixedModel).map(m => m.id);
             if (manualModelIds.length > 0) {
-                const { data: manualRows } = await supabase
-                    .from('pricing_model_prices')
-                    .select('model_id')
-                    .in('model_id', manualModelIds)
-                    .gt('price', 0);
-                const countsMap: Record<string, number> = {};
-                manualModelIds.forEach(id => { countsMap[id] = 0; });
-                manualRows?.forEach((r: any) => {
-                    countsMap[r.model_id] = (countsMap[r.model_id] || 0) + 1;
-                });
-                setManualPriceCounts(countsMap);
+                try {
+                    const token = await getAuthToken();
+                    const res = await fetch(`/api/commercial/pricing-model-prices?modelIds=${encodeURIComponent(manualModelIds.join(','))}`, {
+                        headers: { Authorization: `Bearer ${token}` },
+                        cache: 'no-store'
+                    });
+                    const json = await res.json().catch(() => ({}));
+                    const countsMap: Record<string, number> = {};
+                    manualModelIds.forEach(id => { countsMap[id] = 0; });
+                    if (res.ok && Array.isArray(json?.rows)) {
+                        json.rows.forEach((r: any) => {
+                            countsMap[r.model_id] = (countsMap[r.model_id] || 0) + 1;
+                        });
+                    }
+                    setManualPriceCounts(countsMap);
+                } catch {
+                    // non-fatal
+                }
             } else {
                 setManualPriceCounts({});
             }
@@ -462,28 +471,7 @@ export default function PricingSettingsPage({
                 .select('*');
             const conversions = convData || [];
 
-            const fixedPriceMap = new Map<string, number>();
-            if (isManualFixed) {
-                setManualCatalogProducts(allProds);
-                const { data: fixedRows, error: fixedErr } = await supabase
-                    .from('pricing_model_prices')
-                    .select('product_id, price')
-                    .eq('model_id', modelId)
-                    .gt('price', 0);
-                if (fixedErr) throw fixedErr;
-                fixedRows?.forEach((r: any) => {
-                    fixedPriceMap.set(r.product_id, Number(r.price));
-                });
-            } else {
-                setManualCatalogProducts([]);
-            }
-
-            const productsToRender = isManualFixed
-                ? allProds.filter(prod => fixedPriceMap.has(prod.id))
-                : allProds;
-
-            // 6. Build the matrix data using canonical "ÚLTIMO" price precedence (SDD Escenarios 337 & 343)
-            const matrix = productsToRender.map(prod => {
+            const resolveProdBaseCost = (prod: any): number => {
                 const directResolved = resolveLatestProductCost(
                     costMap.get(prod.id),
                     purchasesMap.get(prod.id)
@@ -513,6 +501,43 @@ export default function PricingSettingsPage({
                         );
                     }
                 }
+                return baseCost;
+            };
+
+            const fixedPriceMap = new Map<string, { price: number; strategy: 'fixed' | 'at_cost' }>();
+            if (isManualFixed) {
+                setManualCatalogProducts(
+                    allProds.map(prod => ({
+                        ...prod,
+                        _resolvedBaseCost: resolveProdBaseCost(prod)
+                    }))
+                );
+                const token = await getAuthToken();
+                const apiRes = await fetch(`/api/commercial/pricing-model-prices?modelId=${encodeURIComponent(modelId)}`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                    cache: 'no-store'
+                });
+                const apiJson = await apiRes.json().catch(() => ({}));
+                if (!apiRes.ok) {
+                    throw new Error(apiJson?.error || 'Error consultando precios manuales');
+                }
+                (apiJson?.rows || []).forEach((r: any) => {
+                    fixedPriceMap.set(r.product_id, {
+                        price: Number(r.price),
+                        strategy: r.pricing_strategy === 'at_cost' ? 'at_cost' : 'fixed',
+                    });
+                });
+            } else {
+                setManualCatalogProducts([]);
+            }
+
+            const productsToRender = isManualFixed
+                ? allProds.filter(prod => fixedPriceMap.has(prod.id))
+                : allProds;
+
+            // 6. Build the matrix data using canonical "ÚLTIMO" price precedence (SDD Escenarios 337 & 343)
+            const matrix = productsToRender.map(prod => {
+                const baseCost = resolveProdBaseCost(prod);
 
                 // Margin adjustment rule if exists, or cascade from General Institucional baseline
                 const rule = rulesMap.get(prod.id);
@@ -556,6 +581,14 @@ export default function PricingSettingsPage({
                     isInherited = true;
                 }
 
+                const manualEntry = isManualFixed ? fixedPriceMap.get(prod.id) : undefined;
+                const manualStrategy = manualEntry?.strategy || 'fixed';
+                const resolvedManualPrice = manualEntry
+                    ? (manualStrategy === 'at_cost' && baseCost > 0
+                        ? computeAtCostEmployeePrice(baseCost, prod.iva_rate || 0)
+                        : manualEntry.price)
+                    : undefined;
+
                 return {
                     product_id: prod.id,
                     name: prod.name,
@@ -569,7 +602,8 @@ export default function PricingSettingsPage({
                     margin_adjustment: adjustment,
                     margin: absoluteMargin,
                     is_inherited: isInherited,
-                    fixed_price: isManualFixed ? (fixedPriceMap.get(prod.id) || 0) : undefined,
+                    fixed_price: resolvedManualPrice,
+                    pricing_strategy: isManualFixed ? manualStrategy : undefined,
                     utility_deviation_pct: prod.utility_deviation_pct || 0,
                     theoretical_shrinkage_pct: Number(prod.theoretical_shrinkage_pct) || 0
                 };
@@ -596,6 +630,7 @@ export default function PricingSettingsPage({
 
     useEffect(() => {
         if (selectedModel) {
+            setMatrixData([]);
             fetchMatrixData(selectedModel.id);
             // Reset edit state when switching models
             setIsEditingModel(false);
@@ -605,6 +640,7 @@ export default function PricingSettingsPage({
             setAddManualProductQuery('');
             setSelectedManualProductToAdd(null);
             setAddManualProductPrice('');
+            setAddManualProductStrategy('fixed');
             setManualActionMsg(null);
             setEditingFixedPrices({});
             setSavingFixedPrices({});
@@ -676,8 +712,9 @@ export default function PricingSettingsPage({
 
     const handleAddManualProduct = async () => {
         if (!selectedModel || !isManualFixedModel(selectedModel) || !selectedManualProductToAdd) return;
+        const isAtCost = addManualProductStrategy === 'at_cost';
         const parsed = Math.round(Number(String(addManualProductPrice).replace(/[^\d]/g, '')));
-        if (!Number.isFinite(parsed) || parsed <= 0) {
+        if (!isAtCost && (!Number.isFinite(parsed) || parsed <= 0)) {
             setManualActionMsg({ type: 'error', text: 'Ingresa un precio fijo válido en COP mayor a 0.' });
             return;
         }
@@ -696,7 +733,8 @@ export default function PricingSettingsPage({
                     rows: [{
                         model_id: selectedModel.id,
                         product_id: selectedManualProductToAdd.id,
-                        price: parsed
+                        price: isAtCost ? 0 : parsed,
+                        pricing_strategy: addManualProductStrategy,
                     }]
                 }),
             });
@@ -706,16 +744,70 @@ export default function PricingSettingsPage({
             }
 
             const addedName = selectedManualProductToAdd.name;
+            const savedPrice = Number(json?.rows?.[0]?.price || parsed || 0);
             setSelectedManualProductToAdd(null);
             setAddManualProductQuery('');
             setAddManualProductPrice('');
+            setAddManualProductStrategy('fixed');
             setIsAddManualProductOpen(false);
-            setManualActionMsg({ type: 'success', text: `"${addedName}" agregado con precio fijo ${formatMoney(parsed)}.` });
+            setManualActionMsg({
+                type: 'success',
+                text: isAtCost
+                    ? `"${addedName}" agregado en modalidad Al Costo + IVA (${formatMoney(savedPrice)}).`
+                    : `"${addedName}" agregado con precio fijo ${formatMoney(savedPrice)}.`
+            });
             await fetchMatrixData(selectedModel.id);
         } catch (err: any) {
             setManualActionMsg({ type: 'error', text: err?.message || 'Error agregando producto' });
         } finally {
             setAddingManualProduct(false);
+        }
+    };
+
+    const handleToggleManualStrategy = async (item: any) => {
+        if (!selectedModel || !isManualFixedModel(selectedModel)) return;
+        const nextStrategy: 'fixed' | 'at_cost' = item.pricing_strategy === 'at_cost' ? 'fixed' : 'at_cost';
+        const fallbackPrice = Number(item.fixed_price) > 0 ? Number(item.fixed_price) : Math.max(1, Math.round(Number(item.base_cost) || 1000));
+
+        setTogglingStrategyId(item.product_id);
+        setManualActionMsg(null);
+        try {
+            const token = await getAuthToken();
+            const res = await fetch('/api/commercial/pricing-model-prices', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Authorization: `Bearer ${token}`,
+                },
+                body: JSON.stringify({
+                    rows: [{
+                        model_id: selectedModel.id,
+                        product_id: item.product_id,
+                        price: nextStrategy === 'at_cost' ? 0 : fallbackPrice,
+                        pricing_strategy: nextStrategy,
+                    }]
+                }),
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json?.success) {
+                throw new Error(json?.error || 'Error cambiando modalidad');
+            }
+            const updatedPrice = Number(json?.rows?.[0]?.price || fallbackPrice);
+            setMatrixData(prev => prev.map(row =>
+                row.product_id === item.product_id
+                    ? { ...row, pricing_strategy: nextStrategy, fixed_price: updatedPrice }
+                    : row
+            ));
+            setManualActionMsg({
+                type: 'success',
+                text: nextStrategy === 'at_cost'
+                    ? `"${item.name}" cambiado a Al Costo + IVA (${formatMoney(updatedPrice)}).`
+                    : `"${item.name}" cambiado a Precio Fijo (${formatMoney(updatedPrice)}).`
+            });
+        } catch (err: any) {
+            setManualActionMsg({ type: 'error', text: err?.message || 'Error cambiando modalidad' });
+        } finally {
+            setTogglingStrategyId(null);
         }
     };
 
@@ -3040,7 +3132,7 @@ export default function PricingSettingsPage({
                                                 </button>
                                             </div>
 
-                                            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(260px, 2fr) minmax(160px, 1fr) auto', gap: '0.75rem', alignItems: 'start' }}>
+                                            <div style={{ display: 'grid', gridTemplateColumns: 'minmax(240px, 2fr) auto minmax(160px, 1fr) auto', gap: '0.75rem', alignItems: 'start' }}>
                                                 <div style={{ position: 'relative' }}>
                                                     <input
                                                         type="text"
@@ -3126,52 +3218,122 @@ export default function PricingSettingsPage({
                                                     )}
                                                 </div>
 
-                                                <div style={{ position: 'relative' }}>
-                                                    <span style={{ position: 'absolute', left: '0.75rem', top: '0.58rem', fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
-                                                    <input
-                                                        type="number"
-                                                        min={1}
-                                                        step={50}
-                                                        value={addManualProductPrice}
-                                                        onChange={e => setAddManualProductPrice(e.target.value)}
-                                                        onKeyDown={e => {
-                                                            if (e.key === 'Enter') handleAddManualProduct();
-                                                        }}
-                                                        placeholder="Precio fijo COP"
+                                                <div style={{ display: 'inline-flex', borderRadius: '8px', border: `1px solid ${THEME.colors.border}`, overflow: 'hidden', backgroundColor: 'white' }}>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAddManualProductStrategy('fixed')}
                                                         style={{
-                                                            width: '100%',
-                                                            padding: '0.55rem 0.75rem 0.55rem 1.5rem',
-                                                            border: `1px solid ${THEME.colors.border}`,
-                                                            borderRadius: '8px',
-                                                            fontSize: '0.85rem',
+                                                            padding: '0.5rem 0.7rem',
+                                                            border: 'none',
+                                                            fontSize: '0.76rem',
                                                             fontWeight: '700',
-                                                            backgroundColor: 'white'
+                                                            cursor: 'pointer',
+                                                            backgroundColor: addManualProductStrategy === 'fixed' ? '#0F172A' : 'white',
+                                                            color: addManualProductStrategy === 'fixed' ? 'white' : '#475569'
                                                         }}
-                                                    />
+                                                    >
+                                                        Fijo ($)
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAddManualProductStrategy('at_cost')}
+                                                        style={{
+                                                            padding: '0.5rem 0.7rem',
+                                                            border: 'none',
+                                                            fontSize: '0.76rem',
+                                                            fontWeight: '700',
+                                                            cursor: 'pointer',
+                                                            backgroundColor: addManualProductStrategy === 'at_cost' ? '#4338CA' : 'white',
+                                                            color: addManualProductStrategy === 'at_cost' ? 'white' : '#475569'
+                                                        }}
+                                                    >
+                                                        Al costo (+IVA)
+                                                    </button>
                                                 </div>
 
-                                                <button
-                                                    type="button"
-                                                    disabled={addingManualProduct || !selectedManualProductToAdd || !(Number(addManualProductPrice) > 0)}
-                                                    onClick={handleAddManualProduct}
-                                                    style={{
-                                                        backgroundColor: (!selectedManualProductToAdd || !(Number(addManualProductPrice) > 0)) ? '#CBD5E1' : THEME.colors.primary,
-                                                        color: 'white',
-                                                        border: 'none',
-                                                        padding: '0.58rem 1rem',
-                                                        borderRadius: '8px',
-                                                        fontWeight: '700',
-                                                        fontSize: '0.82rem',
-                                                        cursor: (!selectedManualProductToAdd || !(Number(addManualProductPrice) > 0) || addingManualProduct) ? 'not-allowed' : 'pointer',
-                                                        display: 'inline-flex',
-                                                        alignItems: 'center',
-                                                        gap: '0.35rem',
-                                                        whiteSpace: 'nowrap'
-                                                    }}
-                                                >
-                                                    {addingManualProduct ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
-                                                    Guardar
-                                                </button>
+                                                {(() => {
+                                                    const selectedCandAtCostPrice = selectedManualProductToAdd
+                                                        ? computeAtCostEmployeePrice(
+                                                            Number(selectedManualProductToAdd._resolvedBaseCost) || 0,
+                                                            Number(selectedManualProductToAdd.iva_rate) || 0
+                                                        )
+                                                        : 0;
+                                                    const canSaveManualAdd = Boolean(selectedManualProductToAdd) && (
+                                                        addManualProductStrategy === 'at_cost'
+                                                            ? selectedCandAtCostPrice > 0
+                                                            : Number(addManualProductPrice) > 0
+                                                    );
+
+                                                    return (
+                                                        <>
+                                                            {addManualProductStrategy === 'at_cost' ? (
+                                                                <div style={{
+                                                                    padding: '0.52rem 0.75rem',
+                                                                    border: `1px solid ${!selectedManualProductToAdd || selectedCandAtCostPrice > 0 ? '#C7D2FE' : '#FCD34D'}`,
+                                                                    borderRadius: '8px',
+                                                                    backgroundColor: !selectedManualProductToAdd || selectedCandAtCostPrice > 0 ? '#EEF2FF' : '#FFFBEB',
+                                                                    color: !selectedManualProductToAdd || selectedCandAtCostPrice > 0 ? '#4338CA' : '#B45309',
+                                                                    fontSize: '0.78rem',
+                                                                    fontWeight: '700',
+                                                                    textAlign: 'center'
+                                                                }}>
+                                                                    {!selectedManualProductToAdd
+                                                                        ? 'Selecciona un producto'
+                                                                        : (selectedCandAtCostPrice > 0
+                                                                            ? `Al costo + IVA: ${formatMoney(selectedCandAtCostPrice)}`
+                                                                            : 'Sin costo base vigente')}
+                                                                </div>
+                                                            ) : (
+                                                                <div style={{ position: 'relative' }}>
+                                                                    <span style={{ position: 'absolute', left: '0.75rem', top: '0.58rem', fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
+                                                                    <input
+                                                                        type="number"
+                                                                        min={1}
+                                                                        step={50}
+                                                                        value={addManualProductPrice}
+                                                                        onChange={e => setAddManualProductPrice(e.target.value)}
+                                                                        onKeyDown={e => {
+                                                                            if (e.key === 'Enter' && canSaveManualAdd) handleAddManualProduct();
+                                                                        }}
+                                                                        placeholder="Precio fijo COP"
+                                                                        style={{
+                                                                            width: '100%',
+                                                                            padding: '0.55rem 0.75rem 0.55rem 1.5rem',
+                                                                            border: `1px solid ${THEME.colors.border}`,
+                                                                            borderRadius: '8px',
+                                                                            fontSize: '0.85rem',
+                                                                            fontWeight: '700',
+                                                                            backgroundColor: 'white'
+                                                                        }}
+                                                                    />
+                                                                </div>
+                                                            )}
+
+                                                            <button
+                                                                type="button"
+                                                                disabled={addingManualProduct || !canSaveManualAdd}
+                                                                onClick={handleAddManualProduct}
+                                                                style={{
+                                                                    backgroundColor: !canSaveManualAdd ? '#CBD5E1' : THEME.colors.primary,
+                                                                    color: 'white',
+                                                                    border: 'none',
+                                                                    padding: '0.58rem 1rem',
+                                                                    borderRadius: '8px',
+                                                                    fontWeight: '700',
+                                                                    fontSize: '0.82rem',
+                                                                    cursor: (!canSaveManualAdd || addingManualProduct) ? 'not-allowed' : 'pointer',
+                                                                    display: 'inline-flex',
+                                                                    alignItems: 'center',
+                                                                    gap: '0.35rem',
+                                                                    whiteSpace: 'nowrap'
+                                                                }}
+                                                            >
+                                                                {addingManualProduct ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+                                                                Guardar
+                                                            </button>
+                                                        </>
+                                                    );
+                                                })()}
                                             </div>
                                         </div>
                                     );
@@ -3529,45 +3691,83 @@ export default function PricingSettingsPage({
                                                             
                                                             {isManualFixedModel(selectedModel) ? (
                                                                 <>
-                                                                    {/* Precio Fijo Manual Editable */}
+                                                                    {/* Precio Fijo Manual o Al Costo + IVA */}
                                                                     <td style={{ padding: '0.65rem 1.25rem', textAlign: 'right' }}>
-                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.4rem' }}>
-                                                                            {savingFixedPrices[p.product_id] === 'saving' && (
-                                                                                <RefreshCw size={12} className="animate-spin" style={{ color: THEME.colors.primary }} />
-                                                                            )}
-                                                                            {savingFixedPrices[p.product_id] === 'success' && (
-                                                                                <Check size={14} style={{ color: '#10B981' }} />
-                                                                            )}
-                                                                            {savingFixedPrices[p.product_id] === 'error' && (
-                                                                                <AlertCircle size={14} style={{ color: '#EF4444' }} />
-                                                                            )}
-                                                                            <span style={{ fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
-                                                                            <input
-                                                                                type="text"
-                                                                                value={editingFixedPrices[p.product_id] !== undefined ? editingFixedPrices[p.product_id] : String(p.fixed_price || 0)}
-                                                                                onChange={e => {
-                                                                                    const val = e.target.value;
-                                                                                    setEditingFixedPrices(prev => ({ ...prev, [p.product_id]: val }));
-                                                                                }}
-                                                                                onBlur={e => saveFixedPriceEdit(p.product_id, e.target.value)}
-                                                                                onKeyDown={e => {
-                                                                                    if (e.key === 'Enter') {
-                                                                                        saveFixedPriceEdit(p.product_id, (e.target as HTMLInputElement).value);
-                                                                                    }
-                                                                                }}
+                                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: '0.45rem', flexWrap: 'wrap' }}>
+                                                                            <button
+                                                                                type="button"
+                                                                                disabled={togglingStrategyId === p.product_id}
+                                                                                onClick={() => handleToggleManualStrategy(p)}
+                                                                                title={p.pricing_strategy === 'at_cost'
+                                                                                    ? 'Modalidad Al Costo (+IVA, descarga inventario). Clic para cambiar a Precio Fijo.'
+                                                                                    : 'Modalidad Precio Fijo (sin inventario). Clic para cambiar a Al Costo (+IVA).'}
                                                                                 style={{
-                                                                                    width: '105px',
-                                                                                    padding: '0.35rem 0.55rem',
-                                                                                    border: `1px solid ${THEME.colors.border}`,
+                                                                                    border: p.pricing_strategy === 'at_cost' ? '1px solid #C7D2FE' : '1px solid #CBD5E1',
+                                                                                    backgroundColor: p.pricing_strategy === 'at_cost' ? '#EEF2FF' : '#F8FAFC',
+                                                                                    color: p.pricing_strategy === 'at_cost' ? '#4338CA' : '#475569',
                                                                                     borderRadius: '6px',
-                                                                                    textAlign: 'right',
-                                                                                    fontSize: '0.88rem',
+                                                                                    padding: '0.2rem 0.45rem',
+                                                                                    fontSize: '0.68rem',
                                                                                     fontWeight: '800',
-                                                                                    color: THEME.colors.primary,
-                                                                                    outline: 'none',
-                                                                                    backgroundColor: 'white'
+                                                                                    cursor: togglingStrategyId === p.product_id ? 'wait' : 'pointer',
+                                                                                    whiteSpace: 'nowrap'
                                                                                 }}
-                                                                            />
+                                                                            >
+                                                                                {togglingStrategyId === p.product_id
+                                                                                    ? '...'
+                                                                                    : (p.pricing_strategy === 'at_cost' ? 'Al costo' : 'Fijo')}
+                                                                            </button>
+
+                                                                            {p.pricing_strategy === 'at_cost' ? (
+                                                                                <span style={{
+                                                                                    fontSize: '0.9rem',
+                                                                                    fontWeight: '800',
+                                                                                    color: '#4338CA',
+                                                                                    minWidth: '88px',
+                                                                                    textAlign: 'right'
+                                                                                }}>
+                                                                                    {formatMoney(p.fixed_price || 0)}
+                                                                                </span>
+                                                                            ) : (
+                                                                                <>
+                                                                                    {savingFixedPrices[p.product_id] === 'saving' && (
+                                                                                        <RefreshCw size={12} className="animate-spin" style={{ color: THEME.colors.primary }} />
+                                                                                    )}
+                                                                                    {savingFixedPrices[p.product_id] === 'success' && (
+                                                                                        <Check size={14} style={{ color: '#10B981' }} />
+                                                                                    )}
+                                                                                    {savingFixedPrices[p.product_id] === 'error' && (
+                                                                                        <AlertCircle size={14} style={{ color: '#EF4444' }} />
+                                                                                    )}
+                                                                                    <span style={{ fontSize: '0.85rem', fontWeight: '700', color: '#64748B' }}>$</span>
+                                                                                    <input
+                                                                                        type="text"
+                                                                                        value={editingFixedPrices[p.product_id] !== undefined ? editingFixedPrices[p.product_id] : String(p.fixed_price || 0)}
+                                                                                        onChange={e => {
+                                                                                            const val = e.target.value;
+                                                                                            setEditingFixedPrices(prev => ({ ...prev, [p.product_id]: val }));
+                                                                                        }}
+                                                                                        onBlur={e => saveFixedPriceEdit(p.product_id, e.target.value)}
+                                                                                        onKeyDown={e => {
+                                                                                            if (e.key === 'Enter') {
+                                                                                                saveFixedPriceEdit(p.product_id, (e.target as HTMLInputElement).value);
+                                                                                            }
+                                                                                        }}
+                                                                                        style={{
+                                                                                            width: '96px',
+                                                                                            padding: '0.35rem 0.55rem',
+                                                                                            border: `1px solid ${THEME.colors.border}`,
+                                                                                            borderRadius: '6px',
+                                                                                            textAlign: 'right',
+                                                                                            fontSize: '0.88rem',
+                                                                                            fontWeight: '800',
+                                                                                            color: THEME.colors.primary,
+                                                                                            outline: 'none',
+                                                                                            backgroundColor: 'white'
+                                                                                        }}
+                                                                                    />
+                                                                                </>
+                                                                            )}
                                                                         </div>
                                                                     </td>
                                                                     <td style={{ padding: '0.65rem 1rem', textAlign: 'center' }}>
