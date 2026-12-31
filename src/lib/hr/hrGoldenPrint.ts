@@ -164,12 +164,14 @@ export function buildPayslipPrintHtml(
                     <tr><td>Salario Quincena</td><td class="num">${fmtCop(s.salary_period)}</td><td>Salud Empleado</td><td class="num">${fmtCop(s.health_deduction)}</td></tr>
                     <tr><td>Auxilio Transporte</td><td class="num">${fmtCop(s.transport_allowance_amount)}</td><td>Pensión Empleado</td><td class="num">${fmtCop(s.pension_deduction)}</td></tr>
                     <tr><td>Horas Extras</td><td class="num">${fmtCop(s.overtime_ordinary_amount)}</td><td>FSP Solidaridad</td><td class="num">${fmtCop(s.fsp_deduction)}</td></tr>
-                    <tr><td>Recargos Noct/Dom</td><td class="num">${fmtCop(s.surcharges_amount)}</td><td>Tienda Colaboradores</td><td class="num">${fmtCop(s.web_store_deduction_amount)}</td></tr>
-                    <tr><td>Incapacidades / Lic.</td><td class="num">${fmtCop(s.incapacity_amount)}</td><td>Tienda Segundas</td><td class="num">${fmtCop(s.segundas_deduction_amount)}</td></tr>
-                    <tr><td>Vacaciones Disfrutadas / Comp.</td><td class="num">${fmtCop(Number(s.vacation_enjoyed_amount || 0) + Number(s.vacation_compensated_amount || 0))}</td><td>Cobros RNC / PQRS</td><td class="num">${fmtCop(s.rnc_deduction_amount)}</td></tr>
-                    <tr><td>Bono Movilidad</td><td class="num">${fmtCop(s.mobility_allowance_amount)}</td><td>Préstamos Cuotas</td><td class="num">${fmtCop(s.loan_deductions_amount)}</td></tr>
-                    <tr><td>Bono Exceso &gt;24h / Otros Dev.</td><td class="num">${fmtCop(Number(s.overtime_excess_bonus_amount || 0) + Number(s.other_earnings_amount || 0))}</td><td>Otros / Canastillas / Adel.</td><td class="num">${fmtCop(Number(s.ordinary_deductions_amount || 0) + Number(s.crates_deduction_amount || 0) + Number(s.payroll_advances_amount || 0))}</td></tr>
-                    <tr><td>Bonos Salariales / No Sal.</td><td class="num">${fmtCop(Number(s.salary_bonuses_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td><td></td><td class="num"></td></tr>
+                    <tr><td>Recargos Noct/Dom</td><td class="num">${fmtCop(s.surcharges_amount)}</td><td>Mercado Primera (Tienda)</td><td class="num">${fmtCop(s.web_store_deduction_amount)}</td></tr>
+                    <tr><td>Incapacidades / Lic.</td><td class="num">${fmtCop(s.incapacity_amount)}</td><td>Mercado Segundas</td><td class="num">${fmtCop(s.segundas_deduction_amount)}</td></tr>
+                    <tr><td>Vacaciones Disfrutadas / Comp.</td><td class="num">${fmtCop(Number(s.vacation_enjoyed_amount || 0) + Number(s.vacation_compensated_amount || 0))}</td><td>Préstamos (Cuotas)</td><td class="num">${fmtCop(s.loan_deductions_amount)}</td></tr>
+                    <tr><td>Bono Movilidad</td><td class="num">${fmtCop(s.mobility_allowance_amount)}</td><td>Adelantos de Nómina</td><td class="num">${fmtCop(s.payroll_advances_amount)}</td></tr>
+                    <tr><td>Bono Exceso &gt;24h / Otros Dev.</td><td class="num">${fmtCop(Number(s.overtime_excess_bonus_amount || 0) + Number(s.other_earnings_amount || 0))}</td><td>Faltantes de Inventario</td><td class="num">${fmtCop(s.inventory_shortage_deduction_amount)}</td></tr>
+                    <tr><td>Bonos Salariales / No Sal.</td><td class="num">${fmtCop(Number(s.salary_bonuses_amount || 0) + Number(s.non_salaried_bonuses_amount || 0))}</td><td>Faltantes en Ruta</td><td class="num">${fmtCop(s.route_shortage_deduction_amount)}</td></tr>
+                    <tr><td></td><td class="num"></td><td>Cobros RNC / PQRS</td><td class="num">${fmtCop(s.rnc_deduction_amount)}</td></tr>
+                    <tr><td></td><td class="num"></td><td>Otros Descuentos / Canastillas</td><td class="num">${fmtCop(Number(s.ordinary_deductions_amount || 0) + Number(s.crates_deduction_amount || 0))}</td></tr>
                     <tr style="background:#ECFDF5;font-weight:900;"><td>TOTAL DEVENGADO</td><td class="num">${fmtCop(s.total_earnings)}</td><td>TOTAL DEDUCIDO</td><td class="num">${fmtCop(s.total_deductions)}</td></tr>
                 </tbody>
             </table>
@@ -662,13 +664,13 @@ export function buildFinalSettlementPrintHtml(
                 <tr><th>Cruce de Deducciones y Obligaciones</th><th class="num">Valor COP</th></tr>
             </thead>
             <tbody>
-                <tr><td>Préstamos y Adelantos de Nómina</td><td class="num">${fmtCop(settlement.deductions_loans_cop)}</td></tr>
+                <tr><td>Préstamos de Nómina</td><td class="num">${fmtCop(settlement.deductions_loans_cop)}</td></tr>
                 <tr><td>Tienda Colaboradores</td><td class="num">${fmtCop(settlement.deductions_store_web_cop)}</td></tr>
                 <tr><td>Tienda Interna Segundas</td><td class="num">${fmtCop(settlement.deductions_segundas_cop)}</td></tr>
                 <tr><td>Cobros RNC / PQRS</td><td class="num">${fmtCop(settlement.deductions_rnc_cop)}</td></tr>
                 <tr><td>Canastillas / Otros Activos</td><td class="num">${fmtCop(settlement.deductions_crates_cop)}</td></tr>
                 <tr><td>Retenciones Legales (Salud/Pensión/FSP)</td><td class="num">${fmtCop(settlement.deductions_statutory_cop)}</td></tr>
-                <tr><td>Otras Deducciones Autorizadas</td><td class="num">${fmtCop(settlement.deductions_other_cop)}</td></tr>
+                <tr><td>Adelantos, Faltantes y Otros Descuentos Autorizados</td><td class="num">${fmtCop(settlement.deductions_other_cop)}</td></tr>
                 <tr style="background:#FEF2F2;font-weight:900;"><td>TOTAL DEDUCCIONES</td><td class="num">${fmtCop(settlement.deductions_total_cop)}</td></tr>
             </tbody>
         </table>

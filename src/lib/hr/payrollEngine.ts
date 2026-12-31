@@ -103,6 +103,8 @@ export interface PayslipCalculationInput {
     cratesDeductionAmount?: number;
     payrollAdvancesAmount?: number;
     loanDeductionsAmount?: number;
+    inventoryShortageDeductionAmount?: number;
+    routeShortageDeductionAmount?: number;
     params?: Partial<PayrollParamsSnapshot>;
 }
 
@@ -133,6 +135,8 @@ export interface PayslipCalculationResult {
     cratesDeductionAmount: number;
     payrollAdvancesAmount: number;
     loanDeductionsAmount: number;
+    inventoryShortageDeductionAmount: number;
+    routeShortageDeductionAmount: number;
     totalDeductions: number;
     netPay: number;
     minNetPayProtectedCop: number;
@@ -266,6 +270,8 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
     const cratesDeductionAmount = Math.round(nonNegative(input.cratesDeductionAmount));
     const payrollAdvancesAmount = Math.round(nonNegative(input.payrollAdvancesAmount));
     const loanDeductionsAmount = Math.round(nonNegative(input.loanDeductionsAmount));
+    const inventoryShortageDeductionAmount = Math.round(nonNegative(input.inventoryShortageDeductionAmount));
+    const routeShortageDeductionAmount = Math.round(nonNegative(input.routeShortageDeductionAmount));
 
     const arlKey = String(input.arlRiskClass || 1);
     const arlPct = nonNegative(p.arlRates[arlKey] ?? p.arlRates['1'] ?? 0.522);
@@ -281,7 +287,9 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
             ordinaryDeductionsAmount +
             cratesDeductionAmount +
             payrollAdvancesAmount +
-            loanDeductionsAmount;
+            loanDeductionsAmount +
+            inventoryShortageDeductionAmount +
+            routeShortageDeductionAmount;
         const netPay = totalEarnings - totalDeductions;
         const minNetPayProtectedCop =
             p.minNetPayMode === 'pct'
@@ -319,6 +327,8 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
             cratesDeductionAmount,
             payrollAdvancesAmount,
             loanDeductionsAmount,
+            inventoryShortageDeductionAmount,
+            routeShortageDeductionAmount,
             totalDeductions,
             netPay,
             minNetPayProtectedCop,
@@ -417,6 +427,8 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
         cratesDeductionAmount +
         loanDeductionsAmount +
         payrollAdvancesAmount +
+        inventoryShortageDeductionAmount +
+        routeShortageDeductionAmount +
         ordinaryDeductionsAmount;
 
     const netPay = totalEarnings - totalDeductions;
@@ -468,6 +480,8 @@ export function calculatePayslipTotals(input: PayslipCalculationInput): PayslipC
         cratesDeductionAmount,
         payrollAdvancesAmount,
         loanDeductionsAmount,
+        inventoryShortageDeductionAmount,
+        routeShortageDeductionAmount,
         totalDeductions,
         netPay,
         minNetPayProtectedCop,

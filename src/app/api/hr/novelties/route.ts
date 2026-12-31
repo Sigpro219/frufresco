@@ -6,6 +6,13 @@ import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
 
+const MONETARY_DEDUCTION_NOVELTY_TYPES = new Set([
+    'other_deduction',
+    'payroll_advance',
+    'inventory_shortage_deduction',
+    'route_shortage_deduction',
+]);
+
 const PostNoveltySchema = z.object({
     collaborator_id: z.string().uuid(),
     novelty_type: z.enum([
@@ -20,6 +27,9 @@ const PostNoveltySchema = z.object({
         'salaried_bonus',
         'non_salaried_bonus',
         'other_deduction',
+        'payroll_advance',
+        'inventory_shortage_deduction',
+        'route_shortage_deduction',
     ]),
     start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
     end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -83,6 +93,15 @@ export async function POST(req: Request) {
         if (body.end_date < body.start_date) {
             return NextResponse.json({ success: false, error: 'end_date no puede ser menor que start_date.' }, { status: 400 });
         }
+        const isMonetaryDeduction = MONETARY_DEDUCTION_NOVELTY_TYPES.has(body.novelty_type);
+        const roundedAmountCop = Math.round(body.amount_cop);
+        if (isMonetaryDeduction && roundedAmountCop < 1) {
+            return NextResponse.json(
+                { success: false, error: 'Las deducciones monetarias requieren un monto entero mayor o igual a $1 COP.' },
+                { status: 400 }
+            );
+        }
+        const effectiveDays = isMonetaryDeduction ? 0 : body.days;
 
         const { data, error } = await supabaseAdmin
             .from('hr_novelties')
@@ -91,8 +110,8 @@ export async function POST(req: Request) {
                 novelty_type: body.novelty_type,
                 start_date: body.start_date,
                 end_date: body.end_date,
-                days: body.days,
-                amount_cop: Math.round(body.amount_cop),
+                days: effectiveDays,
+                amount_cop: roundedAmountCop,
                 continuous_prev_novelty_id: body.continuous_prev_novelty_id ?? null,
                 document_id: body.document_id ?? null,
                 status: 'pending',
@@ -113,8 +132,8 @@ export async function POST(req: Request) {
                 novelty_id: data.id,
                 target_collaborator_id: body.collaborator_id,
                 novelty_type: body.novelty_type,
-                days: body.days,
-                amount_cop: body.amount_cop,
+                days: effectiveDays,
+                amount_cop: roundedAmountCop,
             },
         });
 

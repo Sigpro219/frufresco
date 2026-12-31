@@ -9,7 +9,11 @@ import {
     parsePayrollMovementAmountCop,
     type PayrollParamsSnapshot,
 } from '@/lib/hr/payrollEngine';
-import { buildWorldOfficePayrollEntries, WorldOfficeMissingNitError } from '@/lib/hr/worldOfficePayrollExport';
+import {
+    buildWorldOfficePayrollEntries,
+    WorldOfficeMissingAccountMapError,
+    WorldOfficeMissingNitError,
+} from '@/lib/hr/worldOfficePayrollExport';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -106,6 +110,8 @@ const PatchPayslipSlipSchema = z.object({
     crates_deduction_amount: z.number().finite().nonnegative().optional(),
     payroll_advances_amount: z.number().finite().nonnegative().optional(),
     loan_deductions_amount: z.number().finite().nonnegative().optional(),
+    inventory_shortage_deduction_amount: z.number().finite().nonnegative().optional(),
+    route_shortage_deduction_amount: z.number().finite().nonnegative().optional(),
 });
 
 async function runInChunks<T>(items: T[], chunkSize: number, fn: (item: T) => Promise<unknown>) {
@@ -247,6 +253,8 @@ export async function POST(req: Request) {
                 .from('hr_novelties')
                 .select('*')
                 .eq('status', 'approved')
+                .is('period_id', null)
+                .is('applied_settlement_id', null)
                 .lte('start_date', periodEnd)
                 .gte('end_date', periodStart),
             supabaseAdmin
@@ -331,6 +339,9 @@ export async function POST(req: Request) {
             let vacationEnjoyedAmount = 0;
             let otherEarningsAmount = 0;
             let ordinaryDeductionsAmount = 0;
+            let payrollAdvancesAmount = 0;
+            let inventoryShortageDeductionAmount = 0;
+            let routeShortageDeductionAmount = 0;
 
             for (const n of cNovs) {
                 const nDays = Number(n.days || 0);
@@ -364,6 +375,12 @@ export async function POST(req: Request) {
                     nonSalariedBonusesAmount += Math.round(Number(n.amount_cop) || 0);
                 } else if (n.novelty_type === 'other_deduction') {
                     ordinaryDeductionsAmount += Math.round(Number(n.amount_cop) || 0);
+                } else if (n.novelty_type === 'payroll_advance') {
+                    payrollAdvancesAmount += Math.round(Number(n.amount_cop) || 0);
+                } else if (n.novelty_type === 'inventory_shortage_deduction') {
+                    inventoryShortageDeductionAmount += Math.round(Number(n.amount_cop) || 0);
+                } else if (n.novelty_type === 'route_shortage_deduction') {
+                    routeShortageDeductionAmount += Math.round(Number(n.amount_cop) || 0);
                 }
             }
 
@@ -395,8 +412,10 @@ export async function POST(req: Request) {
                 segundasDeductionAmount: segundasTotal,
                 rncDeductionAmount: rncTotal,
                 cratesDeductionAmount: cratesDepositTotal,
-                payrollAdvancesAmount: prev ? Number(prev.payroll_advances_amount) : 0,
+                payrollAdvancesAmount,
                 loanDeductionsAmount: loanTotal,
+                inventoryShortageDeductionAmount,
+                routeShortageDeductionAmount,
                 params,
             });
 
@@ -437,6 +456,8 @@ export async function POST(req: Request) {
                 crates_deduction_amount: calc.cratesDeductionAmount,
                 payroll_advances_amount: calc.payrollAdvancesAmount,
                 loan_deductions_amount: calc.loanDeductionsAmount,
+                inventory_shortage_deduction_amount: calc.inventoryShortageDeductionAmount,
+                route_shortage_deduction_amount: calc.routeShortageDeductionAmount,
                 total_deductions: calc.totalDeductions,
                 net_pay: calc.netPay,
                 min_net_pay_protected_cop: calc.minNetPayProtectedCop,
@@ -636,6 +657,17 @@ export async function PATCH(req: Request) {
                     periodLabel: `${period.period_start} a ${period.period_end}`,
                 });
             } catch (err) {
+                if (err instanceof WorldOfficeMissingAccountMapError) {
+                    return NextResponse.json(
+                        {
+                            success: false,
+                            error: err.message,
+                            details: err.missingConcepts,
+                            blockers: err.missingConcepts.map((c) => ({ collaborator: 'Contabilidad WO', reason: `Falta cuenta PUC para ${c}` })),
+                        },
+                        { status: 422 }
+                    );
+                }
                 if (err instanceof WorldOfficeMissingNitError) {
                     return NextResponse.json(
                         {
@@ -773,10 +805,37 @@ export async function PATCH(req: Request) {
                 .from('hr_novelties')
                 .update({ status: 'applied', period_id: periodId })
                 .eq('status', 'approved')
+                .is('period_id', null)
+                .is('applied_settlement_id', null)
+                .not('novelty_type', 'in', '("other_deduction","payroll_advance","inventory_shortage_deduction","route_shortage_deduction")')
                 .in('collaborator_id', collabIdsInPeriod)
                 .lte('start_date', period.period_end)
                 .gte('end_date', period.period_start)
                 .select('id, collaborator_id, novelty_type, notes');
+
+            const deductionNoveltyFieldMap: Array<{ noveltyType: string; slipField: string }> = [
+                { noveltyType: 'other_deduction', slipField: 'ordinary_deductions_amount' },
+                { noveltyType: 'payroll_advance', slipField: 'payroll_advances_amount' },
+                { noveltyType: 'inventory_shortage_deduction', slipField: 'inventory_shortage_deduction_amount' },
+                { noveltyType: 'route_shortage_deduction', slipField: 'route_shortage_deduction_amount' },
+            ];
+            for (const { noveltyType, slipField } of deductionNoveltyFieldMap) {
+                const cIds = (slips || [])
+                    .filter((s: any) => Number(s[slipField] || 0) > 0)
+                    .map((s: any) => s.collaborator_id);
+                if (cIds.length > 0) {
+                    await supabaseAdmin
+                        .from('hr_novelties')
+                        .update({ status: 'applied', period_id: periodId })
+                        .eq('status', 'approved')
+                        .eq('novelty_type', noveltyType)
+                        .is('period_id', null)
+                        .is('applied_settlement_id', null)
+                        .in('collaborator_id', cIds)
+                        .lte('start_date', period.period_end)
+                        .gte('end_date', period.period_start);
+                }
+            }
 
             // P0 Guard: marcar hr_vacation_ledger (taken) como 'applied' para que no pueda anularse tras cierre
             const appliedVacLedgerIds = new Set<string>();
@@ -960,6 +1019,8 @@ export async function PATCH(req: Request) {
             cratesDeductionAmount: slipInput.crates_deduction_amount !== undefined ? slipInput.crates_deduction_amount : Number(slip.crates_deduction_amount),
             payrollAdvancesAmount: slipInput.payroll_advances_amount !== undefined ? slipInput.payroll_advances_amount : Number(slip.payroll_advances_amount),
             loanDeductionsAmount: slipInput.loan_deductions_amount !== undefined ? slipInput.loan_deductions_amount : Number(slip.loan_deductions_amount),
+            inventoryShortageDeductionAmount: slipInput.inventory_shortage_deduction_amount !== undefined ? slipInput.inventory_shortage_deduction_amount : Number(slip.inventory_shortage_deduction_amount),
+            routeShortageDeductionAmount: slipInput.route_shortage_deduction_amount !== undefined ? slipInput.route_shortage_deduction_amount : Number(slip.route_shortage_deduction_amount),
             params,
         });
 
@@ -990,6 +1051,8 @@ export async function PATCH(req: Request) {
                 crates_deduction_amount: calc.cratesDeductionAmount,
                 payroll_advances_amount: calc.payrollAdvancesAmount,
                 loan_deductions_amount: calc.loanDeductionsAmount,
+                inventory_shortage_deduction_amount: calc.inventoryShortageDeductionAmount,
+                route_shortage_deduction_amount: calc.routeShortageDeductionAmount,
                 total_deductions: calc.totalDeductions,
                 net_pay: calc.netPay,
                 min_net_pay_protected_cop: calc.minNetPayProtectedCop,

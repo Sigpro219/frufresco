@@ -284,15 +284,19 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                             const ordDed = Number(s.ordinary_deductions_amount || 0);
                             const crateDed = Number(s.crates_deduction_amount || 0);
                             const advDed = Number(s.payroll_advances_amount || 0);
-                            const otherDed = webStoreDed + segDed + rncDed + loanDed + ordDed + crateDed + advDed;
+                            const invShortDed = Number(s.inventory_shortage_deduction_amount || 0);
+                            const routeShortDed = Number(s.route_shortage_deduction_amount || 0);
+                            const otherDed = webStoreDed + segDed + rncDed + loanDed + ordDed + crateDed + advDed + invShortDed + routeShortDed;
                             const dedParts = [
-                                webStoreDed > 0 ? `Tienda: $${fmt(webStoreDed)}` : '',
-                                segDed > 0 ? `Segundas: $${fmt(segDed)}` : '',
-                                rncDed > 0 ? `RNC: $${fmt(rncDed)}` : '',
+                                webStoreDed > 0 ? `Mercado 1ª: $${fmt(webStoreDed)}` : '',
+                                segDed > 0 ? `Mercado 2ª: $${fmt(segDed)}` : '',
                                 loanDed > 0 ? `Préstamos: $${fmt(loanDed)}` : '',
-                                ordDed > 0 ? `Ordinarios: $${fmt(ordDed)}` : '',
+                                advDed > 0 ? `Adelantos: $${fmt(advDed)}` : '',
+                                invShortDed > 0 ? `Falt. Inv.: $${fmt(invShortDed)}` : '',
+                                routeShortDed > 0 ? `Falt. Ruta: $${fmt(routeShortDed)}` : '',
+                                rncDed > 0 ? `RNC: $${fmt(rncDed)}` : '',
                                 crateDed > 0 ? `Canastillas: $${fmt(crateDed)}` : '',
-                                advDed > 0 ? `Anticipos: $${fmt(advDed)}` : '',
+                                ordDed > 0 ? `Otros: $${fmt(ordDed)}` : '',
                             ].filter(Boolean);
                             const ugppPct = Number(s.ugpp_non_salaried_pct || 0);
                             const isNegativeNet = Number(s.net_pay || 0) < 0;
@@ -339,8 +343,8 @@ export default function HrPayslipsTab({ hrRole = 'manager', onNotify }: Props) {
                                     <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>${fmt(ssEmp)}</td>
                                     <td style={{ padding: '7px 7px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }} title={dedParts.join(' · ')}>
                                         ${fmt(otherDed)}
-                                        {dedParts.length > 0 && isNegativeNet && (
-                                            <span style={{ display: 'block', fontSize: '0.62rem', color: '#7F1D1D', fontWeight: 600 }}>
+                                        {dedParts.length > 0 && (
+                                            <span style={{ display: 'block', fontSize: '0.62rem', color: isNegativeNet ? '#7F1D1D' : '#475569', fontWeight: 600 }}>
                                                 {dedParts.join(' · ')}
                                             </span>
                                         )}

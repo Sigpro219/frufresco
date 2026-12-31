@@ -25,7 +25,34 @@ const NOVELTY_LABELS: Record<string, string> = {
     salaried_bonus: 'Bono Salarial',
     non_salaried_bonus: 'Bono no salarial',
     other_deduction: 'Otro Descuento Autorizado',
+    payroll_advance: 'Adelanto de Nómina',
+    inventory_shortage_deduction: 'Faltante de Inventario',
+    route_shortage_deduction: 'Faltante en Ruta',
 };
+
+const MONETARY_DEDUCTION_TYPES = new Set([
+    'other_deduction',
+    'payroll_advance',
+    'inventory_shortage_deduction',
+    'route_shortage_deduction',
+]);
+
+function parseCopInput(raw: string): number {
+    const cleaned = String(raw || '').trim().replace(/\s+/g, '');
+    if (!cleaned) return 0;
+    if (/^\d{1,3}(\.\d{3})+$/.test(cleaned)) {
+        return Number(cleaned.replace(/\./g, '')) || 0;
+    }
+    if (/^\d{1,3}(,\d{3})+$/.test(cleaned)) {
+        return Number(cleaned.replace(/,/g, '')) || 0;
+    }
+    const lastComma = cleaned.lastIndexOf(',');
+    const lastDot = cleaned.lastIndexOf('.');
+    if (lastComma > lastDot) {
+        return Number(cleaned.replace(/\./g, '').replace(',', '.')) || 0;
+    }
+    return Number(cleaned.replace(/,/g, '')) || 0;
+}
 
 export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
     const canCreate = hrRole === 'admin' || hrRole === 'manager' || hrRole === 'assistant';
@@ -77,11 +104,18 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
         status: (n) => n.status,
     });
 
+    const isMonetaryDeduction = MONETARY_DEDUCTION_TYPES.has(noveltyType);
+
     const handleCreate = async (e: React.FormEvent) => {
         e.preventDefault();
         if (submitting) return;
         if (!selCollab) {
             onNotify?.('Selecciona un colaborador.', 'warning');
+            return;
+        }
+        const parsedAmount = Math.round(parseCopInput(amountStr));
+        if (isMonetaryDeduction && parsedAmount < 1) {
+            onNotify?.('Ingresa un valor en COP mayor o igual a $1.', 'warning');
             return;
         }
         setSubmitting(true);
@@ -95,8 +129,8 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                     novelty_type: noveltyType,
                     start_date: startDate,
                     end_date: endDate,
-                    days: parseFloat(daysStr.replace(',', '.')) || 0,
-                    amount_cop: parseFloat(amountStr.replace(',', '.')) || 0,
+                    days: isMonetaryDeduction ? 0 : (parseFloat(daysStr.replace(',', '.')) || 0),
+                    amount_cop: parsedAmount,
                     notes: notes.trim() || undefined,
                 }),
             });
@@ -106,6 +140,7 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                 return;
             }
             onNotify?.('Novedad radicada.', 'success');
+            setAmountStr('0');
             setNotes('');
             void loadAll();
         } finally {
@@ -148,7 +183,17 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                     </div>
                     <div>
                         <label style={{ display: 'block', fontSize: '0.7rem', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Tipo Novedad</label>
-                        <select value={noveltyType} onChange={(e) => setNoveltyType(e.target.value)} style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}>
+                        <select
+                            value={noveltyType}
+                            onChange={(e) => {
+                                const nextType = e.target.value;
+                                setNoveltyType(nextType);
+                                if (MONETARY_DEDUCTION_TYPES.has(nextType)) {
+                                    setDaysStr('0');
+                                }
+                            }}
+                            style={{ width: '100%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem' }}
+                        >
                             {Object.entries(NOVELTY_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
                         </select>
                     </div>
@@ -162,7 +207,15 @@ export default function HrNoveltiesSubtab({ hrRole, onNotify }: Props) {
                     <div>
                         <label style={{ display: 'block', fontSize: '0.7rem', fontWeight: 700, color: '#475569', marginBottom: '3px' }}>Días / Valor COP</label>
                         <div style={{ display: 'flex', gap: '4px' }}>
-                            <input type="text" inputMode="decimal" value={daysStr} onChange={(e) => setDaysStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="Días" style={{ width: '40%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right' }} />
+                            <input
+                                type="text"
+                                inputMode="decimal"
+                                disabled={isMonetaryDeduction}
+                                value={isMonetaryDeduction ? '0' : daysStr}
+                                onChange={(e) => setDaysStr(e.target.value.replace(/[^0-9.,]/g, ''))}
+                                placeholder="Días"
+                                style={{ width: '40%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right', backgroundColor: isMonetaryDeduction ? '#F1F5F9' : '#FFFFFF', color: isMonetaryDeduction ? '#64748B' : '#0F172A' }}
+                            />
                             <input type="text" inputMode="decimal" value={amountStr} onChange={(e) => setAmountStr(e.target.value.replace(/[^0-9.,]/g, ''))} placeholder="COP" style={{ width: '60%', padding: '7px', borderRadius: '8px', border: '1px solid #CBD5E1', fontSize: '0.8rem', textAlign: 'right' }} />
                         </div>
                     </div>

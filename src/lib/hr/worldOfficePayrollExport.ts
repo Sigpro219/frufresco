@@ -28,6 +28,19 @@ export interface SsEntityNitLookup {
 }
 
 /**
+ * Error 422 emitido antes de persistir/exportar lotes World Office cuando falta mapeo PUC para un concepto.
+ */
+export class WorldOfficeMissingAccountMapError extends Error {
+    public readonly status = 422;
+    public readonly missingConcepts: string[];
+    constructor(missingConcepts: string[]) {
+        super(`Faltan cuentas PUC en hr_wo_account_map para conceptos: ${missingConcepts.join(', ')}`);
+        this.name = 'WorldOfficeMissingAccountMapError';
+        this.missingConcepts = missingConcepts;
+    }
+}
+
+/**
  * Error 422 emitido antes de persistir/exportar lotes World Office cuando falta NIT de entidad SS.
  */
 export class WorldOfficeMissingNitError extends Error {
@@ -98,6 +111,7 @@ export function buildWorldOfficePayrollEntries(params: {
     const { slips, collaboratorsById, accountMap, ssEntities, company, periodLabel } = params;
     const entries: WoEntryLine[] = [];
     const missingNits = new Set<string>();
+    const missingConcepts = new Set<string>();
     let lineNum = 1;
 
     const pushConcept = (conceptCode: string, amount: number, collab: any, cc: string, fallbackConceptCode?: string) => {
@@ -105,7 +119,10 @@ export function buildWorldOfficePayrollEntries(params: {
         if (val <= 0) return;
         const rule = resolveAccountRule(accountMap, conceptCode, cc)
             || (fallbackConceptCode ? resolveAccountRule(accountMap, fallbackConceptCode, cc) : null);
-        if (!rule) return;
+        if (!rule) {
+            if (!fallbackConceptCode) missingConcepts.add(conceptCode);
+            return;
+        }
         const tp = resolveThirdParty(rule.third_party_mode, collab, company, ssEntities, missingNits);
         entries.push({
             line_number: lineNum++,
@@ -152,6 +169,8 @@ export function buildWorldOfficePayrollEntries(params: {
         pushConcept('CXC_TIENDA_WEB', s.web_store_deduction_amount, collab, cc);
         pushConcept('CXC_TIENDA_SEGUNDAS', s.segundas_deduction_amount, collab, cc);
         pushConcept('CXC_RNC', s.rnc_deduction_amount, collab, cc);
+        pushConcept('CXC_FALTANTE_INVENTARIO', s.inventory_shortage_deduction_amount, collab, cc);
+        pushConcept('CXC_FALTANTE_RUTA', s.route_shortage_deduction_amount, collab, cc);
         pushConcept('CXC_CANASTILLAS', s.crates_deduction_amount, collab, cc);
         pushConcept('CXC_PRESTAMOS', s.loan_deductions_amount, collab, cc);
         pushConcept('CXC_ADELANTOS', s.payroll_advances_amount, collab, cc);
@@ -181,6 +200,10 @@ export function buildWorldOfficePayrollEntries(params: {
         pushConcept('PASIVO_INT_CESANTIAS', s.provision_int_cesantias_cop, collab, cc);
         pushConcept('PROV_VACACIONES', s.provision_vacations_cop, collab, cc);
         pushConcept('PASIVO_VACACIONES', s.provision_vacations_cop, collab, cc);
+    }
+
+    if (missingConcepts.size > 0) {
+        throw new WorldOfficeMissingAccountMapError(Array.from(missingConcepts));
     }
 
     if (missingNits.size > 0) {

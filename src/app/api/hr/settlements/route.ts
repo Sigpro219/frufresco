@@ -145,7 +145,7 @@ async function computeCollabSettlementDraft(params: {
 
     const { startUtcIso } = getBogotaDayRangeUtcIso(cfg.cutoverDate && /^\d{4}-\d{2}-\d{2}$/.test(cfg.cutoverDate) ? cfg.cutoverDate : periodStart);
 
-    const [slipsRes, novRes, vacRes, loansRes, rncRes, segRes, movRes] = await Promise.all([
+    const [slipsRes, novRes, vacRes, loansRes, rncRes, segRes, movRes, dedNovRes] = await Promise.all([
         supabaseAdmin
             .from('payroll_payslips')
             .select('overtime_ordinary_amount, surcharges_amount, salary_bonuses_amount, payroll_periods!inner(period_start, period_end, status)')
@@ -174,6 +174,16 @@ async function computeCollabSettlementDraft(params: {
             : Promise.resolve({ data: [] }),
         isFinal
             ? supabaseAdmin.from('inventory_movements').select('id, payroll_amount_cop, notes, created_at, payroll_include_pre_cutover, applied_period_id, applied_settlement_id').eq('reference_type', 'employee_sale').eq('collaborator_id', collab.id).is('applied_period_id', null).is('applied_settlement_id', null).or(`created_at.gte.${startUtcIso},payroll_include_pre_cutover.eq.true`)
+            : Promise.resolve({ data: [] }),
+        isFinal
+            ? supabaseAdmin
+                .from('hr_novelties')
+                .select('id, amount_cop')
+                .eq('collaborator_id', collab.id)
+                .eq('status', 'approved')
+                .is('period_id', null)
+                .is('applied_settlement_id', null)
+                .in('novelty_type', ['payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction', 'other_deduction'])
             : Promise.resolve({ data: [] }),
     ]);
 
@@ -216,6 +226,9 @@ async function computeCollabSettlementDraft(params: {
     const filteredMovs = (movRes.data || []).filter((m: any) => !String(m.notes || '').startsWith('[SIMULACIÓN]'));
     const webMovementIds = filteredMovs.map((m: any) => m.id);
     const deductionsStoreWebCop = filteredMovs.reduce((a: number, m: any) => a + parsePayrollMovementAmountCop(m), 0);
+    const dedNovRows = (dedNovRes.data || []) as Array<{ id: string; amount_cop: number }>;
+    const deductionNoveltyIds = dedNovRows.map((n) => n.id);
+    const deductionsNoveltiesCop = dedNovRows.reduce((a: number, n) => a + Math.max(0, Math.round(Number(n.amount_cop) || 0)), 0);
 
     const calc = calculateSettlement({
         settlementType,
@@ -239,7 +252,7 @@ async function computeCollabSettlementDraft(params: {
         deductionsStoreWebCop,
         deductionsSegundasCop,
         deductionsRncCop,
-        deductionsOtherCop: params.overrideDeductionsOther || 0,
+        deductionsOtherCop: params.overrideDeductionsOther !== undefined ? params.overrideDeductionsOther : deductionsNoveltiesCop,
     });
 
     return {
@@ -285,6 +298,7 @@ async function computeCollabSettlementDraft(params: {
             art53UnpaidDaysTotal: sumArt53Since(effStart),
             segundasIds,
             webMovementIds,
+            deductionNoveltyIds,
         },
         created_by: params.actorId,
     };
@@ -776,6 +790,16 @@ export async function PATCH(req: Request) {
                             .is('applied_period_id', null)
                             .is('applied_settlement_id', null);
                     }
+                    const dedNovIds: string[] = Array.isArray(snap.deductionNoveltyIds) ? snap.deductionNoveltyIds : [];
+                    if (Number(st.deductions_other_cop || 0) > 0 && dedNovIds.length > 0) {
+                        await supabaseAdmin
+                            .from('hr_novelties')
+                            .update({ status: 'applied', applied_settlement_id: st.id })
+                            .in('id', dedNovIds)
+                            .eq('status', 'approved')
+                            .is('period_id', null)
+                            .is('applied_settlement_id', null);
+                    }
 
                     // Débito termination_payout en libro de vacaciones
                     if (Number(st.vacation_days_settled) > 0) {
@@ -920,6 +944,12 @@ export async function PATCH(req: Request) {
         await supabaseAdmin
             .from('hr_rnc_deductions')
             .update({ status: 'approved_for_payroll', applied_settlement_id: null })
+            .eq('applied_settlement_id', st.id)
+            .eq('status', 'applied');
+
+        await supabaseAdmin
+            .from('hr_novelties')
+            .update({ status: 'approved', applied_settlement_id: null })
             .eq('applied_settlement_id', st.id)
             .eq('status', 'applied');
 

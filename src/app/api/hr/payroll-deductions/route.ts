@@ -40,7 +40,7 @@ export async function GET(req: Request) {
         const { startUtcIso } = getBogotaDayRangeUtcIso(startDate);
         const { endUtcIso } = getBogotaDayRangeUtcIso(endDate);
 
-        const [movRes, ordRes, segRes, rncRes, loanRes, legacyRes, cutoverRes] = await Promise.all([
+        const [movRes, ordRes, segRes, rncRes, loanRes, novRes, legacyRes, cutoverRes] = await Promise.all([
             supabaseAdmin
                 .from('inventory_movements')
                 .select('id, collaborator_id, notes, payroll_amount_cop, reference_id, created_at, payroll_include_pre_cutover, applied_period_id, applied_settlement_id')
@@ -73,6 +73,15 @@ export async function GET(req: Request) {
                 .eq('status', 'pending')
                 .eq('hr_loans.status', 'active'),
             supabaseAdmin
+                .from('hr_novelties')
+                .select('id, collaborator_id, novelty_type, start_date, end_date, amount_cop, notes')
+                .eq('status', 'approved')
+                .is('period_id', null)
+                .is('applied_settlement_id', null)
+                .lte('start_date', endDate)
+                .gte('end_date', startDate)
+                .in('novelty_type', ['payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction', 'other_deduction']),
+            supabaseAdmin
                 .from('inventory_movements')
                 .select('id', { count: 'exact', head: true })
                 .eq('reference_type', 'employee_sale')
@@ -101,10 +110,11 @@ export async function GET(req: Request) {
         const segundas = (segRes.data || []).filter((s: any) => !periodId || !s.applied_period_id || s.applied_period_id === periodId);
         const rnc = rncRes.data || [];
         const loanInstallments = loanRes.data || [];
+        const novelties = novRes.data || [];
 
-        const totalsByCollaborator: Record<string, { webStore: number; segundas: number; rnc: number; crates: number; loans: number; total: number }> = {};
+        const totalsByCollaborator: Record<string, { webStore: number; segundas: number; rnc: number; crates: number; loans: number; advances: number; inventoryShortage: number; routeShortage: number; otherDeductions: number; total: number }> = {};
         const ensure = (cid: string) => {
-            if (!totalsByCollaborator[cid]) totalsByCollaborator[cid] = { webStore: 0, segundas: 0, rnc: 0, crates: 0, loans: 0, total: 0 };
+            if (!totalsByCollaborator[cid]) totalsByCollaborator[cid] = { webStore: 0, segundas: 0, rnc: 0, crates: 0, loans: 0, advances: 0, inventoryShortage: 0, routeShortage: 0, otherDeductions: 0, total: 0 };
             return totalsByCollaborator[cid];
         };
 
@@ -154,6 +164,17 @@ export async function GET(req: Request) {
             t.loans += amt;
             t.total += amt;
         }
+        for (const n of novelties as any[]) {
+            if (!n?.collaborator_id) continue;
+            const t = ensure(n.collaborator_id);
+            const amt = Math.round(Number(n.amount_cop) || 0);
+            if (amt <= 0) continue;
+            if (n.novelty_type === 'payroll_advance') t.advances += amt;
+            else if (n.novelty_type === 'inventory_shortage_deduction') t.inventoryShortage += amt;
+            else if (n.novelty_type === 'route_shortage_deduction') t.routeShortage += amt;
+            else t.otherDeductions += amt;
+            t.total += amt;
+        }
 
         return NextResponse.json({
             success: true,
@@ -163,6 +184,7 @@ export async function GET(req: Request) {
             rnc,
             crates,
             loanInstallments,
+            novelties,
             unassignedLegacyCount: legacyRes.count || 0,
             totalsByCollaborator,
         });
