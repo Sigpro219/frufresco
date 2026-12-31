@@ -5,6 +5,8 @@ import { createAdminClient } from '@/lib/supabase';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
 import { normalizeColombianPhone } from '@/lib/hr/hrUiLabels';
+import { parseSystemRolesSetting } from '@/lib/audit/governancePolicy';
+import { buildAssignableRolesCatalog } from '@/lib/hr/hrAccessPolicy';
 import { captureApiFailure } from '@/lib/telemetry/serverBlackBox';
 
 export const dynamic = 'force-dynamic';
@@ -90,7 +92,7 @@ export async function GET(
             return NextResponse.json({ success: false, error: 'ID inválido' }, { status: 400 });
         }
 
-        const [collabRes, historyRes, opRolesRes, profileRes, loansRes, segundasRes, rncRes] = await Promise.all([
+        const [collabRes, historyRes, opRolesRes, profileRes, loansRes, segundasRes, rncRes, settingsRes, activeRolesRes] = await Promise.all([
             supabaseAdmin.from('collaborators').select('*').eq('id', id).maybeSingle(),
             supabaseAdmin
                 .from('hr_employment_history')
@@ -125,6 +127,15 @@ export async function GET(
                 .select('id, approved_amount_cop, original_amount_cop, status')
                 .eq('collaborator_id', id)
                 .in('status', ['pending_collaborator_map', 'pending_hr_review', 'approved_for_payroll', 'postponed']),
+            supabaseAdmin
+                .from('app_settings')
+                .select('value')
+                .eq('key', 'system_roles')
+                .maybeSingle(),
+            supabaseAdmin
+                .from('profiles')
+                .select('role')
+                .eq('is_active', true),
         ]);
 
         if (collabRes.error) {
@@ -178,6 +189,14 @@ export async function GET(
                   }
                 : collabRes.data;
 
+        const systemRoles = parseSystemRolesSetting(settingsRes.data?.value);
+        const assignableRoles = buildAssignableRolesCatalog(
+            auth.hrRole,
+            systemRoles,
+            (activeRolesRes.data || []).map((r: any) => r.role),
+            collabRes.data.role
+        );
+
         return NextResponse.json({
             success: true,
             collaborator: collaboratorPayload,
@@ -186,6 +205,7 @@ export async function GET(
             history: historyRes.data || [],
             operationalRoles: opRolesRes.data || [],
             linkedProfile: profileRes.data || null,
+            assignableRoles,
             payrollReady: readyCheck.ready,
             is_payroll_ready: readyCheck.ready,
             payrollMissingFields: readyCheck.missingFields,

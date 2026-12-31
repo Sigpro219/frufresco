@@ -47,6 +47,7 @@ export default function HrCollaboratorDrawer({
     const [history, setHistory] = useState<any[]>([]);
     const [opRoles, setOpRoles] = useState<any[]>([]);
     const [linkedProfile, setLinkedProfile] = useState<any>(null);
+    const [assignableRoles, setAssignableRoles] = useState<Array<{ value: string; label: string }>>([]);
     const [terminationBalances, setTerminationBalances] = useState<{ loans: number; store: number; rnc: number }>({ loans: 0, store: 0, rnc: 0 });
     const [serverPayrollReady, setServerPayrollReady] = useState<{ ready: boolean; missingFields: string[] } | null>(null);
 
@@ -75,6 +76,7 @@ export default function HrCollaboratorDrawer({
             setHistory(detJson.history || []);
             setOpRoles(detJson.operationalRoles || []);
             setLinkedProfile(detJson.linkedProfile || null);
+            setAssignableRoles(Array.isArray(detJson.assignableRoles) ? detJson.assignableRoles : []);
             setTerminationBalances(detJson.termination_balances || { loans: 0, store: 0, rnc: 0 });
             if (typeof detJson.payrollReady === 'boolean') {
                 setServerPayrollReady({
@@ -265,7 +267,7 @@ export default function HrCollaboratorDrawer({
                 </div>
 
                 <div style={{ flex: 1, overflowY: 'auto', padding: '1.25rem' }}>
-                    {loading ? (
+                    {loading && collab?.id !== collaboratorId ? (
                         <div style={{ textAlign: 'center', padding: '3rem', color: '#64748B', fontSize: '0.88rem' }}>Cargando expediente...</div>
                     ) : section === 'datos' ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
@@ -474,6 +476,8 @@ export default function HrCollaboratorDrawer({
                             section={section}
                             canOperate={canOperate}
                             isManager={isManager}
+                            hrRole={hrRole}
+                            assignableRoles={assignableRoles}
                             documents={documents}
                             history={history}
                             opRoles={opRoles}
