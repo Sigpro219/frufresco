@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { Sliders, Save, KeyRound, Building2, FileSpreadsheet, Copy } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { formatEntrySideLabel, formatPucThirdPartyLabel } from '@/lib/hr/hrUiLabels';
+import { HR_SETTINGS_HELP } from '@/lib/hr/hrSettingsHelp';
+import HrInfoTooltip from './HrInfoTooltip';
 import type { HrEffectiveRole } from './HrCollaboratorDrawer';
 
 interface Props {
@@ -20,13 +22,13 @@ const PARAM_KEYS = [
     { key: 'hr_payroll_weekly_legal_hours', label: 'Jornada Semanal Legal (h)' },
     { key: 'hr_payroll_monthly_hours_divisor', label: 'Divisor Valor Hora (h/mes)' },
     { key: 'hr_payroll_overtime_cap_fortnight', label: 'Tope Extras Quincena (h)' },
-    { key: 'hr_payroll_mult_hed', label: 'Mult. HED' },
-    { key: 'hr_payroll_mult_hen', label: 'Mult. HEN' },
-    { key: 'hr_payroll_mult_rn', label: 'Mult. RN' },
-    { key: 'hr_payroll_sunday_surcharge_pct', label: 'Recargo Dom/Fest (%)' },
+    { key: 'hr_payroll_mult_hed', label: 'Extra Diurna (mult.)' },
+    { key: 'hr_payroll_mult_hen', label: 'Extra Nocturna (mult.)' },
+    { key: 'hr_payroll_mult_rn', label: 'Recargo Nocturno (+)' },
+    { key: 'hr_payroll_sunday_surcharge_pct', label: 'Recargo Domingo/Festivo (%)' },
     { key: 'hr_payroll_min_net_pay_value', label: 'Mínimo Neto Protegido' },
-    { key: 'hr_payroll_cutover_date', label: 'Fecha Corte Nómina (YYYY-MM-DD)' },
-    { key: 'employee_free_shipping_min', label: 'Mínimo Envío Gratis Colabs (COP)' },
+    { key: 'hr_payroll_cutover_date', label: 'Fecha Corte Nómina' },
+    { key: 'employee_free_shipping_min', label: 'Mínimo Envío Gratis (pesos)' },
 ];
 
 const LETTERHEAD_KEYS = [
@@ -157,7 +159,12 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '12px' }}>
                         {(section === 'params' ? PARAM_KEYS : section === 'letterhead' ? LETTERHEAD_KEYS : PAYER_KEYS).map((f) => (
                             <div key={f.key}>
-                                <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>{f.label}</label>
+                                <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.72rem', fontWeight: 700, color: '#334155', marginBottom: '4px' }}>
+                                    <span>{f.label}</span>
+                                    {HR_SETTINGS_HELP[f.key] && (
+                                        <HrInfoTooltip text={HR_SETTINGS_HELP[f.key]} label={`Ayuda sobre ${f.label}`} />
+                                    )}
+                                </label>
                                 {f.key === 'hr_payroll_payer_bank' ? (
                                     <select
                                         disabled={!canEdit}
@@ -256,8 +263,9 @@ export default function HrPayrollSettingsTab({ hrRole = 'manager', onNotify }: P
 
             {section === 'kiosk' && showSensitive && (
                 <div style={{ backgroundColor: '#F8FAFC', border: '1px solid #CBD5E1', borderRadius: '10px', padding: '1rem', display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                    <div style={{ fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
-                        Estado de la estación biométrica: {hasKioskToken ? 'Vinculada y activa' : 'Pendiente de vincular'}
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '0.84rem', fontWeight: 800, color: '#0F172A' }}>
+                        <span>Estado de la estación biométrica: {hasKioskToken ? 'Vinculada y activa' : 'Pendiente de vincular'}</span>
+                        <HrInfoTooltip text={HR_SETTINGS_HELP.hr_biometrics_kiosk_station} label="Ayuda sobre la estación biométrica" />
                     </div>
                     {canEdit && (
                         <button type="button" disabled={saving} onClick={() => void handleRotateToken()} style={{ alignSelf: 'flex-start', display: 'inline-flex', alignItems: 'center', gap: '6px', backgroundColor: '#0F172A', color: '#FFFFFF', border: 'none', borderRadius: '8px', padding: '8px 14px', fontWeight: 800, fontSize: '0.78rem', cursor: 'pointer' }}>
