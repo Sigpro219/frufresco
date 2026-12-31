@@ -435,10 +435,13 @@ export default function ReceptionPage() {
                 receivedQty = partialVal;
             }
 
-            // Validar existencia de bodega activa ANTES de mutar purchases o Kardex
+            // Validar existencia de bodega activa habilitada para inventario ANTES de mutar purchases o Kardex
             const { data: warehouseData, error: whErr } = await supabase
                 .from('warehouses')
                 .select('id')
+                .eq('is_active', true)
+                .eq('is_inventory_enabled', true)
+                .order('id', { ascending: true })
                 .limit(1)
                 .maybeSingle();
             if (whErr || !warehouseData?.id) {

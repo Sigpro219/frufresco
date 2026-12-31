@@ -27314,3 +27314,242 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-715.3`: Ante corte de Wi-Fi o respuesta `5xx`/`429`, la marcación queda en cola IndexedDB vía `safeQueuePunch`; `flushOfflineQueue` (mutex `flushingRef` + `break` en `5xx`/`429`/`401`/`403`) sincroniza en orden FIFO al reconectar o reiniciar con red, sin pérdida ni duplicados.
 - `GC-715.4`: En `src/app/display/biometria/page.tsx`, la pantalla solicita `Screen Wake Lock` (`WakeLockSentinel`, `wakeRequesting`, `visibilitychange`, `release`, `cancelled`) sin afectar la limpieza del `MediaStream` ni lanzar errores en consola, respetando el presupuesto `<= 540 L`.
 - `GC-715.5`: En `public/manifest-biometria.json`, `id`, `start_url` y `scope` coinciden en `"/display/biometria"` con íconos `"purpose": "any"` y `sw.js` `v4` interceptando `/manifest-biometria.json`, `/icons/` y `/_next/static/`, cubierto por `GC-715` en `tests/hr/goldenCases.test.ts`.
+
+---
+
+### Escenario 716: Gobierno Integral RBAC 100% Atlas — Espejo Talento Humano ↔ `/admin/audit`, Rediseño `/frontend-design` y Aprovisionamiento Multi-Rol Sandbox
+> **Estado:** `🟢 APROBADO PRE-CÓDIGO (GOLDFISH PRO RONDA 3 — 0 BLOQUEOS)`
+> **Motivación del Gemba (`2026-12-31`):** Al ejecutar la prueba E2E Forma 1 (`100%` UI real en Sandbox), el candado Zero-Trust bloqueó la aceptación de caja desde `QA Admin Sandbox`, revelando 5 brechas estructurales: (1) `app_settings.system_roles` carece de los 9 roles operativos (`COMPRADOR`, `CONDUCTOR`, etc.); (2) `PERMISSION_MATRIX_ROWS` (`src/lib/audit/permissionMatrixModel.ts`) tiene **`21` filas** (`6/21` `view_edit`) pero omite 7 rutas `/ops/*` y 4 bloques `/admin/*` de las **`73` páginas reales** en disco (`54` en `src/app/admin` + `19` en `src/app/ops`); (3) las filas críticas no separan `Aprobar / Sellar`; (4) `/admin/command-center/page.tsx` mantiene `<TechUserGovernance />` + `#roles-section` (`AVAILABLE_MODULES`) en conflicto con `PERMISSION_MATRIX_ROWS`; (5) TH (`/admin/hr`) crea cuentas pero no gestiona ni solicita cambios sobre la matriz RBAC ni vincula perfiles huérfanos desde su flujo principal.
+
+#### 1. Frontera Soberana (1 Solo Motor RBAC — Cero Duplicación)
+- **`/admin/audit` (`src/app/admin/audit/page.tsx`, `UsersAndPermissionsTab.tsx`, `ExceptionsTab.tsx`):**
+  - **Parametrización maestra de Perfiles/Plantillas (`app_settings.system_roles`):** definición oficial de qué puede ver/operar/aprobar cada cargo sobre el 100% de rutas de `SYSTEM_ATLAS.md`.
+  - **Vista espejo en tiempo real:** lectura y administración de todos los usuarios y accesos originados en TH (`profiles` ↔ `collaborators`).
+  - **Bandeja de aprobación (`Maker → Checker`):** en `ExceptionsTab.tsx` usando `public.system_exceptions` y `POST /api/admin/governance/exceptions/[id]/review` (renderizando `RBAC_PERMISSION_CHANGE` además de `AGREEMENT_POST_1PM_CUTOFF`).
+- **`/admin/hr` (`src/app/admin/hr/page.tsx`, `HrConfigTab.tsx`, `HrCollaboratorDrawer.tsx`, `HrCollaboratorDrawerOps.tsx`, `HrAccessPanel.tsx`):**
+  - **Delegación total de creación, vinculación, cambio de cargo, reseteo y suspensión de accesos** (`POST/PATCH /api/hr/collaborators/[id]/access` + `POST /api/hr/day-zero/link-profiles`).
+  - **Montaje exacto en ficha de colaborador:** en `HrCollaboratorDrawer.tsx` (tab `'roles'`) → `HrCollaboratorDrawerOps.tsx` integra `src/components/hr/HrAccessPanel.tsx`, que reutiliza `PermissionMatrixEditor.tsx` en modo `'request'` (para `Jefe TH` `admin.hr.manager`) o `'user'` (para `admin`/`sys_admin`), junto con botón para vincular perfil huérfano por email (`POST /api/hr/day-zero/link-profiles`).
+  - **Montaje exacto en vista global de TH (`src/components/hr/HrConfigTab.tsx`):** ampliar `ConfigSubtab = 'parametros' | 'accesos' | 'auditoria' | 'dia-cero'` con sub-pestaña **`Accesos`** (visible para `admin.hr.manager` y `admin`/`sys_admin`), mostrando directorio consolidado de accesos del equipo + catálogo de perfiles (`PermissionMatrixEditor` en modo `'readonly'`).
+- **Retiro completo de superficie legada en `/admin/command-center`:**
+  - En `src/app/admin/command-center/page.tsx`: retirar `<TechUserGovernance />` (`activeTab === 'approvals'`), el CRUD completo `#roles-section` (`saveRole`, `handleEditRole`, `removeRole` que escribe directo en `app_settings.system_roles`) y el arreglo obsoleto `AVAILABLE_MODULES`, reemplazando por tarjeta de redirección limpia hacia `/admin/hr` (creación/gestión de colaboradores) y `/admin/audit` (parametrización de perfiles y aprobaciones), preservando `GeofencingManager`.
+  - Eliminar los archivos huérfanos sin consumidores restantes: `src/components/admin/TechUserGovernance.tsx` y `src/components/admin/PermissionTreeEditor.tsx`.
+
+#### 2. Matriz RBAC 100% Cobertura `SYSTEM_ATLAS.md` (`src/lib/audit/permissionMatrixModel.ts` + `src/lib/auth/permissionUtils.ts`)
+- **Tipos escalonados (`MatrixAccessLevel`, `MatrixRowKind` y `EvaluatedMatrixRow`):**
+  - `MatrixAccessLevel = 'none' | 'view' | 'edit' | 'approve' | 'access'`.
+  - `MatrixRowKind = 'view_edit' | 'view_edit_approve' | 'toggle' | 'sysadmin_only'`.
+  - `MatrixRowDefinition` añade `approveKey?: string` opcional (exclusivo para filas `view_edit_approve` sin `subScopes`).
+  - `EvaluatedMatrixRow` añade `expiresAtIso?: string | null` y `sourceKind: 'role' | 'custom' | 'pending' | 'none'`.
+  - **Soporte `#until:<ISO>` en `permissionMatrixModel.ts`:** `isManagedMatrixToken` y `evaluateMatrixRow` deben reconocer tokens vigentes con sufijo `#until:<ISO>` (sin expulsarlos a `passthroughTokens`) para reflejarlos en su fila y mostrar su fecha de expiración.
+- **Tabla exacta fila-por-fila de modificaciones y adiciones en `PERMISSION_MATRIX_ROWS` (`21 → 28` filas):**
+  - **Regla inmutable `Escenario 695`:** la fila `admin.hr` permanece **intacta** (`kind: 'toggle'`, `emitBaseKeyWhenAllSelected: false`, `subScopes: admin.hr.manager | admin.hr.assistant | admin.hr.auditor | admin.hr.overtime.approve`). Prohibido convertir `admin.hr` a `view_edit_approve`.
+  - **Filas actualizadas a `kind: 'view_edit_approve'` (3 filas sin `subScopes`):**
+    1. `admin.transport` → `baseKey: 'admin.transport'`, `viewKey: 'admin.transport.view'`, `editKey: 'admin.transport.edit'`, `approveKey: 'admin.transport.approve'`
+    2. `ops.control-caja` → `baseKey: 'ops.control-caja'`, `viewKey: 'ops.control-caja.view'`, `editKey: 'ops.control-caja.edit'`, `approveKey: 'ops.control-caja.approve'`
+    3. `ops.rectificacion` → `baseKey: 'ops.rectificacion'`, `viewKey: 'ops.rectificacion.view'`, `editKey: 'ops.rectificacion.edit'`, `approveKey: 'ops.rectificacion.approve'`
+  - **Semántica de degradación `view_edit_approve` en modo `'user'`:** bajar de `approve` a `edit` emite `-approveKey` (si el rol base lo otorgaba) conservando `editKey`; bajar a `view` emite `-editKey` y `-approveKey` conservando `viewKey`; bajar a `none` emite `-baseKey`.
+  - **7 filas nuevas en `PERMISSION_MATRIX_ROWS`:**
+    1. `ops.driver` (`kind: 'toggle'`, `baseKey: 'ops.driver'`) — cubre `/ops/driver`, `/ops/driver/route/[id]`, `/ops/driver/delivery/[id]`, `/ops/driver/route-map/[id]`.
+    2. `ops.rectificacion` (`kind: 'view_edit_approve'`) — cubre `/ops/rectificacion`, `/ops/rectificacion/[routeId]`.
+    3. `ops.control-caja` (`kind: 'view_edit_approve'`) — cubre `/ops/control-caja`.
+    4. `ops.devoluciones` (`kind: 'toggle'`, `baseKey: 'ops.devoluciones'`) — cubre `/ops/devoluciones`.
+    5. `ops.procesados` (`kind: 'toggle'`, `baseKey: 'ops.procesados'`) — cubre `/ops/procesados`.
+    6. `ops.inventory` (`kind: 'toggle'`, `baseKey: 'ops.inventory'`) — cubre `/ops/inventory`.
+    7. `admin.logistics.staging-spaces` (`kind: 'view_edit'`, `baseKey: 'admin.logistics.staging-spaces'`, `viewKey: 'admin.logistics.staging-spaces.view'`, `editKey: 'admin.logistics.staging-spaces.edit'`) — cubre `/admin/logistics/staging-spaces`.
+  - **Sub-scopes añadidos a filas existentes:**
+    - `ops.picking`: añadir `ops.picking.dashboard` (`/ops/picking/dashboard`) y `ops.picking.terminal` (`/ops/picking/terminal`).
+    - `ops.recepcion`: añadir `ops.recepcion.supervisor` (`/ops/recepcion/supervisor`).
+    - `admin.orders`: añadir `admin.orders.contingency` (`/admin/orders/contingency-reconciliation`, `contingency-print`, `alistamiento-print`, `print-labels`).
+    - `admin.commercial`: añadir `admin.commercial.pipeline` y `admin.commercial.settings`.
+    - `admin.customer-service`: añadir `admin.customer-service.novedades`, `admin.customer-service.rca` y `admin.customer-service.rnc`.
+  - **Cobertura del 100% de las `73` páginas en disco:** `/admin/command-center` queda bajo `admin.dashboard.audit` (`sysadmin_only`, alineado con `canViewAuditCenter` para `admin` / `sys_admin`), `/admin/docs/test-letterhead` bajo `admin.dashboard.settings`, `/admin/inventory/physical-count-print` bajo `admin.commercial.inventory`, y toda subruta `print` hereda por prefijo del módulo padre (`checkUserPermission`).
+- **Runtime Enforcement & Compatibilidad (`src/app/ops/layout.tsx`, `src/components/Navbar.tsx`, `src/lib/auth/permissionUtils.ts` y rutas `/admin/*`):**
+  - Actualizar `canAccessOpsRoute` y `wafleItems` en `src/app/ops/layout.tsx` para evaluar los tokens exactos (`ops.driver`, `ops.rectificacion`, `ops.control-caja`, `ops.devoluciones`, `ops.procesados`, `ops.inventory`, `ops.picking.dashboard`, `ops.picking.terminal`, `ops.recepcion.supervisor`), eliminando el acceso implícito de `admin.orders` / `ops.compras` sobre módulos OPS ajenos.
+  - Actualizar guards en `/admin/logistics/staging-spaces`, `/admin/orders/contingency-reconciliation`, `/admin/commercial/pipeline`, `/admin/commercial/settings` y `/admin/customer-service/{novedades,rca,rnc}`.
+  - Extraer helper puro compartido `resolveEffectiveNavItems(profile, rolesConfig)` consumido tanto por `src/components/Navbar.tsx` como por la tira *"Navegación Efectiva"* de `PermissionMatrixEditor.tsx`.
+  - En `src/lib/auth/permissionUtils.ts`: dar soporte jerárquico a `.approve` y `.edit` (**`.approve` satisface `.edit` y `.view`**, y **`.edit` satisface `.view`** sobre el mismo `baseKey`), y **retirar el fallback #4 hardcodeado** (`L129-148`) una vez las 9 plantillas operativas estén sincronizadas en `app_settings.system_roles` (alineando 1:1 con `public.has_hierarchical_permission`). Incluir extensión paralela para `.approve` y `.edit → .view` en `public.has_hierarchical_permission` dentro de la migración SQL.
+- **9 Plantillas Canónicas Operativas en `app_settings.system_roles` (menor privilegio):**
+  - `COMPRADOR`: `ops.compras`, `ops.gastos`
+  - `CONDUCTOR`: `ops.driver`, `ops.recogida`
+  - `AUX DE RUTA`: `ops.driver`, `ops.recogida`
+  - `AUX DE BODEGA`: `ops.picking.terminal`, `ops.recepcion`, `ops.procesados`
+  - `LIDER DE LISTA`: `ops.picking`, `ops.picking.dashboard`, `ops.recepcion`, `ops.compras`
+  - `LIDER DE INVENTARIO`: `admin.commercial.inventory`, `ops.inventory`, `ops.recepcion`, `ops.recepcion.supervisor`, `ops.picking.dashboard`
+  - `COORDINADOR DE OPERACIONES`: `admin.transport.approve`, `admin.logistics.staging-spaces.edit`, `ops.rectificacion.approve`, `ops.control-caja.approve`, `ops.picking.dashboard`, `ops.compras`, `ops.recogida`, `ops.recepcion.supervisor`, `ops.roles.delegate`
+  - `GESTION DE PEDIDOS`: `admin.orders`, `admin.orders.history`, `admin.orders.create`, `admin.orders.loading`, `admin.orders.contingency`, `admin.clients.view`
+  - `ANALISTA DE CALIDAD`: `admin.customer-service`, `admin.customer-service.novedades`, `admin.customer-service.rca`, `admin.customer-service.rnc`, `ops.devoluciones`, `ops.recepcion`
+
+#### 3. Flujo de Aprobación Maker → Checker + Cierre Split-Brain (`public.system_exceptions` + Migración SQL Expand-Only)
+- **Migración SQL (`supabase/migrations/YYYYMMDDHHMMSS_escenario_716_rbac_and_exceptions.sql`, Expand-Only):**
+  1. Endurecer política RLS `SELECT` de `public.system_exceptions`: reemplazar `is_staff(auth.uid())` por `requester_id = auth.uid() OR public.is_super_admin(auth.uid()) OR public.has_hierarchical_permission(auth.uid(), 'admin.dashboard.audit')`.
+  2. Crear RPC transaccional `public.apply_rbac_exception_review(p_exception_id uuid, p_decision text, p_reviewer_id uuid, p_reviewer_name text, p_review_note text, p_expires_at timestamptz, p_next_custom_permissions text[])` con **`SECURITY DEFINER`**, **`SET search_path = ''`**, validación interna (`p_decision IN ('approve','reject')`, `target_entity_type = 'profile'`, `target_entity_id::uuid`), bloqueo CAS `WHERE id = p_exception_id AND status = 'pending'`, actualizando `system_exceptions` (`status`, `expires_at`, `consumed_at = now()` si aprobada) y `profiles.custom_permissions` atómicamente en la misma transacción, más **`REVOKE EXECUTE ON FUNCTION public.apply_rbac_exception_review(uuid, text, uuid, text, text, timestamptz, text[]) FROM PUBLIC, anon, authenticated; GRANT EXECUTE TO service_role;`**.
+  3. Actualizar `public.has_hierarchical_permission` para reconocer `.approve → {.edit, .view}` y `.edit → .view` en el mismo `baseKey`.
+- **Endurecimiento de endpoints Maker → Checker:**
+  - `POST /api/admin/governance/exceptions/request`: exigir `admin.hr.manager` o `admin`/`sys_admin` cuando `rule_code === 'RBAC_PERMISSION_CHANGE'`; recalcular `previousCustomPermissions` y `diffItems` en servidor desde `profiles` (anti-spoofing, nunca confiar en los del cliente); resolver `collaborators.id` real para `insertAuditLogSafe`.
+  - `POST /api/admin/governance/exceptions/[id]/review`: Zod `decision: z.enum(['approve', 'reject'])` (prohibido fallback a `'approved'`); denylist exhaustiva contra `*`, `+*`, `admin`, `sys_admin`, `superadmin`, `super_admin`, `admin.dashboard.audit`, `admin.dashboard.governance`, `admin.hr.manager`, cualquier wildcard `endsWith('*')` o prefijo `admin.hr*`; calcular el diff en vivo contra el `profiles.custom_permissions` actual aplicando `#until:<expiresAtIso>` **únicamente** a los tokens añadidos cuando exista vigencia temporal (sin expirar tokens permanentes previos); unificar `expires_at` con `impact_snapshot.expiresAtIso` (sin límite arbitrario de 240 min para `RBAC_PERMISSION_CHANGE`); invocar `apply_rbac_exception_review`; registrar `HR_RBAC_EXCEPTION_APPLIED` en `audit_logs` y en `src/lib/audit/governanceEngine.ts`.
+- **Cierre de split-brain entre `/api/hr/collaborators/[id]/access` y `/api/provider/users`:**
+  - `PATCH /api/hr/collaborators/[id]/access`: cuando cambia `update_role`, sincronizar `collaborators.role`; cuando `set_active`, muta únicamente `profiles.is_active` y registra `audit_logs` (el estado contractual `collaborators.employment_status` permanece gobernado exclusivamente por `/api/hr/collaborators/[id]/lifecycle`).
+  - `POST /api/provider/users` (`update-permissions`, `update-system-roles`): validar payload con Zod, aplicar la misma denylist anti-wildcard/anti-escalamiento, guarda anti-auto-lockout y registrar diff real en `audit_logs` (no solo `permissionsCount`).
+
+#### 4. Dirección de Arte Obligatoria (`/frontend-design` — *Suizo Técnico de Precisión*)
+- **Contrato de Props de `src/components/admin/audit/PermissionMatrixEditor.tsx`:**
+  - `mode: 'user' | 'role' | 'request' | 'readonly'`, `roleValue: string`, `permissions: string[]`, `rolesConfig: RoleConfigLike[]`, `onChange?: (next: string[]) => void`, `pendingException?: { id: string; expiresAtIso?: string | null; reason: string; diffItems: Array<{ rowId: string; toLevel: string }> } | null`, `onSubmitRequest?: (payload: { nextPermissions: string[]; reason: string; expiresAtIso: string | null }) => Promise<void>`.
+- **Estándar visual `/frontend-design`:**
+  - **Paleta sobria (cero arcoíris):** neutros de alto contraste (`#0F172A`, `#475569`, `#F8FAFC`, `#FFFFFF`, hairlines `1px solid #E2E8F0`), **1 color dominante** (`#0F766E` / `#065F46` para activos) y **1 solo acento quirúrgico** (`#B45309` / `#FFFBEB` solo para excepciones o pendientes).
+  - **Composición asimétrica de 2 columnas (responsive `< 768px` sin `overflow-x`):** rail izquierdo sticky (`220px`) con áreas + contadores `tabular-nums` (`activos/total`) + toggle `Solo activos (N) / Todos (M)`; canvas derecho con filas compactas (`~44px`, sin tarjetas anidadas ni sombras difusas) y control segmentado monocromático (`Sin acceso | Revisar | Operar | Aprobar`). Sub-scopes desplegados **solo** cuando la fila está activa.
+  - **Punto focal — Tira viva de "Navegación Efectiva" + Origen por fila:** consume `resolveEffectiveNavItems` y etiqueta cada fila activa (`Heredado de <ROL>` | `+ Excepción` | `Pendiente aprobación`).
+  - **Dirty-Bar contextual:** oculta en lectura; en modo `'request'` exige motivo (`>= 5` chars) y vigencia opcional (`date` → ISO `-05:00`) + botón `Enviar a Gobernanza`.
+  - **Higiene UI:** `'use client';` en línea 1, 100% iconos `lucide-react` (`Check` reemplazando `'✓ '` en `PermissionMatrixEditor.tsx:241`), **cero emojis Unicode**.
+
+#### 5. Aprovisionamiento Multi-Rol Exclusivo para Sandbox (`scripts/provision-sandbox-staff-access.mjs`)
+- Protegido con `tests/e2e/full-cycle/sandbox-guard.mjs` (`createStrictSandboxClients()`, sin `includeReadOnlyProd` para no cargar credenciales de Producción; aborta si la URL no es `xqhjlfhjnnrmwvklppsh`).
+- Lee `SANDBOX_STAFF_QA_PASSWORD` exclusivamente desde **`.env.sandbox`** (jamás `.env.local`, jamás hardcodeada en el repo).
+- **Reglas deterministas e idempotentes en `FruFrescoSandbox`:**
+  1. **Mapeo de cargos (`collaborators.role` → 9 plantillas):** normalización `trim().toUpperCase()` con alias explícitos (`AUX. DE BODEGA` → `AUX DE BODEGA`, `OPERARIO` → `AUX DE BODEGA`, `CONDUCTOR LOGISTICO` → `CONDUCTOR`, `COORDINADOR OPERATIVO` → `COORDINADOR DE OPERACIONES`, `COMPRADOR ESPECIALISTA` → `COMPRADOR`, fallback explícito `AUX DE BODEGA` si no coincide con ninguno ni con roles existentes en `system_roles`).
+  2. **Emails nulos o duplicados:** si `collaborators.email` es nulo o colisiona, genera `<slug>.<ultimos4_doc>@sandbox.frufresco.co` (usando los últimos 4 caracteres alfanuméricos de `document_id`, o si es nulo/corto, los últimos 4 hex de `collaborator.id`).
+  3. **Vinculación + Creación:** vincula perfiles huérfanos (`collaborator_id IS NULL`) por email exacto, crea cuentas faltantes para colaboradores activos, sincroniza las 9 plantillas en `app_settings.system_roles` de Sandbox y fija `SANDBOX_STAFF_QA_PASSWORD` + `needs_password_change = false` **excluyendo cuentas `admin`/`sys_admin` preexistentes** (`qa_admin_sandbox@frufresco.com`, `sigpro219@hotmail.com`, `admin@frufresco.com`).
+
+#### 6. Criterios de Aceptación (`GC-716.1` a `GC-716.7`)
+- `GC-716.1`: `PERMISSION_MATRIX_ROWS` cubre las `73` páginas en disco (`28` filas, preservando `admin.hr` intacto según `Escenario 695`) y los guards de `src/app/ops/layout.tsx` + 4 rutas `/admin/*` aplican esos tokens reales sin accesos fantasma.
+- `GC-716.2`: `app_settings.system_roles` incorpora las 9 plantillas operativas; tests unitarios validan con `checkUserPermission` que `COMPRADOR` accede a `ops.compras` y NO a `admin.commercial.billing`, `CONDUCTOR` accede a `ops.driver` y `ops.recogida` y NO a `ops.compras`, y con `canViewAuditCenter` (`src/lib/audit/governancePolicy.ts`) que ninguno accede a `/admin/audit`.
+- `GC-716.3`: `PermissionMatrixEditor.tsx` implementa props `'user' | 'role' | 'request' | 'readonly'`, tokens `#until:`, tira compartida `resolveEffectiveNavItems`, diseño `/frontend-design` (cero emojis, 100% `lucide-react`) y montaje real en `/admin/hr` (`HrAccessPanel.tsx` + `HrConfigTab.tsx`) y `/admin/audit`.
+- `GC-716.4`: Flujo `Maker → Checker` transaccional: `Jefe TH` solicita `RBAC_PERMISSION_CHANGE` (validado + recalculado server-side) → `Admin` aprueba con CAS + denylist vía `apply_rbac_exception_review` → actualiza `profiles.custom_permissions` + registra `HR_RBAC_EXCEPTION_APPLIED` en `audit_logs` + RLS impide lectura de terceros en `system_exceptions`.
+- `GC-716.5`: `TechUserGovernance`, `#roles-section` y `AVAILABLE_MODULES` retirados de `src/app/admin/command-center/page.tsx` (y archivos huérfanos eliminados).
+- `GC-716.6`: `node scripts/provision-sandbox-staff-access.mjs` aborta fuera de `xqhjlfhjnnrmwvklppsh`, lee `SANDBOX_STAFF_QA_PASSWORD` de `.env.sandbox`, vincula huérfanos y aprovisiona accesos multi-rol excluyendo `admin`/`sys_admin`.
+- `GC-716.7`: `npx.cmd tsc --noEmit` 0 errores + tests unitarios RBAC en verde + verificación visual en navegador (`desktop` y `< 768px`) + certificación `/goldfish` Modo 2.
+
+#### 7. Enmienda de Blindaje Post-Auditoría `/tirano` (2026-12-31)
+1. **Denylist de ancestros y descendientes privilegiados (`validateRbacTokensSafe(tokens, options)`):** además de wildcards (`*`), bloquear siempre los prefijos ancestros (`admin`, `admin.dashboard`) y toda sub-ruta o prefijo de `admin.dashboard.audit` y `admin.dashboard.governance`. En solicitudes delegadas (`RBAC_PERMISSION_CHANGE`: `request`/`review`), bloquear además `admin.hr` y `admin.hr.*`. En administración directa por `admin`/`sys_admin` (`POST /api/provider/users` `update-permissions`/`update-system-roles`), habilitar `{ allowHrSubScopes: true }` para gestionar `admin.hr.{manager,assistant,auditor,overtime.approve}` sin bloquear la edición de plantillas.
+2. **Regex canónica única de vigencia (`#until:` / `#exp:` / `@until:` / `#expires:`):** unificar en TypeScript y SQL la expresión `(?:#until:|#exp:|@until:|#expires:)([0-9T:\-\.Z\+]+)` (soportando offsets `+00:00` y `-05:00`) y su patrón de limpieza `(?:#until:|#exp:|@until:|#expires:)[^\s]+` vía helper compartido.
+3. **Guardia `NULL` en RPC SQL (`apply_rbac_exception_review`):** validar explícitamente `IF p_exception_id IS NULL OR p_decision IS NULL OR p_decision NOT IN ('approve', 'reject')` para impedir que `NULL` caiga en la rama de aprobación.
+4. **Separación Maker ≠ Checker y veto sobre perfiles Admin:**
+   - `POST /api/admin/governance/exceptions/request`: bloquear con `403` si `targetProfile.id === actor.userId` o si el perfil destino tiene rol `admin`, `sys_admin`, `superadmin` o `super_admin`.
+   - `POST /api/admin/governance/exceptions/[id]/review`: bloquear con `403` si `existing.requester_id === actor.userId` en solicitudes `RBAC_PERMISSION_CHANGE`.
+5. **`AdminLayout` Fail-Closed:** mientras `matchedRouteGuard && rolesConfig === null`, mostrar pantalla de carga sin montar la ruta protegida hija.
+6. **Cierre de acceso implícito en `/ops/recepcion`:** retirar `admin.orders` de `canAccessRecepcionSupervisor` (`src/lib/ops/recepcionMassHelper.ts`) y alinear `wafleItems` (`RECEPCIÓN`) en `src/app/ops/layout.tsx` con `canAccessOpsRoute`.
+7. **Navegación unificada en `Navbar.tsx`:** consumir `resolveEffectiveNavItems` de `src/lib/audit/effectiveNav.ts` como fuente compartida con `PermissionMatrixEditor.tsx`.
+8. **Seed idempotente Expand-Only en migración SQL:** sembrar las 9 plantillas operativas en `app_settings.system_roles` dentro de `20261231131000_escenario_716_rbac_and_exceptions.sql` sin sobrescribir roles ya existentes.
+9. **Instructivo colapsable `¿Cómo funciona?`:** componente `RbacGuideCollapsible` (colapsado por defecto, 4 pasos, icono `HelpCircle`, cero emojis) montado en `UsersAndPermissionsTab.tsx` (`/admin/audit`) y `HrAccessDirectorySubtab.tsx` (`/admin/hr`).
+
+
+---
+
+### Escenario 717 — Gobernanza Centralizada de Sedes & Plantas (Catálogo Maestro en `public.warehouses` ↔ `/admin/audit` ↔ `/admin/hr`) (`v1.9.717`, 2026-12-31)
+- **Objetivo de Negocio (Opción 1 Unificada):** Erradicar el campo de texto libre en `collaborators.site` (63/63 registros en `NULL`) y la ausencia de CRUD para `public.warehouses`, consagrando una **fuente única de verdad** gobernada desde `/admin/audit` (**Gobernanza**, accesible directo desde `/admin/dashboard`) que alimente Talento Humano (`/admin/hr`), Carnets CR80, Inventario y Compras, blindando además todas las consultas de bodega de inventario para que una sede administrativa jamás secuestre movimientos de stock.
+
+#### 1. Migración SQL Expand-Only (`supabase/migrations/20261231130000_escenario_717_sites_governance.sql`)
+- **Paso A — Ampliación de `public.warehouses` y `public.collaborators`, Trigger `updated_at`, RLS Endurecida y Trigger de Picking:**
+  - En `public.warehouses`:
+    - `ADD COLUMN IF NOT EXISTS code TEXT`
+    - `ADD COLUMN IF NOT EXISTS site_type TEXT NOT NULL DEFAULT 'bodega'`
+    - `ADD COLUMN IF NOT EXISTS address TEXT`
+    - `ADD COLUMN IF NOT EXISTS city TEXT DEFAULT 'Bogotá D.C.'`
+    - `ADD COLUMN IF NOT EXISTS is_hr_enabled BOOLEAN NOT NULL DEFAULT TRUE`
+    - `ADD COLUMN IF NOT EXISTS is_inventory_enabled BOOLEAN NOT NULL DEFAULT TRUE`
+    - `ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT now()`
+    - Bloque `DO $$ ... END $$` idempotente que agrega `warehouses_site_type_check` (`CHECK (site_type IN ('bodega', 'administrativa', 'planta', 'punto_venta', 'mixta'))`) si no existe.
+    - Índice único parcial por código: `CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_code_unique ON public.warehouses (UPPER(TRIM(code))) WHERE code IS NOT NULL AND TRIM(code) <> ''`.
+    - Índice único parcial por nombre: `CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_name_unique ON public.warehouses (UPPER(TRIM(name))) WHERE TRIM(name) <> ''`.
+    - Función idempotente `public.set_warehouses_updated_at()` + trigger `BEFORE UPDATE` `trg_warehouses_updated_at` sobre `public.warehouses` para mantener `updated_at = now()` en cualquier mutación.
+  - En `public.collaborators`:
+    - `ADD COLUMN IF NOT EXISTS site_id UUID REFERENCES public.warehouses(id) ON DELETE SET NULL`
+    - `CREATE INDEX IF NOT EXISTS idx_collaborators_site_id ON public.collaborators (site_id) WHERE site_id IS NOT NULL`
+  - **Endurecimiento obligatorio de RLS en `public.warehouses`:**
+    - Habilitar RLS y remover políticas permisivas heredadas (`"Allow authenticated select warehouses"` de `20260708_secure_rls_policies.sql` y `"Allow staff to manage warehouses"` de `20260730_fix_super_admin_coordinador_rls.sql`, mediante bloque `DO $$` idempotente sobre `pg_policies` para `public.warehouses`).
+    - Crear política `SELECT`: `FOR SELECT TO authenticated USING (public.is_staff(auth.uid()))` (bloquea lectura a clientes B2B/B2C).
+    - Crear políticas `INSERT`, `UPDATE`, `DELETE` para `authenticated`: exigir `public.is_super_admin(auth.uid())` (reutilizando helper endurecido de `20261229160000` con `lower(btrim(role)) IN ('admin', 'sys_admin')` y `SET search_path = ''`), manteniendo acceso pleno a `service_role`.
+  - **Actualización obligatoria del Trigger SQL de Picking (`public.handle_picking_inventory_deduction()`):**
+    - Reemplazar la selección de `default_warehouse_id` en `public.handle_picking_inventory_deduction()` (`20261211140000_escenario_612_family_root_picking_deduction.sql:92-95`) para filtrar estrictamente `WHERE is_active = true AND is_inventory_enabled = true ORDER BY (UPPER(TRIM(COALESCE(code, ''))) = 'BODEGA_PRINCIPAL') DESC, id ASC LIMIT 1`.
+- **Paso B — Normalización de bodega(s) de inventario existentes (tolerante a nombres reales):**
+  - Actualizar filas activas de inventario: `UPDATE public.warehouses SET site_type = COALESCE(NULLIF(TRIM(site_type), ''), 'bodega'), is_hr_enabled = true, is_inventory_enabled = true WHERE is_active = true AND is_inventory_enabled = true`.
+  - Si no existe ninguna fila con `UPPER(TRIM(code)) = 'BODEGA_PRINCIPAL'`, asignar `code = 'BODEGA_PRINCIPAL'` a la primera fila activa con `is_inventory_enabled = true` (`ORDER BY id ASC LIMIT 1`), sin depender de un literal fijo de `name`.
+- **Paso C — Semilla Idempotente de `Sede Administrativa`:**
+  - Solo si `EXISTS (SELECT 1 FROM public.warehouses WHERE is_active = true AND is_inventory_enabled = true)`, insertar `Sede Administrativa` (`code = 'SEDE_ADMIN'`, `location = 'Sede Administrativa'`, `site_type = 'administrativa'`, `is_active = true`, `is_hr_enabled = true`, `is_inventory_enabled = false`) cuando no exista ninguna fila con `UPPER(TRIM(code)) = 'SEDE_ADMIN'` ni `UPPER(TRIM(name)) = 'SEDE ADMINISTRATIVA'`.
+
+#### 2. Módulos Puros y Helper Compartido de Bodega de Inventario
+- **Módulo Puro (`src/lib/governance/sitesCatalog.ts`, sin dependencias de Supabase):**
+  - `export type SiteType = 'bodega' | 'administrativa' | 'planta' | 'punto_venta' | 'mixta';`
+  - `export interface SiteRecord { id: string; name: string; code: string | null; location: string | null; site_type: SiteType; address: string | null; city: string | null; is_active: boolean; is_hr_enabled: boolean; is_inventory_enabled: boolean; collaborators_count?: number; }`
+  - `export const SITE_TYPE_LABELS: Record<SiteType, string>` (`'Bodega / Centro Logístico'`, `'Sede Administrativa'`, `'Planta de Proceso'`, `'Punto de Venta'`, `'Sede Mixta'`).
+  - `export const HR_COST_CENTER_OPTIONS: readonly string[] = ['OPERACIONES', 'ADMINISTRATIVO', 'BODEGA', 'OPERATIVO', 'ADMIN', 'COMERCIAL'];`
+  - `normalizeSiteCode(raw: string): string` (mayúsculas, reemplaza espacios/guiones por `_`, elimina caracteres fuera de `[A-Z0-9_]`, máx 32 chars).
+  - `formatSiteTypeLabel(type?: string | null): string`.
+  - `resolveCollaboratorSiteSync(siteId: string | null | undefined, sites: Array<{ id: string; name: string }>): { site_id: string | null; site: string | null }` (sincroniza `collaborators.site` con `warehouse.name` para preservar compatibilidad con Carnets CR80 y PDFs Golden Print).
+  - `normalizeWorldOfficeCostCenter(raw: string | null | undefined): string` (mapea `'ADMINISTRATIVO' -> 'ADMIN'`, `'BODEGA' | 'OPERATIVO' -> 'OPERACIONES'`, conservando otros valores normalizados en mayúsculas).
+- **Helper Compartido de Bodega de Inventario (`src/lib/inventory/defaultWarehouse.ts`):**
+  - Exportar `resolveDefaultInventoryWarehouseId(supabaseClient)` y `listActiveInventoryWarehouses(supabaseClient)` consultando `public.warehouses` con `.eq('is_active', true).eq('is_inventory_enabled', true).order('id', { ascending: true })` y priorizando `code === 'BODEGA_PRINCIPAL'` en TypeScript (vía `pickPreferredInventoryWarehouse`, dado que PostgREST `.order()` no evalúa expresiones SQL).
+- **Blindaje obligatorio de los 23 archivos / 26 call sites de inventario/operaciones en `src/`:**
+  - Migrar los 23 archivos (26 consultas) en `src/` que hoy consultan `warehouses` sin filtro para que usen `resolveDefaultInventoryWarehouseId` / `listActiveInventoryWarehouses` (o `.eq('is_active', true).eq('is_inventory_enabled', true)`):
+    1. `src/components/InventoryDailyBalanceTab.tsx` (`:1204-1208` y `:3665`)
+    2. `src/app/admin/commercial/inventory/page.tsx:1367`
+    3. `src/app/api/hr/employee-sales/route.ts:351`
+    4. `src/app/api/ops/compras/shortage/route.ts:125`
+    5. `src/app/api/ops/devoluciones/reconcile/route.ts:206-210`
+    6. `src/app/api/ops/rectificacion/certify/route.ts:144-148`
+    7. `src/app/api/ops/red-box/route.ts:131-135`
+    8. `src/app/api/orders/create-employee-sale/route.ts:81`
+    9. `src/app/api/orders/public/route.ts:806`
+    10. `src/app/api/orders/update/route.ts:917`
+    11. `src/app/ops/devoluciones/page.tsx:127`
+    12. `src/app/ops/inventory/page.tsx:345`
+    13. `src/app/ops/procesados/page.tsx:85`
+    14. `src/app/ops/recepcion/page.tsx:440`
+    15. `src/app/ops/recepcion/supervisor/page.tsx` (`:360` y `:565`)
+    16. `src/components/DailyBalanceExcelImportModal.tsx:405`
+    17. `src/components/FastPlazaPurchasesModal.tsx:230`
+    18. `src/components/InventoryWasteModal.tsx:295`
+    19. `src/components/PhysicalSheetIngestModal.tsx:928`
+    20. `src/components/admin/billing/OverweightBillingArbitrationModal.tsx` (`:209` y `:281`)
+    21. `src/components/ops/SupervisorDonationsSubmodule.tsx:257`
+    22. `src/components/orders/OverweightAdjustmentModal.tsx:167`
+    23. `src/hooks/usePickingCockpitData.ts:828`
+  - **Regla de despliegue y evolución multi-bodega:** Desplegar el código con estos 23 archivos (26 call sites) filtrados antes (o atómicamente) de ejecutar la semilla `SEDE_ADMIN` en producción. Antes de habilitar una segunda bodega de inventario activa, migrar los 26 call sites a `resolveDefaultInventoryWarehouseId` / `listActiveInventoryWarehouses` para garantizar prioridad de `BODEGA_PRINCIPAL`.
+
+#### 3. API Gobernanza de Sedes (`src/app/api/admin/governance/sites/route.ts`)
+- **`GET`:** Protegido con `verifyStaffRequest(req, supabaseAdmin)`. Query params opcionales: `scope` (`'hr' | 'inventory' | 'all'`, default `'all'`; retornar `400` si llega otro valor), `includeInactive` (`'true' | 'false'`, default `'false'`). Si `includeInactive === 'true'`, exigir `Authorization: Bearer` vía `resolveGovernanceActor(req, supabaseAdmin)` con `actor.canManageGovernance === true` (`401`/`403` si no). Retorna `{ success: true, sites }` ordenados por `name ASC`, adjuntando `collaborators_count` (conteo de colaboradores con `employment_status <> 'retirado'` por `site_id`). Si `scope === 'hr'`, filtra `is_hr_enabled = true`; si `scope === 'inventory'`, filtra `is_inventory_enabled = true`.
+- **`POST`:** Protegido con `resolveGovernanceActor(req, supabaseAdmin)` exigiendo `actor.canManageGovernance === true` (`403` si no). Valida con Zod (`name` min 2 max 80, `code` opcional max 32, `site_type`, `location` opcional, `address` opcional, `city` opcional, `is_hr_enabled`, `is_inventory_enabled`, `is_active`). Normaliza `code` con `normalizeSiteCode` (y si viene omitido o vacío, lo autogenera desde `name`). Rechaza `is_hr_enabled === false && is_inventory_enabled === false` (`400`). Verifica unicidad case-insensitive de `code` y `name` (`409`) y captura Postgres `23505` como `409`. Inserta en `public.warehouses`, registra auditoría `GOVERNANCE_SITE_CREATED` vía `insertAuditLogSafe` con `collaboratorId: null` (jamás `actor.userId`) y retorna HTTP `201`.
+- **`PATCH`:** Protegido con `resolveGovernanceActor` + `actor.canManageGovernance === true`. Valida `id` UUID y campos editables. La UI envía `code` crudo (sin pre-normalizar) para que el servidor rechace con `400` cadenas no vacías que normalicen a `""`. Rechaza estado resultante con `is_hr_enabled === false && is_inventory_enabled === false` (`400`). Captura Postgres `23505` como `409`. Actualiza `updated_at = new Date().toISOString()`. Reglas anti-lockout (`409` si falla; migrar renombre + sync + guardas a RPC transaccional con `FOR UPDATE` antes de escalar concurrencia):
+  1. No desactivar (`is_active: false`) ni apagar `is_inventory_enabled: false` si es la única sede activa con `is_inventory_enabled = true`.
+  2. No desactivar (`is_active: false`) ni apagar `is_hr_enabled: false` si tiene colaboradores activos (`employment_status <> 'retirado'`) asignados (`site_id = id`).
+  Si cambia `name`, sincroniza `collaborators.site = newName` donde `site_id = id`. Registra auditoría `GOVERNANCE_SITE_UPDATED` con `collaboratorId: null`.
+
+#### 4. UI Gobernanza y Catálogo de Auditoría (`/admin/audit/page.tsx`, `SitesGovernanceTab.tsx`, `governanceEngine.ts`)
+- En `src/app/admin/audit/page.tsx`: agregar `'sites'` a `GovernanceTabId` y pestaña `'Sedes & Plantas'` con icono `Building2` (`lucide-react`) visible exclusivamente cuando `canManage === true` (extender el `useEffect` de redirección para incluir `activeTab === 'sites'`).
+- En `src/components/admin/audit/SitesGovernanceTab.tsx` (`'use client';` línea 1, cero emojis unicode, 100% `lucide-react`): listado de sedes con badge de tipo, indicadores de alcance (`Talento Humano`, `Inventario`), conteo de colaboradores activos asignados, formulario de creación y edición inline / activar-desactivar conectado a `/api/admin/governance/sites` enviando siempre `Authorization: Bearer <access_token>` (desde `supabase.auth.getSession()`).
+- En `src/lib/audit/governanceEngine.ts`: registrar `GOVERNANCE_SITE_CREATED`, `GOVERNANCE_SITE_UPDATED` y `HR_BULK_SITE_ASSIGNED` en `ACTION_CATALOG` y agregar `site_id`, `site`, `site_type`, `is_hr_enabled`, `is_inventory_enabled`, `address`, `city` a `FIELD_LABELS`.
+
+#### 5. Integración en Talento Humano, Excel Día Cero y World Office
+- **`src/app/api/hr/collaborators/route.ts` y `src/app/api/hr/collaborators/[id]/route.ts`:**
+  - Alinear Zod `site: z.string().max(80).nullable().optional()` en ambos endpoints y aceptar `site_id: z.string().uuid().nullable().optional()`.
+  - **Contrato `site_id` vs `site`:**
+    - Si `site_id` es UUID: validar sede activa con `is_hr_enabled = true` (salvo en `PATCH` si coincide con `existing.site_id`), y escribir `{ site_id, site: warehouse.name }`.
+    - Si `site_id === null` explícito: escribir `{ site_id: null, site: null }`.
+    - Si `site_id === undefined` y no viene `site`: no sobreescribir `site_id` ni `site` (protege valores legacy en guardados parciales del Drawer).
+    - Si solo viene `site` texto no vacío: resolverlo por `UPPER(TRIM(name))` o `UPPER(TRIM(code))` contra sedes activas con `is_hr_enabled = true` (`400` si no existe).
+  - `GET /api/hr/collaborators` y `GET /api/hr/collaborators/[id]`: retornar `sites` (activas con `is_hr_enabled = true`, ordenadas por `name ASC`).
+  - `PATCH /api/hr/collaborators` (`bulk_assign_site`): protegido con `verifyHrPermission(req, supabaseAdmin, 'operate')`. Acepta `{ action: 'bulk_assign_site', collaborator_ids: uuid[] (1..200), site_id: uuid | null }`. Si `site_id !== null`, valida que exista activa con `is_hr_enabled = true` (`400` si no). Filtra IDs existentes y excluye `employment_status = 'retirado'`, actualiza `site_id` y `site` en `collaborators`, registra auditoría `HR_BULK_SITE_ASSIGNED` con `collaboratorId: null` cuando `updated_count > 0`, y retorna `{ success: true, updated_count, skipped_retired_count, skipped_missing_count, site_id, site_name }`.
+- **`src/app/api/hr/day-zero/excel-import/route.ts`:**
+  - Al importar la columna `site`, resolver por `UPPER(TRIM(name))` o `UPPER(TRIM(code))` contra `warehouses` activas con `is_hr_enabled = true` y persistir `{ site_id, site }`; rechazar texto libre no gobernado registrándolo en los errores de fila.
+- **`src/lib/hr/worldOfficePayrollExport.ts`:**
+  - En `resolveAccountRule`, normalizar `costCenter` con `normalizeWorldOfficeCostCenter` (`'ADMINISTRATIVO' -> 'ADMIN'`, `'BODEGA' | 'OPERATIVO' -> 'OPERACIONES'`) antes de buscar `cost_center_scope` (manteniendo fallback al valor crudo y `'ALL'`).
+- **`src/components/hr/HrEquipoTab.tsx`:**
+  - Guardar `sites` desde `GET /api/hr/collaborators`.
+  - Agregar `<select>` de filtro por sede (`Todas las Sedes`, cada sede activa, `Sin sede asignada`) + incluir `c.site` en `haystack` del buscador.
+  - Mostrar badge de sede en la columna de Rol / Sede (o indicador `Sin sede` en ámbar suave).
+  - Agregar selección múltiple (checkbox por fila + seleccionar visibles) y barra contextual **"Asignar Sede Masivamente"** que invoca `PATCH /api/hr/collaborators` (`bulk_assign_site`).
+  - Agregar selector opcional de Sede en el modal `'Alta Rápida de Colaborador'` (botón `'Nuevo Colaborador'`).
+- **`src/components/hr/HrCollaboratorDrawer.tsx`:**
+  - Recibir `sites` como prop desde `HrEquipoTab` (con fallback a `GET /api/hr/collaborators/[id]`).
+  - Reemplazar el `<input>` de texto libre de `Sede / Planta` por `<select>` gobernado (`form.site_id`) conectado a `sites` (si el colaborador tiene un `site_id` histórico inactivo, mostrar esa opción como fallback `{ id: form.site_id, name: form.site || 'Sede inactiva' }`; si tiene `site` legacy sin `site_id`, preservarlo si el usuario no modifica el selector), y enviar `'site_id'` en `handleSaveFields`.
+  - Ampliar `<select>` de `Centro de Costos` con `HR_COST_CENTER_OPTIONS` para preservar valores reales existentes (`BODEGA`, `OPERATIVO`, `ADMINISTRATIVO`).
+- **Invariante explícito:** La vista pública `collaborators_directory_public` no se modifica en este escenario.
+
+#### 6. Criterios de Aceptación (`GC-717.1` a `GC-717.8`)
+- `GC-717.1`: `sitesCatalog.ts` normaliza códigos, formatea tipos, sincroniza `site_id ↔ site` y normaliza centros de costo para World Office (`normalizeWorldOfficeCostCenter`).
+- `GC-717.2`: Migración SQL endurece RLS de `public.warehouses` (`SELECT` staff-only; mutaciones `admin`/`sys_admin` o `service_role`), actualiza `handle_picking_inventory_deduction()` para filtrar `is_active = true AND is_inventory_enabled = true`, agrega índice único de nombre, trigger `updated_at` y siembra `BODEGA_PRINCIPAL` + `SEDE_ADMIN` sin depender de un nombre literal.
+- `GC-717.3`: `resolveDefaultInventoryWarehouseId` / `listActiveInventoryWarehouses` y los 23 archivos / 26 call sites de inventario/operaciones en `src/` filtran `is_active = true AND is_inventory_enabled = true`.
+- `GC-717.4`: `/api/admin/governance/sites` exige `canManageGovernance` en `POST`/`PATCH` (y en `GET?includeInactive=true`), valida `scope`, rechaza sedes sin alcance (`400`), captura `23505` (`409`), bloquea desactivar única sede de inventario o sede con personal activo (`409`), sincroniza `collaborators.site` al renombrar y audita con `collaboratorId: null`.
+- `GC-717.5`: `/admin/audit` expone pestaña **Sedes & Plantas** solo para `canManage` consumiendo `/api/admin/governance/sites` con `Authorization: Bearer`, y `governanceEngine.ts` traduce las acciones y campos de sedes.
+- `GC-717.6`: `/api/hr/collaborators`, `/api/hr/collaborators/[id]` y `day-zero/excel-import` validan `site_id`/`site` contra el catálogo gobernado y soportan `bulk_assign_site`; `worldOfficePayrollExport.ts` normaliza `ADMINISTRATIVO`/`BODEGA`/`OPERATIVO`.
+- `GC-717.7`: `HrEquipoTab.tsx` y `HrCollaboratorDrawer.tsx` permiten filtrar por sede, asignar sede masivamente y elegir sede desde el catálogo sin perder `site` legacy ni `cost_center` históricos.
+- `GC-717.8`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/governance/sitesGovernance717.test.ts` y `npm.cmd run bdd-guard` terminan en `EXIT 0`, certificados por `/goldfish` Modo 2.

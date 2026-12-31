@@ -7,6 +7,7 @@ import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { BANK_ACH_CATALOG, isCollaboratorPayrollReady } from '@/lib/hr/hrCatalogs';
 import { HR_AVATAR_PRESETS, normalizeAvatarPreset, resolvePrivatePortraitUrl } from '@/lib/hr/hrAvatarCatalog';
+import { HR_COST_CENTER_OPTIONS, type SiteRecord } from '@/lib/governance/sitesCatalog';
 import HrCollaboratorDrawerOps from './HrCollaboratorDrawerOps';
 
 const HrCarnetPreviewModal = dynamic(() => import('./HrCarnetPreviewModal'), { ssr: false });
@@ -17,6 +18,7 @@ interface Props {
     collaboratorId: string;
     hrRole: HrEffectiveRole;
     socialSecurityEntities: Array<{ id: string; entity_type: string; name: string; nit: string }>;
+    sites?: SiteRecord[];
     onClose: () => void;
     onSaved: () => void;
     onNotify: (msg: string, type?: 'success' | 'error' | 'warning') => void;
@@ -28,6 +30,7 @@ export default function HrCollaboratorDrawer({
     collaboratorId,
     hrRole,
     socialSecurityEntities,
+    sites,
     onClose,
     onSaved,
     onNotify,
@@ -48,6 +51,8 @@ export default function HrCollaboratorDrawer({
     const [opRoles, setOpRoles] = useState<any[]>([]);
     const [linkedProfile, setLinkedProfile] = useState<any>(null);
     const [assignableRoles, setAssignableRoles] = useState<Array<{ value: string; label: string }>>([]);
+    const [localSites, setLocalSites] = useState<SiteRecord[]>(sites ?? []);
+    const [siteDirty, setSiteDirty] = useState(false);
     const [terminationBalances, setTerminationBalances] = useState<{ loans: number; store: number; rnc: number }>({ loans: 0, store: 0, rnc: 0 });
     const [serverPayrollReady, setServerPayrollReady] = useState<{ ready: boolean; missingFields: string[] } | null>(null);
 
@@ -77,6 +82,12 @@ export default function HrCollaboratorDrawer({
             setOpRoles(detJson.operationalRoles || []);
             setLinkedProfile(detJson.linkedProfile || null);
             setAssignableRoles(Array.isArray(detJson.assignableRoles) ? detJson.assignableRoles : []);
+            if (Array.isArray(detJson.sites)) {
+                setLocalSites(detJson.sites);
+            } else if (sites) {
+                setLocalSites(sites);
+            }
+            setSiteDirty(false);
             setTerminationBalances(detJson.termination_balances || { loans: 0, store: 0, rnc: 0 });
             if (typeof detJson.payrollReady === 'boolean') {
                 setServerPayrollReady({
@@ -312,10 +323,9 @@ export default function HrCollaboratorDrawer({
                                 <div>
                                     <label style={labelStyle}>Centro de Costos</label>
                                     <select style={inputStyle} disabled={!canOperate} value={form.cost_center || 'OPERACIONES'} onChange={(e) => setForm({ ...form, cost_center: e.target.value })}>
-                                        <option value="OPERACIONES">OPERACIONES</option>
-                                        <option value="ADMINISTRATIVO">ADMINISTRATIVO</option>
-                                        <option value="ADMIN">ADMIN</option>
-                                        <option value="COMERCIAL">COMERCIAL</option>
+                                        {HR_COST_CENTER_OPTIONS.map((cc) => (
+                                            <option key={cc} value={cc}>{cc}</option>
+                                        ))}
                                     </select>
                                 </div>
                                 <div><label style={labelStyle}>Teléfono / WhatsApp</label><input style={inputStyle} disabled={!canOperate} value={form.phone || ''} onChange={(e) => setForm({ ...form, phone: e.target.value })} /></div>
@@ -328,7 +338,41 @@ export default function HrCollaboratorDrawer({
                                         {['O+', 'O-', 'A+', 'A-', 'B+', 'B-', 'AB+', 'AB-'].map((rh) => <option key={rh} value={rh}>{rh}</option>)}
                                     </select>
                                 </div>
-                                <div><label style={labelStyle}>Sede / Planta</label><input style={inputStyle} disabled={!canOperate} placeholder="Ej. Planta Principal" value={form.site || ''} onChange={(e) => setForm({ ...form, site: e.target.value })} /></div>
+                                <div>
+                                    <label style={labelStyle}>Sede / Planta</label>
+                                    <select
+                                        style={inputStyle}
+                                        disabled={!canOperate}
+                                        value={form.site_id || ''}
+                                        onChange={(e) => {
+                                            const nextSiteId = e.target.value || null;
+                                            const pool = (sites && sites.length > 0 ? sites : localSites);
+                                            const found = pool.find((s) => s.id === nextSiteId);
+                                            setSiteDirty(true);
+                                            setForm({
+                                                ...form,
+                                                site_id: nextSiteId,
+                                                site: found ? found.name : null,
+                                            });
+                                        }}
+                                    >
+                                        <option value="">-- Sin sede asignada --</option>
+                                        {form.site_id &&
+                                            !(sites && sites.length > 0 ? sites : localSites).some((s) => s.id === form.site_id) && (
+                                                <option value={form.site_id}>
+                                                    {form.site || 'Sede inactiva'} (Inactiva)
+                                                </option>
+                                            )}
+                                        {(sites && sites.length > 0 ? sites : localSites).map((s) => (
+                                            <option key={s.id} value={s.id}>{s.name}</option>
+                                        ))}
+                                    </select>
+                                    {!form.site_id && form.site && (
+                                        <span style={{ fontSize: '0.68rem', color: '#92400E', fontWeight: 600 }}>
+                                            Valor heredado sin vínculo: {form.site}
+                                        </span>
+                                    )}
+                                </div>
                                 <div><label style={labelStyle}>Contacto de Emergencia</label><input style={inputStyle} disabled={!canOperate} placeholder="Nombre completo" value={form.emergency_contact_name || ''} onChange={(e) => setForm({ ...form, emergency_contact_name: e.target.value })} /></div>
                                 <div><label style={labelStyle}>Teléfono de Emergencia</label><input style={inputStyle} disabled={!canOperate} placeholder="Ej. 300 000 0000" value={form.emergency_contact_phone || ''} onChange={(e) => setForm({ ...form, emergency_contact_phone: e.target.value })} /></div>
                             </div>
@@ -388,7 +432,7 @@ export default function HrCollaboratorDrawer({
                                             'contract_type', 'apprenticeship_stage', 'hire_date', 'birth_date', 'base_salary',
                                             'salary_modality', 'mobility_allowance_monthly', 'vacation_opening_balance_days',
                                             'cost_center', 'phone', 'email', 'address',
-                                            'blood_type', 'site', 'emergency_contact_name', 'emergency_contact_phone',
+                                            'blood_type', ...(siteDirty || form.site_id ? ['site_id'] : []), 'emergency_contact_name', 'emergency_contact_phone',
                                             'avatar_preset', 'photo_display_consent',
                                         ])
                                     }

@@ -124,7 +124,14 @@ export default function OpsDevolucionesPage() {
         setLoading(true);
         try {
             const [{ data: whData, error: whErr }, { data: prodData, error: prodErr }] = await Promise.all([
-                supabase.from('warehouses').select('id').limit(1).maybeSingle(),
+                supabase
+                    .from('warehouses')
+                    .select('id')
+                    .eq('is_active', true)
+                    .eq('is_inventory_enabled', true)
+                    .order('id', { ascending: true })
+                    .limit(1)
+                    .maybeSingle(),
                 fetchAllRows<CatalogProduct>((from, to) =>
                     supabase
                         .from('products')

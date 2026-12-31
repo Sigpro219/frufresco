@@ -359,8 +359,11 @@ export default function SupervisorDashboard() {
       const { data: warehouseData } = await supabase
         .from('warehouses')
         .select('id')
+        .eq('is_active', true)
+        .eq('is_inventory_enabled', true)
+        .order('id', { ascending: true })
         .limit(1)
-        .single();
+        .maybeSingle();
         
       if (!warehouseData) throw new Error('No se encontró bodega activa');
       
@@ -564,8 +567,11 @@ export default function SupervisorDashboard() {
       const { data: warehouseData } = await supabase
         .from('warehouses')
         .select('id')
+        .eq('is_active', true)
+        .eq('is_inventory_enabled', true)
+        .order('id', { ascending: true })
         .limit(1)
-        .single();
+        .maybeSingle();
         
       if (!warehouseData) throw new Error('No se encontró bodega activa');
       

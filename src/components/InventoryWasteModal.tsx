@@ -291,8 +291,15 @@ export default function InventoryWasteModal({
                 if (stockRecord?.warehouse_id) {
                     effectiveWarehouseId = stockRecord.warehouse_id;
                 } else {
-                    // Consultar primer almacén disponible
-                    const { data: wh } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
+                    // Consultar primer almacén activo habilitado para inventario
+                    const { data: wh } = await supabase
+                        .from('warehouses')
+                        .select('id')
+                        .eq('is_active', true)
+                        .eq('is_inventory_enabled', true)
+                        .order('id', { ascending: true })
+                        .limit(1)
+                        .maybeSingle();
                     if (wh) effectiveWarehouseId = wh.id;
                 }
             }

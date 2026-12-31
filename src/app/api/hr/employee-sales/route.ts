@@ -348,7 +348,14 @@ export async function POST(req: Request) {
 
         // 2. Escenario 699: Ítems 'at_cost' escriben EXCLUSIVAMENTE en inventory_movements (Columna N employee_sale, 0 filas en hr_segundas_sales)
         if (atCostLines.length > 0) {
-            const { data: whData } = await supabaseAdmin.from('warehouses').select('id').limit(1).maybeSingle();
+            const { data: whData } = await supabaseAdmin
+                .from('warehouses')
+                .select('id')
+                .eq('is_active', true)
+                .eq('is_inventory_enabled', true)
+                .order('id', { ascending: true })
+                .limit(1)
+                .maybeSingle();
             const warehouseId = whData?.id || null;
             const userNoteSuffix = parsed.data.notes ? ` | ${parsed.data.notes}` : '';
             const createdAtIso = `${saleDate}T17:00:00.000Z`;

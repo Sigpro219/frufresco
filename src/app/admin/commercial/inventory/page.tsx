@@ -1364,7 +1364,14 @@ export default function InventoryAdminPage() {
 
     const handleApplyMovement = useCallback(async (productId: string, qty: number, type: 'entry' | 'exit' | 'adjustment', status: string, notes: string) => {
         try {
-            const { data: warehouseData } = await supabase.from('warehouses').select('id').limit(1).single();
+            const { data: warehouseData } = await supabase
+                .from('warehouses')
+                .select('id')
+                .eq('is_active', true)
+                .eq('is_inventory_enabled', true)
+                .order('id', { ascending: true })
+                .limit(1)
+                .maybeSingle();
             if (!warehouseData) throw new Error('No hay bodegas configuradas');
 
             const delta = type === 'exit' ? -Math.abs(qty) : qty;

@@ -45,7 +45,8 @@ const UpdateCollaboratorSchema = z
         apprenticeship_end_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
         hire_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
         cost_center: z.string().trim().max(60).nullable().optional(),
-        site: z.string().trim().max(60).nullable().optional(),
+        site: z.string().trim().max(80).nullable().optional(),
+        site_id: z.string().uuid().nullable().optional(),
         manager_id: z.string().uuid().nullable().optional(),
         uniform_shirt_size: z.string().trim().max(20).nullable().optional(),
         uniform_pants_size: z.string().trim().max(20).nullable().optional(),
@@ -92,7 +93,7 @@ export async function GET(
             return NextResponse.json({ success: false, error: 'ID inválido' }, { status: 400 });
         }
 
-        const [collabRes, historyRes, opRolesRes, profileRes, loansRes, segundasRes, rncRes, settingsRes, activeRolesRes] = await Promise.all([
+        const [collabRes, historyRes, opRolesRes, profileRes, loansRes, segundasRes, rncRes, settingsRes, activeRolesRes, sitesRes] = await Promise.all([
             supabaseAdmin.from('collaborators').select('*').eq('id', id).maybeSingle(),
             supabaseAdmin
                 .from('hr_employment_history')
@@ -136,6 +137,12 @@ export async function GET(
                 .from('profiles')
                 .select('role')
                 .eq('is_active', true),
+            supabaseAdmin
+                .from('warehouses')
+                .select('id, name, code, location, site_type, address, city, is_active, is_hr_enabled, is_inventory_enabled')
+                .eq('is_active', true)
+                .eq('is_hr_enabled', true)
+                .order('name', { ascending: true }),
         ]);
 
         if (collabRes.error) {
@@ -144,8 +151,8 @@ export async function GET(
         if (!collabRes.data) {
             return NextResponse.json({ success: false, error: 'Colaborador no encontrado' }, { status: 404 });
         }
-        if (loansRes.error || segundasRes.error || rncRes.error) {
-            const msg = loansRes.error?.message || segundasRes.error?.message || rncRes.error?.message || 'Error consultando saldos de retiro';
+        if (loansRes.error || segundasRes.error || rncRes.error || sitesRes.error) {
+            const msg = loansRes.error?.message || segundasRes.error?.message || rncRes.error?.message || sitesRes.error?.message || 'Error consultando saldos de retiro';
             return NextResponse.json({ success: false, error: msg }, { status: 500 });
         }
 
@@ -206,6 +213,7 @@ export async function GET(
             operationalRoles: opRolesRes.data || [],
             linkedProfile: profileRes.data || null,
             assignableRoles,
+            sites: sitesRes.data || [],
             payrollReady: readyCheck.ready,
             is_payroll_ready: readyCheck.ready,
             payrollMissingFields: readyCheck.missingFields,
@@ -305,6 +313,59 @@ export async function PATCH(
         }
         if (updates.email === '') updates.email = null;
         if (updates.personal_email === '') updates.personal_email = null;
+
+        if ('site_id' in updates) {
+            if (updates.site_id === null) {
+                updates.site_id = null;
+                updates.site = null;
+            } else if (typeof updates.site_id === 'string') {
+                const { data: wh, error: whErr } = await supabaseAdmin
+                    .from('warehouses')
+                    .select('id, name, is_active, is_hr_enabled')
+                    .eq('id', updates.site_id)
+                    .maybeSingle();
+                if (whErr) {
+                    return NextResponse.json({ success: false, error: whErr.message }, { status: 500 });
+                }
+                const keepingExisting = current.site_id === updates.site_id;
+                if (!wh || (!keepingExisting && (!wh.is_active || !wh.is_hr_enabled))) {
+                    return NextResponse.json(
+                        { success: false, error: 'La sede seleccionada no existe, está inactiva o no está habilitada para Talento Humano.' },
+                        { status: 400 }
+                    );
+                }
+                updates.site_id = wh.id;
+                updates.site = wh.name;
+            }
+        } else if ('site' in updates) {
+            if (updates.site === null || String(updates.site).trim() === '') {
+                updates.site_id = null;
+                updates.site = null;
+            } else {
+                const cleanSite = String(updates.site).trim().toUpperCase();
+                const { data: hrSites, error: hrSitesErr } = await supabaseAdmin
+                    .from('warehouses')
+                    .select('id, name, code')
+                    .eq('is_active', true)
+                    .eq('is_hr_enabled', true);
+                if (hrSitesErr) {
+                    return NextResponse.json({ success: false, error: hrSitesErr.message }, { status: 500 });
+                }
+                const matched = ((hrSites ?? []) as Array<{ id: string; name: string; code: string | null }>).find(
+                    (s) =>
+                        s.name.trim().toUpperCase() === cleanSite ||
+                        (s.code && s.code.trim().toUpperCase() === cleanSite)
+                );
+                if (!matched) {
+                    return NextResponse.json(
+                        { success: false, error: `La sede "${updates.site}" no existe en el catálogo maestro de Gobernanza.` },
+                        { status: 400 }
+                    );
+                }
+                updates.site_id = matched.id;
+                updates.site = matched.name;
+            }
+        }
 
         if (updates.photo_display_consent === true) {
             const { data: consentDoc } = await supabaseAdmin

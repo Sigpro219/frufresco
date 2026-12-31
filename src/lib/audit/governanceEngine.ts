@@ -118,6 +118,13 @@ const FIELD_LABELS: Record<string, string> = {
     credit_days: 'Días de plazo',
     work_cells_governance: 'Reglas de células de trabajo',
     system_roles: 'Roles y permisos',
+    site_id: 'ID de Sede',
+    site: 'Sede / Planta',
+    site_type: 'Tipo de Sede',
+    is_hr_enabled: 'Habilitada para Talento Humano',
+    is_inventory_enabled: 'Habilitada para Inventario',
+    address: 'Dirección',
+    city: 'Ciudad',
 };
 
 const ACTION_CATALOG: Record<
@@ -165,10 +172,14 @@ const ACTION_CATALOG: Record<
     UPDATE_SYSTEM_ROLES: { label: 'Permisos o roles actualizados', priority: 'action_required', verb: 'modificó roles y permisos del sistema' },
     SYSTEM_EXCEPTION_REQUESTED: { label: 'Solicitud de permiso especial', priority: 'action_required', verb: 'solicitó un permiso especial' },
     SYSTEM_EXCEPTION_APPROVED: { label: 'Permiso especial aprobado', priority: 'control_alert', verb: 'aprobó un permiso especial' },
+    HR_RBAC_EXCEPTION_APPLIED: { label: 'Excepción RBAC aplicada', priority: 'action_required', verb: 'aprobó y aplicó un cambio RBAC desde Talento Humano' },
     SYSTEM_EXCEPTION_REJECTED: { label: 'Permiso especial rechazado', priority: 'control_alert', verb: 'rechazó un permiso especial' },
     SYSTEM_EXCEPTION_CONSUMED: { label: 'Permiso especial utilizado', priority: 'control_alert', verb: 'utilizó un permiso especial' },
     SYSTEM_INCIDENT_ACKNOWLEDGED: { label: 'Alerta del sistema en revisión', verb: 'marcó una alerta en revisión' },
     SYSTEM_INCIDENT_RESOLVED: { label: 'Alerta del sistema resuelta', verb: 'marcó una alerta como resuelta' },
+    GOVERNANCE_SITE_CREATED: { label: 'Sede o planta creada', priority: 'control_alert', verb: 'creó una sede en el catálogo maestro' },
+    GOVERNANCE_SITE_UPDATED: { label: 'Sede o planta actualizada', priority: 'control_alert', verb: 'actualizó una sede en el catálogo maestro' },
+    HR_BULK_SITE_ASSIGNED: { label: 'Asignación masiva de sede', priority: 'control_alert', verb: 'asignó sede masivamente a colaboradores' },
     LOGIN: { label: 'Inicio de sesión', verb: 'inició sesión' },
     USER_LOGIN: { label: 'Inicio de sesión', verb: 'inició sesión' },
     LOGOUT: { label: 'Cierre de sesión', verb: 'cerró sesión' },
@@ -199,14 +210,14 @@ export function buildAuditShortCode(id: string | null | undefined): string {
 /**
  * Recursively strips forbidden technical/legacy keys (sku, base_price, secrets, stack) from audit details.
  */
-export function sanitizeAuditDetails(input: unknown): any {
+export function sanitizeAuditDetails(input: unknown): unknown {
     if (input === null || input === undefined) return input;
     if (Array.isArray(input)) {
         return input.map((item) => sanitizeAuditDetails(item));
     }
     if (typeof input === 'object') {
-        const out: Record<string, any> = {};
-        for (const [key, value] of Object.entries(input as Record<string, any>)) {
+        const out: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
             if (FORBIDDEN_DETAIL_KEYS.has(key.toLowerCase())) {
                 continue;
             }
@@ -263,10 +274,14 @@ function sanitizeCopilotString(raw: string): string {
  * Strips forbidden keys and string leaks (sku, base_price, paths, SQL tables, stack traces),
  * masks emails, and wraps external free-text fields against indirect prompt injection.
  */
+export function sanitizeCopilotOutput<T>(
+    input: T,
+    options?: { wrapExternalFields?: boolean }
+): T;
 export function sanitizeCopilotOutput(
     input: unknown,
     options?: { wrapExternalFields?: boolean }
-): any {
+): unknown {
     const wrapExternal = options?.wrapExternalFields !== false;
     if (input === null || input === undefined) return input;
     if (typeof input === 'string') {
@@ -276,8 +291,8 @@ export function sanitizeCopilotOutput(
         return input.map((item) => sanitizeCopilotOutput(item, options));
     }
     if (typeof input === 'object') {
-        const out: Record<string, any> = {};
-        for (const [key, value] of Object.entries(input as Record<string, any>)) {
+        const out: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
             const lowerKey = key.toLowerCase();
             if (FORBIDDEN_DETAIL_KEYS.has(lowerKey)) {
                 continue;
@@ -357,7 +372,7 @@ const REASON_LABELS: Record<string, string> = {
     contingency_print: 'Impresión de contingencia',
 };
 
-function resolveEntityLabel(log: any, details: Record<string, any>): string {
+function resolveEntityLabel(log: { created_at?: string | null; module?: string | null }, details: Record<string, unknown>): string {
     if (details.sequence_id) {
         const friendly = getFriendlyOrderId({
             created_at: String(details.created_at || log?.created_at || ''),
@@ -385,7 +400,7 @@ function resolveEntityLabel(log: any, details: Record<string, any>): string {
     return MODULE_LABELS[String(log?.module || '').toUpperCase()] || 'Operación del sistema';
 }
 
-export function isTechnicalNoiseLog(log: any): boolean {
+export function isTechnicalNoiseLog(log: { action?: string | null; details?: Record<string, unknown> | null }): boolean {
     const action = String(log?.action || '').toUpperCase();
     if (action === 'LOGIN' || action === 'LOGOUT' || action === 'USER_LOGIN' || action === 'USER_LOGOUT') {
         return true;
@@ -397,10 +412,19 @@ export function isTechnicalNoiseLog(log: any): boolean {
     return false;
 }
 
-export function translateAuditLogToHuman(rawLog: any): TranslatedAuditEvent {
+export interface RawAuditLogInput {
+    id?: string | null;
+    created_at?: string | null;
+    action?: string | null;
+    module?: string | null;
+    collaborator_name?: string | null;
+    details?: Record<string, unknown> | null;
+}
+
+export function translateAuditLogToHuman(rawLog: RawAuditLogInput): TranslatedAuditEvent {
     const details = sanitizeAuditDetails(
         rawLog?.details && typeof rawLog.details === 'object' ? rawLog.details : {}
-    ) as Record<string, any>;
+    ) as Record<string, unknown>;
 
     const actionCode = String(rawLog?.action || 'OPERACION');
     const moduleCode = String(rawLog?.module || 'SETTINGS').toUpperCase();

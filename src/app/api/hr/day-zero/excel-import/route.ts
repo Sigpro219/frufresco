@@ -153,10 +153,14 @@ export async function POST(req: Request) {
             return NextResponse.json({ success: false, error: `Máximo ${MAX_EXCEL_ROWS} filas permitidas.` }, { status: 400 });
         }
 
-        const [{ data: existingCollabs }, { data: ssEntities }] = await Promise.all([
+        const [{ data: existingCollabs }, { data: ssEntities }, { data: hrSites, error: hrSitesErr }] = await Promise.all([
             supabaseAdmin.from('collaborators').select('id, document_id, base_salary, contract_type'),
             supabaseAdmin.from('hr_social_security_entities').select('entity_type, name').eq('is_active', true),
+            supabaseAdmin.from('warehouses').select('id, name, code').eq('is_active', true).eq('is_hr_enabled', true),
         ]);
+        if (hrSitesErr) {
+            return NextResponse.json({ success: false, error: hrSitesErr.message }, { status: 500 });
+        }
 
         const docOwnerMap = new Map<string, string>();
         const prevCollabMap = new Map<string, { base_salary: number; contract_type: string | null }>();
@@ -173,6 +177,14 @@ export async function POST(req: Request) {
             const set = ssByType.get(ent.entity_type) || new Set<string>();
             set.add(String(ent.name).trim().toLowerCase());
             ssByType.set(ent.entity_type, set);
+        }
+
+        const siteLookup = new Map<string, { id: string; name: string }>();
+        for (const s of (hrSites || []) as Array<{ id: string; name: string; code: string | null }>) {
+            siteLookup.set(s.name.trim().toUpperCase(), { id: s.id, name: s.name });
+            if (s.code && s.code.trim()) {
+                siteLookup.set(s.code.trim().toUpperCase(), { id: s.id, name: s.name });
+            }
         }
 
         const errors: Array<{ row: number; field: string; message: string }> = [];
@@ -254,6 +266,21 @@ export async function POST(req: Request) {
                         errors.push({ row: rowNum, field: col, message: `Entidad SS no catalogada: '${cleanStr}'` });
                     } else {
                         payload[col] = cleanStr;
+                    }
+                    continue;
+                }
+
+                if (col === 'site') {
+                    const matchedSite = siteLookup.get(cleanStr.toUpperCase());
+                    if (!matchedSite) {
+                        errors.push({
+                            row: rowNum,
+                            field: 'site',
+                            message: `Sede no catalogada o inactiva para Talento Humano: '${cleanStr}'`,
+                        });
+                    } else {
+                        payload.site_id = matchedSite.id;
+                        payload.site = matchedSite.name;
                     }
                     continue;
                 }

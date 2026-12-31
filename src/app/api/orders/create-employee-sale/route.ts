@@ -78,7 +78,14 @@ export async function POST(req: Request) {
             );
         }
 
-        const { data: whData } = await supabaseAdmin.from('warehouses').select('id').limit(1).maybeSingle();
+        const { data: whData } = await supabaseAdmin
+            .from('warehouses')
+            .select('id')
+            .eq('is_active', true)
+            .eq('is_inventory_enabled', true)
+            .order('id', { ascending: true })
+            .limit(1)
+            .maybeSingle();
         const warehouseId = whData?.id || null;
         const orderTag = sequenceId ? `#PED-${sequenceId}` : `#${orderId.slice(0, 6).toUpperCase()}`;
         const deliveryIso = `${deliveryDate}T17:00:00.000Z`;

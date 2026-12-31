@@ -1,4 +1,5 @@
 import * as XLSX from 'xlsx';
+import { normalizeWorldOfficeCostCenter } from '@/lib/governance/sitesCatalog';
 
 export interface WoAccountMapRow {
     concept_code: string;
@@ -59,9 +60,11 @@ function resolveAccountRule(
     conceptCode: string,
     costCenter: string
 ): WoAccountMapRow | null {
-    const scope = costCenter.toUpperCase();
+    const rawScope = costCenter.trim().toUpperCase();
+    const normalizedScope = normalizeWorldOfficeCostCenter(costCenter);
     return (
-        map.find((m) => m.concept_code === conceptCode && m.cost_center_scope === scope) ||
+        map.find((m) => m.concept_code === conceptCode && m.cost_center_scope === normalizedScope) ||
+        map.find((m) => m.concept_code === conceptCode && m.cost_center_scope === rawScope) ||
         map.find((m) => m.concept_code === conceptCode && m.cost_center_scope === 'ALL') ||
         null
     );

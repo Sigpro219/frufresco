@@ -32,8 +32,17 @@ const CreateCollaboratorSchema = z.object({
     phone: z.string().trim().max(40).optional().nullable(),
     email: z.string().trim().email().optional().nullable().or(z.literal('')),
     cost_center: z.string().trim().max(60).optional().nullable(),
-    site: z.string().trim().max(60).optional().nullable(),
+    site: z.string().trim().max(80).optional().nullable(),
+    site_id: z.string().uuid().optional().nullable(),
 });
+
+const BulkAssignSiteSchema = z
+    .object({
+        action: z.literal('bulk_assign_site'),
+        collaborator_ids: z.array(z.string().uuid()).min(1).max(200),
+        site_id: z.string().uuid().nullable(),
+    })
+    .strict();
 
 export async function GET(req: Request) {
     try {
@@ -60,7 +69,7 @@ export async function GET(req: Request) {
             collabQuery = collabQuery.neq('employment_status', 'retirado');
         }
 
-        const [collabRes, profilesRes, docsRes, rolesRes, ssRes] = await Promise.all([
+        const [collabRes, profilesRes, docsRes, rolesRes, ssRes, sitesRes] = await Promise.all([
             collabQuery,
             supabaseAdmin
                 .from('profiles')
@@ -79,10 +88,19 @@ export async function GET(req: Request) {
                 .select('*')
                 .eq('is_active', true)
                 .order('name', { ascending: true }),
+            supabaseAdmin
+                .from('warehouses')
+                .select('id, name, code, location, site_type, address, city, is_active, is_hr_enabled, is_inventory_enabled')
+                .eq('is_active', true)
+                .eq('is_hr_enabled', true)
+                .order('name', { ascending: true }),
         ]);
 
         if (collabRes.error) {
             return NextResponse.json({ success: false, error: collabRes.error.message }, { status: 500 });
+        }
+        if (sitesRes.error) {
+            return NextResponse.json({ success: false, error: sitesRes.error.message }, { status: 500 });
         }
 
         const profileByCollab = new Map<string, any>();
@@ -183,6 +201,7 @@ export async function GET(req: Request) {
             success: true,
             collaborators: enriched,
             socialSecurityEntities: ssRes.data || [],
+            sites: sitesRes.data || [],
             todayBogota,
         });
     } catch (err) {
@@ -253,6 +272,55 @@ export async function POST(req: Request) {
             );
         }
 
+        let resolvedSiteId: string | null = null;
+        let resolvedSiteName: string | null = null;
+        if (d.site_id !== undefined) {
+            if (d.site_id === null) {
+                resolvedSiteId = null;
+                resolvedSiteName = null;
+            } else {
+                const { data: wh, error: whErr } = await supabaseAdmin
+                    .from('warehouses')
+                    .select('id, name, is_active, is_hr_enabled')
+                    .eq('id', d.site_id)
+                    .maybeSingle();
+                if (whErr) {
+                    return NextResponse.json({ success: false, error: whErr.message }, { status: 500 });
+                }
+                if (!wh || !wh.is_active || !wh.is_hr_enabled) {
+                    return NextResponse.json(
+                        { success: false, error: 'La sede seleccionada no existe, está inactiva o no está habilitada para Talento Humano.' },
+                        { status: 400 }
+                    );
+                }
+                resolvedSiteId = wh.id;
+                resolvedSiteName = wh.name;
+            }
+        } else if (d.site && d.site.trim().length > 0) {
+            const cleanSite = d.site.trim().toUpperCase();
+            const { data: hrSites, error: hrSitesErr } = await supabaseAdmin
+                .from('warehouses')
+                .select('id, name, code')
+                .eq('is_active', true)
+                .eq('is_hr_enabled', true);
+            if (hrSitesErr) {
+                return NextResponse.json({ success: false, error: hrSitesErr.message }, { status: 500 });
+            }
+            const matched = ((hrSites ?? []) as Array<{ id: string; name: string; code: string | null }>).find(
+                (s) =>
+                    s.name.trim().toUpperCase() === cleanSite ||
+                    (s.code && s.code.trim().toUpperCase() === cleanSite)
+            );
+            if (!matched) {
+                return NextResponse.json(
+                    { success: false, error: `La sede "${d.site}" no existe en el catálogo maestro de Gobernanza.` },
+                    { status: 400 }
+                );
+            }
+            resolvedSiteId = matched.id;
+            resolvedSiteName = matched.name;
+        }
+
         const { data: created, error: insErr } = await supabaseAdmin
             .from('collaborators')
             .insert({
@@ -274,7 +342,8 @@ export async function POST(req: Request) {
                 phone: phoneNorm.value,
                 email: d.email || null,
                 cost_center: d.cost_center || null,
-                site: d.site || null,
+                site_id: resolvedSiteId,
+                site: resolvedSiteName,
                 employment_status: 'active',
                 is_active: true,
                 store_payroll_enabled: true,
@@ -310,6 +379,103 @@ export async function POST(req: Request) {
         });
 
         return NextResponse.json({ success: true, collaborator: created }, { status: 201 });
+    } catch (err) {
+        return captureApiFailure(err, '/api/hr/collaborators', { module: 'hr/collaborators' });
+    }
+}
+
+export async function PATCH(req: Request) {
+    try {
+        const supabaseAdmin = createAdminClient();
+        const auth = await verifyHrPermission(req, supabaseAdmin, 'operate');
+        if (!auth.ok) {
+            return NextResponse.json(
+                { success: false, error: auth.error || 'No autorizado' },
+                { status: auth.status || 401 }
+            );
+        }
+
+        const body: unknown = await req.json();
+        const parsed = BulkAssignSiteSchema.safeParse(body);
+        if (!parsed.success) {
+            return NextResponse.json(
+                { success: false, error: parsed.error.issues[0]?.message || 'Solicitud inválida' },
+                { status: 400 }
+            );
+        }
+
+        const { collaborator_ids: rawIds, site_id } = parsed.data;
+        const uniqueIds = Array.from(new Set(rawIds));
+
+        let siteName: string | null = null;
+        if (site_id !== null) {
+            const { data: wh, error: whErr } = await supabaseAdmin
+                .from('warehouses')
+                .select('id, name, is_active, is_hr_enabled')
+                .eq('id', site_id)
+                .maybeSingle();
+            if (whErr) {
+                return NextResponse.json({ success: false, error: whErr.message }, { status: 500 });
+            }
+            if (!wh || !wh.is_active || !wh.is_hr_enabled) {
+                return NextResponse.json(
+                    { success: false, error: 'La sede seleccionada no existe, está inactiva o no está habilitada para Talento Humano.' },
+                    { status: 400 }
+                );
+            }
+            siteName = wh.name;
+        }
+
+        const { data: foundRows, error: fetchErr } = await supabaseAdmin
+            .from('collaborators')
+            .select('id, employment_status')
+            .in('id', uniqueIds);
+        if (fetchErr) {
+            return NextResponse.json({ success: false, error: fetchErr.message }, { status: 500 });
+        }
+
+        const rows = (foundRows ?? []) as Array<{ id: string; employment_status: string | null }>;
+        const foundIdSet = new Set(rows.map((r) => r.id));
+        const skippedMissingCount = uniqueIds.filter((cid) => !foundIdSet.has(cid)).length;
+        const activeTargetIds = rows
+            .filter((r) => r.employment_status !== 'retirado')
+            .map((r) => r.id);
+        const skippedRetiredCount = rows.length - activeTargetIds.length;
+
+        if (activeTargetIds.length > 0) {
+            const { error: updErr } = await supabaseAdmin
+                .from('collaborators')
+                .update({
+                    site_id,
+                    site: siteName,
+                })
+                .in('id', activeTargetIds);
+            if (updErr) {
+                return NextResponse.json({ success: false, error: updErr.message }, { status: 500 });
+            }
+
+            await insertAuditLogSafe(supabaseAdmin, {
+                action: 'HR_BULK_SITE_ASSIGNED',
+                module: 'HR',
+                collaboratorId: null,
+                collaboratorName: auth.actorName || 'Staff FruFresco',
+                details: {
+                    site_id,
+                    site: siteName,
+                    updated_count: activeTargetIds.length,
+                    collaborator_ids: activeTargetIds,
+                },
+            });
+        }
+
+        return NextResponse.json({
+            success: true,
+            updated_count: activeTargetIds.length,
+            skipped_retired_count: skippedRetiredCount,
+            skipped_missing_count: skippedMissingCount,
+            site_id,
+            site_name: siteName,
+        });
     } catch (err) {
         return captureApiFailure(err, '/api/hr/collaborators', { module: 'hr/collaborators' });
     }

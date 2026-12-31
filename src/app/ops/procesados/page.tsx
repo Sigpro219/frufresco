@@ -82,7 +82,14 @@ export default function OpsProcesadosPage() {
         setLoading(true);
         try {
             const [{ data: whData }, { data: prodData }] = await Promise.all([
-                supabase.from('warehouses').select('id').limit(1).maybeSingle(),
+                supabase
+                    .from('warehouses')
+                    .select('id')
+                    .eq('is_active', true)
+                    .eq('is_inventory_enabled', true)
+                    .order('id', { ascending: true })
+                    .limit(1)
+                    .maybeSingle(),
                 supabase
                     .from('products')
                     .select('id, name, accounting_id, unit_of_measure, category, parent_id')

@@ -4,12 +4,13 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import dynamic from 'next/dynamic';
 import {
     Search, Plus, Users, AlertTriangle, Cake, CheckCircle2, Clock,
-    ArrowUpDown, ArrowUp, ArrowDown, Eye, X, UserCheck, CreditCard
+    ArrowUpDown, ArrowUp, ArrowDown, Eye, X, UserCheck, CreditCard, MapPin
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import { getBogotaDateString } from '@/lib/dateUtils';
 import { formatContractTypeLabel, formatEmploymentStatusLabel } from '@/lib/hr/hrUiLabels';
+import type { SiteRecord } from '@/lib/governance/sitesCatalog';
 import type { CollaboratorBadgePrintData } from '@/lib/hr/hrGoldenPrint';
 import HrCollaboratorDrawer, { type HrEffectiveRole } from './HrCollaboratorDrawer';
 
@@ -28,10 +29,15 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
 
     const [collaborators, setCollaborators] = useState<any[]>([]);
     const [ssEntities, setSsEntities] = useState<any[]>([]);
+    const [sites, setSites] = useState<SiteRecord[]>([]);
     const [loading, setLoading] = useState(true);
     const [includeRetired, setIncludeRetired] = useState(false);
     const [searchQuery, setSearchQuery] = useState('');
     const [pillFilter, setPillFilter] = useState<PillFilter>('all');
+    const [siteFilter, setSiteFilter] = useState<string>('all');
+    const [selectedIds, setSelectedIds] = useState<string[]>([]);
+    const [bulkSiteId, setBulkSiteId] = useState<string>('');
+    const [bulkAssigning, setBulkAssigning] = useState(false);
     const [sortKey, setSortKey] = useState<SortKey>('contact_name');
     const [sortDir, setSortDir] = useState<'asc' | 'desc' | null>('asc');
     const [selectedCollabId, setSelectedCollabId] = useState<string | null>(null);
@@ -49,6 +55,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
         hire_date: getBogotaDateString(),
         contract_type: 'termino_indefinido',
         base_salary: '',
+        site_id: '',
     });
 
     // Dynamic Sticky Docked 3-level measurement (0px gap)
@@ -87,6 +94,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
             if (!res.ok || !json.success) throw new Error(json.error || 'Error cargando colaboradores');
             setCollaborators(json.collaborators || []);
             setSsEntities(json.socialSecurityEntities || []);
+            setSites(Array.isArray(json.sites) ? json.sites : []);
         } catch (err: any) {
             onNotify(err?.message || 'Error cargando equipo', 'error');
         } finally {
@@ -128,6 +136,9 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
             if (pillFilter === 'no_access' && c.linkedProfile) return false;
             if (pillFilter === 'retiring' && c.employment_status !== 'retiro_en_proceso') return false;
 
+            if (siteFilter === 'unassigned' && (c.site_id || (c.site && String(c.site).trim().length > 0))) return false;
+            if (siteFilter !== 'all' && siteFilter !== 'unassigned' && c.site_id !== siteFilter) return false;
+
             if (!q) return true;
             if (q === '@incompleto') return !c.payrollReady;
             if (q === '@vence') return (c.docsSummary?.expiredCount || 0) + (c.docsSummary?.expiringSoonCount || 0) > 0;
@@ -135,7 +146,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
             if (q === '@sin_acceso') return !c.linkedProfile;
             if (q === '@retiro') return c.employment_status === 'retiro_en_proceso';
 
-            const haystack = `${c.contact_name || ''} ${c.document_id || ''} ${c.role || ''} ${c.cost_center || ''} ${c.eps_name || ''}`.toLowerCase();
+            const haystack = `${c.contact_name || ''} ${c.document_id || ''} ${c.role || ''} ${c.cost_center || ''} ${c.site || ''} ${c.eps_name || ''}`.toLowerCase();
             return haystack.includes(q);
         });
 
@@ -148,7 +159,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                 : String(va).localeCompare(String(vb), 'es', { sensitivity: 'base' });
             return sortDir === 'asc' ? cmp : -cmp;
         });
-    }, [collaborators, pillFilter, searchQuery, sortKey, sortDir]);
+    }, [collaborators, pillFilter, siteFilter, searchQuery, sortKey, sortDir]);
 
     const toggleSort = (key: SortKey) => {
         if (sortKey !== key) {
@@ -174,6 +185,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                 },
                 body: JSON.stringify({
                     ...newCollab,
+                    site_id: newCollab.site_id || null,
                     base_salary: Number(String(newCollab.base_salary).replace(',', '.')) || 0,
                 }),
             });
@@ -181,12 +193,45 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
             if (!res.ok || !json.success) throw new Error(json.error || 'Error creando colaborador');
             onNotify('Colaborador creado correctamente.', 'success');
             setShowCreate(false);
-            setNewCollab({ contact_name: '', document_type: 'CC', document_id: '', role: 'OPERARIO', hire_date: getBogotaDateString(), contract_type: 'termino_indefinido', base_salary: '' });
+            setNewCollab({ contact_name: '', document_type: 'CC', document_id: '', role: 'OPERARIO', hire_date: getBogotaDateString(), contract_type: 'termino_indefinido', base_salary: '', site_id: '' });
             await loadData();
         } catch (err: any) {
             onNotify(err?.message || 'Error creando colaborador', 'error');
         } finally {
             setCreating(false);
+        }
+    };
+
+    const handleBulkAssignSite = async () => {
+        if (!canOperate || selectedIds.length === 0) return;
+        setBulkAssigning(true);
+        try {
+            const { data: sessionData } = await supabase.auth.getSession();
+            const token = sessionData?.session?.access_token;
+            const res = await fetch('/api/hr/collaborators', {
+                method: 'PATCH',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                },
+                body: JSON.stringify({
+                    action: 'bulk_assign_site',
+                    collaborator_ids: selectedIds,
+                    site_id: bulkSiteId || null,
+                }),
+            });
+            const json = await res.json();
+            if (!res.ok || !json.success) throw new Error(json.error || 'Error asignando sede');
+            onNotify(
+                `Sede actualizada para ${json.updated_count ?? selectedIds.length} colaborador(es).`,
+                'success'
+            );
+            setSelectedIds([]);
+            await loadData();
+        } catch (err: unknown) {
+            onNotify(err instanceof Error ? err.message : 'Error en asignación masiva de sede', 'error');
+        } finally {
+            setBulkAssigning(false);
         }
     };
 
@@ -307,6 +352,27 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                             {p.label}
                         </button>
                     ))}
+                    <select
+                        aria-label="Filtrar por sede"
+                        value={siteFilter}
+                        onChange={(e) => setSiteFilter(e.target.value)}
+                        style={{
+                            minHeight: '40px',
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            border: '1px solid #CBD5E1',
+                            backgroundColor: '#FFFFFF',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            color: '#0F172A',
+                        }}
+                    >
+                        <option value="all">Todas las Sedes</option>
+                        {sites.map((s) => (
+                            <option key={s.id} value={s.id}>{s.name}</option>
+                        ))}
+                        <option value="unassigned">Sin sede asignada</option>
+                    </select>
                     <label style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', fontSize: '0.75rem', fontWeight: 700, color: '#334155', marginLeft: '6px', cursor: 'pointer' }}>
                         <input type="checkbox" checked={includeRetired} onChange={(e) => setIncludeRetired(e.target.checked)} />
                         Ver retirados
@@ -370,11 +436,81 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                 </div>
             </div>
 
+            {/* Contextual Bulk Site Assignment Bar */}
+            {canOperate && selectedIds.length > 0 && (
+                <div
+                    style={{
+                        backgroundColor: '#ECFDF5',
+                        border: `1px solid ${THEME.colors.primary}`,
+                        borderRadius: '10px',
+                        padding: '10px 14px',
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                    }}
+                >
+                    <span style={{ fontSize: '0.82rem', fontWeight: 800, color: '#065F46', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <MapPin size={15} />
+                        Asignar Sede Masivamente ({selectedIds.length} seleccionado{selectedIds.length === 1 ? '' : 's'})
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <select
+                            aria-label="Sede destino masiva"
+                            value={bulkSiteId}
+                            onChange={(e) => setBulkSiteId(e.target.value)}
+                            style={{ padding: '7px 10px', borderRadius: '8px', border: '1px solid #0D7A57', backgroundColor: '#FFFFFF', fontSize: '0.8rem', fontWeight: 700, color: '#0F172A' }}
+                        >
+                            <option value="">-- Limpiar sede (Sin sede) --</option>
+                            {sites.map((s) => (
+                                <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                        </select>
+                        <button
+                            type="button"
+                            disabled={bulkAssigning}
+                            onClick={handleBulkAssignSite}
+                            style={{ padding: '7px 14px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontSize: '0.8rem', fontWeight: 700, cursor: bulkAssigning ? 'wait' : 'pointer' }}
+                        >
+                            {bulkAssigning ? 'Aplicando...' : 'Aplicar Sede'}
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setSelectedIds([])}
+                            style={{ padding: '7px 10px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '0.78rem', fontWeight: 700, color: '#334155', cursor: 'pointer' }}
+                        >
+                            Limpiar selección
+                        </button>
+                    </div>
+                </div>
+            )}
+
             {/* Table */}
             <div style={{ backgroundColor: '#FFFFFF', overflow: 'visible' }}>
                 <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0 }}>
                     <thead>
                         <tr>
+                            {canOperate && (
+                                <th style={{ ...thStyle, width: '36px', cursor: 'default' }}>
+                                    <input
+                                        type="checkbox"
+                                        aria-label="Seleccionar colaboradores visibles"
+                                        checked={
+                                            filteredRows.filter((r) => r.employment_status !== 'retirado').length > 0 &&
+                                            filteredRows
+                                                .filter((r) => r.employment_status !== 'retirado')
+                                                .every((r) => selectedIds.includes(r.id))
+                                        }
+                                        onChange={(e) => {
+                                            const activeVisible = filteredRows
+                                                .filter((r) => r.employment_status !== 'retirado')
+                                                .map((r) => r.id);
+                                            setSelectedIds(e.target.checked ? activeVisible : []);
+                                        }}
+                                    />
+                                </th>
+                            )}
                             <th style={thStyle} onClick={() => toggleSort('contact_name')}>
                                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>Colaborador {renderSortIcon('contact_name')}</span>
                             </th>
@@ -396,11 +532,28 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     </thead>
                     <tbody>
                         {loading ? (
-                            <tr><td colSpan={7} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B' }}>Cargando directorio de Talento Humano...</td></tr>
+                            <tr><td colSpan={canOperate ? 8 : 7} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B' }}>Cargando directorio de Talento Humano...</td></tr>
                         ) : filteredRows.length === 0 ? (
-                            <tr><td colSpan={7} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B' }}>No hay colaboradores que coincidan con el filtro.</td></tr>
+                            <tr><td colSpan={canOperate ? 8 : 7} style={{ padding: '2.5rem', textAlign: 'center', color: '#64748B' }}>No hay colaboradores que coincidan con el filtro.</td></tr>
                         ) : filteredRows.map((c) => (
                             <tr key={c.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
+                                {canOperate && (
+                                    <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9' }}>
+                                        <input
+                                            type="checkbox"
+                                            disabled={c.employment_status === 'retirado'}
+                                            aria-label={`Seleccionar ${c.contact_name}`}
+                                            checked={selectedIds.includes(c.id)}
+                                            onChange={(e) => {
+                                                setSelectedIds((prev) =>
+                                                    e.target.checked
+                                                        ? [...prev, c.id]
+                                                        : prev.filter((id) => id !== c.id)
+                                                );
+                                            }}
+                                        />
+                                    </td>
+                                )}
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9' }}>
                                     <div style={{ fontWeight: 700, fontSize: '0.85rem', color: '#0F172A', display: 'flex', alignItems: 'center', gap: '6px' }}>
                                         {c.contact_name}
@@ -412,7 +565,18 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', fontSize: '0.82rem', color: '#334155' }}>
                                     <div style={{ fontWeight: 600 }}>{c.role}</div>
-                                    <div style={{ fontSize: '0.72rem', color: '#64748B' }}>{c.cost_center || 'OPERACIONES'}</div>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
+                                        <span style={{ fontSize: '0.72rem', color: '#64748B' }}>{c.cost_center || 'OPERACIONES'}</span>
+                                        {c.site ? (
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '1px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 700, backgroundColor: '#ECFDF5', color: '#065F46' }}>
+                                                <MapPin size={10} /> {c.site}
+                                            </span>
+                                        ) : (
+                                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', padding: '1px 7px', borderRadius: '999px', fontSize: '0.68rem', fontWeight: 700, backgroundColor: '#FEF3C7', color: '#92400E' }}>
+                                                Sin sede
+                                            </span>
+                                        )}
+                                    </div>
                                 </td>
                                 <td style={{ padding: '10px 12px', borderBottom: '1px solid #F1F5F9', fontSize: '0.8rem', color: '#334155' }}>
                                     {formatContractTypeLabel(c.contract_type, c.apprenticeship_stage)}
@@ -458,6 +622,7 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                     collaboratorId={selectedCollabId}
                     hrRole={hrRole}
                     socialSecurityEntities={ssEntities}
+                    sites={sites}
                     onClose={() => setSelectedCollabId(null)}
                     onSaved={loadData}
                     onNotify={onNotify}
@@ -486,6 +651,12 @@ export default function HrEquipoTab({ hrRole, onNotify }: Props) {
                             </select>
                         </div>
                         <input type="text" inputMode="decimal" placeholder="Salario base mensual (COP)" value={newCollab.base_salary} onChange={(e) => setNewCollab({ ...newCollab, base_salary: e.target.value.replace(/[^0-9.]/g, '') })} style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid #CBD5E1' }} />
+                        <select value={newCollab.site_id} onChange={(e) => setNewCollab({ ...newCollab, site_id: e.target.value })} style={{ padding: '8px 10px', borderRadius: '8px', border: '1px solid #CBD5E1' }}>
+                            <option value="">-- Sede / Planta (opcional) --</option>
+                            {sites.map((s) => (
+                                <option key={s.id} value={s.id}>{s.name}</option>
+                            ))}
+                        </select>
                         <button type="submit" disabled={creating} style={{ padding: '9px 14px', borderRadius: '8px', border: 'none', backgroundColor: THEME.colors.primary, color: '#FFFFFF', fontWeight: 700, cursor: 'pointer' }}>
                             {creating ? 'Creando...' : 'Crear Colaborador'}
                         </button>

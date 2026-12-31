@@ -914,7 +914,14 @@ export async function POST(req: Request) {
             .select('id, product_id, quantity, unit, unit_price')
             .eq('order_id', orderId);
 
-          const { data: whData } = await supabaseAdmin.from('warehouses').select('id').limit(1).maybeSingle();
+          const { data: whData } = await supabaseAdmin
+            .from('warehouses')
+            .select('id')
+            .eq('is_active', true)
+            .eq('is_inventory_enabled', true)
+            .order('id', { ascending: true })
+            .limit(1)
+            .maybeSingle();
           const warehouseId = whData?.id || null;
           const seqId = previousOrder?.sequence_id;
           const orderTag = seqId ? `#PED-${seqId}` : `#${String(orderId).slice(0, 6).toUpperCase()}`;

@@ -208,6 +208,9 @@ export default function OverweightBillingArbitrationModal({
                     const { data: warehouseData, error: whErr } = await supabase
                         .from('warehouses')
                         .select('id')
+                        .eq('is_active', true)
+                        .eq('is_inventory_enabled', true)
+                        .order('id', { ascending: true })
                         .limit(1)
                         .maybeSingle();
                     if (whErr) throw whErr;
@@ -278,7 +281,14 @@ export default function OverweightBillingArbitrationModal({
 
             if (itemErr) throw itemErr;
 
-            const { data: warehouseData } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
+            const { data: warehouseData } = await supabase
+                .from('warehouses')
+                .select('id')
+                .eq('is_active', true)
+                .eq('is_inventory_enabled', true)
+                .order('id', { ascending: true })
+                .limit(1)
+                .maybeSingle();
             const warehouseId = warehouseData?.id;
 
             const targetRefType = charge ? additionalRefType : wasteRefType;

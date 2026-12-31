@@ -803,7 +803,14 @@ export async function POST(request: Request) {
             );
             if (foodItems.length > 0) {
                 let warehouseId = null;
-                const { data: whData } = await supabase.from('warehouses').select('id').limit(1).maybeSingle();
+                const { data: whData } = await supabase
+                    .from('warehouses')
+                    .select('id')
+                    .eq('is_active', true)
+                    .eq('is_inventory_enabled', true)
+                    .order('id', { ascending: true })
+                    .limit(1)
+                    .maybeSingle();
                 if (whData?.id) warehouseId = whData.id;
 
                 const orderTag = orderData.sequence_id ? `#PED-${orderData.sequence_id}` : `#${orderData.id.slice(0, 6).toUpperCase()}`;
