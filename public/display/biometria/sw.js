@@ -1,8 +1,10 @@
-const CACHE_NAME = 'frufresco-biometria-v3';
+const CACHE_NAME = 'frufresco-biometria-v4';
 const PRECACHE_URLS = [
     '/display/biometria',
     '/manifest-biometria.json',
     '/logosimbolo.png?v=2',
+    '/icons/icon-192.png',
+    '/icons/icon-512.png',
     '/avatars/m_01.jpg',
     '/avatars/m_02.jpg',
     '/avatars/m_03.jpg',
@@ -40,35 +42,38 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(req.url);
     if (url.origin !== self.location.origin) return;
 
-    // Cache-First sobre pesos locales @vladmandic/human, logos y avatares; Network-First sobre shell /display/biometria
+    // Cache-First sobre pesos locales @vladmandic/human, manifiesto, bundles estáticos, íconos, logos y avatares; Network-First sobre shell /display/biometria (excluye sw.js)
     if (
         url.pathname.startsWith('/models/human/') ||
         url.pathname.startsWith('/avatars/') ||
+        url.pathname.startsWith('/icons/') ||
+        url.pathname.startsWith('/_next/static/') ||
+        url.pathname === '/manifest-biometria.json' ||
         url.pathname === '/logosimbolo.png'
     ) {
         event.respondWith(
-            caches.match(req).then((cached) => {
+            caches.match(req, { ignoreSearch: url.pathname !== '/logosimbolo.png' }).then((cached) => {
                 if (cached) return cached;
                 return fetch(req).then((res) => {
                     if (res && res.status === 200) {
                         const clone = res.clone();
-                        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+                        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {}));
                     }
                     return res;
                 });
             })
         );
-    } else if (url.pathname.startsWith('/display/biometria')) {
+    } else if (url.pathname.startsWith('/display/biometria') && url.pathname !== '/display/biometria/sw.js') {
         event.respondWith(
             fetch(req)
                 .then((res) => {
                     if (res && res.status === 200) {
                         const clone = res.clone();
-                        caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+                        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {}));
                     }
                     return res;
                 })
-                .catch(() => caches.match(req))
+                .catch(() => caches.match(req, { ignoreSearch: true }).then((m) => m || caches.match('/display/biometria')))
         );
     }
 });

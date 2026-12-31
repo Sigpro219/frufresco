@@ -74,11 +74,17 @@ export default async function RootLayout({
           }
         `}} />
         <script dangerouslySetInnerHTML={{ __html: `
+          // 0. Los kioscos en /display/* (ej. Biometría) conservan su token de estación en localStorage y no deben redirigirse a /login
+          const isDisplayKiosk = () => typeof window !== 'undefined' && window.location.pathname.startsWith('/display/');
+
           // 1. Detección proactiva de sesión corrupta
-          if (localStorage.getItem('sb-csqurhdykbalvlnpowcz-auth-token') === 'undefined' || 
-              localStorage.getItem('supabase.auth.token') === 'undefined') {
-            localStorage.clear();
-          }
+          try {
+            if (!isDisplayKiosk() && (
+                localStorage.getItem('sb-csqurhdykbalvlnpowcz-auth-token') === 'undefined' || 
+                localStorage.getItem('supabase.auth.token') === 'undefined')) {
+              localStorage.clear();
+            }
+          } catch {}
 
           const isAuthError = (e) => {
             const msg = String(e?.message || e?.reason?.message || e || '').toLowerCase();
@@ -91,9 +97,9 @@ export default async function RootLayout({
           };
 
           window.addEventListener('unhandledrejection', (e) => {
-            if (isAuthError(e.reason)) {
+            if (!isDisplayKiosk() && isAuthError(e.reason)) {
               console.warn('Error de Sesión - Reiniciando...');
-              localStorage.clear();
+              try { localStorage.clear(); } catch {}
               window.location.href = '/login?error=reset';
               return;
             }
@@ -101,8 +107,8 @@ export default async function RootLayout({
           }, true);
 
           window.addEventListener('error', (e) => {
-            if (isAuthError(e.error) || isAuthError(e.message)) {
-              localStorage.clear();
+            if (!isDisplayKiosk() && (isAuthError(e.error) || isAuthError(e.message))) {
+              try { localStorage.clear(); } catch {}
               window.location.href = '/login?error=reset';
               return;
             }

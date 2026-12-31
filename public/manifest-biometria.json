@@ -1,9 +1,10 @@
 {
+  "id": "/display/biometria",
   "name": "FruFresco Biometría Kiosco",
   "short_name": "Biometría",
   "description": "Kiosco de control de asistencia facial y QR para planta FruFresco",
   "start_url": "/display/biometria",
-  "scope": "/display/biometria/",
+  "scope": "/display/biometria",
   "display": "standalone",
   "orientation": "portrait",
   "background_color": "#022C22",
@@ -12,12 +13,14 @@
     {
       "src": "/icons/icon-192.png",
       "sizes": "192x192",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     },
     {
       "src": "/icons/icon-512.png",
       "sizes": "512x512",
-      "type": "image/png"
+      "type": "image/png",
+      "purpose": "any"
     }
   ]
 }

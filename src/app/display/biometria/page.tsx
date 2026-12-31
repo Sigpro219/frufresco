@@ -62,6 +62,7 @@ export default function BiometriaKioskPage() {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const humanRef = useRef<any>(null);
     const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const flushingRef = useRef<boolean>(false);
 
     const [kioskToken, setKioskToken] = useState<string>('');
     const [tokenSaved, setTokenSaved] = useState(false);
@@ -114,28 +115,48 @@ export default function BiometriaKioskPage() {
         return { ok: res.ok, status: res.status, data };
     }, []);
 
+    const safeQueuePunch = useCallback(async (queued: QueuedPunch, title: string, detail: string): Promise<boolean> => {
+        try {
+            await idbAddPunch(queued);
+            await refreshQueueCount();
+            showFeedback('amber', title, detail, '/avatars/neutral_01.jpg');
+            return true;
+        } catch {
+            showFeedback('red', 'Cola local llena', 'Libere almacenamiento del equipo y reintente la marcación.');
+            return false;
+        }
+    }, [refreshQueueCount, showFeedback]);
+
     const flushOfflineQueue = useCallback(async (token: string) => {
-        if (!navigator.onLine) return;
-        const items = await idbListPunches().catch(() => []);
-        let rejectedCount = 0;
-        for (const item of items) {
-            try {
-                const res = await sendPunchToServer(item, token);
-                if (res.ok) {
-                    await idbRemovePunch(item.client_event_id);
-                } else if (res.status === 409 || res.status === 422 || res.status === 404) {
-                    await idbRemovePunch(item.client_event_id);
-                    rejectedCount += 1;
+        if (!navigator.onLine || !token.trim() || flushingRef.current) return;
+        flushingRef.current = true;
+        try {
+            const items = await idbListPunches().catch(() => []);
+            let rejectedCount = 0;
+            for (const item of items) {
+                try {
+                    const res = await sendPunchToServer(item, token);
+                    if (res.ok) {
+                        await idbRemovePunch(item.client_event_id);
+                    } else if (res.status >= 500 || res.status === 429) {
+                        break;
+                    } else if (res.status === 401 || res.status === 403) {
+                        showFeedback('amber', 'Código de estación inválido', 'Actualice el código desde Talento Humano para sincronizar la cola.');
+                        break;
+                    } else if (res.status === 400 || res.status === 404 || res.status === 409 || res.status === 422) {
+                        await idbRemovePunch(item.client_event_id);
+                        rejectedCount += 1;
+                    }
+                } catch {
+                    break;
                 }
-            } catch {
-                break;
             }
+            if (rejectedCount > 0) setOfflineRejectedCount((prev) => prev + rejectedCount);
+            await refreshQueueCount();
+        } finally {
+            flushingRef.current = false;
         }
-        if (rejectedCount > 0) {
-            setOfflineRejectedCount((prev) => prev + rejectedCount);
-        }
-        await refreshQueueCount();
-    }, [refreshQueueCount, sendPunchToServer]);
+    }, [refreshQueueCount, sendPunchToServer, showFeedback]);
 
     const loadRoster = useCallback(async (token: string) => {
         try {
@@ -161,23 +182,57 @@ export default function BiometriaKioskPage() {
             setKioskToken(saved);
             setTokenSaved(true);
             void loadRoster(saved);
+            if (navigator.onLine) {
+                void flushOfflineQueue(saved);
+            }
         }
         if ('serviceWorker' in navigator) {
-            navigator.serviceWorker.register('/display/biometria/sw.js', { scope: '/display/biometria/' }).catch(() => {});
+            navigator.serviceWorker.register('/display/biometria/sw.js', { scope: '/display/biometria' }).catch(() => {});
+        }
+        if (navigator.storage?.persist) {
+            void navigator.storage.persist().catch(() => {});
         }
         setOnline(navigator.onLine);
         void refreshQueueCount();
 
+        let cancelled = false;
+        let wakeRequesting = false;
+        let wakeSentinel: WakeLockSentinel | null = null;
+        const requestWakeLock = async () => {
+            if (cancelled || wakeRequesting || wakeSentinel || document.visibilityState !== 'visible') return;
+            const wl = (navigator as Navigator & { wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinel> } }).wakeLock;
+            if (!wl) return;
+            wakeRequesting = true;
+            try {
+                const sentinel = await wl.request('screen');
+                if (cancelled) { void sentinel.release().catch(() => {}); return; }
+                wakeSentinel = sentinel;
+                sentinel.addEventListener('release', () => { if (wakeSentinel === sentinel) wakeSentinel = null; });
+            } catch {
+                // Degradación silenciosa: el SO puede usar "Permanecer activa mientras carga" / Fully Kiosk
+            } finally {
+                wakeRequesting = false;
+            }
+        };
+        const onVisibilityChange = () => { if (document.visibilityState === 'visible') void requestWakeLock(); };
+        void requestWakeLock();
+        document.addEventListener('visibilitychange', onVisibilityChange);
+
         const onOnline = () => {
             setOnline(true);
-            const t = localStorage.getItem('frufresco_bio_kiosk_token') || '';
-            void flushOfflineQueue(t);
-            void loadRoster(t);
+            const t = (localStorage.getItem('frufresco_bio_kiosk_token') || '').trim();
+            if (t) { void flushOfflineQueue(t); void loadRoster(t); }
         };
         const onOffline = () => setOnline(false);
         window.addEventListener('online', onOnline);
         window.addEventListener('offline', onOffline);
         return () => {
+            cancelled = true;
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            if (wakeSentinel) {
+                void wakeSentinel.release().catch(() => {});
+                wakeSentinel = null;
+            }
             window.removeEventListener('online', onOnline);
             window.removeEventListener('offline', onOffline);
             if (bannerTimerRef.current) {
@@ -250,44 +305,45 @@ export default function BiometriaKioskPage() {
 
     const submitPunch = async (queued: QueuedPunch): Promise<boolean> => {
         if (!navigator.onLine) {
-            await idbAddPunch(queued);
-            await refreshQueueCount();
-            showFeedback('amber', 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.', '/avatars/neutral_01.jpg');
-            return true;
+            return safeQueuePunch(queued, 'Guardado sin internet', 'Se sincronizará automáticamente al volver la conexión.');
         }
+        if (flushingRef.current || queueCount > 0) {
+            const ok = await safeQueuePunch(queued, 'En cola de sincronización', 'Esperando confirmación de marcaciones previas en orden.');
+            if (ok && kioskToken.trim()) void flushOfflineQueue(kioskToken.trim());
+            return ok;
+        }
+        let res: { ok: boolean; status: number; data: any };
         try {
-            const res = await sendPunchToServer(queued, kioskToken);
-            if (res.ok) {
-                const status = res.data?.punch?.verification_status;
-                const colName = res.data?.collaborator_name || 'Colaborador';
-                const avatarUrl = typeof res.data?.avatar_url === 'string' ? res.data.avatar_url : '/avatars/neutral_01.jpg';
-                if (status === 'pending_review') {
-                    showFeedback('amber', `${colName} — Pendiente Revisión`, res.data?.message || 'Marcación registrada para validación de TH.', avatarUrl);
-                } else {
-                    showFeedback('green', `${colName} — Registrado`, `${formatPunchTypeLabel(queued.punch_type)} (${getBogotaDateString()})`, avatarUrl);
-                }
-                return true;
-            }
-            if (res.status === 409) {
-                if (res.data?.code === 'INVALID_PUNCH_SEQUENCE') {
-                    showFeedback('amber', 'Secuencia no permitida', res.data?.error || 'Seleccione el tipo de marcación correcto.');
-                    const nextAllowed = Array.isArray(res.data?.allowed_next) ? res.data.allowed_next : [];
-                    if (nextAllowed.length === 1 && VALID_PUNCH_TYPES.has(String(nextAllowed[0]))) {
-                        setPunchType(nextAllowed[0] as PunchType);
-                    }
-                } else {
-                    showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espere 2 minutos antes de volver a marcar.');
-                }
-                return false;
-            }
-            showFeedback('red', 'No Registrado', res.data?.error || 'Error validando marcación.');
-            return false;
+            res = await sendPunchToServer(queued, kioskToken.trim());
         } catch {
-            await idbAddPunch(queued);
-            await refreshQueueCount();
-            showFeedback('amber', 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.', '/avatars/neutral_01.jpg');
+            return safeQueuePunch(queued, 'Guardado sin internet', 'Sin conexión al servidor; encolado localmente.');
+        }
+        if (res.ok) {
+            const status = res.data?.punch?.verification_status;
+            const colName = res.data?.collaborator_name || 'Colaborador';
+            const avatarUrl = typeof res.data?.avatar_url === 'string' ? res.data.avatar_url : '/avatars/neutral_01.jpg';
+            if (status === 'pending_review') {
+                showFeedback('amber', `${colName} — Pendiente Revisión`, res.data?.message || 'Marcación registrada para validación de TH.', avatarUrl);
+            } else {
+                showFeedback('green', `${colName} — Registrado`, `${formatPunchTypeLabel(queued.punch_type)} (${getBogotaDateString()})`, avatarUrl);
+            }
             return true;
         }
+        if (res.status === 409) {
+            if (res.data?.code === 'INVALID_PUNCH_SEQUENCE') {
+                showFeedback('amber', 'Secuencia no permitida', res.data?.error || 'Seleccione el tipo de marcación correcto.');
+                const nextAllowed = Array.isArray(res.data?.allowed_next) ? res.data.allowed_next : [];
+                if (nextAllowed.length === 1 && VALID_PUNCH_TYPES.has(String(nextAllowed[0]))) setPunchType(nextAllowed[0] as PunchType);
+            } else {
+                showFeedback('amber', 'Antirrebote Activo', res.data?.error || 'Espere 2 minutos antes de volver a marcar.');
+            }
+            return false;
+        }
+        if (res.status >= 500 || res.status === 429) {
+            return safeQueuePunch(queued, 'Guardado en cola local', 'Servicio temporalmente ocupado; se sincronizará automáticamente.');
+        }
+        showFeedback('red', 'No Registrado', res.data?.error || 'Error validando marcación.');
+        return false;
     };
 
     const handleFacePunch = async () => {
@@ -376,11 +432,18 @@ export default function BiometriaKioskPage() {
         await loadRoster(kioskToken);
     }, [kioskToken, loadRoster]);
 
-    const saveToken = () => {
+    const saveToken = (): boolean => {
         const clean = kioskToken.trim();
+        if (!clean) {
+            showFeedback('amber', 'Código requerido', 'Pegue el código de la estación antes de activar.');
+            return false;
+        }
+        setKioskToken(clean);
         localStorage.setItem('frufresco_bio_kiosk_token', clean);
-        setTokenSaved(Boolean(clean));
+        setTokenSaved(true);
         void loadRoster(clean);
+        void flushOfflineQueue(clean);
+        return true;
     };
 
     return (
@@ -437,7 +500,7 @@ export default function BiometriaKioskPage() {
                         showTokenCard={!tokenSaved || showTokenConfig}
                         kioskToken={kioskToken}
                         onChangeKioskToken={setKioskToken}
-                        onSaveToken={() => { saveToken(); setShowTokenConfig(false); }}
+                        onSaveToken={() => { if (saveToken()) setShowTokenConfig(false); }}
                     />
                 </div>
 

@@ -831,11 +831,48 @@ test('GC-07: Biometría Escenario 698 — calibración 0.72 + margen 0.08, Float
     assert.ok(enrollModal.includes("scope: 'local'"));
 
     const swSrc = fs.readFileSync(path.join(root, 'public/display/biometria/sw.js'), 'utf8');
-    assert.ok(swSrc.includes('frufresco-biometria-v3'));
+    assert.ok(swSrc.includes('frufresco-biometria-v4'));
 
     const punchRoute = fs.readFileSync(path.join(root, 'src/app/api/hr/biometrics/punch/route.ts'), 'utf8');
     assert.ok(punchRoute.includes('DEFAULT_FACE_MATCH_MIN_SCORE'));
     assert.ok(punchRoute.includes('DEFAULT_FACE_MIN_LIVENESS'));
+});
+
+test('GC-715 (Escenario 715): Contrato PWA kiosco dedicado, WakeLock, cola FIFO offline y guardia RootLayout', () => {
+    const root = process.cwd();
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, 'public/manifest-biometria.json'), 'utf8'));
+    assert.equal(manifest.id, '/display/biometria');
+    assert.equal(manifest.start_url, '/display/biometria');
+    assert.equal(manifest.scope, '/display/biometria');
+    assert.ok(Array.isArray(manifest.icons) && manifest.icons.every((i: any) => i.purpose === 'any'));
+
+    const nextCfg = fs.readFileSync(path.join(root, 'next.config.js'), 'utf8');
+    assert.ok(nextCfg.includes('Service-Worker-Allowed'));
+    assert.ok(nextCfg.includes('/display/biometria/sw.js'));
+
+    const rootLayout = fs.readFileSync(path.join(root, 'src/app/layout.tsx'), 'utf8');
+    assert.ok(rootLayout.includes('isDisplayKiosk'));
+    assert.ok(rootLayout.includes("startsWith('/display/')"));
+
+    const swSrc = fs.readFileSync(path.join(root, 'public/display/biometria/sw.js'), 'utf8');
+    assert.ok(swSrc.includes('frufresco-biometria-v4'));
+    assert.ok(swSrc.includes('/manifest-biometria.json'));
+    assert.ok(swSrc.includes('/_next/static/'));
+    assert.ok(swSrc.includes('/icons/icon-192.png'));
+
+    const kioskLayout = fs.readFileSync(path.join(root, 'src/app/display/biometria/layout.tsx'), 'utf8');
+    assert.ok(kioskLayout.includes('appleWebApp'));
+    assert.ok(kioskLayout.includes('apple: \'/icons/icon-192.png\''));
+
+    const kioskPage = fs.readFileSync(path.join(root, 'src/app/display/biometria/page.tsx'), 'utf8');
+    assert.ok(kioskPage.includes('WakeLockSentinel'));
+    assert.ok(kioskPage.includes('wakeRequesting'));
+    assert.ok(kioskPage.includes('flushingRef'));
+    assert.ok(kioskPage.includes('safeQueuePunch'));
+    assert.ok(kioskPage.includes('res.status >= 500 || res.status === 429'));
+    assert.ok(kioskPage.includes('res.status === 401 || res.status === 403'));
+    assert.ok(kioskPage.includes('navigator.storage?.persist'));
+    assert.ok(kioskPage.split(/\r?\n/).length <= 540, `page.tsx excede 540 L (${kioskPage.split(/\r?\n/).length})`);
 });
 
 test('GC-08 (Escenario 700): Diccionario hrUiLabels, cero jerga técnica en JSX, sticky/tabular-nums, WebGL/CPU y presupuestos de líneas', () => {

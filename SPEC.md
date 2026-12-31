@@ -27116,3 +27116,201 @@ Exportar funciones puras tipadas (todas aceptan `string | null | undefined` con 
 - `GC-712.2`: En `/ops/compras`, cuando un admin/supervisor filtra la caja de otro comprador (`isViewingOtherBuyerBox`), el modal y `handleSavePurchase` bloquean compras en efectivo nombrando al dueño de la caja y sugiriendo Crédito o iniciar sesión con ese comprador.
 - `GC-712.3`: `hudSpent` en `/ops/compras` incluye `cashExpenses - coqRecoveries` mediante `summarizeCashMovementsForBalance` (paridad exacta con `spentCash`).
 - `GC-712.4`: `npx.cmd tsc --noEmit` termina con `EXIT 0` y `/goldfish` Modo 2 certifica sin drift.
+
+
+---
+
+### Escenario 713 — Ampliación de Conceptos de Deducciones de Nómina (Adelantos, Préstamos, Faltantes Inventario/Ruta y Mercado Primera/Segundas) (`v1.9.713`, 2026-12-30)
+- **Objetivo de Negocio (Opción A — Captura en Novedades + Trazabilidad en Nómina, PDF y World Office):** Diferenciar explícitamente los 6 conceptos operativos de deducción para colaboradores:
+  1. **Adelantos de nómina** (`payroll_advance` → `payroll_advances_amount` / `CXC_ADELANTOS` `136518`)
+  2. **Préstamos** (`hr_loans` + `hr_loan_installments` → `loan_deductions_amount` / `CXC_PRESTAMOS` `136515`)
+  3. **Faltantes de inventario** (`inventory_shortage_deduction` → `inventory_shortage_deduction_amount` / `CXC_FALTANTE_INVENTARIO` `136522`)
+  4. **Faltantes en ruta** (`route_shortage_deduction` → `route_shortage_deduction_amount` / `CXC_FALTANTE_RUTA` `136524`)
+  5. **Compras de mercado — Primera** (`inventory_movements` `employee_sale` + `orders.delivery_fee` → `web_store_deduction_amount` / `CXC_TIENDA_WEB` `136510`)
+  6. **Compras de mercado — Segundas** (`hr_segundas_sales` → `segundas_deduction_amount` / `CXC_TIENDA_SEGUNDAS` `136512`)
+  *(Manteniendo además `rnc_deduction_amount` para cobros RNC desde PQRS, `crates_deduction_amount` para canastillas y `ordinary_deductions_amount` para `other_deduction`.)*
+
+#### 1. Migración SQL Expand-Only (`supabase/migrations/20261230200000_escenario_713_hr_deduction_concepts.sql`)
+- **Ampliación de `public.hr_novelties(novelty_type)` y trazabilidad de liquidación:**
+  - Bloque `DO $$ ... END $$` idempotente que consulta `pg_constraint` sobre `'public.hr_novelties'::regclass` (`contype = 'c'`) para eliminar cualquier constraint `CHECK` previo cuyo `pg_get_constraintdef(oid) ILIKE '%novelty_type%'`, y crea `hr_novelties_novelty_type_check` con:
+    `('incapacity_eps', 'incapacity_arl', 'paid_leave', 'unpaid_leave', 'bereavement_leave', 'maternity_paternity_leave', 'unjustified_absence', 'vacation', 'salaried_bonus', 'non_salaried_bonus', 'other_deduction', 'payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction')`.
+  - `ALTER TABLE public.hr_novelties ADD COLUMN IF NOT EXISTS applied_settlement_id UUID REFERENCES public.hr_settlements(id);`
+- **Nuevas columnas en `public.payroll_payslips`:**
+  - `ADD COLUMN IF NOT EXISTS inventory_shortage_deduction_amount NUMERIC(14,2) NOT NULL DEFAULT 0`
+  - `ADD COLUMN IF NOT EXISTS route_shortage_deduction_amount NUMERIC(14,2) NOT NULL DEFAULT 0`
+- **Semilla idempotente en `public.hr_wo_account_map`:**
+  - `('CXC_FALTANTE_INVENTARIO', 'CxC Faltantes de Inventario', 'ALL', '136522', 'credit', 'collaborator')`
+  - `('CXC_FALTANTE_RUTA', 'CxC Faltantes en Ruta', 'ALL', '136524', 'credit', 'collaborator')`
+  - Con `ON CONFLICT (concept_code, cost_center_scope) DO NOTHING`.
+
+#### 2. Contrato de Motor Puro (`src/lib/hr/payrollEngine.ts`)
+- Agregar en `PayslipCalculationInput`:
+  - `inventoryShortageDeductionAmount?: number;`
+  - `routeShortageDeductionAmount?: number;`
+- Agregar en `PayslipCalculationResult`:
+  - `inventoryShortageDeductionAmount: number;`
+  - `routeShortageDeductionAmount: number;`
+- Normalizar ambos con `Math.round(nonNegative(...))` y sumarlos en `totalDeductions` tanto en la rama `isApprentice` (SENA) como en la rama ordinaria/integral, retornándolos en ambas ramas de `calculatePayslipTotals`.
+
+#### 3. Contrato de API Novedades (`src/app/api/hr/novelties/route.ts`)
+- Ampliar `PostNoveltySchema.novelty_type` con `'payroll_advance'`, `'inventory_shortage_deduction'`, `'route_shortage_deduction'`.
+- Para los 4 tipos de deducción monetaria (`['other_deduction', 'payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction']`):
+  - Validar `Math.round(body.amount_cop) >= 1` (retornar HTTP `400` con error explícito en español si es `< 1`).
+  - Forzar server-side `days: 0` al insertar en `hr_novelties`.
+
+#### 4. Contrato de Desprendibles (`src/app/api/hr/payslips/route.ts`)
+- **`POST` (generación/recalculo quincenal):**
+  - Filtrar `hr_novelties` con `.eq('status', 'approved').is('period_id', null).is('applied_settlement_id', null)` traslapado con el rango del periodo (`start_date <= periodEnd` y `end_date >= periodStart`).
+  - Al iterar `cNovs`:
+    - `payroll_advance` → acumula en `payrollAdvancesAmount` (`Math.round(Number(n.amount_cop) || 0)`). No retener valores fantasma de `prev?.payroll_advances_amount`.
+    - `inventory_shortage_deduction` → acumula en `inventoryShortageDeductionAmount`.
+    - `route_shortage_deduction` → acumula en `routeShortageDeductionAmount`.
+  - Pasar `inventoryShortageDeductionAmount` y `routeShortageDeductionAmount` a `calculatePayslipTotals` y persistir `inventory_shortage_deduction_amount` y `route_shortage_deduction_amount` en `rowsToUpsert`.
+- **`PATCH` (edición inline de desprendible, sin `action`):**
+  - Aceptar `inventory_shortage_deduction_amount: z.number().finite().nonnegative().optional()` y `route_shortage_deduction_amount: z.number().finite().nonnegative().optional()` en `PatchPayslipSlipSchema`.
+  - Pasarlos a `calculatePayslipTotals` y guardarlos en el `update` de `payroll_payslips`.
+- **`PATCH` `action === 'close_period'`:**
+  - Para los 4 tipos de deducción (`other_deduction`, `payroll_advance`, `inventory_shortage_deduction`, `route_shortage_deduction`), marcar `status = 'applied', period_id = periodId` (solo sobre filas con `status = 'approved'`, `period_id IS NULL`, `applied_settlement_id IS NULL`) únicamente para colaboradores cuyo desprendible en el periodo tenga el campo respectivo `> 0` (`ordinary_deductions_amount`, `payroll_advances_amount`, `inventory_shortage_deduction_amount`, `route_shortage_deduction_amount`), en el `update` general existente de `hr_novelties` excluir explícitamente los 4 tipos de deducción (`.not('novelty_type', 'in', '("other_deduction","payroll_advance","inventory_shortage_deduction","route_shortage_deduction")')`), y para cada uno de los 4 tipos de deducción marcar `status = 'applied', period_id = periodId` únicamente cuando el campo respectivo del desprendible sea `> 0` (`ordinary_deductions_amount`, `payroll_advances_amount`, `inventory_shortage_deduction_amount`, `route_shortage_deduction_amount`), evitando marcar como aplicadas novedades aprobadas después del último cálculo.
+
+#### 5. Contrato Consolidado de Deducciones (`src/app/api/hr/payroll-deductions/route.ts`)
+- Consultar `hr_novelties` con `.eq('status', 'approved').is('period_id', null).is('applied_settlement_id', null)`, rango traslapado (`start_date <= endDate` y `end_date >= startDate`) y `novelty_type IN ('payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction', 'other_deduction')`.
+- Incluir en cada entrada de `totalsByCollaborator` los campos `advances`, `inventoryShortage`, `routeShortage`, `otherDeductions` y sumarlos al campo `total` del colaborador.
+- Retornar en el JSON de respuesta el arreglo crudo `novelties` con `{ id, collaborator_id, novelty_type, start_date, end_date, amount_cop, notes }`.
+
+#### 6. Contrato de Liquidaciones Definitivas (`src/app/api/hr/settlements/route.ts`)
+- En `isFinal` (`POST` cálculo / borrador): consultar `hr_novelties` del colaborador sin cota de fechas (alineado a `hr_loans` y `hr_rnc_deductions`) con `.eq('status', 'approved').is('period_id', null).is('applied_settlement_id', null)` y `novelty_type IN ('payroll_advance', 'inventory_shortage_deduction', 'route_shortage_deduction', 'other_deduction')`.
+- Sumar sus `amount_cop` como `deductionsNoveltiesCop`, pasando `deductionsOtherCop: params.overrideDeductionsOther !== undefined ? params.overrideDeductionsOther : deductionsNoveltiesCop` (sin usar `||` para respetar `0` explícito), y guardar `deductionNoveltyIds` en `params_snapshot`. *(Nota contable explícita: en liquidaciones definitivas estos saldos consolidan en `deductions_other_cop` → `OTROS_DESCUENTOS` `237095`.)*
+- En `PATCH` `action === 'close'` (`settlement_type === 'final_termination'`): si `Number(st.deductions_other_cop || 0) > 0` y `deductionNoveltyIds.length > 0`, actualizar esas novedades en `hr_novelties` (`.in('id', deductionNoveltyIds).eq('status', 'approved').is('period_id', null).is('applied_settlement_id', null)`) a `status = 'applied', applied_settlement_id = st.id`.
+- En `PATCH` `action === 'void'`: revertir `hr_novelties` con `.eq('applied_settlement_id', st.id).eq('status', 'applied')` a `status = 'approved', applied_settlement_id = null`.
+
+#### 7. Contrato World Office (`src/lib/hr/worldOfficePayrollExport.ts`)
+- En `buildWorldOfficePayrollEntries` (generación por desprendibles `slips`):
+  - `pushConcept('CXC_FALTANTE_INVENTARIO', s.inventory_shortage_deduction_amount, collab, cc)` (sin `fallbackCode`: exportar clase `WorldOfficeMissingAccountMapError extends Error` con `missingConcepts: string[]`; en `pushConcept`, cuando `!rule && val > 0` y no haya `fallbackCode`, acumular el `conceptCode` faltante y lanzar `new WorldOfficeMissingAccountMapError(...)`, y en `src/app/api/hr/payslips/route.ts` `close_period` capturar `instanceof WorldOfficeMissingAccountMapError` para retornar HTTP `422` en pre-flight evitando HTTP `500` o imputación silenciosa a `136520`).
+  - `pushConcept('CXC_FALTANTE_RUTA', s.route_shortage_deduction_amount, collab, cc)` (sin `fallbackCode`).
+- Mantener invariante contable de partida doble exacta (`totalDebit === totalCredit`).
+
+#### 8. Contrato Golden Print (`src/lib/hr/hrGoldenPrint.ts`)
+- En `buildPayslipPrintHtml` (desprendible individual quincenal), preservar las 3 filas legales (`Salud Empleado`, `Pensión Empleado`, `FSP Solidaridad`) y renderizar las 8 filas operativas de deducción = 11 filas totales en columna derecha, agregando 2 filas vacías (`<td></td><td class="num"></td>`) de padding en la columna izquierda (`Devengados`) para mantener alineación de tabla:
+  - `Mercado Primera (Tienda)` (`s.web_store_deduction_amount`)
+  - `Mercado Segundas` (`s.segundas_deduction_amount`)
+  - `Préstamos (Cuotas)` (`s.loan_deductions_amount`)
+  - `Adelantos de Nómina` (`s.payroll_advances_amount`)
+  - `Faltantes de Inventario` (`s.inventory_shortage_deduction_amount`)
+  - `Faltantes en Ruta` (`s.route_shortage_deduction_amount`)
+  - `Cobros RNC / PQRS` (`s.rnc_deduction_amount`)
+  - `Otros Descuentos / Canastillas` (`Number(s.ordinary_deductions_amount || 0) + Number(s.crates_deduction_amount || 0)`)
+- En `buildFinalSettlementPrintHtml` (`L665` y `L671`), ajustar etiquetas a `"Préstamos de Nómina"` (`deductions_loans_cop`) y `"Adelantos, Faltantes y Otros Descuentos Autorizados"` (`deductions_other_cop`).
+
+#### 9. Contrato UI (`src/components/hr/HrNoveltiesSubtab.tsx` y `src/components/hr/HrPayslipsTab.tsx`)
+- **`HrNoveltiesSubtab.tsx`:**
+  - Añadir al catálogo `NOVELTY_LABELS`: `payroll_advance: 'Adelanto de Nómina'`, `inventory_shortage_deduction: 'Faltante de Inventario'`, `route_shortage_deduction: 'Faltante en Ruta'`.
+  - Al seleccionar cualquiera de los 4 tipos de descuento (`other_deduction`, `payroll_advance`, `inventory_shortage_deduction`, `route_shortage_deduction`), fijar `daysStr = '0'`, deshabilitar (`disabled`) el input de días, parsear montos COP de forma segura sin confundir separadores de miles (`50.000` → `50000`), validar `Math.round(amount) >= 1` antes de enviar `POST /api/hr/novelties` y resetear `amountStr = '0'` al crear exitosamente.
+- **`HrPayslipsTab.tsx`:**
+  - Sumar `Number(s.inventory_shortage_deduction_amount || 0)` y `Number(s.route_shortage_deduction_amount || 0)` en `otherDed`.
+  - Mostrar el desglose compacto visible debajo del total de `Otros descuentos` siempre que `dedParts.length > 0` (color `#7F1D1D` cuando `isNegativeNet`, `#475569` cuando `net_pay >= 0`), con etiquetas `Mercado 1ª`, `Mercado 2ª`, `Préstamos`, `Adelantos`, `Falt. Inv.`, `Falt. Ruta`, `RNC`, `Canastillas`, `Otros`.
+
+#### 10. Criterios de Aceptación (`GC-713.1` a `GC-713.6`)
+- `GC-713.1`: `calculatePayslipTotals` suma `inventoryShortageDeductionAmount` y `routeShortageDeductionAmount` en `totalDeductions` y los descuenta de `netPay` tanto en contrato ordinario/integral como en SENA.
+- `GC-713.2`: `POST /api/hr/novelties` acepta `payroll_advance`, `inventory_shortage_deduction`, `route_shortage_deduction` y rechaza con `400` si `amount_cop <= 0` en cualquier tipo de deducción.
+- `GC-713.3`: `POST /api/hr/payslips` y `PATCH /api/hr/payslips` calculan y persisten `payroll_advances_amount`, `inventory_shortage_deduction_amount` y `route_shortage_deduction_amount`.
+- `GC-713.4`: `GET /api/hr/payroll-deductions` y `POST /api/hr/settlements` (`isFinal`) incluyen las novedades aprobadas de adelantos y faltantes de inventario/ruta sin doble cobro tras cierre.
+- `GC-713.5`: `buildWorldOfficePayrollEntries` emite `CXC_FALTANTE_INVENTARIO` y `CXC_FALTANTE_RUTA` con `totalDebit === totalCredit`, y `hrGoldenPrint.ts` imprime cada concepto en línea propia.
+- `GC-713.6`: `npx.cmd tsc --noEmit`, `npx.cmd tsx --test tests/hr/hrDeductions713.test.ts` y `npm.cmd run bdd-guard` pasan en 0 errores, certificados por `/goldfish` Modo 2.
+
+---
+
+### Escenario 714: Protocolo Blindado E2E en Navegador Real (Sandbox — Veto a Atajos de BD y Compuerta Cero Saldo Pendiente)
+> **Fuente Operativa Vinculante:** `CONTROL_OPERACION_SANDBOX.md` (§5 — Documento Protegido bajo `.agents/AGENTS.md §8`).
+> **Motivación del Gemba (`2026-12-30`):** En la corrida `DEMO-20261230-R2` (marcada como `SUPERSEDED_INVALID` en `demo-checklist.json`), el uso de scripts directos de escritura sobre Supabase permitió cuadrar la matemática (`5/5 PASS`), pero ocultó fisuras críticas de interfaz que solo aparecieron al recargar el navegador real (`F5` y `F6`).
+
+#### 1. Contrato de Ejecución Visible (Innegociable en `TURBO` y `DEMO`)
+- **Alcance idéntico en ambos modos:** Tanto `TURBO` como `DEMO` exigen las **12 paradas**, `dbGate.pending == 0`, UI real para `Q1`/`Q5` + `C1–C8`, y recarga + captura cruda verificada por estación. La única diferencia es la pausa humana (`DEMO` espera `siguiente` en cada parada; `TURBO` avanza continuo hasta Stop-the-Line).
+- **Veto absoluto a scripts de escritura para `Q1`, `Q5` y excepciones `C1–C8`:** Toda acción que posea control en pantalla (lanzamiento, optimización y sellado de rutas, aceptación de caja, compras `Q1/Q5`, escasez `C1`, bloqueo de saldo `C2`, despacho de recogida, recepción en bodega, picking, rectificación, entrega, devolución caja roja `C6`, arqueo de caja y facturación) **debe ejecutarse con clics reales en el navegador visible** (`http://localhost:3015` contra `FruFrescoSandbox`).
+- **Aislamiento de `Q1`/`Q5` en pantallas agregadas:**
+  - `/ops/compras`: como `procurement_tasks` agrupa por `(product_id, variant_label, delivery_date)` (`src/app/ops/compras/page.tsx:1212-1223`), se operan por UI todas las tarjetas que incluyan al menos 1 línea de `Q1` o `Q5`.
+  - `/ops/recogida` y `/ops/recepcion`: todos los `pickup_dispatches` que contengan compras derivadas de `Q1` o `Q5`.
+  - `/ops/rectificacion/[routeId]`: todas las rutas que contengan al menos 1 pedido de `Q1` o `Q5`.
+- **Alcance exclusivo de scripts:** Los scripts de escritura en BD solo pueden poblar el volumen masivo **`Q2–Q4`** *después* de ejecutar y verificar visualmente **`Q1` y `Q5` en UI**. `scripts/audit-sandbox-closing.mjs` es **estrictamente de solo lectura** y jamás sustituye la prueba visual.
+- **Esquema verificable de `tests/e2e/.artifacts/demo-checklist.json` (v2):** cada parada debe registrar `status`, `executionMethod` (`ui_browser` | `ui_plus_q2q4_db`), `uiVerified` (`boolean`), `reloadedAt` (ISO-8601 `-05:00`), `screenshotPath`, `dbGate`, `done`, `total`, `pending`, `exceptions` y `openFindings`. Paradas 11 y 12 separan sus `subChecks` (`cashBudgetsClosed` vs `c6RouteReturnsReconciled`; `billingChecked`, `inventoryChecked`, `auditInvariantsPassed`). Parada 10 exige `orders.status IN ('delivered','completed')` (excluye `'shipped'`).
+- **Stop-the-Line ante Fisura UI o BD:** Cualquier botón muerto, estado erróneo, saldo falso o invariante roto (`I1–I5`) detiene la corrida de inmediato y se entrega al CTO con captura cruda, IDs y opciones (`A` código / `B` SPEC / `C` excepción).
+
+#### 2. Contratos Tipados de Hallazgos `F5` y `F6` (Pendientes de Fix en `src/` — sin editar código aún)
+- **`F5` (`P1`) — HUD de efectivo post-cierre (`pending_close` / `closed_verified`) y paridad `D-1`:**
+  - **Causa raíz verificada:** `ACTIVE_CASH_BUDGET_STATUSES` (`src/lib/procurement/doubleEntryCashEngine.ts:11,66-68`) excluye `'pending_close'` y `'closed_verified'`. En `src/app/ops/compras/page.tsx`:
+    - Rama **supervisor** (`L2565-2614, 2679`): `hudReceived` cae a `$0` y `scopedMovementSummary` filtra por `scopedAuthorizedIds`, pero `scopedPurchases` NO → muestra `'Sin caja hoy'` y `SALDO $-20.071.475`.
+    - Rama **comprador individual** (`L1518-1546, 1854-1865`): reproduce el mismo falso negativo en `pending_close` / `closed_verified`.
+    - Carga de movimientos (`L1037-1042`): `fetchCashBudgets` filtra `cash_movements` por `created_at` del día objetivo (riesgo de omitir movimientos `D-1` asociados al presupuesto de `D`).
+  - **Contrato esperado al corregir `F5`:** (1) para presupuestos cerrados/por cerrar del día (`status IN ('pending_close','closed','closed_verified')`), tanto supervisor como comprador individual deben mostrar `Base` + `Gasto` + `Reintegro/Saldo` coherentes usando el mismo universo `budget_id` (jamás `hudReceived = 0` contra `purchases > 0`); (2) la etiqueta de estado debe indicar `Caja cerrada` / `Arqueo verificado` en vez de `'Sin caja hoy'`; (3) `fetchCashBudgets` debe filtrar `cash_movements` por `budget_id IN (budgetsDelDia)` en vez de `created_at` del día.
+- **`F6` (`P2`) — Persistencia visual de ítems `ESCASO` (`order_items.quantity = 0`) en `/ops/compras`:**
+  - **Causa raíz verificada + 2 trampas latentes:** `src/app/api/ops/rectificacion/certify/route.ts:261-269` fija `order_items.quantity = 0`. Al recargar `/ops/compras`, `runConsolidation()` (`compras/page.tsx:514, 1203-1288`) muta `procurement_tasks` (efecto secundario en recarga "solo lectura") reescribiendo `total_requested = 0` sin preservar `marked_as_shortage`, y `buildHierarchicalPurchaseRows.ts:76-82` descarta toda fila con `demandaVal <= 0 && stockVal <= 0` (`105 → 104`). Trampa A (`buyerCardGroups.ts:207`, `compras/page.tsx:2378, 3493-3511`): si `stock > 0`, `isCoveredByStock = true` pisa el badge `ESCASO`. Trampa B (`compras/page.tsx:3910, 3913, 3919`): `0 < 0 === false` muestra `"¡Compra Finalizada!"` y oculta `"Reabrir"`.
+  - **Contrato esperado al corregir `F6`:** (1) `runConsolidation()` debe preservar `marked_as_shortage` y evitar borrar trazabilidad en recargas de días con compras/escasos cerrados; (2) `buildHierarchicalPurchaseRows.ts:76-82` NO debe filtrar filas donde `isShortage === true` aunque `demandaVal <= 0 && stockVal <= 0`; (3) `isShortage` debe tener precedencia visual sobre `isCoveredByStock` en `buyerCardGroups.ts:207` y `compras/page.tsx:3493-3511`; (4) el modal (`compras/page.tsx:3910,3913,3919`) debe reconocer el estado `ESCASO (NO LO HAY)` en vez de `"¡Compra Finalizada!"` y conservar `"Reabrir"` según permisos.
+
+#### 3. Criterios de Aceptación (`GC-714.1` a `GC-714.4`)
+- `GC-714.1`: Ninguna parada (`1–12`) en `demo-checklist.json` puede marcarse `DONE` con `pending > 0`, `uiVerified !== true` ni sin `reloadedAt` + `screenshotPath` verificados en navegador visible.
+- `GC-714.2`: `Q1`, `Q5` y las excepciones `C1–C8` se ejecutan **100% vía UI real** (sin `INSERT`/`PATCH`/`POST` por script externo para simular botones existentes).
+- `GC-714.3`: Al cierre de las 12 paradas, `node scripts/audit-sandbox-closing.mjs --date=<YYYY-MM-DD>` retorna **`5/5 PASS` (`EXIT 0`)** con `pendingOrDisputedRows == 0`, `totalDiffCop == 0`, `totalVarianceCop == 0`, `Math.abs(massDriftKg) <= 0.05`, `duplicateOrderExits == 0` y `billingRiskCount == 0`.
+- `GC-714.4`: Todo cambio futuro al protocolo requiere aprobación explícita del CTO y registro en `CONTROL_OPERACION_SANDBOX.md §5.7`.
+
+---
+
+### Escenario 715 — Protocolo de Aprovisionamiento, Instalación PWA y Bloqueo de Celular Dedicado para Estación Biométrica (`/display/biometria`)
+> **Estado:** `IMPLEMENTADO Y CERTIFICADO POR GOLDFISH PRO RONDA 2 (PENDIENTE VALIDACIÓN CON HARDWARE REAL)`
+> **Complementa:** `Escenario 698` (instrucciones visuales, umbral `0.72` / margen `0.08`, aro LED sin Bluetooth), `Escenario 705` (máquina de estados Poka-Yoke) y `Escenario 706` (estética `onFRU` y retrato en enrolamiento).
+> **Contexto / Origen (2026-12-31):** Se asigna un celular dedicado + aro de luz neutro exclusivamente para la estación biométrica de planta. Al no existir app en tiendas (Play Store / App Store), el dispositivo opera como **kiosco PWA de una sola aplicación** (`/display/biometria`) bloqueado a nivel de sistema operativo.
+
+#### 1. Paso A — Higiene y Preparación del Equipo (Antes de Instalar)
+1. **Restauración de fábrica** y configuración inicial con una **cuenta Google/Apple exclusiva de FruFresco** (prohibidas cuentas personales de supervisores o colaboradores).
+2. **Deshabilitar/desinstalar** aplicaciones distractivas (redes sociales, YouTube, juegos, mensajería personal). **Sin SIM de voz/datos personal**: conectividad exclusiva vía Wi-Fi de planta (con respaldo offline integrado del kiosco ante caídas intermitentes).
+3. **Configuración de pantalla y sistema:**
+   - Orientación bloqueada en **vertical** (sin rotación automática).
+   - Notificaciones silenciadas / modo No Molestar permanente.
+   - Tiempo de espera de pantalla al máximo o *"Permanecer activa mientras carga"* (en Opciones de desarrollador Android, si aplica). *Nota: `Screen Wake Lock` complementa pero no reemplaza este ajuste de SO en todos los modos de ahorro de energía o Safari standalone.*
+4. **Protección de batería 24/7:** Activar el límite de carga al **80%** (Samsung/Motorola/Xiaomi/Pixel) o usar temporizador eléctrico inteligente para evitar hinchamiento de batería por conexión permanente.
+
+#### 2. Paso B — Instalación de la PWA y Activación de la Estación
+1. Abrir **Chrome** (Android) o **Safari** (iPhone) apuntando a la URL de producción: `https://<dominio-produccion>/display/biometria`.
+2. Ejecutar **Instalar aplicación / Agregar a pantalla de inicio** (la app se abre en modo `standalone`, sin barra de navegador).
+3. Otorgar permiso permanente de **Cámara** (cámara frontal).
+4. Pegar una única vez el **Código de estación** (token gestionado desde `/admin/hr`) y pulsar **Activar** (persistido en `localStorage` como `frufresco_bio_kiosk_token`; el formulario rechaza cadenas vacías).
+   - **Advertencia de rotación:** Pulsar *"Generar Nuevo Código de Estación"* en `/admin/hr` (`HrPayrollSettingsTab.tsx`) **rota** `hr_biometrics_kiosk_token_hash` e invalida inmediatamente cualquier otra estación activa hasta actualizar su token.
+5. **Montaje físico (alineado con `Escenario 698`):** Soporte firme a la altura de los ojos, **aro de luz blanco neutro** montado sobre la cámara frontal (encendido fijo o sensor PIR eléctrico; sin Bluetooth) y paño de microfibra para limpieza diaria de la lente.
+
+#### 3. Paso C — Matriz de Bloqueo "Solo Biometría" (2 Niveles)
+| Nivel | Mecanismo | Uso Recomendado | Costo | Ventajas / Riesgos |
+| :--- | :--- | :--- | :--- | :--- |
+| **Nivel 1 — Básico (Pruebas)** | **Android:** Ajustes → Seguridad → **Fijar app** (con PIN de supervisor).<br>**iPhone:** Ajustes → Accesibilidad → **Acceso Guiado** (con código). | Semana de pruebas en planta y validación inicial con aro de luz. | \$0 | Bloquea botones Home/Recientes y cambio de app sin PIN. **Limitación:** si el celular se reinicia (corte eléctrico o descarga), hay que volver a fijar la app manualmente. |
+| **Nivel 2 — Blindaje de Planta (Producción)** | **Android:** **Fully Kiosk Browser** (o MDM gratuito tipo *Headwind MDM* / *Android Enterprise Kiosk*).<br>**iOS (si se usa iPhone/iPad):** *Single App Mode* vía Apple Configurator 2 / MDM corporativo. | Operación diaria continua 24/7 sin supervisión técnica. | ~€7–10 pago único por equipo (Fully Kiosk Android) | Auto-arranque directo en `/display/biometria` tras reinicio/corte de luz, pantalla siempre encendida, bloqueo de barra de estado, ajustes y tienda de apps con contraseña administrativa. |
+
+- **Custodia de credenciales:** El PIN de desbloqueo del equipo y la contraseña del modo kiosco/MDM quedan bajo custodia exclusiva de **Talento Humano / CTO** (nunca compartidos en el piso de planta).
+
+#### 4. Paso D — Protocolo de Pruebas con Hardware Real (Checklist de Entrega)
+1. Verificar apertura a pantalla completa desde el icono instalado (sin barra URL) y que el SW controle `/display/biometria` en DevTools.
+2. Realizar **primer enrolamiento in-situ** en la misma estación y con el mismo aro de luz (validando retiro de gorra, cofia y tapabocas).
+3. Validar secuencia Poka-Yoke completa (`clock_in` → `break_out` → `break_in` → `lunch_out` → `lunch_in` → `clock_out`) y confirmar rechazo de marcación duplicada (`Escenario 705`).
+4. **Prueba de corte de red:** Desactivar Wi-Fi del equipo, ejecutar una marcación de prueba, verificar que queda en cola offline y que sincroniza automáticamente al reconectar Wi-Fi (o al recargar/reiniciar con red).
+5. **Prueba de reinicio:** Reiniciar el celular y documentar comportamiento según Nivel 1 (manual) o Nivel 2 (auto-arranque kiosco).
+6. **Prueba de falsos positivos:** Probar con un segundo colaborador en cámara (debe rechazar con *"Solo una persona en cámara"*) y con un rostro distinto no enrolado (debe rechazar con *"Rostro No Reconocido"* o *"Lectura Ambigua"*; la UI oculta intencionalmente el `score`/`margin` exacto al operario).
+
+#### 5. Hardening Técnico Implementado en Código (Ronda Pre-Planta)
+1. **Guardia de kiosco en `src/app/layout.tsx`:** Función dinámica `isDisplayKiosk()` (con `try/catch` sobre `localStorage`) que omite `localStorage.clear()` y la redirección a `/login?error=reset` cuando `window.location.pathname.startsWith('/display/')`, protegiendo `frufresco_bio_kiosk_token` ante cualquier error dentro del modal de enrolamiento.
+2. **Alineación exacta PWA sin redirect `308`:**
+   - `public/manifest-biometria.json`: `id: "/display/biometria"`, `start_url: "/display/biometria"`, `scope: "/display/biometria"`, e íconos con `"purpose": "any"` separados (sin combinar `any maskable` hasta contar con ícono con *safe zone* adaptativa).
+   - `next.config.js`: header `Service-Worker-Allowed: /display/biometria` y `Cache-Control: no-cache, no-store, must-revalidate` en `/display/biometria/sw.js`.
+   - `src/app/display/biometria/page.tsx`: registro de SW con `{ scope: '/display/biometria' }` y solicitud best-effort `navigator.storage.persist()`.
+   - `public/display/biometria/sw.js`: `CACHE_NAME = 'frufresco-biometria-v4'` (actualizado junto con `tests/hr/goldenCases.test.ts` `GC-07` y `GC-715`), precachea `/manifest-biometria.json`, `/icons/icon-192.png` y `/icons/icon-512.png`, intercepta Cache-First `/manifest-biometria.json`, `/icons/` y `/_next/static/`, excluye `/display/biometria/sw.js` de la regla de shell y usa `ignoreSearch: true` + `event.waitUntil` con `.catch(() => {})`.
+3. **Metadata móvil (`src/app/display/biometria/layout.tsx`):** exporta `viewport` (`themeColor: '#0D7A57'`, `viewportFit: 'cover'`), `icons.apple: '/icons/icon-192.png'` y `appleWebApp` (`capable: true`, `statusBarStyle: 'black-translucent'`, `title: 'Biometría'`).
+4. **Screen Wake Lock (`src/app/display/biometria/page.tsx`):** tipado con `WakeLockSentinel`, bandera anti-concurrencia `wakeRequesting`, verifica `document.visibilityState === 'visible'` antes de `request('screen')`, protege contra race condition de desmontaje (`cancelled`), escucha `'release'`, degrada en silencio sin `console.warn` y llama `release()` en cleanup.
+5. **Resiliencia de cola offline FIFO y token (`src/app/display/biometria/page.tsx`):**
+   - Helper `safeQueuePunch` con `try/catch` único (elimina doble `idbAddPunch` sin protección ante cuota llena).
+   - Mutex `flushingRef` anti-reentrancia en `flushOfflineQueue` + serialización FIFO (`submitPunch` encola si `flushingRef.current || queueCount > 0` para evitar `409` por adelantamiento).
+   - **Política HTTP de drenaje:** en `>= 500` o `429` ejecuta `break` (preserva orden y evita borrar marcaciones posteriores por `409 INVALID_PUNCH_SEQUENCE`); en `401`/`403` ejecuta `break` y muestra alerta de token inválido/rotado; en `400`/`404`/`409`/`422` descarta el ítem e incrementa `offlineRejectedCount`.
+   - Ejecución automática de `flushOfflineQueue(saved)` al montar online (recuperación post-reinicio), y `onOnline` solo invoca sync/roster si existe token no vacío.
+   - `saveToken(): boolean` normaliza `setKioskToken(clean)`, rechaza código vacío (sin cerrar `showTokenConfig`), y dispara `void flushOfflineQueue(clean)` al activar/rotar token.
+   - *Alcance / deuda conocida fuera de este corte:* `offlineRejectedCount` (rechazos `400/404/409/422`) permanece como contador React en sesión sin persistencia de log en IndexedDB; el precache total de los ~10.7 MB de `/models/human/*` ocurre on-demand en el primer arranque online (Cache-First).
+
+#### 6. Criterios de Aceptación (`GC-715.1` a `GC-715.5`)
+- `GC-715.1`: El celular dedicado se instala en `/display/biometria` en modo `standalone` sin barra del navegador, con permiso de cámara persistente, `Service-Worker-Allowed: /display/biometria` activo y **Código de estación** válido (protegido contra `localStorage.clear()` de `RootLayout`).
+- `GC-715.2`: Con el bloqueo activo (Nivel 1 o Nivel 2), ningún operario puede salir de la pantalla ni abrir otras apps sin el PIN/contraseña de supervisión.
+- `GC-715.3`: Ante corte de Wi-Fi o respuesta `5xx`/`429`, la marcación queda en cola IndexedDB vía `safeQueuePunch`; `flushOfflineQueue` (mutex `flushingRef` + `break` en `5xx`/`429`/`401`/`403`) sincroniza en orden FIFO al reconectar o reiniciar con red, sin pérdida ni duplicados.
+- `GC-715.4`: En `src/app/display/biometria/page.tsx`, la pantalla solicita `Screen Wake Lock` (`WakeLockSentinel`, `wakeRequesting`, `visibilitychange`, `release`, `cancelled`) sin afectar la limpieza del `MediaStream` ni lanzar errores en consola, respetando el presupuesto `<= 540 L`.
+- `GC-715.5`: En `public/manifest-biometria.json`, `id`, `start_url` y `scope` coinciden en `"/display/biometria"` con íconos `"purpose": "any"` y `sw.js` `v4` interceptando `/manifest-biometria.json`, `/icons/` y `/_next/static/`, cubierto por `GC-715` en `tests/hr/goldenCases.test.ts`.

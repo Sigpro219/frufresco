@@ -32,6 +32,23 @@ const nextConfig = {
   env: {
     NEXT_PUBLIC_BUILD_TIME: new Date().toISOString(),
   },
+  async headers() {
+    return [
+      {
+        source: '/display/biometria/sw.js',
+        headers: [
+          {
+            key: 'Service-Worker-Allowed',
+            value: '/display/biometria',
+          },
+          {
+            key: 'Cache-Control',
+            value: 'no-cache, no-store, must-revalidate',
+          },
+        ],
+      },
+    ];
+  },
   async redirects() {
     return [
       {
