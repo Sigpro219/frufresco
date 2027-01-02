@@ -109,9 +109,16 @@ export default function PortfolioPage() {
     }, [rolesConfig, profile, perms, activeTab]);
 
     useEffect(() => {
-        if (dockRef.current) {
-            setDockHeight(Math.round(dockRef.current.offsetHeight));
-        }
+        const el = dockRef.current;
+        if (!el) return;
+        const measure = () => {
+            setDockHeight(Math.round(el.getBoundingClientRect().height));
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
     }, [activeTab, ledgerSubView, perms]);
 
     if (authLoading || rolesConfig === null) {
@@ -373,6 +380,7 @@ export default function PortfolioPage() {
                         <PortfolioSubmodule
                             key={`ledger-${refreshSignal}`}
                             canEdit={perms.canEditLedger}
+                            stickyTopPx={85 + dockHeight}
                             onPaymentChanged={() => setRefreshSignal((s) => s + 1)}
                         />
                     ) : (

@@ -1,8 +1,11 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
     AlertTriangle,
+    ArrowDown,
+    ArrowUp,
+    ArrowUpDown,
     CheckCircle2,
     ChevronDown,
     ChevronUp,
@@ -73,6 +76,34 @@ interface OpenInvoiceItem {
 interface PortfolioSubmoduleProps {
     onPaymentChanged?: () => void;
     canEdit?: boolean;
+    stickyTopPx?: number;
+}
+
+type SortDirection = 'asc' | 'desc';
+type ClientSortKey = 'client_name' | 'nit' | 'invoice_count' | 'net_balance' | 'cupo_aprobado';
+type InvoiceSortKey = 'invoice_number' | 'client_name' | 'due_date' | 'status' | 'total_final' | 'net_balance';
+type PaymentSortKey = 'payment_date' | 'origin' | 'reference_number' | 'amount_received' | 'status';
+
+interface SortState<K extends string> {
+    key: K;
+    dir: SortDirection;
+}
+
+function toggleTriStateSort<K extends string>(
+    prev: SortState<K> | null,
+    key: K
+): SortState<K> | null {
+    if (!prev || prev.key !== key) return { key, dir: 'asc' };
+    if (prev.dir === 'asc') return { key, dir: 'desc' };
+    return null;
+}
+
+function compareEsText(a: string | null | undefined, b: string | null | undefined): number {
+    return String(a || '').localeCompare(String(b || ''), 'es', { sensitivity: 'base', numeric: true });
+}
+
+function compareNumeric(a: number | null | undefined, b: number | null | undefined): number {
+    return (Number(a) || 0) - (Number(b) || 0);
 }
 
 const DEFAULT_AGING: PortfolioAgingSummary = {
@@ -94,7 +125,7 @@ const formatCop = (val: number) =>
         maximumFractionDigits: 0,
     }).format(Number(val || 0));
 
-const TH_STYLE: React.CSSProperties = {
+const MODAL_TH_STYLE: React.CSSProperties = {
     padding: '10px 14px',
     fontSize: '0.65rem',
     fontWeight: 800,
@@ -106,7 +137,39 @@ const TH_STYLE: React.CSSProperties = {
     whiteSpace: 'nowrap',
 };
 
-export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }: PortfolioSubmoduleProps) {
+const BASE_TH_STYLE: React.CSSProperties = {
+    position: 'sticky',
+    zIndex: 25,
+    padding: '10px 14px',
+    fontSize: '0.72rem',
+    fontWeight: 800,
+    textTransform: 'uppercase',
+    letterSpacing: '0.04em',
+    color: '#0F172A',
+    backgroundColor: '#F1F5F9',
+    borderBottom: '2px solid #CBD5E1',
+    whiteSpace: 'nowrap',
+};
+
+const SORT_BTN_STYLE: React.CSSProperties = {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '5px',
+    background: 'transparent',
+    border: 'none',
+    padding: 0,
+    color: 'inherit',
+    font: 'inherit',
+    textTransform: 'inherit',
+    letterSpacing: 'inherit',
+    cursor: 'pointer',
+};
+
+const TD_BORDER_STYLE: React.CSSProperties = {
+    borderBottom: '1px solid #F1F5F9',
+};
+
+export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true, stickyTopPx = 140 }: PortfolioSubmoduleProps) {
     const [loading, setLoading] = useState(true);
     const [errorBanner, setErrorBanner] = useState<string | null>(null);
     const [successBanner, setSuccessBanner] = useState<string | null>(null);
@@ -124,6 +187,9 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
     const [viewLevel, setViewLevel] = useState<'clients' | 'invoices' | 'payments'>('clients');
     const [agingFilter, setAgingFilter] = useState<'all' | 'al_dia' | 'vencido_1_15' | 'vencido_16_30' | 'vencido_30_mas'>('all');
     const [selectedClientFilter, setSelectedClientFilter] = useState<{ id: string; name: string } | null>(null);
+    const [clientSort, setClientSort] = useState<SortState<ClientSortKey> | null>(null);
+    const [invoiceSort, setInvoiceSort] = useState<SortState<InvoiceSortKey> | null>(null);
+    const [paymentSort, setPaymentSort] = useState<SortState<PaymentSortKey> | null>(null);
 
     const [showKpis, setShowKpis] = useState<boolean>(() => {
         if (typeof window === 'undefined') return true;
@@ -139,6 +205,28 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
             return next;
         });
     };
+
+    const toolbarDockRef = useRef<HTMLDivElement | null>(null);
+    const [toolbarHeight, setToolbarHeight] = useState(56);
+
+    useEffect(() => {
+        const el = toolbarDockRef.current;
+        if (!el) return;
+        const measure = () => {
+            setToolbarHeight(Math.round(el.getBoundingClientRect().height));
+        };
+        measure();
+        if (typeof ResizeObserver === 'undefined') return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [viewLevel, selectedClientFilter, searchQuery, showKpis]);
+
+    const thStickyTop = stickyTopPx + toolbarHeight;
+    const thStyle = useMemo<React.CSSProperties>(
+        () => ({ ...BASE_TH_STYLE, top: `${thStickyTop}px` }),
+        [thStickyTop]
+    );
 
     // Modal de recaudo multi-factura
     const [payModalClient, setPayModalClient] = useState<ClientSummary | null>(null);
@@ -233,6 +321,27 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                 String(inv.nit || '').toLowerCase().includes(q)
         );
     }, [ledgerOpenInvoices, searchQuery]);
+
+    const sortedSummaries = useMemo(() => {
+        if (!clientSort) return filteredSummaries;
+        const factor = clientSort.dir === 'asc' ? 1 : -1;
+        return [...filteredSummaries].sort((a, b) => {
+            switch (clientSort.key) {
+                case 'client_name':
+                    return compareEsText(a.client_name, b.client_name) * factor;
+                case 'nit':
+                    return compareEsText(a.nit, b.nit) * factor;
+                case 'invoice_count':
+                    return compareNumeric(a.invoice_count, b.invoice_count) * factor;
+                case 'net_balance':
+                    return compareNumeric(a.net_balance, b.net_balance) * factor;
+                case 'cupo_aprobado':
+                    return compareNumeric(a.cupo_aprobado, b.cupo_aprobado) * factor;
+            }
+        });
+    }, [filteredSummaries, clientSort]);
+
+    const hasSearch = searchQuery.trim().length > 0;
 
     const fetchClientOpenInvoices = useCallback(async (groupProfileId: string): Promise<OpenInvoiceItem[]> => {
         const headers = await getAuthHeaders();
@@ -643,27 +752,38 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
 
             {/* Nivel 2 Toolbar Sticky-Ready + Micro-Telemetría */}
             <div
+                ref={toolbarDockRef}
                 style={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '10px',
-                    borderRadius: '12px',
-                    border: '1px solid #E2E8F0',
-                    backgroundColor: '#FFFFFF',
-                    padding: '10px 14px',
-                    boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
+                    position: 'sticky',
+                    top: `${stickyTopPx}px`,
+                    zIndex: 35,
+                    backgroundColor: 'rgba(248, 250, 252, 0.96)',
+                    backdropFilter: 'blur(12px)',
+                    padding: '6px 0',
                 }}
             >
-                <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
-                    {(
-                        [
-                            { id: 'clients', label: `Por Cliente (${summaries.length})` },
-                            { id: 'invoices', label: `Facturas Abiertas (${totalOpenInvoices})` },
-                            { id: 'payments', label: `Historial Recaudos (${totalPayments})` },
-                        ] as const
-                    ).map((tab) => {
+                <div
+                    style={{
+                        display: 'flex',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '10px',
+                        borderRadius: '12px',
+                        border: '1px solid #E2E8F0',
+                        backgroundColor: '#FFFFFF',
+                        padding: '10px 14px',
+                        boxShadow: '0 1px 2px rgba(15, 23, 42, 0.03)',
+                    }}
+                >
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px' }}>
+                        {(
+                            [
+                                { id: 'clients', label: `Por Cliente (${hasSearch ? `${filteredSummaries.length}/${summaries.length}` : summaries.length})` },
+                                { id: 'invoices', label: `Facturas Abiertas (${hasSearch ? `${filteredOpenInvoices.length}/${totalOpenInvoices}` : totalOpenInvoices})` },
+                                { id: 'payments', label: `Historial Recaudos (${totalPayments})` },
+                            ] as const
+                        ).map((tab) => {
                         const active = viewLevel === tab.id;
                         return (
                             <button
@@ -842,36 +962,74 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                         Actualizar
                     </button>
                 </div>
+                </div>
             </div>
 
             {viewLevel === 'clients' && (
-                <div style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <div style={{ overflow: 'visible', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
+                    <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left' }}>
                         <thead>
                             <tr>
-                                <th style={TH_STYLE}>Cliente / Grupo</th>
-                                <th style={TH_STYLE}>NIT</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Facturas</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Saldo Neto</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Cupo Aprobado</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Acciones</th>
+                                {(
+                                    [
+                                        { key: 'client_name', label: 'Cliente / Grupo', align: 'left', first: true },
+                                        { key: 'nit', label: 'NIT', align: 'left', first: false },
+                                        { key: 'invoice_count', label: 'Facturas', align: 'right', first: false },
+                                        { key: 'net_balance', label: 'Saldo Neto', align: 'right', first: false },
+                                        { key: 'cupo_aprobado', label: 'Cupo Aprobado', align: 'right', first: false },
+                                    ] as const
+                                ).map((col) => {
+                                    const isActive = clientSort?.key === col.key;
+                                    const dir = isActive ? clientSort.dir : null;
+                                    return (
+                                        <th
+                                            key={col.key}
+                                            aria-sort={isActive ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                            style={{
+                                                ...thStyle,
+                                                textAlign: col.align,
+                                                borderTopLeftRadius: col.first ? '12px' : undefined,
+                                            }}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => setClientSort((prev) => toggleTriStateSort(prev, col.key))}
+                                                style={{
+                                                    ...SORT_BTN_STYLE,
+                                                    justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start',
+                                                    width: col.align === 'right' ? '100%' : undefined,
+                                                }}
+                                            >
+                                                <span>{col.label}</span>
+                                                {dir === 'asc' ? (
+                                                    <ArrowUp size={13} color="#0D7A57" />
+                                                ) : dir === 'desc' ? (
+                                                    <ArrowDown size={13} color="#0D7A57" />
+                                                ) : (
+                                                    <ArrowUpDown size={12} color="#94A3B8" />
+                                                )}
+                                            </button>
+                                        </th>
+                                    );
+                                })}
+                                <th style={{ ...thStyle, textAlign: 'right', borderTopRightRadius: '12px' }}>Acciones</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {filteredSummaries.map((c) => {
+                            {sortedSummaries.map((c) => {
                                 const ratio = c.cupo_aprobado > 0 ? Math.round((c.net_balance / c.cupo_aprobado) * 100) : 0;
                                 const waText = encodeURIComponent(
                                     `Hola ${c.client_name}, te saludamos de Cartera FruFresco. Tu saldo neto pendiente actual es ${formatCop(c.net_balance)} (${c.invoice_count} factura(s)).`
                                 );
                                 return (
-                                    <tr key={c.group_profile_id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                        <td style={{ padding: '10px 14px', fontSize: '0.80rem', fontWeight: 800, color: '#0F172A' }}>
+                                    <tr key={c.group_profile_id}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.80rem', fontWeight: 800, color: '#0F172A' }}>
                                             {c.client_name}
                                         </td>
-                                        <td style={{ padding: '10px 14px', fontSize: '0.68rem', fontWeight: 600, color: '#64748B', fontFamily: 'monospace' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.68rem', fontWeight: 600, color: '#64748B', fontFamily: 'monospace' }}>
                                             {c.nit || '—'}
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right' }}>
                                             <button
                                                 type="button"
                                                 onClick={() => {
@@ -893,13 +1051,13 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                                                 {c.invoice_count}
                                             </button>
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
                                             {formatCop(c.net_balance)}
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right', fontSize: '0.75rem', fontWeight: 700, color: ratio >= 90 ? '#DC2626' : '#475569', fontVariantNumeric: 'tabular-nums' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right', fontSize: '0.75rem', fontWeight: 700, color: ratio >= 90 ? '#DC2626' : '#475569', fontVariantNumeric: 'tabular-nums' }}>
                                             {c.cupo_aprobado > 0 ? `${formatCop(c.cupo_aprobado)} (${ratio}%)` : 'Sin cupo'}
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right' }}>
                                             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
                                                 {canEdit && (
                                                     <button
@@ -969,7 +1127,7 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                                     </tr>
                                 );
                             })}
-                            {!loading && filteredSummaries.length === 0 && (
+                            {!loading && sortedSummaries.length === 0 && (
                                 <tr>
                                     <td colSpan={6} style={{ padding: '28px 16px', textAlign: 'center', fontSize: '0.82rem', color: '#64748B' }}>
                                         No hay saldos pendientes en el libro mayor.
@@ -982,34 +1140,96 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
             )}
 
             {viewLevel === 'invoices' && (
-                <div style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <div style={{ overflow: 'visible', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
+                    <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left' }}>
                         <thead>
                             <tr>
-                                <th style={TH_STYLE}>Factura</th>
-                                <th style={TH_STYLE}>Cliente</th>
-                                <th style={TH_STYLE}>Vencimiento</th>
-                                <th style={TH_STYLE}>Estado</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Total Original</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Saldo Neto Vivo</th>
+                                {(
+                                    [
+                                        { key: 'invoice_number', label: 'Factura', align: 'left', first: true, last: false },
+                                        { key: 'client_name', label: 'Cliente', align: 'left', first: false, last: false },
+                                        { key: 'due_date', label: 'Vencimiento', align: 'left', first: false, last: false },
+                                        { key: 'status', label: 'Estado', align: 'left', first: false, last: false },
+                                        { key: 'total_final', label: 'Total Original', align: 'right', first: false, last: false },
+                                        { key: 'net_balance', label: 'Saldo Neto Vivo', align: 'right', first: false, last: true },
+                                    ] as const
+                                ).map((col) => {
+                                    const isActive = invoiceSort?.key === col.key;
+                                    const dir = isActive ? invoiceSort.dir : null;
+                                    return (
+                                        <th
+                                            key={col.key}
+                                            aria-sort={isActive ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                            style={{
+                                                ...thStyle,
+                                                textAlign: col.align,
+                                                borderTopLeftRadius: col.first ? '12px' : undefined,
+                                                borderTopRightRadius: col.last ? '12px' : undefined,
+                                            }}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => setInvoiceSort((prev) => toggleTriStateSort(prev, col.key))}
+                                                style={{
+                                                    ...SORT_BTN_STYLE,
+                                                    justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start',
+                                                    width: col.align === 'right' ? '100%' : undefined,
+                                                }}
+                                            >
+                                                <span>{col.label}</span>
+                                                {dir === 'asc' ? (
+                                                    <ArrowUp size={13} color="#0D7A57" />
+                                                ) : dir === 'desc' ? (
+                                                    <ArrowDown size={13} color="#0D7A57" />
+                                                ) : (
+                                                    <ArrowUpDown size={12} color="#94A3B8" />
+                                                )}
+                                            </button>
+                                        </th>
+                                    );
+                                })}
                             </tr>
                         </thead>
                         <tbody>
-                            {filteredOpenInvoices.map((inv) => {
+                            {(invoiceSort
+                                ? [...filteredOpenInvoices].sort((a, b) => {
+                                      const factor = invoiceSort.dir === 'asc' ? 1 : -1;
+                                      const getStatusLabel = (inv: OpenInvoiceItem) => {
+                                          if (inv.derived_payment_status === 'partial') return 'Parcial';
+                                          const d = inv.due_date ? diffBogotaDays(inv.due_date, todayStr) : 0;
+                                          return Number.isFinite(d) && d > 0 ? 'Vencida' : 'Pendiente';
+                                      };
+                                      switch (invoiceSort.key) {
+                                          case 'invoice_number':
+                                              return compareEsText(a.invoice_number, b.invoice_number) * factor;
+                                          case 'client_name':
+                                              return compareEsText(a.client_name, b.client_name) * factor;
+                                          case 'due_date':
+                                              return compareEsText(a.due_date, b.due_date) * factor;
+                                          case 'status':
+                                              return compareEsText(getStatusLabel(a), getStatusLabel(b)) * factor;
+                                          case 'total_final':
+                                              return compareNumeric(a.total_final, b.total_final) * factor;
+                                          case 'net_balance':
+                                              return compareNumeric(a.net_balance, b.net_balance) * factor;
+                                      }
+                                  })
+                                : filteredOpenInvoices
+                            ).map((inv) => {
                                 const diff = inv.due_date ? diffBogotaDays(inv.due_date, todayStr) : 0;
                                 const overdue = Number.isFinite(diff) && diff > 0;
                                 return (
-                                    <tr key={inv.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                        <td style={{ padding: '10px 14px', fontSize: '0.78rem', fontWeight: 800, color: '#0F172A', fontFamily: 'monospace' }}>
+                                    <tr key={inv.id}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.78rem', fontWeight: 800, color: '#0F172A', fontFamily: 'monospace' }}>
                                             {inv.invoice_number}
                                         </td>
-                                        <td style={{ padding: '10px 14px', fontSize: '0.78rem', fontWeight: 700, color: '#0F172A' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.78rem', fontWeight: 700, color: '#0F172A' }}>
                                             {inv.client_name || '—'}
                                         </td>
-                                        <td style={{ padding: '10px 14px', fontSize: '0.72rem', fontWeight: 600, color: overdue ? '#DC2626' : '#64748B', fontFamily: 'monospace' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.72rem', fontWeight: 600, color: overdue ? '#DC2626' : '#64748B', fontFamily: 'monospace' }}>
                                             {inv.due_date || '—'} {overdue ? `(+${diff}d)` : ''}
                                         </td>
-                                        <td style={{ padding: '10px 14px' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px' }}>
                                             <span
                                                 style={{
                                                     display: 'inline-block',
@@ -1025,10 +1245,10 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                                                 {inv.derived_payment_status === 'partial' ? 'Parcial' : overdue ? 'Vencida' : 'Pendiente'}
                                             </span>
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right', fontSize: '0.78rem', fontWeight: 600, color: '#64748B', fontVariantNumeric: 'tabular-nums' }}>
                                             {formatCop(inv.total_final)}
                                         </td>
-                                        <td style={{ padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0D7A57', fontVariantNumeric: 'tabular-nums' }}>
+                                        <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0D7A57', fontVariantNumeric: 'tabular-nums' }}>
                                             {formatCop(inv.net_balance)}
                                         </td>
                                     </tr>
@@ -1097,34 +1317,88 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
             )}
 
             {viewLevel === 'payments' && (
-                <div style={{ overflowX: 'auto', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
-                    <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
+                <div style={{ overflow: 'visible', borderRadius: '12px', border: '1px solid #E2E8F0', backgroundColor: '#FFFFFF' }}>
+                    <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, textAlign: 'left' }}>
                         <thead>
                             <tr>
-                                <th style={TH_STYLE}>Fecha</th>
-                                <th style={TH_STYLE}>Origen / Método</th>
-                                <th style={TH_STYLE}>Referencia</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Recibido</th>
-                                <th style={TH_STYLE}>Estado</th>
-                                <th style={{ ...TH_STYLE, textAlign: 'right' }}>Acciones</th>
+                                {(
+                                    [
+                                        { key: 'payment_date', label: 'Fecha', align: 'left', first: true },
+                                        { key: 'origin', label: 'Origen / Método', align: 'left', first: false },
+                                        { key: 'reference_number', label: 'Referencia', align: 'left', first: false },
+                                        { key: 'amount_received', label: 'Recibido', align: 'right', first: false },
+                                        { key: 'status', label: 'Estado', align: 'left', first: false },
+                                    ] as const
+                                ).map((col) => {
+                                    const isActive = paymentSort?.key === col.key;
+                                    const dir = isActive ? paymentSort.dir : null;
+                                    return (
+                                        <th
+                                            key={col.key}
+                                            aria-sort={isActive ? (dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+                                            style={{
+                                                ...thStyle,
+                                                textAlign: col.align,
+                                                borderTopLeftRadius: col.first ? '12px' : undefined,
+                                            }}
+                                        >
+                                            <button
+                                                type="button"
+                                                onClick={() => setPaymentSort((prev) => toggleTriStateSort(prev, col.key))}
+                                                style={{
+                                                    ...SORT_BTN_STYLE,
+                                                    justifyContent: col.align === 'right' ? 'flex-end' : 'flex-start',
+                                                    width: col.align === 'right' ? '100%' : undefined,
+                                                }}
+                                            >
+                                                <span>{col.label}</span>
+                                                {dir === 'asc' ? (
+                                                    <ArrowUp size={13} color="#0D7A57" />
+                                                ) : dir === 'desc' ? (
+                                                    <ArrowDown size={13} color="#0D7A57" />
+                                                ) : (
+                                                    <ArrowUpDown size={12} color="#94A3B8" />
+                                                )}
+                                            </button>
+                                        </th>
+                                    );
+                                })}
+                                <th style={{ ...thStyle, textAlign: 'right', borderTopRightRadius: '12px' }}>Acciones</th>
                             </tr>
                         </thead>
                         <tbody>
-                            {payments.map((p) => (
-                                <tr key={p.id} style={{ borderBottom: '1px solid #F1F5F9' }}>
-                                    <td style={{ padding: '10px 14px', fontSize: '0.76rem', fontWeight: 700, color: '#0F172A', fontFamily: 'monospace' }}>
+                            {(paymentSort
+                                ? [...payments].sort((a, b) => {
+                                      const factor = paymentSort.dir === 'asc' ? 1 : -1;
+                                      switch (paymentSort.key) {
+                                          case 'payment_date':
+                                              return compareEsText(a.payment_date, b.payment_date) * factor;
+                                          case 'origin':
+                                              return compareEsText(`${a.origin} ${a.payment_method}`, `${b.origin} ${b.payment_method}`) * factor;
+                                          case 'reference_number':
+                                              return compareEsText(a.reference_number, b.reference_number) * factor;
+                                          case 'amount_received':
+                                              return compareNumeric(a.amount_received, b.amount_received) * factor;
+                                          case 'status':
+                                              return compareEsText(a.status, b.status) * factor;
+                                      }
+                                  })
+                                : payments
+                            ).map((p) => (
+                                <tr key={p.id}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.76rem', fontWeight: 700, color: '#0F172A', fontFamily: 'monospace' }}>
                                         {formatBogotaDate(p.payment_date, { day: '2-digit', month: '2-digit', year: 'numeric' })}
                                     </td>
-                                    <td style={{ padding: '10px 14px', fontSize: '0.78rem', color: '#475569' }}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.78rem', color: '#475569' }}>
                                         <span style={{ fontWeight: 800, color: '#0F172A' }}>{p.origin}</span> · {p.payment_method}
                                     </td>
-                                    <td style={{ padding: '10px 14px', fontSize: '0.75rem', color: '#64748B', fontFamily: 'monospace' }}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', fontSize: '0.75rem', color: '#64748B', fontFamily: 'monospace' }}>
                                         {p.reference_number || '—'}
                                     </td>
-                                    <td style={{ padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right', fontSize: '0.84rem', fontWeight: 900, color: '#0F172A', fontVariantNumeric: 'tabular-nums' }}>
                                         {formatCop(p.amount_received)}
                                     </td>
-                                    <td style={{ padding: '10px 14px' }}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px' }}>
                                         <span
                                             style={{
                                                 display: 'inline-block',
@@ -1140,7 +1414,7 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                                             {p.status === 'posted' ? 'Aplicado' : 'Anulado'}
                                         </span>
                                     </td>
-                                    <td style={{ padding: '10px 14px', textAlign: 'right' }}>
+                                    <td style={{ ...TD_BORDER_STYLE, padding: '10px 14px', textAlign: 'right' }}>
                                         {canEdit && p.status === 'posted' && (
                                             <button
                                                 type="button"
@@ -1404,13 +1678,13 @@ export default function PortfolioSubmodule({ onPaymentChanged, canEdit = true }:
                             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.76rem' }}>
                                 <thead style={{ position: 'sticky', top: 0, zIndex: 10 }}>
                                     <tr>
-                                        <th style={TH_STYLE}>Factura</th>
-                                        <th style={TH_STYLE}>Saldo</th>
-                                        <th style={TH_STYLE}>Abono</th>
-                                        <th style={TH_STYLE}>ReteFuente</th>
-                                        <th style={TH_STYLE}>ReteICA</th>
-                                        <th style={TH_STYLE}>ReteIVA</th>
-                                        <th style={TH_STYLE}>Ajuste (±$100)</th>
+                                        <th style={MODAL_TH_STYLE}>Factura</th>
+                                        <th style={MODAL_TH_STYLE}>Saldo</th>
+                                        <th style={MODAL_TH_STYLE}>Abono</th>
+                                        <th style={MODAL_TH_STYLE}>ReteFuente</th>
+                                        <th style={MODAL_TH_STYLE}>ReteICA</th>
+                                        <th style={MODAL_TH_STYLE}>ReteIVA</th>
+                                        <th style={MODAL_TH_STYLE}>Ajuste (±$100)</th>
                                     </tr>
                                 </thead>
                                 <tbody>
