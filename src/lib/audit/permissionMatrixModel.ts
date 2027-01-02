@@ -1,7 +1,7 @@
 import { checkUserPermission, type PermissionProfileLike, type RoleConfigLike } from '@/lib/auth/permissionUtils';
 
-export type MatrixRowKind = 'view_edit' | 'toggle' | 'sysadmin_only';
-export type MatrixAccessLevel = 'none' | 'view' | 'edit' | 'access';
+export type MatrixRowKind = 'view_edit' | 'view_edit_approve' | 'toggle' | 'sysadmin_only';
+export type MatrixAccessLevel = 'none' | 'view' | 'edit' | 'approve' | 'access';
 
 export interface MatrixSubScope {
   id: string;
@@ -17,6 +17,7 @@ export interface MatrixRowDefinition {
   baseKey: string;
   viewKey?: string;
   editKey?: string;
+  approveKey?: string;
   subScopes?: MatrixSubScope[];
   emitBaseKeyWhenAllSelected?: boolean;
 }
@@ -27,6 +28,8 @@ export interface EvaluatedMatrixRow {
   isCustomized: boolean;
   roleLevel: MatrixAccessLevel;
   roleSubScopes: string[];
+  expiresAtIso: string | null;
+  sourceKind: 'role' | 'custom' | 'pending' | 'none';
 }
 
 export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
@@ -74,7 +77,7 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     id: 'admin.dashboard.settings',
     area: '1. Panel Admin y Catálogos',
     label: 'Configuración Global',
-    description: 'Horarios de corte, receso vacacional y recetas típicas.',
+    description: 'Horarios de corte, receso vacacional, membretes y recetas.',
     kind: 'view_edit',
     baseKey: 'admin.dashboard.settings',
     viewKey: 'admin.dashboard.settings.view',
@@ -91,21 +94,22 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
   {
     id: 'admin.orders',
     area: '2. Pedidos y Despacho',
-    label: 'Pedidos (Historial, Crear y Cargue)',
-    description: 'Gestión de órdenes, correos y cargue operativo.',
+    label: 'Pedidos (Historial, Crear, Cargue y Contingencia)',
+    description: 'Gestión de órdenes, correos, cargue operativo y conciliación.',
     kind: 'toggle',
     baseKey: 'admin.orders',
     subScopes: [
       { id: 'admin.orders.history', label: 'Historial' },
       { id: 'admin.orders.create', label: 'Nuevo Pedido' },
       { id: 'admin.orders.loading', label: 'Cargue / Despacho' },
+      { id: 'admin.orders.contingency', label: 'Contingencia & Impresión' },
     ],
   },
   {
     id: 'admin.commercial',
     area: '3. Comercial y Finanzas',
-    label: 'Comercial (Cotizaciones, Acuerdos y Costos)',
-    description: 'Gestión comercial B2B y márgenes.',
+    label: 'Comercial (Cotizaciones, Acuerdos, Costos y Pipeline)',
+    description: 'Gestión comercial B2B, pipeline CRM, márgenes y ajustes.',
     kind: 'toggle',
     baseKey: 'admin.commercial',
     subScopes: [
@@ -114,6 +118,8 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
       { id: 'admin.commercial.cost-matrix', label: 'Matriz Costos' },
       { id: 'admin.commercial.campaigns', label: 'Campañas' },
       { id: 'admin.commercial.reports', label: 'Reportes Comerciales' },
+      { id: 'admin.commercial.pipeline', label: 'Pipeline CRM' },
+      { id: 'admin.commercial.settings', label: 'Ajustes Comerciales' },
     ],
   },
   {
@@ -161,11 +167,22 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     id: 'admin.transport',
     area: '5. Transporte y Logística',
     label: 'Torre de Control y Rutas',
-    description: 'Planeador de rutas, vehículos y seguimiento.',
-    kind: 'view_edit',
+    description: 'Planeador de rutas, vehículos, seguimiento y sellado de despacho.',
+    kind: 'view_edit_approve',
     baseKey: 'admin.transport',
     viewKey: 'admin.transport.view',
     editKey: 'admin.transport.edit',
+    approveKey: 'admin.transport.approve',
+  },
+  {
+    id: 'admin.logistics.staging-spaces',
+    area: '5. Transporte y Logística',
+    label: 'Bahías y Espacios de Alistamiento',
+    description: 'Configuración y ocupación de espacios físicos en bodega.',
+    kind: 'view_edit',
+    baseKey: 'admin.logistics.staging-spaces',
+    viewKey: 'admin.logistics.staging-spaces.view',
+    editKey: 'admin.logistics.staging-spaces.edit',
   },
   {
     id: 'admin.hr',
@@ -185,10 +202,15 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
   {
     id: 'admin.customer-service',
     area: '6. Talento Humano y Estrategia',
-    label: 'Atención al Cliente (PQR)',
-    description: 'Gestión de pqrs y garantías.',
+    label: 'Atención al Cliente (PQR, Novedades y RNC)',
+    description: 'Gestión de PQRS, garantías, RCA, RNC y novedades.',
     kind: 'toggle',
     baseKey: 'admin.customer-service',
+    subScopes: [
+      { id: 'admin.customer-service.novedades', label: 'Novedades' },
+      { id: 'admin.customer-service.rca', label: 'Análisis RCA' },
+      { id: 'admin.customer-service.rnc', label: 'Impresión RNC' },
+    ],
   },
   {
     id: 'admin.strategy',
@@ -219,6 +241,17 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     ],
   },
   {
+    id: 'ops.control-caja',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Control de Caja y Arqueo',
+    description: 'Supervisión de efectivo en mano, recibos y cierre/arqueo.',
+    kind: 'view_edit_approve',
+    baseKey: 'ops.control-caja',
+    viewKey: 'ops.control-caja.view',
+    editKey: 'ops.control-caja.edit',
+    approveKey: 'ops.control-caja.approve',
+  },
+  {
     id: 'ops.recogida',
     area: '7. Portal Operacional (FruFresco OPS)',
     label: 'OPS Recogida Zorritos',
@@ -236,7 +269,7 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
     id: 'ops.recepcion',
     area: '7. Portal Operacional (FruFresco OPS)',
     label: 'OPS Recepción Bodega',
-    description: 'Ingreso de mercancía a bodega principal.',
+    description: 'Ingreso de mercancía a bodega principal y supervisión.',
     kind: 'toggle',
     baseKey: 'ops.recepcion',
     subScopes: [
@@ -244,15 +277,63 @@ export const PERMISSION_MATRIX_ROWS: MatrixRowDefinition[] = [
       { id: 'ops.recepcion.category:VERDURAS', label: 'Verduras' },
       { id: 'ops.recepcion.category:HORTALIZAS', label: 'Hortalizas' },
       { id: 'ops.recepcion.category:TUBERCULOS', label: 'Tubérculos' },
+      { id: 'ops.recepcion.supervisor', label: 'Supervisor Recepción' },
     ],
   },
   {
     id: 'ops.picking',
     area: '7. Portal Operacional (FruFresco OPS)',
     label: 'OPS Alistamiento (Picking)',
-    description: 'Células de alistamiento y pesaje.',
+    description: 'Células de alistamiento, terminal y tablero de control.',
     kind: 'toggle',
     baseKey: 'ops.picking',
+    subScopes: [
+      { id: 'ops.picking.terminal', label: 'Terminal Alistamiento' },
+      { id: 'ops.picking.dashboard', label: 'Tablero de Picking' },
+    ],
+  },
+  {
+    id: 'ops.procesados',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Maquila / Procesados',
+    description: 'Estación de transformación y alistamiento de procesados.',
+    kind: 'toggle',
+    baseKey: 'ops.procesados',
+  },
+  {
+    id: 'ops.rectificacion',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Rectificación en Muelle',
+    description: 'Verificación de cargue real vs remisión y sellado de ruta.',
+    kind: 'view_edit_approve',
+    baseKey: 'ops.rectificacion',
+    viewKey: 'ops.rectificacion.view',
+    editKey: 'ops.rectificacion.edit',
+    approveKey: 'ops.rectificacion.approve',
+  },
+  {
+    id: 'ops.driver',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Conductor y Entregas',
+    description: 'Ejecución de ruta, entregas en cliente y mapa GPS.',
+    kind: 'toggle',
+    baseKey: 'ops.driver',
+  },
+  {
+    id: 'ops.devoluciones',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Devoluciones (Caja Roja)',
+    description: 'Conciliación de retornos de ruta e inventario.',
+    kind: 'toggle',
+    baseKey: 'ops.devoluciones',
+  },
+  {
+    id: 'ops.inventory',
+    area: '7. Portal Operacional (FruFresco OPS)',
+    label: 'OPS Inventario en Piso',
+    description: 'Conteos rápidos y consulta de stock operativo.',
+    kind: 'toggle',
+    baseKey: 'ops.inventory',
   },
   {
     id: 'ops.gastos',
@@ -277,29 +358,43 @@ const MATRIX_MANAGED_KEYS = new Set<string>(
     row.baseKey,
     ...(row.viewKey ? [row.viewKey] : []),
     ...(row.editKey ? [row.editKey] : []),
+    ...(row.approveKey ? [row.approveKey] : []),
     ...(row.subScopes ? row.subScopes.map((s) => s.id) : []),
   ])
 );
 
-function stripRulePrefix(rule: string): string {
-  return String(rule || '').replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '').replace(/^[-+]/, '').trim();
+const UNTIL_REGEX = /(?:#until:|#exp:|@until:|#expires:)([0-9T:\-\.Z\+]+)/i;
+
+function extractUntilIso(rule: string): string | null {
+  const m = String(rule || '').match(UNTIL_REGEX);
+  return m && m[1] ? m[1] : null;
 }
 
-function hasTemporalSuffix(rule: string): boolean {
-  return /(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/i.test(String(rule || ''));
+function isTokenExpired(rule: string): boolean {
+  const iso = extractUntilIso(rule);
+  if (!iso) return false;
+  const ms = new Date(iso).getTime();
+  return !Number.isNaN(ms) && Date.now() > ms;
+}
+
+function stripRulePrefix(rule: string): string {
+  return String(rule || '')
+    .replace(/(?:#until:|#exp:|@until:|#expires:)[^\s]+/gi, '')
+    .replace(/^[-+]/, '')
+    .trim();
 }
 
 export function hasWildcardPermission(perms: string[] | null | undefined): boolean {
   if (!Array.isArray(perms)) return false;
   return perms.some((p) => {
-    if (!p || p.startsWith('-') || hasTemporalSuffix(p)) return false;
+    if (!p || p.startsWith('-') || isTokenExpired(p)) return false;
     const clean = stripRulePrefix(p);
     return clean === '*' || clean === 'admin';
   });
 }
 
 export function isManagedMatrixToken(rule: string): boolean {
-  if (!rule || hasTemporalSuffix(rule)) return false;
+  if (!rule || isTokenExpired(rule)) return false;
   const clean = stripRulePrefix(rule);
   if (clean === '*' || clean === 'admin') return false;
   if (MATRIX_MANAGED_KEYS.has(clean)) return true;
@@ -316,6 +411,66 @@ export function extractPassthroughTokens(perms: string[] | null | undefined): st
   });
 }
 
+function findRowCustomExpiry(row: MatrixRowDefinition, customPerms: string[] | null | undefined): string | null {
+  if (!Array.isArray(customPerms) || customPerms.length === 0) return null;
+  const rowKeys = new Set<string>([
+    row.baseKey,
+    ...(row.viewKey ? [row.viewKey] : []),
+    ...(row.editKey ? [row.editKey] : []),
+    ...(row.approveKey ? [row.approveKey] : []),
+    ...(row.subScopes ? row.subScopes.map((s) => s.id) : []),
+  ]);
+  for (const token of customPerms) {
+    if (!token || isTokenExpired(token)) continue;
+    const clean = stripRulePrefix(token);
+    if (rowKeys.has(clean)) {
+      const iso = extractUntilIso(token);
+      if (iso) return iso;
+    }
+  }
+  return null;
+}
+
+function getChildRowBaseKeys(row: MatrixRowDefinition): string[] {
+  const prefix = `${row.baseKey}.`;
+  const children = PERMISSION_MATRIX_ROWS
+    .filter((other) => other.id !== row.id && other.baseKey.startsWith(prefix))
+    .map((other) => other.baseKey);
+  if (row.id === 'admin.commercial') {
+    children.push('admin.commercial.clients');
+  }
+  return children;
+}
+
+function stripChildRowTokens(perms: string[] | null | undefined, childKeys: string[]): string[] {
+  if (!Array.isArray(perms) || childKeys.length === 0) return Array.isArray(perms) ? perms : [];
+  return perms.filter((token) => {
+    if (!token || token.startsWith('-')) return true;
+    const clean = stripRulePrefix(token);
+    return !childKeys.some((ck) => clean === ck || clean.startsWith(`${ck}.`) || clean.startsWith(`${ck}:`));
+  });
+}
+
+function hasEffectiveRowBase(
+  row: MatrixRowDefinition,
+  profile: PermissionProfileLike,
+  rolesConfig: RoleConfigLike[]
+): boolean {
+  const childKeys = getChildRowBaseKeys(row);
+  if (childKeys.length === 0) {
+    return checkUserPermission(profile, row.baseKey, rolesConfig);
+  }
+  const filteredProfile: PermissionProfileLike = {
+    ...profile,
+    custom_permissions: stripChildRowTokens(profile.custom_permissions, childKeys),
+  };
+  const filteredRoles: RoleConfigLike[] = rolesConfig.map((r) => ({
+    ...r,
+    permissions: stripChildRowTokens(r.permissions, childKeys),
+  }));
+  return checkUserPermission(filteredProfile, row.baseKey, filteredRoles);
+}
+
 function getRowEffectiveState(
   row: MatrixRowDefinition,
   profile: PermissionProfileLike,
@@ -326,6 +481,15 @@ function getRowEffectiveState(
     return { level: isAdmin ? 'access' : 'none', subScopes: [] };
   }
 
+  if (row.kind === 'view_edit_approve') {
+    const canApprove = checkUserPermission(profile, row.approveKey || `${row.baseKey}.approve`, rolesConfig);
+    if (canApprove) return { level: 'approve', subScopes: [] };
+    const canEdit = checkUserPermission(profile, row.editKey || `${row.baseKey}.edit`, rolesConfig);
+    if (canEdit) return { level: 'edit', subScopes: [] };
+    const canView = checkUserPermission(profile, row.viewKey || `${row.baseKey}.view`, rolesConfig);
+    return { level: canView ? 'view' : 'none', subScopes: [] };
+  }
+
   if (row.kind === 'view_edit') {
     const canEdit = checkUserPermission(profile, row.editKey || `${row.baseKey}.edit`, rolesConfig);
     if (canEdit) return { level: 'edit', subScopes: [] };
@@ -333,7 +497,7 @@ function getRowEffectiveState(
     return { level: canView ? 'view' : 'none', subScopes: [] };
   }
 
-  const hasBase = checkUserPermission(profile, row.baseKey, rolesConfig);
+  const hasBase = hasEffectiveRowBase(row, profile, rolesConfig);
   if (!row.subScopes || row.subScopes.length === 0) {
     return { level: hasBase ? 'access' : 'none', subScopes: [] };
   }
@@ -348,7 +512,8 @@ function getRowEffectiveState(
 export function evaluateMatrixRow(
   row: MatrixRowDefinition,
   profile: PermissionProfileLike,
-  rolesConfig: RoleConfigLike[]
+  rolesConfig: RoleConfigLike[],
+  pendingRowIds?: Set<string>
 ): EvaluatedMatrixRow {
   const effective = getRowEffectiveState(row, profile, rolesConfig);
   const roleOnly = getRowEffectiveState(row, { role: profile.role, custom_permissions: [] }, rolesConfig);
@@ -357,12 +522,24 @@ export function evaluateMatrixRow(
     effective.subScopes.length === roleOnly.subScopes.length &&
     effective.subScopes.every((s) => roleOnly.subScopes.includes(s));
 
+  const isCustomized = !(sameLevel && sameScopes);
+  const expiresAtIso = isCustomized ? findRowCustomExpiry(row, profile.custom_permissions) : null;
+  const sourceKind: EvaluatedMatrixRow['sourceKind'] = pendingRowIds?.has(row.id)
+    ? 'pending'
+    : isCustomized
+      ? 'custom'
+      : effective.level !== 'none'
+        ? 'role'
+        : 'none';
+
   return {
     level: effective.level,
     activeSubScopes: effective.subScopes,
     roleLevel: roleOnly.level,
     roleSubScopes: roleOnly.subScopes,
-    isCustomized: !(sameLevel && sameScopes),
+    isCustomized,
+    expiresAtIso,
+    sourceKind,
   };
 }
 
@@ -372,6 +549,16 @@ function getKeysForRowState(
   subScopes: string[]
 ): { allows: string[]; denies: string[] } {
   if (row.kind === 'sysadmin_only') return { allows: [], denies: [] };
+
+  if (row.kind === 'view_edit_approve') {
+    const viewKey = row.viewKey || `${row.baseKey}.view`;
+    const editKey = row.editKey || `${row.baseKey}.edit`;
+    const approveKey = row.approveKey || `${row.baseKey}.approve`;
+    if (level === 'approve') return { allows: [viewKey, editKey, approveKey], denies: [] };
+    if (level === 'edit') return { allows: [viewKey, editKey], denies: [approveKey] };
+    if (level === 'view') return { allows: [viewKey], denies: [editKey, approveKey] };
+    return { allows: [], denies: [row.baseKey, viewKey, editKey, approveKey] };
+  }
 
   if (row.kind === 'view_edit') {
     const viewKey = row.viewKey || `${row.baseKey}.view`;
@@ -482,7 +669,15 @@ export function applyRoleTemplateMatrixChange(params: {
         ? { level: nextLevel, subScopes: nextSubScopes }
         : getRowEffectiveState(r, roleProfile, []);
 
-    if (r.kind === 'view_edit') {
+    if (r.kind === 'view_edit_approve') {
+      if (state.level === 'approve') {
+        tokens.push(r.approveKey || `${r.baseKey}.approve`);
+      } else if (state.level === 'edit') {
+        tokens.push(r.viewKey || `${r.baseKey}.view`, r.editKey || `${r.baseKey}.edit`);
+      } else if (state.level === 'view') {
+        tokens.push(r.viewKey || `${r.baseKey}.view`);
+      }
+    } else if (r.kind === 'view_edit') {
       if (state.level === 'edit') {
         tokens.push(r.viewKey || `${r.baseKey}.view`, r.editKey || `${r.baseKey}.edit`);
       } else if (state.level === 'view') {

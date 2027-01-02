@@ -28,7 +28,7 @@ export function checkUserPermission(
     const isReqHr = requiredPerm === 'admin.hr' || requiredPerm.startsWith('admin.hr.');
 
     const isRuleExpired = (rule: string): boolean => {
-        const match = rule.match(/(?:#until:|#exp:|@until:|#expires:)([\w\-:.]+)/i);
+        const match = rule.match(/(?:#until:|#exp:|@until:|#expires:)([0-9T:\-\.Z\+]+)/i);
         if (match && match[1]) {
             const expDate = new Date(match[1]).getTime();
             if (!isNaN(expDate) && Date.now() > expDate) {
@@ -39,7 +39,7 @@ export function checkUserPermission(
     };
 
     const cleanRuleString = (rule: string): string => {
-        return rule.replace(/(?:#until:|#exp:|@until:|#expires:)[\w\-:.]+/gi, '').replace(/^[-+]/, '').trim();
+        return rule.replace(/(?:#until:|#exp:|@until:|#expires:)[^\s]+/gi, '').replace(/^[-+]/, '').trim();
     };
 
     const matches = (rule: string, target: string): boolean => {
@@ -58,6 +58,18 @@ export function checkUserPermission(
         if (cleanRule === target) return true;
         if (cleanRule.endsWith('*') && target.startsWith(cleanRule.slice(0, -1))) {
             return true;
+        }
+        if (cleanRule.endsWith('.approve')) {
+            const base = cleanRule.slice(0, -'.approve'.length);
+            if (target === base || target === `${base}.edit` || target === `${base}.view`) {
+                return true;
+            }
+        }
+        if (cleanRule.endsWith('.edit')) {
+            const base = cleanRule.slice(0, -'.edit'.length);
+            if (target === `${base}.view`) {
+                return true;
+            }
         }
         if (target.startsWith(cleanRule + '.') || target.startsWith(cleanRule + ':')) {
             return true;
@@ -125,27 +137,6 @@ export function checkUserPermission(
         }
     }
     void isReqHr;
-
-    // 4. Default operational access for active buyer & pickup operator roles
-    const normOperationalRole = String(profile.role || '').trim().toUpperCase();
-    if (
-        requiredPerm === 'ops.compras' &&
-        ['COMPRADOR', 'COORDINADOR DE OPERACIONES', 'COMPRADOR ESPECIALISTA', 'LIDER DE LISTA'].includes(normOperationalRole)
-    ) {
-        return true;
-    }
-    if (
-        requiredPerm === 'ops.gastos' &&
-        ['COMPRADOR', 'COORDINADOR DE OPERACIONES', 'COMPRADOR ESPECIALISTA', 'TESORERO', 'LIDER DE CARTERA', 'OPERATIONS'].includes(normOperationalRole)
-    ) {
-        return true;
-    }
-    if (
-        requiredPerm === 'ops.recogida' &&
-        ['CONDUCTOR', 'AUX DE BODEGA', 'AUX DE RUTA', 'COORDINADOR DE OPERACIONES'].includes(normOperationalRole)
-    ) {
-        return true;
-    }
 
     return false;
 }
