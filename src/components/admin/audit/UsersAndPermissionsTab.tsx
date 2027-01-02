@@ -1,7 +1,10 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Check,
   Copy,
   Eye,
@@ -24,6 +27,7 @@ import { supabase } from '@/lib/supabase';
 import { THEME } from '@/lib/adminTheme';
 import type { RoleConfigLike } from '@/lib/auth/permissionUtils';
 import { PermissionMatrixEditor } from './PermissionMatrixEditor';
+import { RbacGuideCollapsible } from './RbacGuideCollapsible';
 
 interface PendingRequest {
   id: string;
@@ -56,9 +60,22 @@ interface SystemRoleItem extends RoleConfigLike {
 
 interface UsersAndPermissionsTabProps {
   currentUserId: string;
+  stickyOffsetTop?: number;
 }
 
-export function UsersAndPermissionsTab({ currentUserId }: UsersAndPermissionsTabProps) {
+type UserSortKey = 'name' | 'role' | 'status';
+type SortDir = 'asc' | 'desc' | null;
+
+const normalizePhonetic = (val: string): string =>
+  String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/ce/g, 'se')
+    .replace(/ci/g, 'si')
+    .replace(/z/g, 's');
+
+export function UsersAndPermissionsTab({ currentUserId, stickyOffsetTop = 0 }: UsersAndPermissionsTabProps) {
   const [subTab, setSubTab] = useState<'users' | 'roles'>('users');
   const [loading, setLoading] = useState(true);
   const [busyKey, setBusyKey] = useState<string | null>(null);
@@ -69,6 +86,11 @@ export function UsersAndPermissionsTab({ currentUserId }: UsersAndPermissionsTab
   const [activeUsers, setActiveUsers] = useState<ActiveUser[]>([]);
   const [systemRoles, setSystemRoles] = useState<SystemRoleItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const [sortKey, setSortKey] = useState<UserSortKey | null>(null);
+  const [sortDir, setSortDir] = useState<SortDir>(null);
+  const [toolbarHeight, setToolbarHeight] = useState(56);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Approve pending user modal
   const [approvingCol, setApprovingCol] = useState<PendingRequest | null>(null);
@@ -139,17 +161,79 @@ export function UsersAndPermissionsTab({ currentUserId }: UsersAndPermissionsTab
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    const el = toolbarRef.current;
+    if (!el) return;
+    const measure = () => {
+      const h = Math.round(el.getBoundingClientRect().height);
+      if (h > 0) setToolbarHeight(h);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [loading, subTab]);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      if (e.key !== '/' || subTab !== 'users') return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      e.preventDefault();
+      searchInputRef.current?.focus();
+    };
+    window.addEventListener('keydown', onSlash);
+    return () => window.removeEventListener('keydown', onSlash);
+  }, [subTab]);
+
+  const handleToggleSort = (key: UserSortKey) => {
+    if (sortKey !== key) {
+      setSortKey(key);
+      setSortDir('asc');
+    } else if (sortDir === 'asc') {
+      setSortDir('desc');
+    } else {
+      setSortKey(null);
+      setSortDir(null);
+    }
+  };
+
+  const renderSortIcon = (key: UserSortKey) => {
+    if (sortKey !== key || !sortDir) return <ArrowUpDown size={13} style={{ color: '#64748B', flexShrink: 0 }} />;
+    return sortDir === 'asc'
+      ? <ArrowUp size={13} style={{ color: '#0D7A57', flexShrink: 0 }} />
+      : <ArrowDown size={13} style={{ color: '#0D7A57', flexShrink: 0 }} />;
+  };
+
   const filteredUsers = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return activeUsers;
-    return activeUsers.filter(
-      (u) =>
-        u.contact_name?.toLowerCase().includes(q) ||
-        u.email?.toLowerCase().includes(q) ||
-        u.profile_role?.toLowerCase().includes(q) ||
-        u.specialty?.toLowerCase().includes(q)
-    );
-  }, [activeUsers, searchQuery]);
+    const raw = searchQuery.trim();
+    const base = !raw
+      ? activeUsers
+      : activeUsers.filter((u) => {
+          const hay = normalizePhonetic(
+            `${u.contact_name || ''} ${u.email || ''} ${u.profile_role || ''} ${u.specialty || ''} ${u.is_active ? 'activo' : 'suspendido'}`
+          );
+          const groups = raw.split(',').map((g) => g.trim()).filter(Boolean);
+          return groups.some((group) =>
+            group
+              .split(/\s+/)
+              .filter(Boolean)
+              .every((tok) => hay.includes(normalizePhonetic(tok)))
+          );
+        });
+
+    if (!sortKey || !sortDir) return base;
+    const factor = sortDir === 'asc' ? 1 : -1;
+    return [...base].sort((a, b) => {
+      if (sortKey === 'name') {
+        return factor * String(a.contact_name || '').localeCompare(String(b.contact_name || ''), 'es', { sensitivity: 'base', numeric: true });
+      }
+      if (sortKey === 'role') {
+        return factor * String(a.profile_role || '').localeCompare(String(b.profile_role || ''), 'es', { sensitivity: 'base', numeric: true });
+      }
+      return factor * ((a.is_active ? 1 : 0) - (b.is_active ? 1 : 0));
+    });
+  }, [activeUsers, searchQuery, sortKey, sortDir]);
 
   const roleOptions = useMemo(() => {
     const set = new Set<string>(['sys_admin']);
@@ -413,56 +497,108 @@ export function UsersAndPermissionsTab({ currentUserId }: UsersAndPermissionsTab
         </div>
       )}
 
-      {/* Sub-navigation: Colaboradores vs Roles Plantilla */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px' }}>
-        <div style={{ display: 'inline-flex', backgroundColor: '#FFFFFF', border: '1px solid #E2E8F0', borderRadius: '12px', padding: '4px', gap: '4px' }}>
-          <button
-            type="button"
-            onClick={() => setSubTab('users')}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: '0.82rem',
-              fontWeight: 800,
-              backgroundColor: subTab === 'users' ? '#0D7A57' : 'transparent',
-              color: subTab === 'users' ? '#FFFFFF' : '#475569',
-            }}
-          >
-            <Users size={15} /> Colaboradores ({activeUsers.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('roles')}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '7px 14px',
-              borderRadius: '8px',
-              border: 'none',
-              cursor: 'pointer',
-              fontSize: '0.82rem',
-              fontWeight: 800,
-              backgroundColor: subTab === 'roles' ? '#0D7A57' : 'transparent',
-              color: subTab === 'roles' ? '#FFFFFF' : '#475569',
-            }}
-          >
-            <Sliders size={15} /> Roles Plantilla ({systemRoles.length})
-          </button>
+      {/* Capa 2 Sticky: Sub-navegación + Buscador Omnibox + Acciones (0px gap bajo Nivel 1) */}
+      <div
+        ref={toolbarRef}
+        style={{
+          position: 'sticky',
+          top: `${stickyOffsetTop}px`,
+          zIndex: 30,
+          backgroundColor: 'rgba(255, 255, 255, 0.96)',
+          backdropFilter: 'blur(8px)',
+          border: '1px solid #E2E8F0',
+          borderBottom: '1px solid #CBD5E1',
+          borderRadius: '12px',
+          padding: '8px 12px',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '10px',
+          boxShadow: '0 2px 6px rgba(15, 23, 42, 0.04)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', flex: '1 1 auto', minWidth: 0 }}>
+          <div style={{ display: 'inline-flex', backgroundColor: '#F8FAFC', border: '1px solid #E2E8F0', borderRadius: '10px', padding: '3px', gap: '4px', flexShrink: 0 }}>
+            <button
+              type="button"
+              onClick={() => setSubTab('users')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                borderRadius: '7px',
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                backgroundColor: subTab === 'users' ? '#0D7A57' : 'transparent',
+                color: subTab === 'users' ? '#FFFFFF' : '#475569',
+              }}
+            >
+              <Users size={14} /> Colaboradores ({searchQuery.trim() ? `${filteredUsers.length}/${activeUsers.length}` : activeUsers.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('roles')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 12px',
+                borderRadius: '7px',
+                border: 'none',
+                cursor: 'pointer',
+                fontSize: '0.8rem',
+                fontWeight: 800,
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                backgroundColor: subTab === 'roles' ? '#0D7A57' : 'transparent',
+                color: subTab === 'roles' ? '#FFFFFF' : '#475569',
+              }}
+            >
+              <Sliders size={14} /> Roles Plantilla ({systemRoles.length})
+            </button>
+          </div>
+
+          {subTab === 'users' && (
+            <div style={{ position: 'relative', flex: '1 1 260px', maxWidth: '420px', minWidth: '200px' }}>
+              <Search size={14} style={{ position: 'absolute', left: '11px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8', pointerEvents: 'none' }} />
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Buscar por nombre, correo, rol o estado... (/)"
+                style={{ width: '100%', padding: '7px 32px 7px 33px', borderRadius: '9px', border: '1px solid #CBD5E1', fontSize: '0.8rem', backgroundColor: '#FFFFFF', color: '#0F172A', boxSizing: 'border-box' }}
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  aria-label="Limpiar búsqueda"
+                  onClick={() => setSearchQuery('')}
+                  style={{ position: 'absolute', right: '9px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', cursor: 'pointer', color: '#64748B', padding: 0, display: 'inline-flex' }}
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
-        <button
-          type="button"
-          onClick={loadGovernanceData}
-          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '0.78rem', fontWeight: 700, color: '#334155', cursor: 'pointer' }}
-        >
-          <RefreshCw size={14} /> Actualizar
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <RbacGuideCollapsible context="audit" />
+          <button
+            type="button"
+            onClick={loadGovernanceData}
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '7px 12px', borderRadius: '8px', border: '1px solid #CBD5E1', backgroundColor: '#FFFFFF', fontSize: '0.78rem', fontWeight: 700, color: '#334155', cursor: 'pointer', whiteSpace: 'nowrap', flexShrink: 0 }}
+          >
+            <RefreshCw size={14} /> Actualizar
+          </button>
+        </div>
       </div>
 
       {subTab === 'users' ? (
@@ -497,36 +633,88 @@ export function UsersAndPermissionsTab({ currentUserId }: UsersAndPermissionsTab
             </div>
           )}
 
-          {/* Search bar */}
-          <div style={{ position: 'relative', maxWidth: '420px' }}>
-            <Search size={15} style={{ position: 'absolute', left: '12px', top: '50%', transform: 'translateY(-50%)', color: '#94A3B8' }} />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Buscar colaborador por nombre, correo o rol..."
-              style={{ width: '100%', padding: '8px 34px 8px 36px', borderRadius: '10px', border: '1px solid #CBD5E1', fontSize: '0.82rem', backgroundColor: '#FFFFFF' }}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', border: 'none', background: 'none', cursor: 'pointer', color: '#64748B', padding: 0, display: 'inline-flex' }}
-              >
-                <X size={14} />
-              </button>
-            )}
-          </div>
-
-          {/* Active users table */}
-          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', overflowX: 'auto' }}>
-            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem' }}>
+          {/* Active users table (Capa 3 Sticky 100% opaco, overflow visible, border-separate) */}
+          <div style={{ backgroundColor: '#FFFFFF', borderRadius: '12px', border: '1px solid #E2E8F0', overflow: 'visible', width: '100%' }}>
+            <table style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize: '0.82rem' }}>
               <thead>
-                <tr style={{ backgroundColor: '#F8FAFC', borderBottom: '1px solid #E2E8F0', textAlign: 'left', color: '#475569', fontSize: '0.74rem', textTransform: 'uppercase' }}>
-                  <th style={{ padding: '10px 14px' }}>Colaborador</th>
-                  <th style={{ padding: '10px 14px' }}>Rol Base</th>
-                  <th style={{ padding: '10px 14px' }}>Estado</th>
-                  <th style={{ padding: '10px 14px', textAlign: 'right' }}>Acciones de Gobernanza</th>
+                <tr style={{ textAlign: 'left', fontSize: '0.72rem', textTransform: 'uppercase' }}>
+                  <th
+                    style={{
+                      position: 'sticky',
+                      top: `${stickyOffsetTop + toolbarHeight}px`,
+                      zIndex: 20,
+                      backgroundColor: '#F1F5F9',
+                      color: '#0F172A',
+                      fontWeight: 800,
+                      padding: '11px 14px',
+                      borderBottom: '2px solid #CBD5E1',
+                      borderTopLeftRadius: '12px',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('name')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase' }}
+                    >
+                      Colaborador {renderSortIcon('name')}
+                    </button>
+                  </th>
+                  <th
+                    style={{
+                      position: 'sticky',
+                      top: `${stickyOffsetTop + toolbarHeight}px`,
+                      zIndex: 20,
+                      backgroundColor: '#F1F5F9',
+                      color: '#0F172A',
+                      fontWeight: 800,
+                      padding: '11px 14px',
+                      borderBottom: '2px solid #CBD5E1',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('role')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase' }}
+                    >
+                      Rol Base {renderSortIcon('role')}
+                    </button>
+                  </th>
+                  <th
+                    style={{
+                      position: 'sticky',
+                      top: `${stickyOffsetTop + toolbarHeight}px`,
+                      zIndex: 20,
+                      backgroundColor: '#F1F5F9',
+                      color: '#0F172A',
+                      fontWeight: 800,
+                      padding: '11px 14px',
+                      borderBottom: '2px solid #CBD5E1',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort('status')}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', border: 'none', background: 'none', padding: 0, cursor: 'pointer', color: '#0F172A', fontWeight: 800, fontSize: '0.72rem', textTransform: 'uppercase' }}
+                    >
+                      Estado {renderSortIcon('status')}
+                    </button>
+                  </th>
+                  <th
+                    style={{
+                      position: 'sticky',
+                      top: `${stickyOffsetTop + toolbarHeight}px`,
+                      zIndex: 20,
+                      backgroundColor: '#F1F5F9',
+                      color: '#0F172A',
+                      fontWeight: 800,
+                      padding: '11px 14px',
+                      borderBottom: '2px solid #CBD5E1',
+                      borderTopRightRadius: '12px',
+                      textAlign: 'right',
+                    }}
+                  >
+                    Acciones de Gobernanza
+                  </th>
                 </tr>
               </thead>
               <tbody>

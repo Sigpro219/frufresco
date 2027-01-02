@@ -337,7 +337,12 @@ export default function GovernanceControlCenterPage() {
                     />
                 )}
                 {activeTab === 'exceptions' && canManage && <ExceptionsTab />}
-                {activeTab === 'users' && canManage && <UsersAndPermissionsTab currentUserId={profile.id} />}
+                {activeTab === 'users' && canManage && (
+                    <UsersAndPermissionsTab
+                        currentUserId={profile.id}
+                        stickyOffsetTop={navHeight + level1Height}
+                    />
+                )}
                 {activeTab === 'sites' && canManage && <SitesGovernanceTab />}
             </div>
 
